@@ -369,7 +369,7 @@ export interface RadioReferencePreview {
   /** The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`). */
   talkgroups: Talkgroup[];
   /** The sites it would name: each one's place in the system's `sites`, its name now ("": none), RadioReference's. */
-  sites: { index: number; was: string; name: string }[];
+  sites: { site: number; was: string; name: string }[];
 }
 
 /** How a system's last update from RadioReference went. */
@@ -545,8 +545,8 @@ export interface SiteName {
   name?: string;
   /** The city or county of its licensed tower, as the directory places it. Not a name. */
   near?: string;
-  /** Who named it: the user (absent; never replaced), or the directory. */
-  from?: "user" | "directory";
+  /** Where its name came from: typed, the directory (absent: not known, so yours). A source renames only what it named. */
+  origin?: Origin;
 }
 
 /** One site of a system: a control channel to follow, and how. */
@@ -558,8 +558,8 @@ export interface Site {
   name?: string;
   /** The community directory's ID for it, from the system's last share. */
   directoryId?: string;
-  /** The name RadioReference gives it, as taken: while it's its name, the name is RadioReference's (a share says so). */
-  radioReferenceName?: string;
+  /** Where its name came from: typed, a directory, RadioReference, a file (absent: not known, so yours, or it has none). A source renames only what it named, and a share says it. */
+  nameOrigin?: Origin;
   enabled: boolean;
   controlChannelsHz: number[];
   modulation: "auto" | "fsk4" | "qpsk";

@@ -53,6 +53,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
   takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Every site name says where it came from**: typed, the directory, RadioReference, a file or a Trunk Recorder config, as
+  talkgroups' names do. A source renames only the sites it named, so a name you typed stays. Config: a site's
+  `nameOrigin`, a `siteNames` row's `origin`.
 - **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
   steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
   upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).

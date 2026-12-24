@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::names::{stamp, NameRow, Origin};
+use super::names::{may_name, stamp, NameRow, Origin};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -200,7 +200,7 @@ pub struct RowChange {
 
 /// A list from somewhere else (`new`, all of it from `from`'s kind: a
 /// RadioReference system's talkgroups) taken into `old` without losing what
-/// was there. A row whose names came from that kind takes the list's names
+/// was there. A row whose names came from that kind ([`may_name`]) takes the list's names
 /// (mode, alpha tag, description, tag, group), keeping what's its own (Ignore,
 /// priority, preferred NAC and site, comment); one typed in or loaded from
 /// elsewhere (or of no known origin) keeps its names. A talkgroup only in
@@ -208,7 +208,7 @@ pub struct RowChange {
 /// is dropped, unless it's ignored (Ignore is the user's). Changed rows get
 /// `from` as their origin. The rows, and each that isn't as the other list has it.
 pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -> (Vec<TalkgroupRow>, Vec<RowChange>) {
-    let ours = |r: &TalkgroupRow| r.origin.as_ref().is_some_and(|o| o.kind == from.kind);
+    let ours = |r: &TalkgroupRow| may_name(true, r.origin.as_ref(), from.kind);
     let mut by_number: HashMap<u32, TalkgroupRow> = HashMap::new();
     for r in new {
         by_number.insert(r.tg.number, r);

@@ -17,7 +17,7 @@ use trunk_core::trunk::{
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
 use crate::protocol::FoundRadio;
 use trunk_core::trunk::identity::site_fields;
-use trunk_core::trunk::{IdField, Tap, TapSet};
+use trunk_core::trunk::{may_name, IdField, Origin, OriginKind, Tap, TapSet};
 use crate::limits;
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
@@ -1455,10 +1455,10 @@ pub struct Site {
     /// The directory's ID for this site, once shared (or added from the directory).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub directory_id: String,
-    /// The name RadioReference gives this site, as it was taken: while it's the site's
-    /// name, the name is RadioReference's (a share says so); renamed since, it's yours.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub radio_reference_name: String,
+    /// Where its name came from, as a talkgroup's row says it (typed, a directory, RadioReference …): who may rename
+    /// it ([`System::may_name_site`]), and what a share says of it. None: not known (yours), or no name was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_origin: Option<Origin>,
     pub enabled: bool,
     pub control_channels_hz: Vec<f64>,
     pub modulation: Modulation,
@@ -1580,8 +1580,9 @@ impl<'de, T: Serialize + serde::de::DeserializeOwned> Deserialize<'de> for Kept<
 /// it's never shared):
 ///
 /// ```json
-/// "siteNames": [{ "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
-///               { "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV", "from": "directory" }]
+/// "siteNames": [{ "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower",
+///                 "origin": { "kind": "directory", "name": "trunkrecorder.pro", "at": 1798000000 } },
+///               { "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV" }]
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -1595,8 +1596,9 @@ pub struct SiteName {
     /// The city or county of its licensed tower, as the directory places it (empty: not known). Not a name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub near: String,
-    #[serde(skip_serializing_if = "is_default")]
-    pub from: SiteNameFrom,
+    /// Where its name came from ([`Site::name_origin`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// A system's record in the community directory: its ID there. (What
@@ -1626,13 +1628,6 @@ pub struct RadioReferenceChannels {
     pub subcats: Vec<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_updated: bool,
-}
-
-impl System {
-    /// Whether site `site`'s name is the one RadioReference gave it.
-    pub fn site_named_by_radio_reference(&self, site: &Site) -> bool {
-        !site.radio_reference_name.is_empty() && site.name.trim() == site.radio_reference_name
-    }
 }
 
 /// A system's FCC licenses, by frequency (Hz on the 6.25 kHz raster, as a
@@ -1709,16 +1704,6 @@ choice! {
         User = "user",
         Air = "air",
         Lookup = "lookup",
-    }
-}
-
-
-choice! {
-    /// Where a [`SiteName`]'s name came from: the user (never replaced), or the directory.
-    pub enum SiteNameFrom {
-        #[default]
-        User = "user",
-        Directory = "directory",
     }
 }
 
@@ -1966,6 +1951,11 @@ impl System {
         (!name.is_empty() && !made).then_some(name)
     }
 
+    /// Whether a source of this kind may name `site` ([`may_name`]): it has no name given, or that source's own.
+    pub fn may_name_site(&self, site: &Site, from: OriginKind) -> bool {
+        may_name(self.given_site_name(site).is_some(), site.name_origin.as_ref(), from)
+    }
+
     /// A system of one site, for code (and tests) that has only those fields.
     pub fn one_site(short_name: &str, site: Site) -> System {
         System { short_name: short_name.into(), sites: vec![site], ..Default::default() }
@@ -2081,6 +2071,11 @@ impl Site {
     }
 }
 
+/// A site's name from somewhere else as a config keeps one: on one line, without what a folder's name can't hold.
+pub fn clean_site_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-")
+}
+
 impl Default for System {
     fn default() -> Self {
         System {
@@ -2119,7 +2114,7 @@ impl Default for Site {
             id: SiteId::default(),
             name: String::new(),
             directory_id: String::new(),
-            radio_reference_name: String::new(),
+            name_origin: None,
             enabled: true,
             control_channels_hz: vec![],
             modulation: Modulation::Auto,
@@ -4544,6 +4539,10 @@ impl Config {
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();
+                            // (The name itself waits for the next Start: until then the one running came from where it did.)
+                            if n.name == site.name {
+                                site.name_origin = n.name_origin.clone();
+                            }
                         }
                     }
                 }
@@ -4707,6 +4706,20 @@ impl Config {
         }
         // A plugin's copies: each its own number, and its own name when there are several.
         self.plugins.iter().find_map(|(id, p)| p.problem(id))
+    }
+
+    /// `want` as a name for a site of `sys` that [`Config::name_problem`] takes: cleaned ([`clean_site_name`]), and when
+    /// another site of it has it (an unnamed one its short name), or another system has it as its short name, with
+    /// `sep` and a number after it ("North 2"). `except`: the site it's for, when `sys` has it already. "": nothing
+    /// was left of it.
+    pub fn free_site_name(&self, sys: &System, except: Option<usize>, want: &str, sep: &str) -> String {
+        let want = clean_site_name(want);
+        let sites = sys.sites.iter().enumerate().filter(|(j, _)| Some(*j) != except).map(|(_, x)| sys.site_name(x));
+        let taken: BTreeSet<&str> = sites.chain(self.system_ids().map(|(_, n)| n).filter(|n| *n != sys.short_name)).collect();
+        if want.is_empty() || !taken.contains(want.as_str()) {
+            return want;
+        }
+        (2..).map(|n| format!("{want}{sep}{n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default()
     }
 
     /// The first of `on` that isn't a source's id (one removed, or a hand-edited one), if any.

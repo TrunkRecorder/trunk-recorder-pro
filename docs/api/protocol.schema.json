@@ -9474,7 +9474,7 @@
           "items": {
             "type": "object",
             "properties": {
-              "index": {
+              "site": {
                 "type": "number"
               },
               "was": {
@@ -9485,7 +9485,7 @@
               }
             },
             "required": [
-              "index",
+              "site",
               "was",
               "name"
             ],
@@ -10366,9 +10366,9 @@
           "type": "string",
           "description": "The community directory's ID for it, from the system's last share."
         },
-        "radioReferenceName": {
-          "type": "string",
-          "description": "The name RadioReference gives it, as taken: while it's its name, the name is RadioReference's (a share says so)."
+        "nameOrigin": {
+          "$ref": "#/definitions/Origin",
+          "description": "Where its name came from: typed, a directory, RadioReference, a file (absent: not known, so yours, or it has none). A source renames only what it named, and a share says it."
         },
         "enabled": {
           "type": "boolean"
@@ -10571,13 +10571,9 @@
           "type": "string",
           "description": "The city or county of its licensed tower, as the directory places it. Not a name."
         },
-        "from": {
-          "type": "string",
-          "enum": [
-            "user",
-            "directory"
-          ],
-          "description": "Who named it: the user (absent; never replaced), or the directory."
+        "origin": {
+          "$ref": "#/definitions/Origin",
+          "description": "Where its name came from: typed, the directory (absent: not known, so yours). A source renames only what it named."
         }
       },
       "required": [

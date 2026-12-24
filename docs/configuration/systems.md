@@ -131,8 +131,8 @@ What it sends is what the radio heard of the system, and the names in your confi
   (out of band);
 - the talkgroups granted: their numbers, how many grants, at which sites, whether encrypted;
 - call signs heard on the air (the `fcc` entries `from` the air);
-- the names you gave its sites (each site's `name`), so others see them on the sites their recorders
-  announce. Not one the recorder made (the short name, `dcfd-1-3`). Switch **Share site names** off, under
+- the names of its sites (each site's `name`) and where each came from (typed in, RadioReference, a file, the
+  directory), so others see them on the sites their recorders announce. Not one the recorder made (the short name, `dcfd-1-3`). Switch **Share site names** off, under
   **Share in the Directory**, to leave them out (`"shareSiteNames": false`); a name shared before stays in
   the directory;
 - the system's name and its talkgroups list: each talkgroup's alpha tag, description, tag, group, mode and priority,
@@ -172,7 +172,9 @@ subcategories instead ([Conventional](conventional.md#radioreference)).
    without asking.
 5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
    marked; ticked, one gets the channels it lacks: the frequencies RadioReference marks as control
-   channels as control channels, the others as voice channels.
+   channels as control channels, the others as voice channels. A site none of whose frequencies is marked a control
+   channel is known only by its RFSS and site number (P25): of another kind, it's listed as one you don't have. Its
+   talkgroups are left to **Update now** and **Keep updated**.
 
 Taking them merges, it doesn't replace:
 - a talkgroup new to the list is added;
@@ -181,9 +183,10 @@ Taking them merges, it doesn't replace:
 - one you typed in or loaded from a file keeps your names;
 - your Ignore, priority and preferred NAC or site stay on every row.
 
-Sites with no name you gave (and those still named as RadioReference named them) get RadioReference's
-site names. A site is found by its `expect` RFSS and site number, or by a control channel RadioReference
-lists for it. Each update's result shows on the card ("212 added · 3 renamed · 2 yours kept").
+Sites with no name, and those RadioReference named, get RadioReference's site names; one you typed, or that came
+from the directory or a file, stays (`nameOrigin`). A site is found by its RFSS and site number (P25), as `expect` has
+them or as heard on the air, else by a control channel RadioReference marks, one only that site of the list has. A name
+another of its sites has gets a number ("East 2"). Each update's result shows on the card ("212 added · 3 renamed · 2 yours kept").
 
 ### Adding a system from RadioReference
 
@@ -219,7 +222,8 @@ page. They apply at once, without a restart.
 ```json
 "siteNames": [
   { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
-  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV", "from": "directory" }
+  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 8 }, "name": "TWR 8", "near": "Huntington, WV",
+    "origin": { "kind": "directory", "name": "trunkrecorder.pro", "at": 1798070400 } }
 ]
 ```
 
@@ -228,13 +232,13 @@ page. They apply at once, without a restart.
 | `site` | ✓ | | object | Its address, as a [site lock](#site-lock-expect) writes one (decimal). A `wacn`, `sysId`, `mcc` or `network` left out is the system's own |
 | `name` | | `""` | string | Its name. Empty when only `near` is known |
 | `near` | | `""` | string | The city or county of its licensed tower, as the directory places it. A hint, not a name |
-| `from` | | `"user"` | string | `"user"` (yours; never replaced) or `"directory"` (**Look up names**) |
+| `origin` | | | object | Where its name came from, as a site's [`nameOrigin`](#keys-for-each-site). **Look up names** renames only what the directory named |
 
 **Look up names** (P25) asks the directory at trunkrecorder.pro for names and towns. It is asked only when you press
 it, from your browser, by WACN and System ID alone. Names exist there only for sites someone shares, and only some
 sites are placed at a tower, so expect gaps.
 
-A site you record has its own `name`. **Add** on a neighbour gives the new site the name it had here.
+A site you record has its own `name`. **Add** on a neighbour gives the new site the name it had here, and where it came from.
 
 ## Keys for each site
 
@@ -244,7 +248,7 @@ A site you record has its own `name`. **Add** on a neighbour gives the new site 
 | `enabled` | | `true` | bool | `false` keeps the site without recording from it (**Record** on its card) |
 | `id` | | given | integer | The site's number: given when the config is read, the same through renames, never another site's (any system's). Plugins know the site by it. Leave it to the recorder |
 | `directoryId` | | `""` | string | Set by [sharing](#sharing-with-the-directory): the directory's ID for the site |
-| `radioReferenceName` | | `""` | string | Set when the site is named from [RadioReference](#radioreference): the name it gave. While it's still the site's `name`, the name is RadioReference's (updates follow it, shares say so); rename the site and it's yours |
+| `nameOrigin` | | | object | Where its `name` came from: `kind` (`edited`: typed in Setup; `directory`; `radioReference`; `file`: a sites file; `trunkRecorder`: a Trunk Recorder config), `name` (which directory, file or RadioReference system) and `at` (Unix seconds). Kept by the recorder and Setup. A source renames only the sites it named: one you typed, or with no `nameOrigin`, is yours. If you change `name` in the file, take `nameOrigin` out |
 | `controlChannelsHz` | | `[]` | array of numbers | P25 and SmartNet: the control channel and its alternates, Hz. The recorder hunts through them, moving on when one goes quiet for 5 s. DMR and NXDN: every frequency listed is watched at once (NXDN Type-D: the repeaters) |
 | `expect` | | `{}` | object | Site lock: only follow a control channel with this identity. See [Site lock](#site-lock-expect) |
 | `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what Find my system heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |

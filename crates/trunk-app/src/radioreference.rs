@@ -6,7 +6,11 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_core::trunk::{Merged, RowChange, Talkgroup, TalkgroupRow};
+use trunk_core::trunk::{Merged, RowChange, SiteId, Talkgroup, TalkgroupRow};
+use trunk_recorder_plugin::SiteIdentity;
+
+use crate::config::SystemKind;
+use crate::sites::ListedSite;
 
 /// Whose a login is, and until when it's premium (as RadioReference writes the date).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,7 +48,7 @@ pub struct Updated {
     pub merged: Merged,
     /// Sites given RadioReference's names (or renamed as it renamed them).
     pub sites_named: usize,
-    /// Why it didn't (the list is as it was).
+    /// Why it didn't (the talkgroups, the sites and the link are as they were).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -95,9 +99,16 @@ pub struct RrSite {
 }
 
 impl RrSite {
-    /// Whether one of its frequencies is `hz` (to 100 Hz).
-    pub fn has_freq(&self, hz: f64) -> bool {
-        self.freqs.iter().any(|f| (f.hz as f64 - hz).abs() < 100.0)
+    /// It as a site of a system of `kind` to find among yours ([`crate::sites::sites_listed`]): the control channels it
+    /// marks, and its numbers where they're what the site says of itself on the air (P25's; the other kinds' are
+    /// RadioReference's own).
+    pub fn listed(&self, kind: SystemKind) -> ListedSite {
+        let expect = SiteIdentity { rfss: self.rfss.map(u32::from), site: self.site.map(u32::from), nac: self.nac, ..Default::default() };
+        ListedSite {
+            directory_id: String::new(),
+            expect: if kind == SystemKind::P25 { expect } else { Default::default() },
+            control_channels_hz: self.freqs.iter().filter(|f| f.control).map(|f| f.hz as f64).collect(),
+        }
     }
 }
 
@@ -132,11 +143,11 @@ pub struct RrSystem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteNamed {
-    /// Its place in the system's `sites`.
-    pub index: usize,
-    /// Its name now ("": none given).
+    /// Its id in the config.
+    pub site: SiteId,
+    /// What it's called now (its system's short name, when it has no name of its own).
     pub was: String,
-    /// RadioReference's.
+    /// What it would be: RadioReference's name, numbered when another site or system has it.
     pub name: String,
 }
 

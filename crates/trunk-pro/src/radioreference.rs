@@ -18,10 +18,11 @@ use std::time::{Duration, Instant};
 
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
-use trunk_app::config::{Channel, RadioReferenceChannels, RadioReferenceLink, System};
+use trunk_app::config::{Channel, RadioReferenceChannels, RadioReferenceLink};
 use trunk_app::protocol::ToClient;
-use trunk_app::radioreference::{Account, Found, Preview, RrFreq, RrSite, RrSysId, RrSystem, SiteNamed, Status, Updated};
-use trunk_core::trunk::{Origin, OriginKind, Talkgroup, TalkgroupRow};
+use trunk_app::radioreference::{Account, Found, Preview, RrFreq, RrSite, RrSysId, RrSystem, Status, Updated};
+use trunk_core::trunk::{Origin, OriginKind, SiteId, SystemId, Talkgroup, TalkgroupRow};
+use trunk_recorder_plugin::SiteIdentity;
 
 use crate::runtime::{publish, Ctx};
 
@@ -183,7 +184,7 @@ fn with_updates<T>(f: impl FnOnce(&mut BTreeMap<u32, Updated>) -> T) -> T {
 }
 
 /// System `system`'s update `u`, kept.
-fn record(system: trunk_core::trunk::SystemId, u: Updated) {
+fn record(system: SystemId, u: Updated) {
     with_updates(|m| {
         m.insert(system.0, u);
         if let Err(p) = trunk_app::files::write(&updates_path(), serde_json::to_string(m).unwrap_or_default()) {
@@ -241,14 +242,24 @@ pub fn find(sys_id: u16) -> Result<Vec<Found>, String> {
     systems_with_sysid(&login().ok_or(SIGN_IN_FIRST)?, sys_id)
 }
 
+/// Where what system `sid` gives came from, now.
+fn origin(sid: u32) -> Origin {
+    Origin { kind: OriginKind::RadioReference, name: format!("RadioReference system {sid}"), at: crate::clock::unix_s() as i64 }
+}
+
+/// What each site being decoded says of itself (none: not recording, or another's control channel).
+fn heard(ctx: &Ctx) -> BTreeMap<SiteId, SiteIdentity> {
+    let status = crate::iq_capture::live(ctx).map(|l| l.status);
+    status.into_iter().flat_map(|s| s.sites).filter(|s| s.mismatch.is_none()).map(|s| (s.site_id, s.identity.to_site())).collect()
+}
+
 /// `rr`'s talkgroups as rows to merge, and where they're from. Err: it has none (an empty
 /// answer isn't taken as every talkgroup gone).
 fn rows_of(rr: &RrSystem) -> Result<(Vec<TalkgroupRow>, Origin), String> {
     if rr.talkgroups.is_empty() {
         return Err(format!("RadioReference lists no talkgroups for system {}.", rr.sid));
     }
-    let from = Origin { kind: OriginKind::RadioReference, name: format!("RadioReference system {}", rr.sid), ..Default::default() };
-    Ok((rr.talkgroups.iter().cloned().map(|tg| TalkgroupRow { tg, ..TalkgroupRow::default() }).collect(), from))
+    Ok((rr.talkgroups.iter().cloned().map(|tg| TalkgroupRow { tg, ..TalkgroupRow::default() }).collect(), origin(rr.sid)))
 }
 
 /// What [`update`] would do to system `short_name` from RadioReference system `sid`: asked of
@@ -267,15 +278,16 @@ fn preview_of(ctx: &Ctx, short_name: &str, rr: &RrSystem) -> Result<Preview, Str
     let id = crate::runtime::system_named(ctx, short_name)?;
     let (rows, from) = rows_of(rr)?;
     let (talkgroups, changes) = crate::runtime::preview_talkgroups(ctx, id, rows, from);
-    let sys = ctx.config.lock().unwrap().systems.iter().find(|s| s.id == id).cloned().ok_or("Only a trunked system has a RadioReference system.")?;
-    let mut named = sys.clone();
-    name_sites(&mut named, &rr.sites);
-    let sites = sys.sites.iter().zip(&named.sites).enumerate().filter(|(_, (a, b))| a.name != b.name).map(|(index, (a, b))| SiteNamed { index, was: a.name.clone(), name: b.name.clone() }).collect();
+    let mut cfg = ctx.config.lock().unwrap().clone();
+    if !cfg.systems.iter().any(|s| s.id == id) {
+        return Err("Only a trunked system has a RadioReference system.".into());
+    }
+    let sites = cfg.name_sites(id, &heard(ctx), &rr.sites, &origin(rr.sid));
     Ok(Preview { sid: rr.sid, name: rr.name.clone(), city: rr.city.clone(), merged: trunk_core::trunk::Merged::of(&changes), changes, talkgroups, sites })
 }
 
 /// Link system `short_name` to RadioReference system `sid` and take its talkgroups (merged:
-/// [`crate::runtime::merge_talkgroups`]) and its sites' names ([`name_sites`]) now. Kept
+/// [`crate::runtime::merge_talkgroups`]) and its sites' names ([`trunk_app::Config::name_sites`]) now. Kept
 /// either way (an error too), and every interface told.
 pub fn update(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Updated, String> {
     let login = login().ok_or(SIGN_IN_FIRST)?;
@@ -283,19 +295,7 @@ pub fn update(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Updated, String> 
     let at = crate::clock::unix_s() as u64;
     // (What a preview just showed, once: the next asks again.)
     let shown = SHOWN.lock().unwrap().take_if(|s| s.rr.sid == sid).and_then(|s| s.of(sid));
-    let taken = shown.map_or_else(|| system(&login, sid), Ok).and_then(|rr| {
-        let (rows, from) = rows_of(&rr)?;
-        let merged = crate::runtime::merge_talkgroups(ctx, id, rows, from);
-        let mut sites_named = 0;
-        crate::server::edit_config(ctx, |c| {
-            if let Some(s) = c.systems.iter_mut().find(|s| s.id == id) {
-                let keep_updated = s.radio_reference.as_ref().is_some_and(|l| l.sid == sid && l.keep_updated);
-                s.radio_reference = Some(RadioReferenceLink { sid, keep_updated });
-                sites_named = name_sites(s, &rr.sites);
-            }
-        })?;
-        Ok(Updated { sid, at, merged, sites_named, ..Default::default() })
-    });
+    let taken = shown.map_or_else(|| system(&login, sid), Ok).and_then(|rr| Ok(Updated { at, ..take(ctx, id, &rr)? }));
     let u = taken.clone().unwrap_or_else(|e| Updated { sid, at, error: Some(e), ..Default::default() });
     record(id, u);
     publish(&ctx.hub, status(ctx));
@@ -306,13 +306,29 @@ pub fn update(ctx: &Ctx, short_name: &str, sid: u32) -> Result<Updated, String> 
     taken
 }
 
+/// [`update`], of what RadioReference gave (`rr`): the config first (the link, the sites' names), then the talkgroups.
+/// Err: the edit was refused, and nothing is changed.
+fn take(ctx: &Ctx, id: SystemId, rr: &RrSystem) -> Result<Updated, String> {
+    let (rows, from) = rows_of(rr)?;
+    let (sid, heard) = (rr.sid, heard(ctx));
+    let mut sites_named = 0;
+    crate::server::edit_config(ctx, |c| {
+        if let Some(s) = c.systems.iter_mut().find(|s| s.id == id) {
+            let keep_updated = s.radio_reference.as_ref().is_some_and(|l| l.sid == sid && l.keep_updated);
+            s.radio_reference = Some(RadioReferenceLink { sid, keep_updated });
+        }
+        sites_named = c.name_sites(id, &heard, &rr.sites, &from).len();
+    })?;
+    Ok(Updated { sid, merged: crate::runtime::merge_talkgroups(ctx, id, rows, from), sites_named, ..Default::default() })
+}
+
 /// Each system kept updated whose day is up, updated (signed in only). Every few minutes.
 pub fn keep_updated(ctx: &Ctx) {
     if login().is_none() {
         return;
     }
     let now = crate::clock::unix_s() as u64;
-    let due_now: Vec<(trunk_core::trunk::SystemId, String, u32)> = {
+    let due_now: Vec<(SystemId, String, u32)> = {
         let cfg = ctx.config.lock().unwrap();
         cfg.systems.iter().filter_map(|s| s.radio_reference.as_ref().filter(|l| l.keep_updated && l.sid > 0).map(|l| (s.id, s.short_name.clone(), l.sid))).collect()
     };
@@ -322,7 +338,7 @@ pub fn keep_updated(ctx: &Ctx) {
             let _ = update(ctx, &short_name, sid);
         }
     }
-    let channels_now: Vec<(trunk_core::trunk::SystemId, String, Vec<u32>)> = {
+    let channels_now: Vec<(SystemId, String, Vec<u32>)> = {
         let cfg = ctx.config.lock().unwrap();
         cfg.conventional.iter().filter_map(|v| v.radio_reference.as_ref().filter(|l| l.keep_updated && !l.subcats.is_empty()).map(|l| (v.id, v.short_name.clone(), l.subcats.clone()))).collect()
     };
@@ -381,32 +397,6 @@ pub fn update_channels(ctx: &Ctx, short_name: &str, subcats: &[u32]) -> Result<U
         Err(e) => log::warn!("{short_name}: not updated from RadioReference: {e}"),
     }
     taken
-}
-
-/// Name `sys`'s sites as RadioReference does (`sites`), each found by its expected RFSS and site
-/// or a control channel ([`site_name`]): a site with no name given, or one whose name is still
-/// RadioReference's (renamed there); never one the user named, nor two sites one name. How many.
-pub fn name_sites(sys: &mut System, sites: &[RrSite]) -> usize {
-    let mut n = 0;
-    for i in 0..sys.sites.len() {
-        let site = &sys.sites[i];
-        if sys.given_site_name(site).is_some() && !sys.site_named_by_radio_reference(site) {
-            continue;
-        }
-        let e = &site.expect;
-        let Some(name) = site_name(sites, e.rfss.map(|r| r as u8), e.site.map(|s| s as u16), &site.control_channels_hz).map(clean) else { continue };
-        if name.is_empty() || name == site.name.trim() || sys.sites.iter().enumerate().any(|(j, o)| j != i && o.name.trim() == name) {
-            continue;
-        }
-        (sys.sites[i].name, sys.sites[i].radio_reference_name) = (name.clone(), name);
-        n += 1;
-    }
-    n
-}
-
-/// A site name as a config keeps one: on one line, without what a folder name can't hold.
-fn clean(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-")
 }
 
 /// Whether a system kept updated is due again: taken at `last` (Unix s; 0: never), now `now`.
@@ -725,18 +715,10 @@ fn mode(rr: &str, enc: u32) -> String {
     trunk_core::trunk::radioreference_mode(m, enc).unwrap_or_else(|| if enc >= 2 { "E" } else { m }.into())
 }
 
-/// The name RadioReference gives `site` (a config site whose identity, heard or
-/// expected, is `rfss`/`site_number`, on control channels `ccs`): the RadioReference site of
-/// that RFSS and site number, else the one with one of its control channels.
-pub fn site_name<'a>(sites: &'a [RrSite], rfss: Option<u8>, site_number: Option<u16>, ccs: &[f64]) -> Option<&'a str> {
-    let by_id = (rfss.is_some() || site_number.is_some()).then(|| sites.iter().find(|s| s.site.is_some() && s.site == site_number && (rfss.is_none() || s.rfss == rfss))).flatten();
-    let by_freq = || sites.iter().find(|s| ccs.iter().any(|c| s.has_freq(*c)));
-    by_id.or_else(by_freq).map(|s| s.name.as_str()).filter(|n| !n.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trunk_app::config::System;
 
     /// An answer as RadioReference sends it (NuSOAP, rpc/encoded), around `ret`.
     fn soap(op: &str, ret: &str) -> String {
@@ -785,9 +767,6 @@ mod tests {
         let sites = parse_sites(&s).unwrap();
         let freq = |hz, lcn, control| RrFreq { hz, lcn, control, color_code: None };
         assert_eq!(sites, [RrSite { rfss: Some(1), site: Some(7), name: "North Simulcast".into(), freqs: vec![freq(857_987_500, None, false), freq(858_212_500, None, false)], ..Default::default() }]);
-        assert_eq!(site_name(&sites, Some(1), Some(7), &[]), Some("North Simulcast"), "by its RFSS and site");
-        assert_eq!(site_name(&sites, None, None, &[857_987_500.0]), Some("North Simulcast"), "by a control channel");
-        assert_eq!(site_name(&sites, Some(1), Some(8), &[851e6]), None);
     }
 
     #[test]
@@ -808,27 +787,6 @@ mod tests {
     fn modes_say_their_encryption() {
         assert_eq!([mode("D", 0), mode("D", 1), mode("T", 2), mode("DE", 2), mode("", 0), mode("M", 2), mode("A", 1)], ["D", "De", "TE", "DE", "D", "E", "Ae"]);
         assert_eq!([mode("d", 0), mode("t", 1), mode("e", 0), mode("X", 0), mode("X", 2)], ["D", "Te", "E", "X", "E"]);
-    }
-
-    /// Sites take RadioReference's names: a site with none given, or one whose name is still
-    /// RadioReference's; never one you named, nor two one name.
-    #[test]
-    fn sites_named_as_radioreference_names_them_unless_you_did() {
-        let mut c = trunk_app::config::Config::from_json(&serde_json::json!({ "systems": [{ "shortName": "dcfd", "type": "p25", "sites": [
-            { "name": "dcfd", "controlChannelsHz": [857_987_500.0] },
-            { "name": "Mine", "controlChannelsHz": [858_987_500.0] },
-            { "name": "dcfd-1-3", "controlChannelsHz": [859_987_500.0], "expect": { "rfss": 1, "site": 3 } },
-            { "name": "Old Name", "radioReferenceName": "Old Name", "controlChannelsHz": [860_987_500.0] },
-            { "name": "dcfd-2", "controlChannelsHz": [861_987_500.0] },
-        ] }] }).to_string()).unwrap();
-        let rr = |name: &str, site: u16, hz: u64| RrSite { rfss: Some(1), site: Some(site), name: name.into(), freqs: vec![RrFreq { hz, ..Default::default() }], ..Default::default() };
-        let sites = [rr("North / Simulcast", 1, 857_987_500), rr("Theirs", 2, 858_987_500), rr("East", 3, 1), rr("New Name", 4, 860_987_500), rr("East", 5, 861_987_500)];
-        let sys = &mut c.systems[0];
-        assert_eq!(name_sites(sys, &sites), 3);
-        let names: Vec<(&str, &str)> = sys.sites.iter().map(|s| (s.name.as_str(), s.radio_reference_name.as_str())).collect();
-        assert_eq!(names, [("North - Simulcast", "North - Simulcast"), ("Mine", ""), ("East", "East"), ("New Name", "New Name"), ("dcfd-2", "")]);
-        assert!(sys.site_named_by_radio_reference(&sys.sites[0]));
-        assert_eq!(name_sites(sys, &sites), 0, "again: nothing new");
     }
 
     /// Every trunked kind's talkgroups: a number (P25, SmartNet, DMR, NXDN, TETRA), or LTR's and
@@ -902,7 +860,7 @@ mod tests {
     #[test]
     fn a_preview_is_what_the_update_does_and_keeps_nothing() {
         let dir = crate::db::TestDir::new("rr-preview");
-        let ctx = crate::runtime::test_ctx(&dir.join("capture"));
+        let ctx = crate::runtime::test_ctx(&dir.join("rr-preview-cap"));
         let id = crate::runtime::system_named(&ctx, "ohmarcs").unwrap();
         let csv = |t: &str| trunk_core::trunk::parse_rows(&format!("Decimal,Alpha Tag\n{t}"));
         crate::runtime::set_names(&ctx, id, csv("101,Old Fire\n102,EMS\n103,Gone\n"), Some(Origin { kind: OriginKind::RadioReference, ..Default::default() })).unwrap();
@@ -923,6 +881,38 @@ mod tests {
         // What's shown is one system's, for a while.
         let shown = Shown { at: Instant::now(), rr };
         assert!(shown.of(1).is_some() && shown.of(2).is_none());
+    }
+
+    /// An update whose edit of the config is refused changes nothing: not the talkgroups, the link or a site's name.
+    /// (Naming a site of the first system leaves the second's two of one name the first thing wrong: news, so refused.)
+    /// Then, taken, it does all three.
+    #[test]
+    fn a_refused_update_leaves_everything_as_it_was() {
+        let dir = crate::db::TestDir::new("rr-refused");
+        let ctx = crate::runtime::test_ctx(&dir.join("rr-refused-cap"));
+        let id = crate::runtime::system_named(&ctx, "ohmarcs").unwrap();
+        let csv = |t: &str| trunk_core::trunk::parse_rows(&format!("Decimal,Alpha Tag\n{t}"));
+        crate::runtime::set_names(&ctx, id, csv("101,Old Fire\n"), Some(origin(1))).unwrap();
+        let site = {
+            let mut c = ctx.config.lock().unwrap();
+            let s = &mut c.systems[0];
+            (s.sites[0].name, s.sites[0].expect) = (String::new(), SiteIdentity { rfss: Some(1), site: Some(7), ..Default::default() });
+            s.sites.push(crate::config::Site { id: SiteId(90), ..Default::default() });
+            let other = System { id: SystemId(id.0 + 1), short_name: "other".into(), sites: vec![Default::default(), Default::default()], ..Default::default() };
+            c.systems.push(other);
+            c.systems[0].sites[0].id
+        };
+        let rr = RrSystem { sid: 1, talkgroups: csv("101,Fire\n102,EMS\n").into_iter().map(|r| r.tg).collect(), sites: vec![RrSite { rfss: Some(1), site: Some(7), name: "Butler".into(), ..Default::default() }], ..Default::default() };
+        let now = || (ctx.names.lock().unwrap()[&id].talkgroups.clone(), ctx.config.lock().unwrap().clone());
+        let before = now();
+        assert!(take(&ctx, id, &rr).unwrap_err().contains("Two sites of other"));
+        assert!(now() == before, "as it was");
+        ctx.config.lock().unwrap().systems.pop();
+        let u = take(&ctx, id, &rr).unwrap();
+        assert_eq!((u.merged.added, u.merged.updated, u.sites_named), (1, 1, 1));
+        let sys = ctx.config.lock().unwrap().systems[0].clone();
+        assert_eq!((sys.sites[0].name.as_str(), sys.sites[0].name_origin.as_ref().map(|o| o.kind), sys.radio_reference.map(|l| l.sid)), ("Butler", Some(OriginKind::RadioReference), Some(1)));
+        assert_eq!(sys.sites[0].id, site);
     }
 
     /// Each kind RadioReference names, as the recorder's: every trunked kind it records.

@@ -205,8 +205,8 @@ export function PreviewView(props: { p: RadioReferencePreview; linked: boolean; 
           <summary>Sites named · {p.sites.length}</summary>
           <ul className="rr-changes">
             {p.sites.map((x) => (
-              <li key={x.index}>
-                {x.was || `Site ${x.index + 1}`} → {x.name}
+              <li key={x.site}>
+                {x.was} → {x.name}
               </li>
             ))}
           </ul>

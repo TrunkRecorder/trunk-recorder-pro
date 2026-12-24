@@ -386,6 +386,59 @@ pub fn monitored_kinds() -> String {
     serde_json::json!(Kind::ALL.into_iter().filter(|k| k.monitored()).collect::<Vec<_>>()).to_string()
 }
 
+/// Whether a source of kind `from` (an [`trunk_core::trunk::OriginKind`]'s name) may name what is `named` already, by
+/// `was` (an `Origin`, JSON; "": not known): [`trunk_core::trunk::may_name`].
+#[wasm_bindgen(js_name = mayName)]
+pub fn may_name(named: bool, was: &str, from: &str) -> bool {
+    let was: Option<trunk_core::trunk::Origin> = serde_json::from_str(was).ok();
+    trunk_core::trunk::OriginKind::from_name(from).is_some_and(|from| trunk_core::trunk::may_name(named, was.as_ref(), from))
+}
+
+/// A site's name from somewhere else as a config keeps one ([`trunk_app::config::clean_site_name`]).
+#[wasm_bindgen(js_name = cleanSiteName)]
+pub fn clean_site_name(name: &str) -> String {
+    trunk_app::config::clean_site_name(name)
+}
+
+/// `want` as a name for a new site of system `system` (JSON, in config `json` or not yet) that Start takes
+/// ([`Config::free_site_name`]).
+#[wasm_bindgen(js_name = configFreeSiteName)]
+pub fn config_free_site_name(json: &str, system: &str, want: &str, sep: &str) -> String {
+    read(json).unwrap_or_default().free_site_name(&serde_json::from_str(system).unwrap_or_default(), None, want, sep)
+}
+
+/// Whether two identities (JSON) of one system may be one site ([`trunk_core::trunk::Identity::same_site`]).
+#[wasm_bindgen(js_name = siteAgrees)]
+pub fn site_agrees(a: &str, b: &str) -> bool {
+    let id = |x: &str| serde_json::from_str(x).map(|s| trunk_core::trunk::Identity::of_site(&s)).unwrap_or_default();
+    id(a).same_site(&id(b))
+}
+
+/// Which of system `system`'s (JSON) sites, by place, each of `listed` (JSON `[ListedSite]`) is, null: none of them
+/// ([`trunk_app::sites::sites_listed`]). `heard`: JSON `[[siteId, identity]]`, what the sites running say of themselves.
+#[wasm_bindgen(js_name = sitesListed)]
+pub fn sites_listed(system: &str, heard: &str, listed: &str) -> String {
+    let heard: Vec<(trunk_core::trunk::SiteId, trunk_recorder_plugin::SiteIdentity)> = serde_json::from_str(heard).unwrap_or_default();
+    let listed: Vec<trunk_app::sites::ListedSite> = serde_json::from_str(listed).unwrap_or_default();
+    serde_json::json!(trunk_app::sites::sites_listed(&serde_json::from_str(system).unwrap_or_default(), &heard.into_iter().collect(), &listed)).to_string()
+}
+
+/// SmartNet's fixed band plan for a site on control channels `ccs` (Hz), rebanded or a splinter one:
+/// [`trunk_core::smartnet::plan::fixed_plan`].
+#[wasm_bindgen(js_name = smartnetFixedPlan)]
+pub fn smartnet_fixed_plan(ccs: &[f64], rebanded: bool, splinter: bool) -> Option<String> {
+    trunk_core::smartnet::plan::fixed_plan(ccs, rebanded, splinter).map(str::to_string)
+}
+
+/// The systems' ids of config `json` as the recorder numbers them ([`Config::assign_system_ids`]): JSON
+/// `{ systems, conventional, next }`; none: it isn't a config.
+#[wasm_bindgen(js_name = configSystemIds)]
+pub fn config_system_ids(json: &str) -> Option<String> {
+    let c = read(json).ok()?;
+    let (systems, conventional): (Vec<_>, Vec<_>) = (c.systems.iter().map(|s| s.id).collect(), c.conventional.iter().map(|v| v.id).collect());
+    Some(serde_json::json!({ "systems": systems, "conventional": conventional, "next": c.next_system_id }).to_string())
+}
+
 /// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
 #[wasm_bindgen]
 pub struct Owners(Config);

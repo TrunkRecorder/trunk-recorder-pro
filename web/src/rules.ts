@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, PluginManifest, PluginSetup, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, Conventional, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, OriginKind, PluginManifest, PluginSetup, SignalDef, Site, System, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 import type { LicenseSignal } from "./controller.ts";
 
 let ready = false;
@@ -631,4 +631,56 @@ export function canListen(x: SignalReading): boolean {
 /** Ranges of frequencies as typed ("420-450, 851000000-852000000"), commas between, each end read as hzOf reads it: the ranges (in order, each once), and the parts that aren't one. channels::ranges_of. */
 export function rangesOf(text: string): { ranges: HzRange[]; bad: string[] } {
   return JSON.parse(rules().rangesOf(text)) as { ranges: HzRange[]; bad: string[] };
+}
+
+/** Whether a source of kind `from` may name what is `named` already, `was` saying by whom: only what has no name, or its own; never what the user typed. names::may_name. */
+export function mayName(named: boolean, was: Origin | undefined, from: OriginKind): boolean {
+  return rules().mayName(named, was ? JSON.stringify(was) : "", from);
+}
+
+/** A site's name from somewhere else as the config keeps one: on one line, without what a folder name can't hold. config::clean_site_name. */
+export function cleanSiteName(name: string): string {
+  return rules().cleanSiteName(name);
+}
+
+/** `want`, cleaned, as a name for a new site of `sys` (in `c`, or not yet) that Start takes: with `sep` and a number when another site of it, or another system, has it. "": nothing was left of it. Config::free_site_name. */
+export function freeSiteName(c: Config, sys: System, want: string, sep: " " | "-" = " "): string {
+  const names = (x: { shortName: string }[]) => x.map(({ shortName }) => ({ shortName }));
+  const own = { shortName: sys.shortName, sites: sys.sites.map((x) => ({ name: x.name ?? "" })) };
+  return rules().configFreeSiteName(JSON.stringify({ systems: names(c.systems), conventional: names(c.conventional) }), JSON.stringify(own), want, sep);
+}
+
+/** Whether `a` and `b` may be one site, for two known to be of one system: the same site number, and nothing of its address or NAC that both state and disagree on. Identity::same_site. */
+export function siteAgrees(a: SiteIdentity, b: SiteIdentity): boolean {
+  // (Asked of every neighbour and row as a page is drawn: most differ here.)
+  return a.site != null && a.site === b.site && rules().siteAgrees(JSON.stringify(a), JSON.stringify(b));
+}
+
+/** A site as somewhere else lists it: the control channels it marks (none, where it marks none). */
+export interface ListedSite {
+  directoryId?: string;
+  expect: SiteIdentity;
+  controlChannelsHz: number[];
+}
+
+/** Which of `sys`'s sites, by place, each of `listed` (a list of that system's sites) is; null: one it doesn't have. `heard`: what its running sites say of themselves, by site id. sites::sites_listed. */
+export function sitesListed(sys: System, heard: [number, SiteIdentity][], listed: ListedSite[]): (number | null)[] {
+  const own = { sites: sys.sites.map(({ id, directoryId, expect, controlChannelsHz }) => ({ id, directoryId, expect, controlChannelsHz })) };
+  return JSON.parse(rules().sitesListed(JSON.stringify(own), JSON.stringify(heard), JSON.stringify(listed))) as (number | null)[];
+}
+
+/** SmartNet's fixed band plan (as `bandplan` names it) for a site on these control channels, rebanded or a splinter one; undefined: its band's plans are each system's own. smartnet::plan::fixed_plan. */
+export function smartnetFixedPlan(controlChannelsHz: number[], rebanded: boolean, splinter: boolean): string | undefined {
+  return rules().smartnetFixedPlan(Float64Array.from(controlChannelsHz), rebanded, splinter) ?? undefined;
+}
+
+/** Give every system (trunked or conventional) without an id one, as the recorder does when it's saved. Changes `c`. Config::assign_system_ids. */
+export function numberSystems(c: Config): void {
+  const numbered = (x: (System | Conventional)[]) => x.map(({ id, shortName }) => ({ id: id ?? 0, shortName }));
+  const got = rules().configSystemIds(JSON.stringify({ systems: numbered(c.systems), conventional: numbered(c.conventional), nextSystemId: c.nextSystemId ?? 0 }));
+  if (!got) return;
+  const ids = JSON.parse(got) as { systems: number[]; conventional: number[]; next: number };
+  c.systems.forEach((x, i) => (x.id = ids.systems[i]));
+  c.conventional.forEach((x, i) => (x.id = ids.conventional[i]));
+  c.nextSystemId = ids.next;
 }

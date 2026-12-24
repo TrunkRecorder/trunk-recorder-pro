@@ -121,6 +121,9 @@ MonitorSettings.checkUpdates boolean
 MonitorSettings.clockWarnMs number
 MonitorSettings.networkChecks boolean
 MonitorSettings.timeServer string
+Origin.at number
+Origin.kind string
+Origin.name string
 PluginCopy.enabled boolean
 PluginCopy.id number
 PluginCopy.name string
@@ -215,9 +218,9 @@ Site.id number
 Site.lcnTableHz object
 Site.modulation string
 Site.name string
+Site.nameOrigin object
 Site.nxdnChannelsHz array
 Site.nxdnRate string
-Site.radioReferenceName string
 Site.ran number
 Site.voiceChannelsHz array
 SiteIdentity.colorCode null|number
@@ -229,9 +232,9 @@ SiteIdentity.rfss null|number
 SiteIdentity.site null|number
 SiteIdentity.sysId null|number
 SiteIdentity.wacn null|number
-SiteName.from string
 SiteName.name string
 SiteName.near string
+SiteName.origin object
 SiteName.site object
 StorageSettings.backend string
 StorageSettings.commitSeconds number

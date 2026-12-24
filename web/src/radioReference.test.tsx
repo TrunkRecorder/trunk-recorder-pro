@@ -110,9 +110,9 @@ test("RadioReference: a conventional system takes the channels of the subcategor
   assert.match(page(<RadioReferenceConventional v={snapshot().config!.conventional[0]} k={0} />), /channel file/);
 });
 
-test("RadioReference: the config keeps a system's link and a site's RadioReference name", () => {
-  const s = normalizeSystem({ shortName: "a", type: "dmr", radioReference: { sid: 12, keepUpdated: false }, sites: [{ name: "North", radioReferenceName: "North", controlChannelsHz: [1] }] } as Partial<System>);
+test("RadioReference: the config keeps a system's link and who named a site", () => {
+  const s = normalizeSystem({ shortName: "a", type: "dmr", radioReference: { sid: 12, keepUpdated: false }, sites: [{ name: "North", nameOrigin: { kind: "radioReference", at: 5 }, controlChannelsHz: [1] }] } as unknown as Partial<System>);
   assert.deepEqual(s.radioReference, { sid: 12 });
-  assert.equal(s.sites[0].radioReferenceName, "North");
+  assert.equal(s.sites[0].nameOrigin?.kind, "radioReference");
   assert.equal(normalizeSystem({ shortName: "a", radioReference: { sid: 0 } } as Partial<System>).radioReference, undefined);
 });

@@ -34,6 +34,7 @@ pub mod samples;
 pub mod saving;
 pub mod session;
 pub mod share;
+pub mod sites;
 pub mod stats;
 pub mod survey;
 pub mod tags;

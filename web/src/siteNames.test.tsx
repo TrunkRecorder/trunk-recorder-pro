@@ -9,9 +9,10 @@ import { addSite, snapshot, transport } from "./controller.ts";
 import { addSystem, type Bundle } from "./directoryImport.tsx";
 import { adjacentCcMarks, Neighbours } from "./dash/Systems.tsx";
 import { runningSites } from "./dash/data.ts";
-import type { Config, EngineStatus, SiteName, System, SystemStatus } from "./protocol.ts";
+import type { Config, EngineStatus, Origin, SiteName, System, SystemStatus } from "./protocol.ts";
 import { NeighbourNames } from "./SiteNames.tsx";
-import { askDirectory, forgetSiteName, freeSiteName, placeOf, setSiteName, siteNamed, takeDirectoryNames, takeSiteNames } from "./siteNames.ts";
+import { freeSiteName } from "./rules.ts";
+import { askDirectory, forgetSiteName, placeOf, setSiteName, siteNamed, takeDirectoryNames, takeSiteNames } from "./siteNames.ts";
 
 const own = { wacn: 0x92c17, sysId: 0x457, rfss: 1, site: 1 };
 const at = (site: number, more = {}) => ({ wacn: 0x92c17, sysId: 0x457, rfss: 1, site, ...more });
@@ -48,17 +49,22 @@ test("a row names the site at its address; a network it leaves out is the announ
 
 test("the user's name is never replaced by the directory's; the directory's own is", () => {
   const sys = p25();
+  const dir: Origin = { kind: "directory", name: "d", at: 5 };
+  const edited = () => sys.siteNames!.map((r) => r.origin?.kind);
   setSiteName(sys, at(7), " North Tower ", own);
-  takeDirectoryNames(sys, [{ site: at(7), name: "TWR 7", near: "Huntington, WV", from: "directory" }, { site: at(8), name: "Old", from: "directory" }, { site: at(9), near: "Wyoming County, WV", from: "directory" }], own);
+  takeDirectoryNames(sys, [{ site: at(7), name: "TWR 7", near: "Huntington, WV", origin: dir }, { site: at(8), name: "Old", origin: dir }, { site: at(9), near: "Wyoming County, WV" }], own);
+  assert.deepEqual(edited(), ["edited", "directory", undefined]);
   assert.deepEqual(sys.siteNames, [
-    { site: at(7), name: "North Tower", near: "Huntington, WV" },
-    { site: at(8), name: "Old", from: "directory" },
-    { site: at(9), near: "Wyoming County, WV", from: "directory" },
+    { site: at(7), name: "North Tower", near: "Huntington, WV", origin: sys.siteNames![0].origin },
+    { site: at(8), name: "Old", origin: dir },
+    { site: at(9), near: "Wyoming County, WV" },
   ]);
-  takeDirectoryNames(sys, [{ site: at(8), name: "New", from: "directory" }], own);
+  takeDirectoryNames(sys, [{ site: at(8), name: "New", origin: dir }], own);
   assert.equal(sys.siteNames![1].name, "New");
   setSiteName(sys, at(8), "Mine", own);
-  assert.deepEqual(sys.siteNames![1], { site: at(8), name: "Mine" });
+  assert.equal(edited()[1], "edited");
+  takeDirectoryNames(sys, [{ site: at(8), name: "New", origin: dir }], own);
+  assert.equal(sys.siteNames![1].name, "Mine", "renamed by hand: yours from then on");
   // Cleared: where it is stays; with nothing left, the row goes, then the key.
   setSiteName(sys, at(7), "", own);
   assert.deepEqual(sys.siteNames![0], { site: at(7), near: "Huntington, WV" });
@@ -70,13 +76,13 @@ test("the user's name is never replaced by the directory's; the directory's own 
 });
 
 test("Decode, RF and Setup show them; a listen-only page can't change them", () => {
-  const names: SiteName[] = [{ site: at(7), name: "North Tower", near: "Huntington, WV", from: "directory" }];
+  const names: SiteName[] = [{ site: at(7), name: "North Tower", near: "Huntington, WV", origin: { kind: "directory", at: 5 } }];
   const c = connected([p25(names)]);
   const s = snapshot();
   const page = () => text(renderToString(<Neighbours s={snapshot()} sites={runningSites(s.status!.systems)} />));
   assert.match(page(), /North Tower near Huntington, WV .*RFSS 1 · Site 7 · 852\.1375.* Rename Add .*Look up names/);
   const setup = renderToString(<NeighbourNames c={c} i={0} foldKey="x" />);
-  assert.ok(setup.includes('value="North Tower"') && text(setup).includes("Directory") && text(setup).includes("Add a name"), setup);
+  assert.ok(setup.includes('value="North Tower"') && text(setup).includes("directory") && text(setup).includes("Add a name"), setup);
   const radio = { type: "hackrf" as const, serial: "", centerHz: 852_000_000, rateHz: 4_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 };
   const marks = adjacentCcMarks({ ...s, sources: [{ rateHz: 4_000_000, centerHz: 852_000_000, settings: radio } as never] });
   assert.deepEqual(marks.map((m) => m.label), ["North Tower"]);
@@ -87,7 +93,7 @@ test("Decode, RF and Setup show them; a listen-only page can't change them", () 
 
 test("a neighbour that's added takes its name along, one Start takes", () => {
   const c0 = defaultConfig();
-  const sys = p25([{ site: at(7), name: "North Tower" }, { site: at(8), name: "town" }, { site: at(9, { sysId: 0x954 }), name: "Next county" }, { site: at(5), near: "Huntington, WV", from: "directory" }]);
+  const sys = p25([{ site: at(7), name: "North Tower" }, { site: at(8), name: "town" }, { site: at(9, { sysId: 0x954 }), name: "Next county" }, { site: at(5), near: "Huntington, WV" }]);
   const town = newSystem(c0, { shortName: "town", controlChannelsHz: [855_000_000] });
   connected([sys, town]);
   const add = (id: object, hz: number, same = true) => addSite([hz], id, "p25", { shortName: "psn", same });
@@ -98,7 +104,7 @@ test("a neighbour that's added takes its name along, one Start takes", () => {
   const c = snapshot().config!;
   assert.deepEqual(c.systems[0].sites.slice(1).map((x) => x.name), ["North Tower", "town 2", "psn-1-5"], "never another system's short name; a town isn't a name");
   assert.equal(c.systems.at(-1)!.sites[0].name, "Next county");
-  assert.deepEqual(c.systems[0].siteNames, [{ site: at(5), near: "Huntington, WV", from: "directory" }], "the site has the name now");
+  assert.deepEqual(c.systems[0].siteNames, [{ site: at(5), near: "Huntington, WV" }], "the site has the name now");
   assert.ok(!/named/.test(startProblem(c) ?? ""), startProblem(c) ?? "");
   assert.equal(freeSiteName(c, c.systems[0], "North Tower"), "North Tower 2");
 });
@@ -134,8 +140,8 @@ test("the directory is asked by WACN and System ID, and says names and towns", a
   });
   const found = await askDirectory("https://d", [7, 8, 9, 10].map((n) => ({ identity: at(n), freqHz: 852e6 })), undefined, d.get);
   assert.deepEqual(found, [
-    { site: at(7), name: "North Tower", near: "Huntington, WV", from: "directory" },
-    { site: at(8), near: "Cabell County, WV", from: "directory" },
+    { site: at(7), name: "North Tower", near: "Huntington, WV", origin: { kind: "directory", name: "d", at: found[0].origin?.at } },
+    { site: at(8), near: "Cabell County, WV" },
   ]);
   assert.deepEqual(d.asked, ["/identify?claim=p25%3A92c17.457", "/systems/sys_1", "/systems/sys_1/where"], "no site, frequency or place of ours in it");
   await assert.rejects(askDirectory("https://d", [{ identity: at(7) }], undefined, (async () => new Response("", { status: 429 })) as never), /Too many lookups/);

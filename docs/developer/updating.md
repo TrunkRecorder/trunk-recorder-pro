@@ -44,7 +44,12 @@ and a reason.
   `radioReferenceFind`, `radioReferenceUpdate`, `radioReferencePreview`, `radioReferenceChannels` and
   `radioReferenceSystem`, answered by `radioReferenceDone`, `radioReferenceFound`, `radioReferencePreview` and
   `radioReferenceSystem` with the `id` you sent. In the config: a system's `radioReference`, a site's
-  `radioReferenceName`.
+  `nameOrigin`. A preview's `sites` are `{ site, was, name }`, `site` the site's `id`.
+
+**A site's name says where it came from.** New config fields, both optional: a site's `nameOrigin` and a `siteNames`
+row's `origin`, each `{ kind, name, at }` as a talkgroup's `origin` is. An app that renames a site sets it to
+`{ "kind": "edited", "at": <now, Unix seconds> }`, or takes it out: left as it was, the next update from that source may
+replace the name.
 
 **`found` lists less of your own, in whole Hz.** Nothing has to change. An ordinary scan no longer lists a voice or
 conventional channel the config has, or one its systems granted or announced (control channels still are). `freqHz` is

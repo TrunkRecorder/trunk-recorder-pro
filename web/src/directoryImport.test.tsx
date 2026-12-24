@@ -5,9 +5,10 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, normalizeSystem } from "./config.ts";
-import { snapshot, transport } from "./controller.ts";
-import { addSystem, findExisting, freeShortName, ImportDialog, importUrl, parseBundle, updateSystem, type Bundle } from "./directoryImport.tsx";
+import { defaultConfig, importTrunkRecorderConfig, normalizeSite, normalizeSystem } from "./config.ts";
+import { addSite, snapshot, transport } from "./controller.ts";
+import { addSystem, bundleShortName, findExisting, ImportDialog, importUrl, parseBundle, sitesFileBundle, updateSystem, type Bundle } from "./directoryImport.tsx";
+import { editedNow, nameSite } from "./origins.ts";
 import type { Config, Talkgroup, ToRecorder } from "./protocol.ts";
 import { mergeTalkgroups, readTalkgroupFile, talkgroup } from "./talkgroups.ts";
 
@@ -80,9 +81,12 @@ test("the system the config already has: by its directory record, its identity, 
 
 test("a short name none has", () => {
   const c = defaultConfig();
-  c.systems = [normalizeSystem({ shortName: "dc-fire-and-ems", type: "p25" }), normalizeSystem({ shortName: "dc-fire-and-ems-2", type: "p25" })];
-  assert.equal(freeShortName(c, "dc-fire-and-ems"), "dc-fire-and-ems-3");
-  assert.equal(freeShortName(c, "WMATA Radio!"), "wmata-radio");
+  c.systems = [normalizeSystem({ shortName: "dc-fire-and-ems", type: "p25" }), normalizeSystem({ shortName: "dc-fire-and-ems2", type: "p25" })];
+  const short = (more: Partial<Bundle["system"]>) => bundleShortName(c, { ...bundle(), system: { ...bundle().system, ...more } });
+  assert.equal(short({}), "dc-fire-and-ems3");
+  assert.equal(short({ shortName: "WMATA Radio!" }), "wmata-radio");
+  assert.equal(short({ shortName: undefined }), "dc-fire-and-ems3", "from its name");
+  assert.equal(short({ shortName: "!" }), "system");
 });
 
 test("talkgroups merged: only those it lacks added, after its own; its names, priorities and ignores stay", () => {
@@ -130,6 +134,48 @@ test("updated: the link, a site it has gets its directory ID and channels, the o
   assert.ok(tg && tg.type === "setTalkgroups");
   assert.deepEqual(tg.talkgroups.map((t) => [t.number, t.alphaTag]), [[716, "Mine"], [801, "Dispatch"]]);
   await sent300();
+});
+
+/** A site's name is somebody's: every way the page gives one says whose. (RadioReference's: radioReferenceAdd.test.tsx.) */
+test("each way a site gets its name says where it's from; a bundle's own word for it isn't taken", async () => {
+  const named = (more = {}) => {
+    const b = bundle();
+    b.system.sites.forEach((x, k) => Object.assign(x, { name: ["North", "South"][k], nameOrigin: { kind: "edited", at: 1 } }, more));
+    return b;
+  };
+  const kinds = (system: number) => snapshot().config!.systems[system].sites.map((x) => [x.name, x.nameOrigin?.kind, x.nameOrigin?.name]);
+  const c = defaultConfig();
+  const near = { kind: "directory", name: "trunkrecorder.pro", at: 5 } as const;
+  c.systems = [
+    normalizeSystem({ shortName: "a", type: "p25", controlChannelsHz: [855_462_500] }),
+    normalizeSystem({ shortName: "b", type: "p25", controlChannelsHz: [860e6], expect: { wacn: 1, sysId: 2, rfss: 1, site: 1 }, siteNames: [{ site: { rfss: 1, site: 2 }, name: "Neighbour", origin: near }] }),
+  ];
+  connected(c);
+  try {
+    updateSystem(named(), 0, [0, 1], {});
+    assert.deepEqual(kinds(0), [[undefined, undefined, undefined], ["South", "directory", "trunkrecorder.pro"]], "updated: the one it had keeps its name");
+    addSystem(named(), "new", [0, 1], {});
+    assert.deepEqual(kinds(2), [["North", "directory", "trunkrecorder.pro"], ["South", "directory", "trunkrecorder.pro"]], "added");
+    addSystem(named({ name: undefined }), "unnamed", [0, 1], {});
+    assert.deepEqual(kinds(3), [[undefined, undefined, undefined], ["unnamed-1-4", undefined, undefined]], "not named by anyone");
+    addSystem(sitesFileBundle("RFSS,Site Dec,Description,Frequencies\n1,3,East / West,855.4625c\n", "trs_sites_1.csv")!, "file", [0], {});
+    assert.deepEqual(kinds(4), [["3 East - West", "file", "trs_sites_1"]], "a sites file, cleaned for a folder");
+    addSite([861e6], { wacn: 1, sysId: 2, rfss: 1, site: 2 }, "p25", { shortName: "b", same: true });
+    assert.deepEqual(snapshot().config!.systems[1].sites[1].nameOrigin, near, "a neighbour added: whoever named it");
+    const tr = { systems: ["north", "south"].map((shortName, k) => ({ shortName, type: "p25", control_channels: [851012500 + k * 500000], multiSite: true, multiSiteSystemName: "county" })) };
+    const sites = importTrunkRecorderConfig(JSON.stringify(tr), defaultConfig()).config.systems[0].sites;
+    assert.deepEqual(sites.map((x) => [x.name, x.nameOrigin?.kind]), [["north", "trunkRecorder"], ["south", "trunkRecorder"]]);
+    // By hand (Setup's field): the user's from then on; cleared, nobody's.
+    const site = normalizeSite({ name: "North", nameOrigin: near }, c.systems[0]);
+    nameSite(site, "North", editedNow());
+    assert.equal(site.nameOrigin?.kind, "directory", "not changed");
+    nameSite(site, "Mine", editedNow());
+    assert.equal(site.nameOrigin?.kind, "edited");
+    nameSite(site, "", editedNow());
+    assert.ok(!("name" in site) && !("nameOrigin" in site));
+  } finally {
+    await sent300();
+  }
 });
 
 test("the dialog: what comes, its sites; and, when the config has it, updating it", () => {

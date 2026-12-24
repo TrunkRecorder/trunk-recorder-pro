@@ -4,8 +4,10 @@
 // also says which city or county a site's licensed tower is in. For the
 // interface alone: nothing records by them, and they're never shared. A
 // recorded site's name is its own (siteNameOf).
-import { networkFields, sameSignal, siteAgrees, siteNameOf } from "./config.ts";
+import { networkFields, sameSignal } from "./config.ts";
+import { directoryOrigin, editedNow, fromNow } from "./origins.ts";
 import type { Config, SiteIdentity, SiteName, System } from "./protocol.ts";
+import { mayName, siteAgrees } from "./rules.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 
 /** What the directory keeps of a name, and the longest one taken. */
@@ -55,9 +57,11 @@ function keep(sys: System, rows: SiteName[]): void {
 export function setSiteName(sys: System, id: SiteIdentity, name: string, own?: SiteIdentity): void {
   const rows = [...(sys.siteNames ?? [])];
   const at = rows.findIndex((r) => isRow(r, id, sys.type, own));
-  const near = at >= 0 ? rows[at].near : undefined;
-  const row: SiteName = { site: at >= 0 ? rows[at].site : id, ...(name.trim() ? { name: name.trim().slice(0, SITE_NAME_MAX) } : {}), ...(near ? { near } : {}) };
-  if (at >= 0) rows[at] = row;
+  const was = at >= 0 ? rows[at] : undefined;
+  const now = name.trim().slice(0, SITE_NAME_MAX);
+  if (was && now === (was.name ?? "")) return;
+  const row: SiteName = { site: was?.site ?? id, ...(now ? { name: now, origin: editedNow() } : {}), ...(was?.near ? { near: was.near } : {}) };
+  if (was) rows[at] = row;
   else rows.push(row);
   keep(sys, rows);
 }
@@ -67,16 +71,16 @@ export function forgetSiteName(sys: System, id: SiteIdentity, own?: SiteIdentity
   keep(sys, (sys.siteNames ?? []).filter((r) => !isRow(r, id, sys.type, own)));
 }
 
-/** What the directory says of some sites, into `sys`: never over a name the user gave. Changes `sys`. */
+/** What the directory says of some sites, into `sys`: the names it may give (mayName), and where they are. Changes `sys`. */
 export function takeDirectoryNames(sys: System, found: SiteName[], own?: SiteIdentity): void {
   const rows = [...(sys.siteNames ?? [])];
   for (const f of found) {
     const at = rows.findIndex((r) => isRow(r, f.site, sys.type, own));
     const was = at >= 0 ? rows[at] : undefined;
-    const theirs = !was?.name || was.from === "directory";
-    const name = theirs ? f.name || was?.name : was.name;
+    const theirs = !!f.name && f.name !== was?.name && mayName(!!was?.name, was?.origin, f.origin?.kind ?? "directory");
+    const { name, origin } = theirs ? f : (was ?? {});
     const near = f.near || was?.near;
-    const row: SiteName = { site: was?.site ?? f.site, ...(name ? { name } : {}), ...(near ? { near } : {}), ...(theirs ? { from: "directory" as const } : {}) };
+    const row: SiteName = { site: was?.site ?? f.site, ...(name ? { name } : {}), ...(near ? { near } : {}), ...(name && origin ? { origin } : {}) };
     if (at >= 0) rows[at] = row;
     else rows.push(row);
   }
@@ -86,13 +90,6 @@ export function takeDirectoryNames(sys: System, found: SiteName[], own?: SiteIde
 /** The rows of a system that becomes part of `sys` ("Make them one system"): `sys`'s own stay as they are. Changes `sys`. */
 export function takeSiteNames(sys: System, rows: SiteName[]): void {
   keep(sys, [...(sys.siteNames ?? []), ...rows.filter((r) => !siteNameRow(sys, r.site))]);
-}
-
-/** `want` as a name for a new site of `sys` that Start takes: no other site's of it, nor another system's short name. */
-export function freeSiteName(c: Config, sys: System, want: string): string {
-  const taken = new Set([...sys.sites.map((x) => siteNameOf(sys, x)), ...[...c.systems, ...c.conventional].map((x) => x.shortName)]);
-  if (!taken.has(want)) return want;
-  for (let n = 2; ; n++) if (!taken.has(`${want} ${n}`)) return `${want} ${n}`;
 }
 
 // ── the directory ──────────────────────────────────────────────────────────────
@@ -137,6 +134,7 @@ export async function askDirectory(base: string, sites: { identity: SiteIdentity
     const key = `${x.identity.wacn!.toString(16)}.${x.identity.sysId!.toString(16)}`;
     bySystem.set(key, [...(bySystem.get(key) ?? []), x]);
   }
+  const origin = fromNow(directoryOrigin(base));
   const out: SiteName[] = [];
   for (const [key, wanted] of bySystem) {
     const m = await json<{ matches?: { kind: string; id: string }[] }>(`/identify?claim=${encodeURIComponent(`p25:${key}`)}`);
@@ -158,7 +156,7 @@ export async function askDirectory(base: string, sites: { identity: SiteIdentity
       for (const { w, x } of hits) {
         const near = placeOf(tx.filter((t) => t.site === x.id));
         const name = typeof x.name === "string" ? x.name.trim().slice(0, SITE_NAME_MAX) : "";
-        if (name || near) out.push({ site: w.identity, ...(name ? { name } : {}), ...(near ? { near } : {}), from: "directory" });
+        if (name || near) out.push({ site: w.identity, ...(name ? { name } : {}), ...(near ? { near } : {}), ...(name ? { origin } : {}) });
       }
       left = left.filter((w) => !hits.some((h) => h.w === w));
     }

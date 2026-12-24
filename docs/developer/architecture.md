@@ -1822,6 +1822,20 @@ off by default, and add the upgrade to `migrate.rs`. Version 1: plugins' copies
 (`migrate::plugin_copies`). A key an upgrade moves is listed in `retired::MOVED`, so the test that
 every key ever read is still read or refused knows where it went.
 
+A site's name is in the config, and carries an `Origin` as a talkgroup's row does: `Site.name_origin`, and
+`SiteName.origin` for the neighbours a system announces but doesn't record (`siteNames`; for the interface alone).
+`names::may_name` is the one rule for who may rename what, a site or a row (`merge_rows` uses it too): a source names
+what has no name, and renames what the same kind of source named; what was typed, or has no origin, is the user's. In
+the page `nameSite` (`web/src/origins.ts`) sets a recorded site's name and origin together. A share reports each through
+`share::source`.
+
+**RadioReference** (`trunk-app/src/radioreference.rs`: its types and what its answers mean;
+`trunk-pro/src/radioreference.rs`: asking it, the login, the daily update) gives a system's talkgroups and its sites'
+names. An update edits the config first (the link, `Config::name_sites`), and merges the talkgroups only once that's
+saved, so a refused edit changes nothing. Which of your sites one listed there, in the directory or in a sites file is:
+`trunk-app/src/sites.rs` `sites_listed` (the directory's id, then the address expected or heard, then a control channel
+the list marks), the import dialog's too. A site's new name is made one Start takes by `Config::free_site_name`.
+
 ### 10.3 Per-system `recording`
 
 Any key marked per system in [Recording](../configuration/recording.md#per-system-rules) can be set in a system's or conventional system's own
@@ -1959,6 +1973,9 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
     (`trunk-core/src/trunk/names.rs`: where its names came from, the last change only), set by
     `replace_rows` and the edits, the same code in the browser build (through wasm);
     `read_rows` / `rows_csv` and `read_unit_names` / `unit_names_csv` are the import and export;
+    A list from RadioReference is merged instead (`names::merge_rows`): it adds, renames and drops only rows it named
+    itself, and never one typed or loaded. The page's `mergeTalkgroups` only adds, for a system an import has just made or
+    just linked; a linked one's rows are `merge_rows`' alone;
   - talker aliases in `units` (only those that changed are written);
   - band plans, the Heard list, AutoTune's scores and sharing's state in `kept`, written within
     10 s of a change (`Session::due`) and at stop;
@@ -1966,7 +1983,9 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
     changes (`Saved::Registry`), appended to `registry_changes`; once a day's have piled up
     (`COMPACT_AFTER`) the store makes them over the whole copy in `registry` and lets them go
     (the browser build writes each changed system whole instead);
-  - the dashboard's history in `stats_minutes` (2 days) and `stats_hours` (section 12.2).
+  - the dashboard's history in `stats_minutes` (2 days) and `stats_hours` (section 12.2). It's kept by short name, so
+    whose a name's series are, when a system was removed and added again under it, is one rule:
+    `db/store.rs` `history_owner` (the one of that name in the config, else the newest).
 - `trunk-pro.sqlite` (`trunk-pro/src/db/`) is the call store: one row per finished call, written
   in batches by the `db-writer` thread. The recording and its `.json` are still files; the row is
   how `callsQuery` finds them without reading the folder. The live list (`Ctx::recent`, the last
@@ -2239,7 +2258,10 @@ config held), `configProblem` (`Config::problem`), `configNameProblem`, `configC
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
 `channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
 `Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
-`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
+`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
+(`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),
+`sitesListed` (`sites::sites_listed`), `smartnetFixedPlan` (`smartnet::plan::fixed_plan`) and `configSystemIds`
+(`Config::assign_system_ids`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
 `parseLabel` (`CopyId`), `newPluginSetup` and `addCopy` (`PluginSetup`), `configDropGoneCopies`, `configHasKeys`,
 `pluginTakes` (`plugins::Takes`) and `newerVersion` (`versions::newer`). `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced
@@ -2435,7 +2457,9 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Multi-site | `trunk-core/src/trunk/multisite.rs` |
 | Conventional | `trunk-core/src/trunk/conventional.rs` |
 | Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs` |
-| Where a row's names came from (`Origin`, `replace_rows`) | `trunk-core/src/trunk/names.rs` |
+| Where a row's or a site's name came from, who may rename it (`Origin`, `may_name`, `replace_rows`, `merge_rows`) | `trunk-core/src/trunk/names.rs` (`merge_rows`: `talkgroups.rs`); in the page, `web/src/origins.ts` |
+| Which of your sites a listed one is, naming them | `trunk-app/src/sites.rs`; a neighbour's name (`siteNames`), `web/src/siteNames.ts` |
+| RadioReference | `trunk-app/src/radioreference.rs`, `trunk-pro/src/radioreference.rs`, `web/src/RadioReference.tsx`; importing from it, the directory or a sites file, `web/src/directoryImport.tsx` |
 | Config schema, defaults, validation (`problem()`) | `trunk-app/src/config.rs` |
 | Source auto-centring, pins, advice | `trunk-app/src/place.rs` |
 | Older configs upgraded when read | `trunk-app/src/migrate.rs` |

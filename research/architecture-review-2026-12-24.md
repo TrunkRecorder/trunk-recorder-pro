@@ -273,6 +273,20 @@ rename it" beside `merge_rows`, shares through `share::source`. One site
 matcher and one free-name helper in trunk-app, exported to the import dialog.
 `EngineCmd::Talkgroup` carries the row, origin included.
 
+**Done 2026-12-24 (step 4, with B7, B9, B11, B12):**
+- `Site.nameOrigin` and `SiteName.origin` are `Origin`s; `radioReferenceName`, `SiteNameFrom` and `from` are gone.
+  `names::may_name` is the one rule, for sites, neighbours and `merge_rows`. Every path stamps it (B7): typing, the
+  directory, RadioReference, a sites file, the Trunk Recorder import, a neighbour added. Shares: `share::source`.
+- `sites::sites_listed` is the one matcher (B11): the directory's id, the address expected or heard, then a control channel
+  the list marks. So a site of a kind other than P25 with none marked isn't taken for one you have.
+- `Config::free_site_name` (B9): two sites given one name are "East", "East 2" (the second was skipped). An update edits the
+  config first, then merges talkgroups.
+- `asType` does every kind for every source (B12). A sites file's `a` frequencies are control channels, as the API's are.
+- A system linked already gets no talkgroups from Add sites…: `merge_rows` has them. `mergeTalkgroups` stays for a system
+  just added or just linked, and the directory's.
+- `cleanName`, `numberSystems`, `smartnetBandplan`, `freeShortName`, `siteHad` deleted; `SiteNamed.site` is the `SiteId`.
+- Left: a system's own name has no origin (shares send it without a source).
+
 ### 3.5 RadioReference at the edges
 
 - `radioreference-updates.json` has its own static map, reader and writer
@@ -365,7 +379,7 @@ pages through `callPages.ts`.
 ## 5. Docs
 
 `architecture.md` has no mention of RadioReference, `siteNames`, `merge_rows`
-or `history_owner`; §15 has no row for `identify.rs`, `finder.rs`, `found.rs`
+or `history_owner` (done in step 4: §10.2, §10.7, §15); §15 has no row for `identify.rs`, `finder.rs`, `found.rs`
 or `floor.rs`; §8.1 (data folder is per label), §8.2, §8.4 (`settle`,
 `renew`), §8.8 (`add_copy`) are behind. `retired.rs`'s header says "There are
 no migrations" beside `MOVED`. `settings.save` is documented as needing one

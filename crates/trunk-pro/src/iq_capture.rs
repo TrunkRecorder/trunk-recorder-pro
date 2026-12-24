@@ -405,7 +405,8 @@ pub struct Live {
     pub sources: Vec<trunk_app::session::SourceCounts>,
 }
 
-fn live(ctx: &Ctx) -> Option<Live> {
+/// The running session's now (none: not recording).
+pub(crate) fn live(ctx: &Ctx) -> Option<Live> {
     let (done, answer) = mpsc::channel();
     ctx.tell_engine(EngineCmd::IqLive { done });
     answer.recv_timeout(Duration::from_secs(5)).ok()

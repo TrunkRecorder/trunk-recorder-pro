@@ -127,6 +127,7 @@ import { ScrollRow, scrollBehavior, TableWrap } from "./scrollRow.tsx";
 import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
 import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
+import { editedNow, nameSite } from "./origins.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
 
@@ -2957,8 +2958,7 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
                 const s = c.systems[i];
                 const x = s.sites[k];
                 const was = siteNameOf(s, x);
-                if (v) x.name = v;
-                else delete x.name;
+                nameSite(x, v, editedNow());
                 // The system's preferred site follows its name.
                 if (s.preferredSite?.toLowerCase() === was.toLowerCase()) s.preferredSite = siteNameOf(s, x);
               })
@@ -3151,7 +3151,7 @@ export function SystemCard(props: { c: Config; i: number }) {
     });
   const addSite = () => {
     edit((x) => {
-      const n = newSiteOf(x, {});
+      const n = newSiteOf(c, x, {});
       x.sites.push(n);
       setCardOpen(siteKey(x, n), true);
     });
@@ -3177,7 +3177,9 @@ export function SystemCard(props: { c: Config; i: number }) {
       for (const s of from.sites) {
         const taken = new Set(to.sites.map((y) => siteNameOf(to, y)));
         const want = s.name?.trim() || from.shortName;
-        to.sites.push({ ...s, name: taken.has(want) ? newSiteName(to) : want, enabled: s.enabled && from.enabled });
+        const site = { ...s, enabled: s.enabled && from.enabled };
+        nameSite(site, taken.has(want) ? newSiteName(x, to) : want, undefined);
+        to.sites.push(site);
       }
       if (from.enabled) to.enabled = true;
       takeSiteNames(to, from.siteNames ?? []);

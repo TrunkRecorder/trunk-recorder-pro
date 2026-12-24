@@ -8,7 +8,7 @@ import { received, tell } from "./frame.ts";
 import { LivePlayer } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { addCopy, configReplaced, dropGoneCopies, fccKey, licenseSignals, newPluginSetup, ownerOf } from "./rules.ts";
+import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, newPluginSetup, ownerOf } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -108,14 +108,14 @@ import {
   receiverOf,
   trpBase,
 } from "./config.ts";
-import { askDirectory, forgetSiteName, freeSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
+import { askDirectory, forgetSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
 import { bare, keepCards } from "./cards.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
 import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
-import { editedNow, fromNow } from "./origins.ts";
+import { editedNow, fromNow, nameSite } from "./origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "./rules.ts";
 import type { WorkerTransport } from "./web/workerTransport.ts";
 import { lookedFreqs, lookForMessage, type LookingFor } from "./lookFor.ts";
@@ -2371,7 +2371,7 @@ export async function lookUpSiteNames(shortName: string, sites: { identity: Site
 }
 
 /** A new site of `sys` (not yet in it): `patch`, with its first site's modulation, band plan and NXDN rate. */
-export function newSiteOf(sys: System, patch: Partial<Site>): Site {
+export function newSiteOf(c: Config, sys: System, patch: Partial<Site>): Site {
   const first = sys.sites[0];
   const like: Partial<Site> = first
     ? {
@@ -2384,7 +2384,7 @@ export function newSiteOf(sys: System, patch: Partial<Site>): Site {
         ...(first.nxdnRate ? { nxdnRate: first.nxdnRate } : {}),
       }
     : {};
-  return normalizeSite({ ...like, name: newSiteName(sys), ...patch }, sys);
+  return normalizeSite({ ...like, name: newSiteName(c, sys), ...patch }, sys);
 }
 
 /** "dcfd-1-3, a site of dcfd"; a system's only site, the system. */
@@ -2420,7 +2420,7 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
       sys.sites[target.site] = site;
       withLicenses(sys, site, false);
     } else {
-      site = newSiteOf(sys, { name: newSiteName(sys, expect), ...fields });
+      site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), ...fields });
       sys.sites.push(site);
       withLicenses(sys, site, false);
     }
@@ -2463,21 +2463,22 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
   updateConfig((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
     const k = from?.same ? by : systemOfSite(c, expect);
-    // Named already, as a neighbour: the site's own name from now on.
+    // Named already, as a neighbour: the site's own name from now on, whoever gave it.
     const announcing = c.systems[by >= 0 ? by : k];
     const own = announcing && systemIdentity(announcing);
-    const named = siteNamed(c, type, expect, announcing && { shortName: announcing.shortName, identity: own! })?.name;
-    if (announcing && named) forgetSiteName(announcing, expect, own);
+    const named = siteNamed(c, type, expect, announcing && { shortName: announcing.shortName, identity: own! });
+    if (announcing && named?.name) forgetSiteName(announcing, expect, own);
     if (k >= 0) {
       const sys = c.systems[k];
-      const site = newSiteOf(sys, { name: named ? freeSiteName(c, sys, named) : newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
+      const site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
+      if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
       sys.sites.push(site);
       withLicenses(sys, site, false);
       name = siteLabel(sys, site);
       return;
     }
     const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect });
-    if (named) sys.sites[0].name = freeSiteName(c, sys, named);
+    if (named?.name) nameSite(sys.sites[0], freeSiteName(c, sys, named.name), named.origin);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
     name = sys.shortName;
