@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Changed
+
+- **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
+  after that, in place of a plain folder. The README, license and third-party notices are now inside the app
+  (`Contents/Resources`).
+
 ## [0.8.2] — 2026-12-24
 
 Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off

@@ -7,7 +7,7 @@ It runs on macOS 11 (Big Sur) or newer, on Apple silicon and Intel Macs.
 
 1. Download `trunk-pro-<version>-macos.dmg` from the
    [releases page](https://github.com/TrunkRecorder/trunk-recorder-pro/releases).
-2. Open it and drag **Trunk Recorder Pro** to **Applications**.
+2. Open it and drag **Trunk Recorder Pro** to **Applications**, as the window that opens shows.
 3. Open **Trunk Recorder Pro** from Applications.
 
 If the release isn't signed with an Apple Developer ID, macOS blocks the first launch and says it
