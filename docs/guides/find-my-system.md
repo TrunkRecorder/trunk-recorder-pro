@@ -47,8 +47,8 @@ running on a spare radio beside the recording, or overnight.
 - At each step it looks for half a second, and stays up to 10 seconds while there's something new to listen to.
 - It listens, counts and leaves alone as [Find while recording](#find-while-recording) does, but to six signals at once.
   A signal is counted once a pass, so its count next to the **Pass** number says how busy it is.
-- As it learns what's there it stops listening and passes get quicker: 450–460 MHz on an RTL-SDR takes about 4 seconds
-  once everything is known.
+- As it learns what's there it stops listening and passes get quicker: once everything is known, a step takes about
+  half a second and the radio's settling time.
 - It doesn't pick a control channel to listen to, or measure the radio's error. Press **Scan** for that.
 - A range the radio takes in whole isn't stepped: it stays there, and counts each transmission.
 
