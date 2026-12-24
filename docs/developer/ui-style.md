@@ -258,7 +258,7 @@ versions of what the Recording tab sets, in two folds, **Recording** for call
 rules and **Archive** for file names and what's kept; a rule left alone says
 "from Recording", one set here has a blue dot),
 **Device**, **Tuning**, **Gain**, **Frequency correction**, **Storage**,
-**Recording**, **Startup**, **Where it goes**, **What it
+**Recording**, **Startup**, **Mac app**, **Where it goes**, **What it
 says**.
 
 ### Field (`<Field>`)

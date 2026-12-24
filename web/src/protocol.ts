@@ -889,6 +889,8 @@ export interface Config {
     advertise?: boolean;
     /** What apps on the local network list this recorder as (absent: this computer's name). Two recorders on one computer with one name: the second is "<name> (2)". */
     name?: string;
+    /** Where the Mac app has an icon (absent: the menu bar). Applies at once; only with the `macIcon` capability. Not in a listen-only connection's config. */
+    macIcon?: "menuBar" | "dock" | "both" | "none";
   };
   /** The plugins, by id (desktop app). Their settings for each system are in the system. */
   plugins?: Record<string, PluginSetup>;
@@ -2990,7 +2992,7 @@ export interface RadioResultBody {
  *
  * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText" | "macIcon";
 
 /** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {

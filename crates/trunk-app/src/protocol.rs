@@ -866,7 +866,7 @@ pub struct DataSystem {
 }
 
 /// Something a recorder can do beyond recording (`hello.capabilities`). The
-/// desktop app can do all of them (`calls` while its call store is open);
+/// desktop app can do all of them (`calls` while its call store is open, `macIcon` as the Mac app);
 /// the browser build, none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, strum::VariantArray)]
 #[serde(rename_all = "camelCase")]
@@ -901,6 +901,8 @@ pub enum Capability {
     /// Long text messages compressed (binary frame type 4) for a connection
     /// that asked in its address, `/api/ws?deflate=1`: [`Frame::DeflatedText`].
     DeflateText,
+    /// The Mac app, with an icon in the menu bar or Dock: `server.macIcon`.
+    MacIcon,
 }
 
 impl Capability {

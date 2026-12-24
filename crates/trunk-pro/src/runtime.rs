@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -217,6 +217,8 @@ pub struct Ctx {
     pub host_last: Mutex<Option<ToClient>>,
     /// The problems as last judged, the dashboard's and `GET /api/v1/problems`'s.
     pub problems: Mutex<Judged>,
+    /// The calls on the air, as the recording's last `status` had them (0 while it isn't recording).
+    pub calls_now: AtomicUsize,
     /// The latest `reach` message (control access only), for browsers that connect.
     pub reach_last: Mutex<Option<ToClient>>,
     /// The RAM spool (`recording.ramSpool`), as last opened.
@@ -397,6 +399,7 @@ impl Ctx {
         if phase != Phase::Running {
             self.tune.recording_ended();
             self.problems.lock().unwrap().session.clear();
+            self.calls_now.store(0, Ordering::Relaxed);
         }
         if phase == Phase::Idle {
             *self.run.lock().unwrap() = None;
@@ -1875,6 +1878,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if let ToClient::Stats { t, values, problems } = &m {
                     ctx.tune.stats(*t, values);
                     ctx.problems.lock().unwrap().session = problems.clone();
+                }
+                if let ToClient::Status { calls, .. } = &m {
+                    ctx.calls_now.store(calls.len(), Ordering::Relaxed);
                 }
                 publish(&ctx.hub, m)
             }

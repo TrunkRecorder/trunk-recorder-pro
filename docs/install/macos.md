@@ -19,13 +19,18 @@ RTL-SDR dongles need no driver on macOS. Plug one in before or after you start t
 
 ## Running it
 
-The app has no Dock icon and no menu bar. It runs in the background and opens its interface in
-your default browser at `http://localhost:8080`. From there:
+The app runs in the background and opens its interface in your default browser at
+`http://localhost:8080`. While it runs, its icon is in the menu bar: grey when it isn't recording, with
+a dot when something is wrong. Its menu says how many calls are on the air, and has **Open**,
+**Start Recording** / **Stop Recording** and **Quit**.
+
+To have the icon in the Dock instead, in both or in neither, choose it in **Setup → Recording → Mac app**. It
+changes at once.
 
 - If you close the browser tab, the app keeps running and recording. Open **Trunk Recorder Pro**
   again and it brings up the running one in your browser instead of starting a second copy.
-- To stop it, click **Quit** in the top bar of the interface. Calls in progress are saved before
-  it exits.
+- To stop it, choose **Quit** in the icon's menu, or click it in the top bar of the interface. Calls in
+  progress are saved before it exits.
 
 Now go to [Getting started](../getting-started.md) to set up your system.
 
@@ -42,7 +47,7 @@ To have a Mac record by itself after a restart:
 
 ## The command-line version
 
-The program inside the app is the full command-line tool. You can run it from Terminal:
+The program inside the app is the full command-line tool. You can run it from Terminal, where it shows no icon:
 
 ```bash
 "/Applications/Trunk Recorder Pro.app/Contents/MacOS/trunk-pro" --help

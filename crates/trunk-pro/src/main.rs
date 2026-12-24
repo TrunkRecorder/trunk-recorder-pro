@@ -125,6 +125,7 @@ mod kept;
 mod licenses;
 mod radioreference;
 mod logging;
+mod macos;
 mod mdns;
 mod monitor;
 mod nxdntool;
@@ -1216,6 +1217,7 @@ fn serve(a: &Args) {
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
         problems: Default::default(),
+        calls_now: Default::default(),
         reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
@@ -1272,25 +1274,29 @@ fn serve(a: &Args) {
     if let Some(u) = &ui_url {
         log::info!("--ui: your interface is at {u}");
     }
+    let shown = ui_url.unwrap_or(url);
     if !a.flag("no-open") {
-        open_browser(ui_url.as_deref().unwrap_or(&url));
+        open_browser(&shown);
     }
     ctx.announce();
     // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
     let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
     let (hub, also) = (ctx.hub.clone(), sources.clone());
     radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
-    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
-    if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
-        fatal(&format!("web server on {addr}: {e}"));
-    }
-    ctx.advertiser.stop();
-    mdns::shutdown();
-    ctx.db.checkpoint();
-    if let Err(e) = ctx.db.flush() {
-        log::warn!("Call store: {e}");
-    }
-    log::info!("Cleaning up & Exiting...");
+    // (As the Mac app, beside its menu bar or Dock icon.)
+    macos::run(&ctx.clone(), shown, move || {
+        let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
+        if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
+            fatal(&format!("web server on {addr}: {e}"));
+        }
+        ctx.advertiser.stop();
+        mdns::shutdown();
+        ctx.db.checkpoint();
+        if let Err(e) = ctx.db.flush() {
+            log::warn!("Call store: {e}");
+        }
+        log::info!("Cleaning up & Exiting...");
+    });
 }
 
 /// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.

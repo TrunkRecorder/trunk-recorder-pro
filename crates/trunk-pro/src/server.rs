@@ -1404,12 +1404,13 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
 }
 
 /// What `hello` says the recorder can do: everything, but `calls` and
-/// `history` only while the call store is open.
+/// `history` only while the call store is open, and `macIcon` only as the Mac app.
 fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
     use trunk_app::protocol::Capability;
     Capability::ALL.iter().copied().filter(|c| match c {
         Capability::Calls => ctx.db.indexes_calls(),
         Capability::History => !ctx.db.is_disabled(),
+        Capability::MacIcon => crate::macos::in_app(),
         _ => true,
     }).collect()
 }
@@ -1865,6 +1866,9 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // Announced on the local network or not, by another name, with another host name: at once.
     if (&old.server.advertise, &old.server.name, &old.server.hostname) != (&new.server.advertise, &new.server.name, &new.server.hostname) {
         ctx.announce();
+    }
+    if old.server.mac_icon != new.server.mac_icon {
+        crate::macos::show(new.server.mac_icon);
     }
     // Interfaces turned on or off, moved, added: served so at once.
     if old.server.interfaces != new.server.interfaces {
@@ -2549,13 +2553,15 @@ mod tests {
         }
         let dir = crate::db::TestDir::new("hello-calls");
         let open = crate::runtime::test_ctx(&dir.join("open"));
-        assert_eq!(capabilities(&open).await, Capability::ALL);
+        // (macIcon is the Mac app's, which a test isn't.)
+        let all: Vec<_> = Capability::ALL.iter().copied().filter(|&c| c != Capability::MacIcon).collect();
+        assert_eq!(capabilities(&open).await, all);
         let store = dir.join("trunk-pro.sqlite");
         crate::db::seed_unopenable(&store);
         let off = crate::runtime::test_ctx_with_store(&dir.join("off"), &store);
         let caps = capabilities(&off).await;
         assert!(!caps.contains(&Capability::Calls) && !caps.contains(&Capability::History), "{caps:?}");
-        assert_eq!(caps.len(), Capability::ALL.len() - 2);
+        assert_eq!(caps.len(), all.len() - 2);
     }
 
     /// A change the recorder makes itself is applied as a browser's is: a

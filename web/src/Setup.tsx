@@ -4232,6 +4232,18 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
                 <Toggle label="Record when the app starts" checked={c.server.autoStart} onChange={(v) => updateConfig((x) => void (x.server.autoStart = v))} />
               </Group>
             )}
+            {can("macIcon") && (
+              <Group title="Mac app">
+                <Field label="Icon" hint="Its menu shows the recording, Start and Quit">
+                  <select value={c.server.macIcon ?? "menuBar"} onChange={(e) => updateConfig((x) => void (x.server.macIcon = e.target.value as Config["server"]["macIcon"]))}>
+                    <option value="menuBar">Menu bar</option>
+                    <option value="dock">Dock</option>
+                    <option value="both">Menu bar and Dock</option>
+                    <option value="none">None</option>
+                  </select>
+                </Field>
+              </Group>
+            )}
           </section>
         </Section>
       )}
