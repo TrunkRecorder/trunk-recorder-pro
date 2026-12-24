@@ -40,7 +40,7 @@ Other things that stop it at start, each with its message:
 | `--port x: a port number, 1–65535` | A number in that range |
 | `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`, `::`), not a host name |
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
-| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another on the Interfaces page |
+| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another in Setup > Interfaces |
 
 Started from Finder, Explorer or a desktop launcher, these show as a dialog (macOS) or a
 notification (Linux) titled "Trunk Recorder Pro couldn't start".
@@ -61,8 +61,8 @@ once, give each its own config and port (`--config`, `--port`).
 ### macOS says it can't be opened
 
 Until releases are signed with an Apple Developer ID, macOS blocks the first launch. Open the app
-once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app has no
-Dock icon: it opens its interface in your browser.
+once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app opens
+its interface in your browser, and its icon is in the menu bar.
 
 ### Windows warns about an unrecognised app
 
@@ -98,9 +98,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `A conventional channel has no frequency yet.` | Fill it in or remove the row |
 | `Conventional channel(s) outside the bandwidth of every source they may be received on: … MHz — move a center frequency or disable them.` | As it says |
 | `Conventional channel … MHz: …` | Its tone, NAC, colour code or RAN can't be read (`151.5 Hz isn't a standard CTCSS tone — 151.4?`); see [Typing a code](guides/tones.md#typing-a-code) |
-| `Conventional channel … MHz: a bandwidth is 4–20 kHz.` | A channel's **Bandwidth kHz** is outside that range |
-| `<system>: AM low cut is 0–600 Hz.` (also `Squelch open delay is 0–500 ms.`, `Squelch hang is 0–1000 ms.`) | A conventional system's demodulation setting is out of range |
-| `File name format: Unknown token: {x}.` (or `<system>'s file name format: …`, or `A { has no closing }.`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), or a `{` with no `}` |
+| `File name format: Unknown token {x}.` (or `<system>'s file name format: …`, `A { has no closing }.`, `"con" is a name Windows reserves.`, `Starts with /…`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), a `{` with no `}`, or a name Windows can't keep or a folder that goes nowhere: the recorder checks what Setup's editor does |
 | `Conventional channel … MHz is listed with different modes …` (or sources, or bandwidths) | Rows sharing a frequency need the same mode, sources and bandwidth |
 | `Conventional channel … MHz is listed twice without a tone …` (or NAC, or code) | Give each row its own code; one may have none |
 | `Conventional channel … MHz is auto — it has no tone or code to split a frequency by, so it is one row without one.` (or AM) | Remove the other rows or the code, or give the channel a mode |
@@ -120,8 +118,8 @@ Check what the app can see:
 trunk-pro devices
 ```
 
-Setup → Radios lists your dongles too, and says when one is `in use by another program` or the app
-has `no permission to open it`. **Dongle not showing up?** on that tab has the short version of
+Setup → Radios lists your dongles too, and says when one was `in use by another program` the last time the
+app tried to open it, and how long ago (close the other program and press **Start**: trying again clears it). **Dongle not showing up?** on that tab has the short version of
 what follows.
 
 - **Plug it straight into the computer.** Skip hubs and extension cables; if one port fails, try
@@ -168,8 +166,16 @@ an FC0012, FC0013 or FC2580 one, install SoapySDR and its RTL-SDR module and add
 
 USB trouble shows as `Source 0: <error>` (sources counted from 0) in the log and on the RF page (`open RTL-SDR …`,
 `USB: …`, `USB stream timed out`). The app reopens the dongle by itself after 2 seconds, so a
-dongle that was unplugged and plugged back in carries on. If it keeps happening, suspect the cable,
+dongle that was unplugged and plugged back in carries on, and the log says `connected again after 6 s`. If it keeps happening, suspect the cable,
 the hub or the power supply (a Raspberry Pi with a weak supply is a common one).
+
+An RTL-SDR can wedge: it stays plugged in but stops sending samples, and opening it again doesn't
+bring it back. When a dongle's samples stop, its stream is stuck (below) or its USB endpoint keeps
+refusing transfers (`USB transfer error: endpoint stalled`), its USB device is reset
+before it's reopened, as unplugging it and plugging it back in would, and the log says `RTL-SDR …
+stalled: reset its USB device, as if unplugged and plugged back in` (Linux and macOS). A reset that
+doesn't bring samples back isn't tried at every reopen: the next one waits until the dongle has
+sent samples again. A dongle that wedges again and again points at its hub or power supply.
 
 Opening a radio, and searching for one, gives up after a deadline (5 s for an RTL-SDR, HackRF or
 Airspy; 15 s for a bladeRF or SoapySDR device; 30 s for a USRP). A radio whose firmware is stuck says:
@@ -183,6 +189,35 @@ reopened, with `keeps sending the same samples over and over (its USB stream is 
 waterfall stands still)` or `sends samples at N× its sample rate …`.
 
 A HackRF with firmware older than 2021.03 is refused when opened: update it with `hackrf_spiflash`.
+
+### Internet stream errors
+
+An [internet audio stream](configuration/sources.md#type-stream) that fails is tried again by itself, less often
+the longer it fails, and never given up. The log line ends with the wait (`; trying again in 8 s`), the RF page
+shows how long it has been down and when it's tried again, and when its audio is back the log says
+`connected again after 48 s`, counted from the first error:
+
+| Error | What it means |
+|---|---|
+| `couldn't connect: timeout: connect` | The server didn't take the connection within 15 s: it's down or overloaded, or a firewall or VPN is in the way |
+| `couldn't connect: nothing from the server for 10 s` | It took the connection, but never answered |
+| `the server answered 404 Not Found` | It doesn't have the feed now: the feed is offline, has moved, or its address is wrong |
+| `the server answered 401 …` or `403 …` | It wants a login (`https://user:password@host/feed`), or doesn't allow the recorder |
+| `nothing from the server for 10 s`, `the server closed the stream` | It was playing, and stopped |
+
+If they come and go:
+
+1. Check the address is the feed's [permanent one](configuration/sources.md#type-stream). One with a server's
+   number or a one-time value in it (`https://edge3.example.com/feed?t=…`) often isn't.
+2. Play the feed on its own site. If it's offline there too, there's nothing to fix: it comes back by itself.
+3. If it plays there, try it from the recorder's computer. `200`, then a timeout, is a feed that works (it never ends):
+
+   ```bash
+   curl -L -m 15 -o /dev/null -w '%{http_code} %{url_effective}\n' https://feeds.example.com/12345
+   ```
+
+4. If that fails only on your network, look at its firewall, VPN and DNS. Some services limit how many
+   connections one listener may have: close the others.
 
 ## The control channel isn't decoding
 
@@ -201,7 +236,10 @@ That line is logged as an error whenever a control channel decodes fewer message
 **Decode rate warning** in Setup → Recording → Log (`log.controlWarnRatePerS`, 10 by default). Set
 it to `-1` to log the rate every 10 seconds even when it's fine, which is handy while you tune.
 Every 200 seconds the log also prints each system's average rate under `Control Channel Decode
-Rates:`.
+Rates:`. The rate is per second the control channel was on the air: a DMR Capacity Plus or Hytera
+XPT rest channel, or an LTR repeater, sends only while there are calls, so such a site is judged
+once it has sent for 5 seconds, not while it's quiet; nor is it shown lost while it's quiet, once
+it has decoded. A site like that which never decodes still shows lost.
 
 What to try, in order:
 
@@ -209,7 +247,7 @@ What to try, in order:
    [Find my system](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
    to another when one stops.
 2. **Inside the band.** The control channel should be well inside a source's band, not near its
-   edge. The RF page's **The band** shows where it falls.
+   edge. The RF page's **Coverage** card shows where it falls.
 3. **Gain.** Look at the RF page: **Headroom** near 0 or clipping means too much; a channel only a
    few dB above the floor means too little (or the antenna). Change it a few dB at a time.
 4. **Frequency error.** A radio that's several ppm off can miss the channel entirely. Turn on
@@ -257,7 +295,7 @@ channel when its signal rises far enough above the noise floor: the squelch, 8 d
   inside a source's band and the frequency is right.
 - **Recordings of noise:** raise it.
 - **A tone, NAC, colour code or RAN on the channel:** only transmissions that match are recorded.
-  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Conventional shows the
+  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Systems (the conventional system's card) shows the
   codes actually on the air; see [Tones](guides/tones.md).
 
 More in [Conventional](guides/conventional.md).
@@ -266,19 +304,61 @@ More in [Conventional](guides/conventional.md).
 
 The source's light goes red with `Dropping samples — CPU or USB can't keep up; calls lose audio`,
 the RF page shows **Dropped** above zero, and the event feed says
-`<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
+`<source>: Dropping samples …`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
-doesn't collect them in time, they're lost. Causes, most likely first:
+doesn't collect them in time, they're lost.
 
-- **CPU.** Check the Platform page and **Decoding load** on the Overview. A lower sample rate,
-  fewer sources, or a faster computer helps.
-- **USB.** Several dongles on one hub or one bus, a long or poor cable, or a Raspberry Pi with a weak
-  power supply. Spread dongles across ports. An RTL-SDR reports the samples its chip dropped at each
-  retune or gain change; losses the driver doesn't report show up as samples falling behind the
-  clock and are logged as "lost without its driver saying so".
-- **A busy computer.** If the queue to the decoder is full, the block is dropped there and counted
-  (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
+**Where they were counted** points at which cause to look at first. The recorder counts each kind
+apart:
+
+| Kind | What it means | Look at first |
+|---|---|---|
+| **Queue full** | The source's decoder fell behind, its queue (256 blocks, a few seconds of samples) filled, and blocks were dropped there. | CPU: decoding for this radio |
+| **Driver** | The radio's driver reported them lost: its buffers overflowed because the thread reading the radio ran late, or USB transfers failed. | A busy computer, then USB |
+| **Unreported** | Nobody reported them: they show up as the radio's sample clock falling behind the computer's. For a radio over the network (`rtl_tcp`, SpyServer, SoapyRemote), whose samples TCP holds up now and then, only a steady shortfall counts: fewer samples than a crystal allows (0.1 % short), for 90 s running. | USB, then a busy computer; over the network, the server and the link |
+
+**Unreported** is only what the clock shows, not where the samples went. It most often means the
+USB bus, or the computer too busy to collect them in time, but a driver that undercounts its own
+losses looks the same, and kinds can come together. So read it beside the other kinds and the
+figures below.
+
+The RF page shows the kinds under **Dropped** for each radio. Beside them are three figures for how
+its decoding keeps up:
+
+- **Decoding**: the share of the time its decoding thread was busy (in decoding work, including any wait for
+  a CPU, so not the same as CPU use). Near 100 %, it can't keep up.
+- **Queue**: its queue to the decoder at its fullest. Full, and blocks are dropped.
+- **Waited**: the longest a block took from the driver to the decoder.
+
+A minute that lost samples is summed up in the log, by kind, with the same figures and what the
+biggest share most likely points at:
+
+```text
+Source 1: 3000 ms of samples lost in the last minute (3000 ms not reported, found against the clock); decoding kept its thread busy 41 % of the time, its queue was up to 1 % full, blocks waited up to 9 ms — nobody reported them; found as its sample clock fell behind the computer's: often the USB bus (a hub, the cable, the port, other devices on it) or the computer too busy to collect them in time; for a radio over the network, its server or the link dropping them; a driver that undercounts its losses looks the same
+```
+
+Here decoding had plenty of time and its queue stayed nearly empty, so decoding is an unlikely cause.
+A minute with decoding busy 80 % of the time or more, or its queue half full or more, is logged too,
+as nothing lost but close to it. That summary is the only loss message: a shortfall nobody
+reported is counted as **Unreported** when it's found and told in the minute's summary. The stats
+keep each kind by the minute (`<source>/dropped/driver`, `…/queue`, `…/unreported`), so an
+hour can be looked at afterwards.
+
+Causes, most likely first:
+
+- **CPU.** **Queue full**, with **Decoding** near 100 % or **Queue** near full. Check the
+  Platform page and **Decoding load** on the Overview too. A lower sample rate, fewer channels on
+  that radio, fewer sources, or a faster computer helps.
+- **USB.** **Unreported** (or **Driver**) while decoding keeps up. Several dongles on one hub or one
+  bus, a long or poor cable, or a Raspberry Pi with a weak power supply. Spread dongles across
+  ports. An RTL-SDR reports the samples its chip dropped at each retune or gain change.
+- **A busy computer.** **Driver** or **Unreported** while this radio's decoding keeps up: something
+  kept the thread reading the radio from running in time (other sources' decoding, other programs,
+  power saving). If the queue to the decoder is full, the block is dropped there and counted as
+  **Queue full** (the gap is filled, at a small fraction of what the samples cost, so one loss
+  doesn't bring on the next; nor does it count against the control channel's decode rate or make a
+  site hunt for another control channel), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit
@@ -290,6 +370,45 @@ doesn't collect them in time, they're lost. Causes, most likely first:
 - **Something else on the computer** hogging it for a moment (a backup, a screen-sharing session).
 - **A radio on another machine** (SoapyRemote) can also lose samples on that machine, before they
   reach this one: look at both. See [A radio on another machine](guides/soapyremote.md#dropped-samples).
+  The next section covers any radio over the network.
+
+### A radio over the network
+
+A radio behind `rtl_tcp`, a SpyServer or SoapyRemote sends its samples over TCP, which holds them up
+now and then (a retransmit, Wi-Fi, a queue in a router or on either computer) and lets them through
+late, all at once. Late isn't lost, so the recorder tells the two apart:
+
+- **Link delay**, under **Dropped** on the RF page (`<source>/lateMs` in the stats, with its history
+  on the source's page): how late its samples came in the last second, against the link at its best.
+  Spikes are the network. A minute in which they came 250 ms late or more (more than one TCP
+  retransmit) is told in the log's summary of the minute, as information:
+
+  ```text
+  Source 1: nothing lost in the last minute, but its samples came up to 640 ms late, the network or its server holding them up (late, not lost)
+  ```
+
+- **Driver**: what the server says it dropped. A SpyServer's are its skipped messages (a gap in their
+  numbering), SoapyRemote's its overflows. `rtl_tcp` says nothing.
+- **Unreported**: samples that never came, nobody saying so. The link may hold samples up, but it
+  can't make a radio slower than its crystal: so every 30 s the recorder takes the least delay of the
+  span, and when that rises by more than a crystal could account for (0.1 %, where a cheap RTL-SDR is
+  off by some tens of ppm) three spans running, the samples are going missing on the way, and the
+  rise is counted. A delay that lasts raises one span, not three, so it isn't counted. Smaller
+  steady losses than 0.1 % look like a crystal and aren't counted.
+
+While samples are going missing so, **Clock vs PC** isn't shown for the radio: its sample clock runs
+slow by the share missing (tens of thousands of ppm for a few percent), which is no crystal's. Its
+delivered rate is short by as much, and from 5 % short the dashboard says its rate is off.
+
+What to look at, when **Unreported** counts for a radio over the network:
+
+- **The link.** The log says what the stream needs as it starts, for example
+  `2.500 MSPS … (80.0 Mbit/s)`. Wi-Fi or a busy 100 Mbit/s link may not carry it. A narrower sample
+  format (a SpyServer's `cu8` instead of `cs16` halves it) or a lower sample rate needs less; if
+  **Unreported** stops, the link was it.
+- **The server.** Its radio's own USB (the causes above apply on that machine), its CPU, and its log:
+  a SpyServer or `rtl_tcp` server that falls behind drops samples without numbering the gap.
+- **Both, as Driver and Unreported together**: some drops the server says, more it doesn't.
 
 **Airspys** drop a buffer (6.5 ms at 10 MS/s) when the thread taking them runs more than ~50 ms
 late. The recorder takes the Airspy's raw samples and turns them into IQ on its own decoding
@@ -305,7 +424,7 @@ themselves. Other USRP messages: `USRP can't run at … MSPS (it offers …); se
 ## Clipping or "Peaks at full scale"
 
 The source's light says `Gain too high · N% clipping` or `Gain too high · peaks at full scale`
-(and the event feed `Samples at full scale`). For the opposite the card suggests `Gain may be low · peaks … dBFS`
+(and the event feed the same, after the source's name). For the opposite the card suggests `Gain may be low · peaks … dBFS`
 without changing its light, and not on a source that carried a call in the last day.
 For the first two, the gain is too high, or there's a strong transmitter nearby. Lower the gain a few dB. On the RF
 page, **Headroom** should stay a few dB above zero. More gain isn't better: past a point it
@@ -324,7 +443,7 @@ WAV only` means the encoder is set to `none`. See [Recordings](guides/recordings
 
 ## A plugin keeps failing
 
-The Plugins page's **Health** tab shows each plugin's state and last failure.
+The Plugins page shows each plugin's state and last failure.
 
 - `[<id>] exited (1); restarting in 4 s`: the plugin crashed. It's restarted automatically, waiting
   a little longer each time (up to a minute). **Restarts** counts these. Open **Last 24 h and
@@ -344,6 +463,39 @@ trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 
 See [Plugins](plugins/README.md).
 
+## "Updates from RadioReference keep failing"
+
+Or **Sharing with the directory keeps failing**. The Events page says so when it has failed 3 times in a row, with what
+the service answered. Recording isn't affected, and it is tried again by itself: after 5 minutes, then waiting longer
+each time, up to 6 hours. It goes from the list when it next works. For a share, Setup → the system says when that is;
+**Try now** doesn't wait.
+
+- `RadioReference didn't take the login: …`: your premium subscription expired or your password changed. Setup → the
+  system's **RadioReference** → **Sign out**, then sign in again.
+- `Couldn't reach …`: check the internet connection (Platform page).
+- `No answer from … in time`: the service was too slow. There's nothing to change here.
+- To stop it, turn off the system's **Keep updated**, or its **Share**.
+
+## "reset after a panic"
+
+A bug in the recorder (a decoder reading past the end of its data on some unusual air, say) is a
+*panic*. The recorder catches it, resets the part that panicked and records on. The log (and the
+system's log on its page) says what was reset, and a log line `Panic on thread …` says where in
+the code:
+
+| Message | What happened |
+|---|---|
+| `Channel 851.01250 MHz reset after a panic: …` (a trunked site's voice channel) | Its receiver started afresh; its calls go on, missing a moment. A panic as the channel opens (decoding the moment before the grant) leaves that call not recorded, `decoderFailed` |
+| `Channel 155.47500 MHz reset after a panic: …` (a conventional channel) | The channel closed, its call ended (saved, its end `decoderFailed`). It opens again on the next carrier |
+| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept |
+| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended (`decoderFailed`), and it learns its band plan again |
+| `… left off after 3 panics, till recording starts again: …` | The third panic of the same part (counted over the run: a voice channel's frequency keeps its count as it closes and opens again). A voice or conventional channel stays closed and its calls aren't recorded (`decoderFailed`); a site stays stopped; a call is recorded without tone detection. The Problems list shows **Decoder stopped** until the next Start |
+| `Recording stopped by a panic: …`, then `Recording started again after a panic` | A panic anywhere else stops recording; it starts again by itself within a few seconds. Calls in progress may be lost |
+| `Stopped by a panic again (started again 3 times in 10 minutes)` | It stopped for good: press **Start**, and report it |
+
+Every one of these is a bug: please [report it](#reporting-a-bug), with the `Panic on thread`
+line from the log and, if you can, a capture of the channel.
+
 ## The RAM spool
 
 `No RAM spool (…): calls go to the recordings folder` means the spool couldn't be made; recording
@@ -360,6 +512,73 @@ logout deletes it again. Run it as the [user service](install/linux.md#running-i
 `RuntimeDirectory=trunk-pro`, which keeps the spool in the service's own folder; or set
 `RemoveIPC=no` in /etc/systemd/logind.conf and restart (or `sudo systemctl restart
 systemd-logind`).
+
+## The clock is off
+
+The Platform light is amber or red with `The clock is … behind/ahead of <server>`, `The operating
+system says its clock isn't synchronized` or `Calls are being stamped … <site>'s radio system clock`.
+Calls processed while the latest clock check reports a problem say `"clock_off": true` in their
+JSON. A call being recorded keeps the time it began with, so one that began before the clock was set
+right can be off without the flag. The recorder hands calls to the plugins with the times they were stamped with: it
+doesn't hold them while the clock is off. It only watches the clock
+([Clock](guides/dashboard.md#clock)): the operating system keeps it, so that's where to fix it.
+
+**Windows**, on a computer that isn't in a domain, sets its clock from `time.windows.com`, by
+default about every 9 hours (since Windows 10 version 1703, the weekly interval in its settings is
+held to its longest polling interval), so it can wander in between. In a terminal run as
+administrator (if the Windows Time service is stopped, start it first with `net start w32time`):
+
+```bat
+w32tm /query /status
+w32tm /config /manualpeerlist:"pool.ntp.org,0x8" /syncfromflags:manual /update
+w32tm /resync
+```
+
+The first says which server it follows and when it last synchronized. The second replaces the
+configured manual peer list so it follows `pool.ntp.org` (or a time server on your network, often your
+router) at intervals Windows chooses itself, between about 17 minutes and 9 hours, without the
+fixed-interval flag; Microsoft documents this form as a workaround for a specific Windows Time
+SPIKE-state problem. The third synchronizes now. A computer in a domain follows its domain's time:
+leave it to whoever runs the domain.
+
+**Linux and Raspberry Pi:** `timedatectl` says `System clock synchronized: yes` and
+`NTP service: active` when a time service keeps the clock. On a system using systemd's time-service
+integration, `sudo timedatectl set-ntp true` enables and starts the first available network time
+synchronization service; that doesn't by itself guarantee a reachable or accurate source. With chrony, `chronyc tracking` says what it follows
+and how far off it is. A clock that stays unsynchronized usually can't reach its time servers
+(UDP port 123): point the time service at one on your network. In Docker the container has the
+host's clock, so fix the host's.
+
+**A Raspberry Pi just after power-up.** Without a battery-backed real-time clock, a Pi may start
+with an old time and remain wrong until its time service reaches a server. Calls recorded in the
+meantime may have wrong timestamps. The dashboard may report that the operating system isn't
+synchronized or show an offset from the time server. When the clock is corrected, a jump of at least
+half a second can produce a `Clock jumped` event; calls already in progress keep the time correction
+they began with. Check the clock again after synchronization. A Pi 5's real-time clock also works
+while main power is connected; its battery preserves the time when power is removed. To avoid it:
+
+- give a Pi 5 a battery for its clock (see Real Time Clock in the
+  [Raspberry Pi documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc)),
+  or add a clock board to an older Pi;
+- or, if you run the recorder as a
+  [system service](install/linux.md#as-a-system-service-under-an-account-of-its-own) and use
+  systemd-timesyncd, enabling
+  [`systemd-time-wait-sync.service`](https://www.freedesktop.org/software/systemd/man/260/systemd-time-wait-sync.html)
+  and ordering the recorder after
+  [`time-sync.target`](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html)
+  can delay startup until synchronization. Test this on your system before relying on it: startup can
+  be delayed when the time server is unreachable, and ordering alone is not a guarantee that
+  synchronization succeeded. The packaged user service cannot order itself after the system
+  manager's target.
+
+**An offline site.** Without a reachable configured time server, the Clock card shows the query
+error; a previous measurement stops counting after an hour. On Linux, if the operating system reports
+that its clock isn't synchronized, the Platform light is at least amber and calls processed during
+that warning get `clock_off`, even if the clock happens to be right. A usable P25 Phase 2 radio
+reference may instead report a larger offset. A radio reference that is invalid, old, or ten minutes
+or more away is not used for the verdict. A local GPS-backed time service or a LAN time server can
+give the operating system a reference; configure `monitor.timeServer` separately if the recorder
+should measure against the LAN server. See [Clock](guides/dashboard.md#clock).
 
 ## Spotlight
 
@@ -378,7 +597,7 @@ Refused a page from http://192.168.1.50:3000: add it to server.allowedOrigins in
 
 The app only lets its own pages drive it, so other web pages can't. Each interface it serves
 uses the API on its own port: a page on port 8081 is refused on 8080. For a page served by
-something else, add its origin to **Pages served elsewhere** on the Interfaces page. See
+something else, add its origin to **Pages served elsewhere** in Setup > Interfaces. See
 [Why a page gets "Refused"](guides/remote-access.md#why-a-page-gets-refused).
 
 ## Signed out, or locked out

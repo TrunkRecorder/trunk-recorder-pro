@@ -5,7 +5,7 @@
 // frequencies showed (the recorder's trunk_core::sitecheck): which of them
 // can be heard here.
 
-import { siteNameOf, watchedChannels } from "./config.ts";
+import { siteNameOf, SYSTEM_KINDS, watchedChannels } from "./config.ts";
 import type { Bundle } from "./directoryImport.tsx";
 import type { FccLicenses, Site, SiteIdentity, System } from "./protocol.ts";
 
@@ -75,8 +75,8 @@ export function lookForSystem(sys: System): LookingFor {
   };
 }
 
-/** Each frequency's listen the recorder takes when none is chosen, s (its default_listen_s). */
-export const defaultListenS = (type: System["type"] | null) => (type === "dmr" ? 60 : type ? 5 : 2);
+/** Each frequency's listen the recorder takes when none is chosen, s (its kind's listenS; not known: LISTEN_S). */
+export const defaultListenS = (type: System["type"] | null) => (type ? SYSTEM_KINDS[type].listenS : 2);
 
 /** What surveyStart says to look for: its sites' frequencies, else its licensed ones. */
 export function lookForMessage(l: LookingFor, listenS?: number) {

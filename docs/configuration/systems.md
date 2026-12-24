@@ -1,7 +1,7 @@
 # Trunked systems
 
 Each entry in `systems` is one trunked system: its talkgroups, radios and rules, and its `sites`,
-each a control channel to follow. This page lists the keys for P25, SmartNet, DMR, NXDN, EDACS and LTR systems
+each a control channel to follow. This page lists the keys for P25, SmartNet, DMR, NXDN, EDACS, LTR and TETRA systems
 and their sites, unit names and the site lock. For how to set each kind
 up, see the guides: [P25](../guides/p25.md), [SmartNet](../guides/smartnet.md),
 [DMR](../guides/dmr.md), [NXDN](../guides/nxdn.md), [multi-site](../guides/multi-site.md) and
@@ -33,14 +33,19 @@ a system of its own.)
 | `id` | | given | integer | The system's number: given when the config is read, the same through renames, never another system's (trunked and conventional are numbered together). What the store keeps its calls by, and what `systemsOff` and plugins know it by. Leave it to the recorder |
 | `fcc` | | `{}` | object | Optional: who is licensed on each of its frequencies. See [FCC licenses](#fcc-licenses) |
 | `share` | | `false` | bool | Share it with the community directory while it records. See [Sharing with the directory](#sharing-with-the-directory) |
+| `shareSiteNames` | | `true` | bool | Whether its shares say the names you gave its sites. `false` leaves them out. Nothing without `share` |
+| `shareTalkgroups` | | `true` | bool | Whether its shares say its name and its talkgroups' names, descriptions, tags, groups, modes and priorities. `false` leaves them out. Nothing without `share` |
+| `siteNames` | | `[]` | array | Names for sites it isn't recorded from. See [Neighbours' names](#neighbours-names) |
 | `directory` | | none | object | Set by its first share (or an import from the directory): the directory's record of it, `{ id }`. Shares land on that record. What changes as it's shared (the record's version, when it was last shared) is kept in the store, so sharing doesn't change the config again |
-| `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"` or `"ltr"` (any case). Anything else is refused when the config is read |
-| `enabled` | | `true` | bool | `false` keeps it in the config without recording it |
+| `radioReference` | | none | object | The RadioReference system its talkgroups and sites' names are taken from: `{ sid, keepUpdated }`. `sid` is the number in its page's address (`radioreference.com/db/sid/6999`); `keepUpdated: true` takes them again once a day. See [RadioReference](#radioreference) |
+| `type` | | `"p25"` | string | `"p25"`, `"smartnet"`, `"dmr"`, `"nxdn"`, `"edacs"`, `"ltr"` or `"tetra"` (any case). Anything else is refused when the config is read |
+| `enabled` | | `true` | bool | `false` keeps it in the config without recording it. Switched while recording (Setup's **Record**, the dashboard's **Stop** / **Start**), it stops or starts this system at once and the others keep recording; its radios stay open ([Stopping one system](../guides/dashboard.md#stopping-one-system)). A system off at Start waits for the next one |
 | `sites` | | `[]` | array | Where it is recorded from: one entry per site. See [Keys for each site](#keys-for-each-site) |
 | `preferredSite` | | `""` | string | Multi-site: a site's `name` (a site with none: the system's `shortName`), the one to keep calls from for the talkgroups whose row names no `Preferred Site` or `Preferred NAC`. See [Multi-site](#multi-site) |
 | `unitNames` | | empty | object | Which names the system's radios go by. See [Unit names](#unit-names) |
-| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by label (`"RTL-SDR SN 200"`, as the dashboard names a source: the radio, wherever it is in `sources`). Empty: any source that reaches a channel. A label that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). A source's label edited in Setup (its serial, address or args) is followed here. See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
+| `receiveOn` | | `[]` | array | The sources its control channels and voice channels may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches a channel. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `keys` | | `""` | string | P25: the encryption keys it decrypts with, a key source's name (desktop app only; not in the interface). See [Encryption keys](#encryption-keys-keys) |
+| `recordTalkgroups` | | every talkgroup | object | Which of its talkgroups it records: every one, only some, or all but some, by number, range or pattern. See [Talkgroups recorded](#talkgroups-recorded-recordtalkgroups) |
 | `recording` | | `{}` | object | This system's own call rules; a rule left out follows the global `recording`. See [recording.md](recording.md#per-system-rules) |
 | `plugins` | | `{}` | object | This system's plugin settings, by plugin id. See [plugins.md](plugins.md#per-system-settings) |
 | `pluginDelays` | | `[]` | array | How long plugins wait for this system's calls (all of them, some talkgroups', some plugins'). See [plugins.md](plugins.md#delays) |
@@ -61,7 +66,7 @@ pattern it doesn't know, a page without its two tones). See [Signals](../guides/
 |-----|---------|------|-------------|
 | `id` | | string | Its id: letters, digits, `_` and `-` (`CSP_FIRE`) |
 | `name` | `""` | string | What people call it ("Station 4 page"); empty: its id |
-| `pattern` | | string | As the call JSON's `tone_patterns`: `two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence` or `beep` |
+| `pattern` | | string | As the call JSON's `tone_patterns`: `two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence` or `beep` (another, a newer version's, is kept as written; Start says the signal can't be used) |
 | `tonesHz` | `[]` | array | Its tones, Hz, in order (two-tone: A then B) |
 | `digits` | `""` | string | Digit strings: the digits. Morse: the text (`WRV713`, either case) |
 | `knox` | `false` | bool | Digit strings: sent as KNOX tones (DTMF otherwise) |
@@ -111,7 +116,7 @@ one on the most of its frequencies.
 
 ## Sharing with the directory
 
-With `share` on (**Share with the directory** in the system's Basics), the
+With `share` on (**Share in the Directory** in the system's Basics), the
 recorder shares the system with the community directory at
 [trunkrecorder.pro/directory](https://trunkrecorder.pro/directory/) while it records. Only P25, SmartNet,
 DMR and NXDN systems can be shared for now, and only once the system has an FCC call sign in its
@@ -119,23 +124,123 @@ DMR and NXDN systems can be shared for now, and only once the system has an FCC 
 Switching **Share** on without one opens **Identify**: Share turns on only if a call sign is kept. A `share` set in
 the file waits for one.
 
-What it sends is what the radio heard of the system:
+What it sends is what the radio heard of the system, and the names in your config:
 - each site that's decoded: its identity, control channels, modulation, band plan, and the neighbours it
   announces;
 - the voice channels granted there, with how many grants, and of those how many no source here covered
   (out of band);
 - the talkgroups granted: their numbers, how many grants, at which sites, whether encrypted;
-- call signs heard on the air (the `fcc` entries `from` the air).
+- call signs heard on the air (the `fcc` entries `from` the air);
+- the names of its sites (each site's `name`) and where each came from (typed in, RadioReference, a file, the
+  directory), so others see them on the sites their recorders announce. Not one the recorder made (the short name, `dcfd-1-3`). Switch **Share site names** off, under
+  **Share in the Directory**, to leave them out (`"shareSiteNames": false`); a name shared before stays in
+  the directory;
+- the system's name and its talkgroups list: each talkgroup's alpha tag, description, tag, group, mode and priority,
+  and where the row came from (typed in, a file or Trunk Recorder config loaded, RadioReference). Not Ignore, a
+  preferred NAC or site, or comments. Rows added from the directory don't count as anyone saying so again. Switch
+  **Share talkgroup names** off to leave them out (`"shareTalkgroups": false`).
 
-It doesn't send talkgroup names, descriptions, tags or groups, anything typed or looked up, radio IDs,
-aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
+Anyone can see what's shared, so don't put anything private in a site's or talkgroup's name. It doesn't send the
+[names you gave neighbours](#neighbours-names), radio IDs, aliases, audio, keys, or a location. Each share carries an anonymous ID for the install (kept in the data
 folder as `directory-recorder-id`; the browser build keeps its own).
 
 It first shares after the system has been decoded for 5 minutes, then again when it hears a talkgroup or
 voice channel it hadn't (at most once an hour), and otherwise once a day. A failed share is tried again
-later, waiting longer each time (up to 6 hours). Setup shows when it last shared, or why it couldn't, with
-a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
+later, waiting longer each time (up to 6 hours). Setup shows when it last shared, or why it couldn't (the Events
+page too, after 3 failures in a row), with a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
 `directoryId`, so later shares, and other recorders hearing other sites, build the same record.
+
+## RadioReference
+
+With your own RadioReference premium login, a system's talkgroups and its sites' names can be taken
+from its RadioReference page, and kept up to date. Every trunked kind works: P25, SmartNet / SmartZone,
+DMR, NXDN, EDACS, LTR and TETRA. LTR's talkgroups (`1-05-123`) and EDACS's AFS (`03-091`) are numbered
+the way their decoders number them. A conventional system takes channels from RadioReference
+subcategories instead ([Conventional](conventional.md#radioreference)).
+
+1. On a system's card in Setup, **RadioReference** → sign in with your RadioReference username and
+   password. The recorder checks the login with RadioReference and keeps it in its data folder
+   (`radioreference-login.json`, readable by the recorder's user alone). It is never shown again, and one
+   sign-in covers every system. **Sign out** forgets it. RadioReference's API needs a premium
+   subscription (Broadcastify feed providers get one).
+2. Paste the system's RadioReference page (or its number) and **Take talkgroups**. For P25 and SmartNet,
+   **Find System ID** asks RadioReference for the systems with the System ID the recorder hears (or a
+   site's `expect` names).
+3. It shows what would change: each talkgroup added, renamed, kept as yours and removed, and the sites
+   named. Nothing is saved until you press **Take talkgroups** there.
+4. **Update now** takes them again, showing the changes first. **Keep updated** does it once a day,
+   without asking. One that fails (RadioReference down, your premium expired) is tried again after 5 minutes,
+   waiting longer each time (up to 6 hours); the card says why, and after 3 failures in a row the Events page does.
+   Sign in again to have it tried at once. Until it works, your talkgroups stay as they were.
+5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
+   marked; ticked, one gets the channels it lacks: the frequencies RadioReference marks as control
+   channels as control channels, the others as voice channels. A site none of whose frequencies is marked a control
+   channel is known only by its RFSS and site number (P25): of another kind, it's listed as one you don't have. Its
+   talkgroups are left to **Update now** and **Keep updated**.
+
+Taking them merges, it doesn't replace:
+- a talkgroup new to the list is added;
+- one whose names came from RadioReference gets RadioReference's names as they change, and is dropped
+  when RadioReference drops it (unless you set it to Ignore);
+- one you typed in or loaded from a file keeps your names;
+- your Ignore, priority and preferred NAC or site stay on every row.
+
+Sites with no name, and those RadioReference named, get RadioReference's site names; one you typed, or that came
+from the directory or a file, stays (`nameOrigin`). A site is found by its RFSS and site number (P25), as `expect` has
+them or as heard on the air, else by a control channel RadioReference marks, one only that site of the list has. A name
+another of its sites has gets a number ("East 2"). Each update's result shows on the card ("212 added · 3 renamed · 2 yours kept").
+
+### Adding a system from RadioReference
+
+Setup → Systems → **Add a system** → **From RadioReference…** adds a trunked system you don't have
+yet. Sign in if you haven't, then paste its RadioReference page (or its number), or type its System ID
+(P25, SmartNet) and pick it from what RadioReference finds. The import dialog shows it first:
+
+- its sites, to tick the ones you want (none are ticked, unless there's only one or you have some
+  already), each with the frequencies RadioReference lists. The ones it marks as control channels
+  (or alternates) are the site's control channels and the rest are its voice channels; a site with none
+  marked has every frequency as a possible control channel. P25 sites keep their RFSS, site number and
+  NAC (and the System ID and WACN, when the system has just one). EDACS and LTR sites take their channels
+  by LCN, and DMR and NXDN sites watch the other frequencies. SmartNet 800 and 900 MHz sites get their
+  band plan;
+- **Near**: tick only the sites within some miles of a town or ZIP code, by where RadioReference puts
+  them. **Check which I can hear** listens to them first;
+- its kind, from RadioReference's (a kind it doesn't recognise, it asks);
+- its short name, or **Update** a system you have that's already linked to it or has one of its sites.
+
+The system added is linked to RadioReference, its talkgroups came from RadioReference (so **Update
+now** and **Keep updated** follow RadioReference's changes to them), and its sites have RadioReference's
+names until you rename them.
+
+Nothing goes to RadioReference unless you ask, or for a system set to keep updated.
+
+## Neighbours' names
+
+`siteNames` names the sites a system's control channels announce but it isn't recorded from. The names show on the
+Decode page's **Neighbouring sites**, on the RF page's faint markers and in the survey; nothing records by them,
+and they're never shared. Change them in the system's **Neighbour names** in Setup, or with **Name** on the Decode
+page. They apply at once, without a restart.
+
+```json
+"siteNames": [
+  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
+  { "site": { "wacn": 599063, "sysId": 1111, "rfss": 1, "site": 8 }, "name": "TWR 8", "near": "Huntington, WV",
+    "origin": { "kind": "directory", "name": "trunkrecorder.pro", "at": 1798070400 } }
+]
+```
+
+| Key | Required | Default | Type | Description |
+|---|:---:|---|---|---|
+| `site` | ✓ | | object | Its address, as a [site lock](#site-lock-expect) writes one (decimal). A `wacn`, `sysId`, `mcc` or `network` left out is the system's own |
+| `name` | | `""` | string | Its name. Empty when only `near` is known |
+| `near` | | `""` | string | The city or county of its licensed tower, as the directory places it. A hint, not a name |
+| `origin` | | | object | Where its name came from, as a site's [`nameOrigin`](#keys-for-each-site). **Look up names** renames only what the directory named |
+
+**Look up names** (P25) asks the directory at trunkrecorder.pro for names and towns. It is asked only when you press
+it, from your browser, by WACN and System ID alone. Names exist there only for sites someone shares, and only some
+sites are placed at a tower, so expect gaps.
+
+A site you record has its own `name`. **Add** on a neighbour gives the new site the name it had here, and where it came from.
 
 ## Keys for each site
 
@@ -145,6 +250,7 @@ a link to the system's page in the directory. The directory's answer is kept as 
 | `enabled` | | `true` | bool | `false` keeps the site without recording from it (**Record** on its card) |
 | `id` | | given | integer | The site's number: given when the config is read, the same through renames, never another site's (any system's). Plugins know the site by it. Leave it to the recorder |
 | `directoryId` | | `""` | string | Set by [sharing](#sharing-with-the-directory): the directory's ID for the site |
+| `nameOrigin` | | | object | Where its `name` came from: `kind` (`edited`: typed in Setup; `directory`; `radioReference`; `file`: a sites file; `trunkRecorder`: a Trunk Recorder config), `name` (which directory, file or RadioReference system) and `at` (Unix seconds). Kept by the recorder and Setup. A source renames only the sites it named: one you typed, or with no `nameOrigin`, is yours. If you change `name` in the file, take `nameOrigin` out |
 | `controlChannelsHz` | | `[]` | array of numbers | P25 and SmartNet: the control channel and its alternates, Hz. The recorder hunts through them, moving on when one goes quiet for 5 s. DMR and NXDN: every frequency listed is watched at once (NXDN Type-D: the repeaters) |
 | `expect` | | `{}` | object | Site lock: only follow a control channel with this identity. See [Site lock](#site-lock-expect) |
 | `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what Find my system heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |
@@ -217,7 +323,7 @@ or ProVoice; `lcnTableHz` turns the number into a frequency. Every frequency of 
 `controlChannelsHz` and `lcnTableHz`) is watched at once, so the control channel is found wherever
 the site has moved it, and the list is checked against the air: when a call is assigned an LCN,
 the carrier that keys just then is that channel. Once three calls agree, the LCN is that frequency,
-whatever the list says, and the log says so ("LCN 4 is 860.1125 MHz on the air, not 857.0375 MHz
+whatever the list says, and the log says so ("LCN 4 is 860.11250 MHz on the air, not 857.03750 MHz
 as the channel list has it"); what was learned is kept in the store
 for the next start. Only listed frequencies are watched: a call on an LCN whose frequency is in
 neither list is logged once and not recorded, so add the frequency to `lcnTableHz`. A grant to the frequency the control channel is on is never
@@ -227,6 +333,12 @@ announces (`site`).
 
 On an analog call, the 9600 baud signalling burst at the start of each transmission (on the voice
 channel) is left out of the audio.
+
+## TETRA
+
+TETRA trunked mode sites. A site needs only its `controlChannelsHz` (the cell's main carrier): the cell
+says which carrier and slot each call is on. Its calls are recorded when the speech codec's tables are
+set up, else followed: see [TETRA](../guides/tetra.md#recording-voice-the-codecs-tables).
 
 Groups are AFS numbers, written in decimal in the talkgroup file (RadioReference's DEC column:
 AFS 03-091 is 457); radios are logical IDs (LIDs). A talkgroup marked `DE` (digital, encrypted) is
@@ -271,13 +383,13 @@ when one doesn't match, and why the file's numbers are decimal while Setup shows
 
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
-| `nac` | | (any) | integer | P25 NAC |
+| `nac` | | (any) | integer | P25 NAC; `$F7E` (3966) or `$F7F` (3967) is any, as the standard reserves them |
 | `wacn` | | (any) | integer | P25 WACN |
 | `sysId` | | (any) | integer | P25 or SmartNet System ID; NXDN Type-C system code |
 | `rfss` | | (any) | integer | P25 RFSS |
-| `site` | | (any) | integer | P25 site; SmartNet site (when the system sends it); NXDN Type-C site code; DMR Tier III site; EDACS site; LTR-Net or Passport site |
-| `colorCode` | | (any) | integer | DMR colour code |
-| `network` | | (any) | integer | DMR Tier III network (its System Identity Code's) |
+| `site` | | (any) | integer | P25 site; SmartNet site (when the system sends it); NXDN Type-C site code; DMR Tier III site; EDACS site; LTR-Net or Passport site; TETRA location area |
+| `colorCode` | | (any) | integer | DMR or TETRA colour code |
+| `network` | | (any) | integer | DMR Tier III network (its System Identity Code's); TETRA network code (MNC) |
 | `ran` | | (any) | integer | NXDN RAN |
 
 Values are plain **decimal** numbers in the file: NAC `0x443` is `"nac": 1091`.
@@ -289,9 +401,13 @@ Only the fields a protocol announces are compared:
   otherwise grants wait for it forever.
 - **NXDN Type-C**: `sysId` and `site`, from the site's SITE_INFO, and `ran`. **NXDN Type-D**: `ran`.
 - **EDACS**: `site`.
-- **LTR**: `site` (LTR-Net and Passport only; LTR Standard names none, so Setup offers no lock).
-- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site`. Setup's **Site lock**
-  has no DMR fields: the site's own `colorCode` (or NXDN's `ran`) keeps sites apart.
+- **LTR**: `site` (LTR-Net and Passport; an LTR Standard site names none, so a lock on it is ignored).
+- **TETRA**: `mcc` and `network` (the cell's country and network codes, MCC and MNC), `colorCode`, and `site`
+  (its location area). Setup's **Site lock** offers `mcc`, `network` and `site`.
+- **DMR**: `colorCode`; Tier III and Capacity Max also `network` and `site` (a Capacity Plus,
+  Connect Plus or XPT site states neither, so a lock on them is ignored there). Setup's **Site
+  lock** offers `network` and `site`: the site's own `colorCode` (or NXDN's `ran`) is a field of
+  its own.
 
 ## Multi-site
 
@@ -398,6 +514,28 @@ conventional system has its own, which names the talkgroups its P25, DMR and NXD
 The format and its columns are in
 [Talkgroups and units](../guides/talkgroups-and-units.md#format). Changes apply at once, even
 while recording.
+
+## Talkgroups recorded (`recordTalkgroups`)
+
+Which of a trunked system's talkgroups it records, without a talkgroup file row for each. The
+same setting, and the same entries, as a plugin's per-system **Talkgroups**. This one skips the
+dynamic talkgroups 20000 and up and records the rest, unlisted ones included:
+
+```json
+"recordTalkgroups": { "talkgroupMode": "allBut", "talkgroupDeny": ["2????"] }
+```
+
+| Key | Required | Default | Type | Description |
+|---|:---:|---|---|---|
+| `talkgroupMode` | | `"all"` | string | `"all"`: every talkgroup. `"only"`: those in `talkgroupAllow`, less any in `talkgroupDeny`. `"allBut"`: all but those in `talkgroupDeny` |
+| `talkgroupAllow` | for `"only"` | `[]` | array | Numbers (`101`), ranges (`"1000-1099"`) or patterns (`"507*"`, `"2????"`: `?` one digit, `*` any). Numbers may be written as numbers |
+| `talkgroupDeny` | | `[]` | array | The same kinds of entry |
+
+A list its mode doesn't use is kept, unused. A talkgroup left out isn't recorded (its call's
+`reason` is `notPicked`), unless it's patched with one that's recorded. Talkgroups the file marks
+**Ignore** stay ignored, and `recordUnknown` still decides talkgroups that aren't in the file.
+Unit-to-unit calls aren't picked by talkgroup. An entry that isn't a talkgroup, or `"only"` with
+nothing listed, stops Start with what to change. Read at Start.
 
 ## Unit names
 

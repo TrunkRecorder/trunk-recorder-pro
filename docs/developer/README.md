@@ -15,6 +15,7 @@ How to build Trunk Recorder Pro from source, make a release, and find your way a
 | [Plugin events](plugins/events.md) | Every topic a plugin can subscribe to, field by field |
 | [Plugin protocol](plugins/protocol.md) | The wire format and every message, for plugins in other languages; settings schema hints |
 | [Writing an uploader](plugins/uploading.md) | A plugin that sends calls to a service: keys, `CallQueue`, `Attempt`, requests, node health reports |
+| [Updating a plugin or an app](updating.md) | What to change in a plugin, an interface or an app when the wire changes, version by version |
 
 For the interface API see [api/README.md](../api/README.md); for plugins, the guide is
 [Writing a plugin](../plugins/writing-plugins.md).
@@ -43,6 +44,13 @@ the binary after changing the interface. Without `npm run wasm` the interface bu
 `Could not resolve "./web/pkg/trunk_web.js"`. `npm run build` type-checks (`tsc`) and then runs
 `vite build`.
 
+On x86-64, `.cargo/config.toml` keeps branches off 32-byte boundaries
+(`-x86-branches-within-32B-boundaries`). On Intel's Skylake-family CPUs a branch across one runs
+slowly since the JCC-erratum microcode, so without it a change that only moves code can cost a few
+percent of a decoding thread. `RUSTFLAGS` in the environment replaces the config's flags (target
+flags such as `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` add to them): a build that sets it
+adds `-C llvm-args=-x86-branches-within-32B-boundaries` itself, as the Windows release does.
+
 Run `npm run wasm` again after changing a rule in `trunk-app`'s config (or
 `trunk-web`): the interface and its tests use what it last built. After changing
 `web/src/protocol.ts`, run `npm run schema` (in `web/`) to regenerate
@@ -53,13 +61,17 @@ Run `npm run wasm` again after changing a rule in `trunk-app`'s config (or
 Release packages: `packaging/package.sh <macos|linux-x86_64|linux-aarch64|windows-x86_64|browser> <version> <binary> <out-dir>`
 (what CI runs; see the top of the script).
 
+The window the macOS DMG opens is `packaging/macos/dmg/`: edit `background.svg`, then run `make.py` on a Mac (its top
+says how) to rebuild `background.tiff` and `DS_Store`, and commit all three.
+
 ## Releasing
 
 A release is a commit that bumps the version, and a tag on it. With
 everything for the release already pushed to `main`:
 
 1. **`Cargo.toml`**: `[workspace.package] version` (`0.2.0` → `0.2.1`). If any corpus capture has a
-   `next.jsonl`, also run `trunk-pro tool corpus release <version>` ([corpus/README.md](../../corpus/README.md)).
+   `next.jsonl`, also run `trunk-pro tool corpus release <version>` ([corpus/README.md](../../corpus/README.md)):
+   the tag's build stops while any is left.
    `trunk-core`, `trunk-app`, `trunk-pro` and `trunk-web` take it from
    there; the plugin SDK (`trunk-recorder-plugin`) has its own version
    (below).
@@ -183,6 +195,7 @@ threads and how the pieces connect.
 |---|---|
 | `crates/trunk-core` | Platform-independent core (native and WebAssembly): no I/O; depends on `rustfft`, `num-complex` and `regex-lite` only |
 | `…/dsp/channelizer.rs` | Overlap-save multi-head channelizer (after CyberEther's `filter_engine`), pre-roll, waterfall spectrum |
+| `…/dsp/floor.rs` | A source's noise floor, which every squelch and signal-to-noise figure is measured against |
 | `…/dsp/cqpsk.rs`, `c4fm.rs`, `msd.rs` | Streaming receivers with soft bits; optional CMA equaliser; multi-symbol detector |
 | `…/dsp/fm.rs` | Narrowband FM: channel filter / carrier meter, discriminator, de-emphasis, 8 kHz audio, CTCSS high-pass, squelch gate |
 | `…/dsp/inband/` | In-band signalling, one path for every call: tones and the patterns they make up (pages, alert tones, DTMF / KNOX, Morse IDs), CTCSS / DCS (`subaudible.rs`), MDC1200 / FleetSync unit IDs (`units.rs`) |
@@ -193,11 +206,13 @@ threads and how the pieces connect.
 | `…/p25/diversity.rs` | Receiver diversity: per-frame best of several receivers |
 | `…/p25/phase2.rs` | Phase 2 TDMA: slot framer, scrambler, ISCH / DUID, AMBE codeword FEC, ESS, MAC PDUs |
 | `…/smartnet/` | SmartNet: 3600 baud receiver, OSW framing and decoding, band plans |
+| `…/tetra/` | TETRA: bursts, channel coding, MAC and call control, speech (ACELP; its tables aren't included) |
 | `…/edacs/` | EDACS: control channel framing (BCH), messages, sites, ProVoice |
 | `…/dmr/` | DMR: burst framing, slots, FEC, link control, CSBKs, trunking (Capacity Plus / Max, Connect Plus, Tier III) |
 | `…/nxdn/` | NXDN: frame sync and scrambler, LICH, the convolutional / CRC channel coding (SACCH, FACCH1, UDCH, CAC, SCCH), layer 3 messages, voice, Type-C and Type-D trunking, a synthesizer for tests |
 | `…/mbe/` | IMBE and AMBE+2 vocoders (mbelib + Trunk Recorder's enhanced synthesis) |
 | `…/trunk/` | Control-channel messages (Trunk Recorder's `p25_parser.cc`), call manager (`monitor_systems.cc`), Phase 1, TDMA and DMR voice tracking, conventional channels, multi-site dedupe, the engine (several radios and systems) |
+| `…/identify.rs` | What kind of signal a carrier is, and what it says of itself: every receiver run on it at once |
 | `…/survey.rs` | **Find my system**: band scan, control-channel check, band plan and ppm |
 | `crates/trunk-app` | The app layer shared by desktop and browser: config (`config.rs`, with `migrate.rs` upgrading older ones), the conventional channel CSV (`channels.rs`), file names, and a recording `Session` (status, spectrum, log, calls, files) |
 | `crates/trunk-pro` | The desktop app: `serve` (default; radio threads, a decoding thread per source, engine thread, web server + WebSocket), `replay`, `capture`, `devices`, `survey`, `rolloff`, `tune`, `tool`, `plugin`, `interface`, `access` |
@@ -219,6 +234,8 @@ with its own synthesizers ([`tool p25synth`, `dmrsynth`, `nxdnsynth`](tools.md#s
 |---|---|
 | `radio-rtl`, `radio-hackrf`, `radio-airspy` | A radio's read path ([`tool perf`](tools.md#tool-perf)): its driver's per-block code, the sink, the queue |
 | `p25-conventional`, `dmr-conventional`, `nxdn-trunked` | A `replay` of a call: channelizer, receivers, framing, vocoder, WAV |
+| `gap-wide` | Filling 2 s of lost samples on a 20 MS/s source with a control channel ([`tool perf gap`](tools.md#tool-perf)): no capture |
+| `wide-samples` | 1 s of 12-bit samples into a 61.44 MS/s source with a control channel (`tool perf gap --as-samples`): the wide channelizer on real samples, no capture |
 
 It counts instructions rather than time because they don't change with clock speed, turbo, heat or
 whatever else the computer is doing. In CI, the `perf` job counts under Valgrind (exact, the same
@@ -240,3 +257,10 @@ perf/gate.py --against /tmp/trunk-pro-before
 Hardware counts vary by about 0.2 % from run to run, so each is the median of three (`--runs`).
 `perf/gate.py count --to FILE --name NAME -- CMD…` counts any one command, for scripts that replay
 real captures.
+
+Instructions don't show what moving the samples costs: at high rates the bytes a format carries
+matter as much as the work of converting it, and float IQ, the most bytes, is the slowest to replay.
+[`tools/format-cost`](../../tools/format-cost/README.md) measures the CPU time a replay takes
+by the capture's sample format (cu8, cs16, cf32), against another build too;
+[`tools/bladerf-formats`](../../tools/bladerf-formats/README.md) `--threads` the time each thread
+takes live, with a bladeRF.

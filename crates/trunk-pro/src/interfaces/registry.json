@@ -2,6 +2,130 @@
   "format": 1,
   "interfaces": [
     {
+      "id": "liveconsole",
+      "name": "Real-Time Audio Console",
+      "description": "Live, real-time audio from several talkgroups at once, like having multiple radios on: a grid of cards that each play one talkgroup or scan several, with volume, pan, patch awareness and recent calls to replay.",
+      "repository": "https://github.com/aaknitt/trunk-liveconsole",
+      "homepage": "https://github.com/aaknitt/trunk-liveconsole",
+      "license": "GPL-3.0-or-later",
+      "tier": "community",
+      "version": "0.1.2",
+      "api": 1,
+      "access": "listen",
+      "tag": "v0.1.2",
+      "commit": "8eedeee7284b27549b367ad730691249a6a50fc6",
+      "asset": {
+        "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2.zip",
+        "sha256": "ceda6b9ff3b0f407a8c062697ef5d3e8cd5b894a64acf32c9186273fc19d1401"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-console.png",
+          "sha256": "c5ae887daf7229650eda21eb64bef59635afbbd7346b594dc09fc8773206bdfc",
+          "caption": "A console of live cards: some playing, some scanning"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-scan.png",
+          "sha256": "1aa88c209c0a3c1b1d40bcba314e0246376356fff1c18292d06002cbfb645be4",
+          "caption": "Scan controls, skipped talkgroups and recent calls to replay"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-patch.png",
+          "sha256": "96610604ec3bc6d9edb0e78bd006a1062ea452fbf940bae9170a3b78af8846ff",
+          "caption": "Patched talkgroups show together, and every call plays once"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-phone.png",
+          "sha256": "1d55f95e997ed84025a9d5f72306548e925810ec20df088b30ec147d830bdd23",
+          "caption": "At phone width"
+        }
+      ]
+    },
+    {
+      "id": "talkgroup-editor",
+      "name": "Talkgroup and Unit Editor",
+      "description": "Edit talkgroups and radio names in the browser: inline edits, CSV import with a diff, and a queue of talkgroups heard that are not in your file.",
+      "repository": "https://github.com/cofire719/trp-interface-talkgroup-editor",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.2.0",
+      "api": 1,
+      "access": "control",
+      "tag": "v0.2.0",
+      "commit": "83955c44e4ed138c125c17b1c06b401591b6dde1",
+      "asset": {
+        "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0.zip",
+        "sha256": "c329b08ca9d6f0f4b6b362f16e91f56a3da56b28a4c058beae0b7b14f298ea18"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-talkgroups.png",
+          "sha256": "e7b68515f1fc7800cbb82a63eaa716226512d389ebdbc3f5f75d19bd138a3e85",
+          "caption": "Rows are colour-coded by service, with the hex ID beside each talkgroup"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-editing.png",
+          "sha256": "f4c188b16e401f45249a48c0e15644278bdc945c6fb8aafb6ddb85de703768aa",
+          "caption": "Edit cells inline; changes stay staged until you press Apply"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-import.png",
+          "sha256": "6700fd856a69c6dab6b9fbaa8654b31e15778bfc7a1936edcfe3f1258a52bb75",
+          "caption": "Preview a CSV import before anything is changed"
+        }
+      ]
+    },
+    {
+      "id": "trp-scannerpro",
+      "name": "TRP ScannerPro",
+      "description": "Listen to live and recorded calls on a phone or computer. Build scan lists, search by talkgroup or radio, check recording quality and recognize calls by signal names, custom backlights, flags and alert tones.",
+      "repository": "https://github.com/MoonFire711/TRP-ScannerPro",
+      "homepage": "https://github.com/MoonFire711/TRP-ScannerPro",
+      "license": "MIT",
+      "tier": "community",
+      "version": "1.4.1",
+      "api": 1,
+      "access": "listen",
+      "tag": "v1.4.1",
+      "commit": "9bc8ef1c2f9e748b973453ed01e97ff35b5d7954",
+      "asset": {
+        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1.zip",
+        "sha256": "03bf3b1f16a9a644c6a330306934418c99e9caeaf3b00a8f389775a298812e97"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-main.png",
+          "sha256": "4d4d83eb989da0692c72cbf0963143515e8c8f07819a2c0cd972c8d45d3c66c1",
+          "caption": "Station 7 with a matching green backlight and History highlight"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-select.png",
+          "sha256": "ddbfc1136be8394fde6309d9b7f58f79c806bc64055a5631838b306f77e3db4c",
+          "caption": "Select Talkgroups with the Fire & EMS scan list and colored backlight outlines"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-talkgroup.png",
+          "sha256": "8ecfac8aa72f25551512ab581e4a2c27aa1df36fa4b5808750765665fd771273",
+          "caption": "Talkgroup description, name, alert tone, flag and backlight choices"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-signals.png",
+          "sha256": "2537b0d35a215a2f1d6b540460dff16def101049af5a4a761b16168e85a8a531",
+          "caption": "Signal colors, optional three-second flicker and diagnostics"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-night-mode.png",
+          "sha256": "65a33eb70c79f5e2b0f843511997b4b04c58b451f3c97f15ed25a120e84ac2f8",
+          "caption": "Night mode with glowing orange keys"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.4.1/trp-scannerpro-1.4.1-desktop.png",
+          "sha256": "0e92c52f99e08fcf6c143bdeeb977ff1e07cd53b33703d585b65f81b0a292335",
+          "caption": "Desktop Search playing a patched call for Metro PD Dispatch"
+        }
+      ]
+    },
+    {
       "id": "trunk-city-2000",
       "name": "Trunk City 2000",
       "description": "An isometric city for each radio system, built from its talkgroups. Every call sends someone out: fire trucks, ambulances, buses, plows. Now and then, a flying saucer comes for a cow.",

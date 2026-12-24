@@ -15,7 +15,9 @@ by name the moment it's heard.
 
 Half-rate radios that don't send tone frames are measured like Phase 1. A tone found in the audio
 has to hold steady for a while before it counts (a tenth of a second for a key, more for a lone
-beep), so speech is rarely taken for one. The same detectors pick up an analog call's unit IDs
+beep), so speech is rarely taken for one. A Morse ID's dots are shorter than that: they're
+read only as part of a Morse ID, among at least two dashes at the same pitch, and are not listed
+as tones of their own (nor is an element that sounds like a voice's pitch). The same detectors pick up an analog call's unit IDs
 (MDC1200, FleetSync) and its CTCSS tone or DCS code: see [Tones and access codes](tones.md).
 
 ## What the tones make up
@@ -44,13 +46,14 @@ whose audio is played. The call's JSON has the same patterns once it's saved.
 
 At the bottom of each system's page on the **Radio system** tab, the **Tones** card lists every
 pattern heard in the span you've chosen: which talkgroup carried it, its tones and timing, the
-codes it may be, how often, when last, which radios sent it, and the signals it is. ▶ plays it in
-the browser. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and **Sent
-by**. **Add** (for people who may edit) makes the pattern a signal of this system straight away: its
-id comes from the talkgroup's alpha tag (or the pattern's name), with `_2`, `_3` added if that id
-is taken, and it counts only on that talkgroup. There is no prompt; to change the id, name or
-anything else, use **Signals in Setup** on the card. Once a pattern is a signal, its id shows as a
-chip in place of **Add**.
+codes it may be, how often, when last, which radios sent it, and the signals it is. ▶ plays the
+call it was last heard on, in the Listen player; when that call wasn't kept, it plays the tones in
+the browser instead. The columns are **Talkgroup**, **Heard**, **Likely**, **Times**, **Last** and
+**Sent by**. **Add** (for people who may edit) opens **Signals** on the system's card in Setup with
+the pattern filled in as a new signal: its id comes from the talkgroup's alpha tag (or the pattern's
+name), with `_2`, `_3` added if that id is taken, and it counts only on that talkgroup. Change
+anything you like, then press **Add** there to keep it. Once a pattern is a signal, its name (or its id,
+when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses
 what is listed: **Heard** (without beeps), **With beeps**, or only **Signals of <system>**, each
@@ -59,7 +62,7 @@ background noise.
 
 ## Editing signals
 
-A system's signals are in Setup → Systems (or Conventional), in the system's card, under **Plugins**
+A system's signals are in Setup → Systems, in the system's card, under **Call path**
 → **Signals** (a disclosure, listing how many there are). Type
 one in from a paging list: each kind asks for what it is, a page's tone A and tone B, a long tone's
 one tone, DTMF or KNOX digits, a Morse ID's text. Lengths are only what ▶ plays (pressed again, it
@@ -83,6 +86,8 @@ Digits and Morse text match exactly.
   lists the call's signals. See [Recordings](recordings.md#the-call-json).
 - **The log**: each pattern heard, and the signals it is, as an info line.
 - **The event feed** on the dashboard: each signal heard.
+- **Listen**: each call's signals by name, on its row and on the display; the calls' filter box
+  finds them, and **Signals only** lists just those calls. See [Listen](interface.md#calls).
 - **Plugins** subscribed to `tone_pattern` hear every pattern as soon as it's over, with the
   signals it is (if any). A plugin's [delays](../configuration/plugins.md#delays) hold it, as they
   do its calls; one heard in voice decrypted with your keys goes only to plugins allowed decrypted

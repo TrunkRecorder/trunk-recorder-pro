@@ -120,7 +120,7 @@ trunk-pro --log-level debug
 trunk-pro devices [--usrp [args]]
 ```
 
-Lists the RTL-SDRs it can see (model and serial number; one the app is recording from is shown as `recording`, not opened), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
+Lists the RTL-SDRs it can see (index, model and serial number; none is opened to be listed, so it doesn't say whether another program has one), the HackRFs, the Airspys and the HydraSDRs (the Airspy and HydraSDR drivers are built in: `Airspy: built in`, `HydraSDR: built in`), then whether the optional bladeRF (libbladeRF), USRP (UHD) and SoapySDR drivers are installed. For Airspy,
 HydraSDR and bladeRF it lists the devices: Airspys with their model (R2 or Mini) and the sample rates they run
 at, HydraSDRs with theirs, bladeRFs with their full serials; for
 SoapySDR it lists the installed modules (and any that failed to load, with why) and the devices
@@ -135,7 +135,7 @@ trunk-pro devices --usrp
 ## capture
 
 ```bash
-trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S]
+trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S | --index N]
                   [--seconds 10] [--buflen n] [--buffers n]
 ```
 
@@ -150,6 +150,7 @@ to a bug report.
 | `--gain dB` | tuner AGC | Fixed gain |
 | `--ppm n` | 0 | Frequency correction |
 | `--serial S` | first dongle | Which dongle |
+| `--index N` | | Which dongle, by its place among those plugged in (from 0), instead of `--serial` |
 | `--seconds n` | 10 | How long |
 | `--buflen n` `--buffers n` | 0 (the driver's) | USB transfer size in bytes and transfers in flight, as a source's [`bufLen` and `buffers`](configuration/sources.md#type-rtlsdr). `survey` and `rolloff` take them too |
 
@@ -220,6 +221,8 @@ trunk-pro replay p25.cu8 --center 858500000 --rate 2400000 \
 | `--dmr-trunk` | The `--cc` frequencies are a trunked DMR site's |
 | `--dmr-channels Hz,…` | More DMR voice frequencies to watch |
 | `--color-code n` | The site's colour code |
+| `--tetra` | The `--cc` frequencies are a TETRA site's |
+| `--tetra-codec path` | TETRA: where the speech codec's tables are (a folder, or ETSI's archive); see [TETRA](guides/tetra.md) |
 | `--nxdn-trunk typeC\|typeD` | The `--cc` frequencies are an NXDN site's (Type-C unless `typeD` or `d`) |
 | `--nxdn-rate 48\|96` | NXDN48 or NXDN96 (default 48) |
 | `--nxdn-channels Hz,…` | More NXDN frequencies to watch |
@@ -262,6 +265,7 @@ called `conv`.
 | `--tapes dir` | | Also write each channel as a SigMF tape in `dir`: its IQ and what its decoder needs, for [`tool channel`](developer/tools.md#tool-channel) |
 | `--taps` | none | Signal taps to save beside the calls, by id (`fm.discriminator,voice.air,voice.frames`): see [`taps`](configuration/recording.md#taps) |
 | `--messages` | off | Print every control channel message |
+| `--find` | off | Find signals on other frequencies too, as [`findSignals`](guides/find-my-system.md#find-while-recording) does, and list them |
 | `--summary file` | | Also write each site's control channel blocks, good and bad, as JSON: over all of it and, for one of our captures, over the part its live figures (`trp:live`) cover |
 | `--quiet` | off | Don't print control channels, calls and files as they happen |
 
@@ -283,8 +287,8 @@ trunk-pro replay vhf.cu8 --center 154500000 --rate 2400000 --fm 154130000,154415
 ## survey
 
 ```bash
-trunk-pro survey [--serial S] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
-                 [--rate 2400000] [--buflen n] [--buffers n]
+trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
+                 [--rate 2400000] [--buflen n] [--buffers n] [--repeat]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
                  [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
@@ -302,30 +306,33 @@ settings (`suggest`) and how long it took.
 | Option | Default | What it does |
 |---|---|---|
 | `--serial S` | first dongle | Which RTL-SDR |
+| `--index N` | | Which RTL-SDR, by its place among those plugged in (from 0), instead of `--serial` |
 | `--bands list` | `800,700,900,uhf,vhf` | Any of `800`, `700`, `900`, `uhf`, `vhf`, and also `uhf-fed` (380–420 MHz), `uhf-420` (420–450 MHz), `biz-uhf`, `biz-vhf` (business bands, where most DMR is) and `t-band` (470–512 MHz), which are only scanned when you name them. An id it doesn't know stops the scan with *Not a band*. |
 | `--ranges list` | | Ranges of your own, `lo-hi`, commas between, each end in MHz (under 10 000) or Hz: `--ranges 420-450,433.05-434.79`. Scanned after the bands; given alone, just them. |
 | `--gain dB` | AGC, then a gain search | A fixed gain; turns off the gain search |
 | `--no-gain` | | Don't search for the best gain |
 | `--ppm n` | 0 | Frequency correction while scanning, in whole ppm |
-| `--seconds n` | 30 | How long to listen to the best control channel |
+| `--seconds n` | 30 | How long to listen to the best control channel. With `--repeat`: how long to scan (until Ctrl-C) |
+| `--repeat` | | Go on scanning, as [Keep scanning](guides/find-my-system.md#keep-scanning) does, and listen to no control channel. A JSON line for each signal found, and again when something new is learned of it; after `--seconds`, one with all of them (`signals`), each with how often it was `heard`. Not with `--freqs`, and `--identify` does nothing |
 | `--identify lat,lon[,km]` | | Then look up the FCC licenses within `km` (50) of there for what was heard, from trunkrecorder.pro: a last JSON line, `{"licenses": [...]}` |
 | `--api URL` | https://trunkrecorder.pro | The API `--identify` asks |
 | `--rate Hz` | 2400000 | Sample rate |
 | `--buflen n` `--buffers n` | 0 (the driver's) | The RTL-SDR's USB transfer size and transfers in flight, as for [`capture`](#capture) |
 | `--radio json` | | Survey this radio instead of an RTL-SDR: a source as in the config (`'{"type":"bladerf",…}'`) |
-| `--freqs MHz,…` | | Don't scan: listen to just these frequencies, each probed, and say which of a system's sites are heard here |
+| `--freqs list` | | Don't scan: listen to just these frequencies, commas between, each in MHz (under 10 000) or Hz, each probed, and say which of a system's sites are heard here |
 | `--type t` | | With `--freqs`: look for only this protocol (`p25`, `smartnet`, `edacs`, `dmr` or `nxdn`), with its receivers only |
 | `--listen s` | by `--type` | With `--freqs`: how many seconds to listen to each |
 | `<capture>` `--center` `--format` | format from the extension | Look at a capture instead of scanning with a dongle. `--center` is required, and `--rate` is the capture's. An unknown `--format` is refused |
 
 ```bash
 trunk-pro survey --bands 800,700
+trunk-pro survey --ranges 450-460 --repeat --seconds 3600
 ```
 
 ## rolloff
 
 ```bash
-trunk-pro rolloff [--serial S] --center Hz [--rate 2400000] [--gain dB] [--full]
+trunk-pro rolloff [--serial S | --index N] --center Hz [--rate 2400000] [--gain dB] [--full]
 trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 ```
 
@@ -474,11 +481,14 @@ stdout with a summary on stderr. Where a tool takes `--rate`, `--fs` is accepted
 | `tool smartnet` | One SmartNet control channel's messages |
 | `tool dmrscan` | Every DMR carrier in a capture |
 | `tool dmr` | One DMR channel's link control, CSBKs and calls |
+| `tool tetrascan` | Every TETRA carrier in a capture, with its cell |
+| `tool tetra` | One TETRA carrier's cell, calls and MAC messages |
 | `tool nxdnscan` | Every NXDN carrier in a capture |
 | `tool nxdn` | One NXDN channel's messages |
 | `tool revoice` | Run a call's saved vocoder frames through the vocoder again |
 | `tool sdr` | A saved `.sdr` file's metadata, or its frames |
 | `tool tones` | The in-band tones in saved calls, or the patterns they make up |
+| `tool denoise` | A saved call with its steady noise reduced |
 
 The tools for testing and measuring the decoders (`p25synth`, `dmrsynth`, `nxdnsynth`, `perf`,
 `corpus`, `submission`, `channel`, `snr`) are in [Developer tools](developer/tools.md).
@@ -493,7 +503,8 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | Option | Default | What it does |
 |---|---|---|
 | `--demod cqpsk\|c4fm\|auto` | `auto` | Which receivers run (`auto`: both) |
-| `--diversity` | off | Also run an equalised CQPSK receiver and pick the best frame |
+| `--cutoff Hz` | the recorder's | The channel filter's one-sided cutoff: 6000 for a control channel, 7000 for voice |
+| `--diversity` | off | Also run an equalised CQPSK receiver and one following only a steady carrier angle, and pick the best frame |
 | `--eq n` `--mu x` | 9, 0.02 | The equaliser's taps and step size |
 | `--trellis greedy` | Viterbi | `cc`: the trellis decoder |
 | `--soft none` | soft | Hard decisions only |
@@ -508,7 +519,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 
 ```bash
 trunk-pro tool p2 <capture.cu8> --center Hz --rate Hz --freq Hz --nac N --sysid N --wacn N
-                  [--slot 0|1] [--audio out.f32] [--eq 0] [--soft none]
+                  [--slot 0|1] [--audio out.f32] [--eq 0] [--soft none] [--cutoff 7000]
 ```
 
 `--nac`, `--sysid` and `--wacn` give the scrambling seed; they're decimal unless written with
@@ -535,6 +546,21 @@ trunk-pro tool dmr <capture.cu8> --center Hz --rate Hz --freq Hz [--bursts] [--a
 codes and what they carry. `dmr` prints one channel's messages; `--bursts` prints every burst, and
 `--audio` writes a slot's voice (8 kHz, 32-bit float).
 
+### tool tetrascan and tetra
+
+```bash
+trunk-pro tool tetrascan <capture.cu8> --center Hz [--rate Hz] [--seconds N] [--step 12500] [--guard 75000]
+trunk-pro tool tetra <capture.cu8> --center Hz --freq Hz [--rate Hz] [--messages] [--speech prefix]
+```
+
+TETRA trunked mode, downlink (EN 300 392-2). `tetrascan` runs every channel through the π/4-DQPSK
+receiver and lists the carriers with a cell on them: its country and network codes, colour code,
+location area and main carrier, and what the carrier holds: with the seconds of its air decoded and
+without frame sync, what a node health report's `cc.airSym` and `cc.syncLossSym` count. `tetra` prints one carrier's cell,
+system information and calls (`--messages`: every MAC-RESOURCE); `--speech` writes each call's
+speech frames to `<prefix>-<n>.chd`, in the standard's layout (EN 300 395-2 clause 8), which
+[`tool revoice`](#tool-revoice) plays.
+
 ### tool nxdnscan and nxdn
 
 ```bash
@@ -550,15 +576,20 @@ NXDN capture, see [`tool nxdnsynth`](developer/tools.md#tool-nxdnsynth).
 ### tool revoice
 
 ```bash
-trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile enhanced|fixed|mbelib]
-                       [--seed 1] [--hard-fec] [--s16]
+trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile enhanced|fixed|mbelib]
+                       [--seed 1] [--hard-fec] [--s16] [--tetra-codec <folder or .zip>]
 ```
 
 Runs a transmission's saved vocoder frames through the vocoder again, for example to hear it with another
 vocoder (`enhanced` unless `--profile` says otherwise; recording's own default is `fixed`). The frames are those the
 [`voice.frames` signal tap](configuration/recording.md#taps) saves (Setup → Recording → Advanced → Signal taps, or
-`replay --taps voice.frames`): its `.sdr` or its `.jsonl`. `--hard-fec` uses the standard's repeat rule; `--s16` writes raw
-16-bit samples instead of a WAV.
+`replay --taps voice.frames`): its `.sdr` or its `.jsonl`; or TETRA speech `tool tetra --speech` wrote (`.chd`). `--hard-fec`
+uses the standard's repeat rule; `--s16` writes raw 16-bit samples instead of a WAV.
+
+TETRA's frames (ACELP) need its speech codec's two tables, which aren't in this repository: ETSI publishes them in
+the archive for [EN 300 395-2](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/). `--tetra-codec` takes that
+archive as it is (`en_30039502v….zip`), a folder holding it, or the two files from it (`CLSP_334.TAB`,
+`ENER_QUA.TAB`); without it, the `tetra-codec` folder beside the config, where the recorder looks ([TETRA](guides/tetra.md)).
 
 ### tool sdr
 
@@ -581,6 +612,16 @@ progress and single tones, from a digital call's vocoder frames or an analog cal
 `--patterns`, the pages, alert tones and digit strings they make up instead, as the call JSON's
 `tone_patterns` (JSON lines). See [Signals](guides/signals.md).
 
+### tool denoise
+
+```bash
+trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+```
+
+Writes a saved call with its steady noise reduced by up to `--db` (a whole number, 0–30; 12 by default), as
+[noise reduction](guides/recordings.md#noise-reduction) does for a call's `.m4a`, and prints how long that took. Give it a
+WAV saved with **Even out loudness** off to hear it closest to what the recorder makes. 8 kHz WAVs only.
+
 ## plugin
 
 ```bash
@@ -595,7 +636,7 @@ building one.
 | Subcommand | What it does |
 |---|---|
 | `plugin search [text]` | The plugins in the registry (github.com/TrunkRecorder/plugins), or those whose id, name or description contains `text`. Shows which you have and whether an update is out. If the registry can't be reached it says so and uses the last list fetched, or the one built in. |
-| `plugin install <id \| owner/repo> [--tag v1.2.0]` | Install a plugin from the registry by id, or from a GitHub repository's release (its latest, or `--tag`). A plugin from outside the registry gets a warning that nobody has reviewed it. Installed plugins are off: turn them on on the Plugins page. |
+| `plugin install <id \| owner/repo> [--tag v1.2.0]` | Install a plugin from the registry by id, or from a GitHub repository's release (its latest, or `--tag`). A plugin from outside the registry gets a warning that nobody has reviewed it. Installed plugins are off: turn them on in Setup > Plugins. |
 | `plugin update [id…]` | Install newer versions of installed plugins (all, or these). Builds of your own (a `path` in the config) are left alone. |
 | `plugin uninstall <id>` | Remove a plugin and forget its settings. Its data folder is kept. |
 | `plugin list` | The installed plugins and those the config names: on or off, where the executable is, its name, version and what it subscribes to. Also says which M4A encoder would be used. |
@@ -630,7 +671,7 @@ trunk-pro interface search | install | update | add | uninstall | list …
 Interfaces besides the built-in one, each served on a port of its own (see
 [Interfaces](interfaces/README.md)). Installed ones are kept beside the config, in `interfaces/`;
 each is listed in the config's `server.interfaces`. Every subcommand takes `--config file.json`. A
-running recorder picks up what these write when it restarts; its Interfaces page does the same
+running recorder picks up what these write when it restarts; its Setup > Interfaces tab does the same
 at once.
 
 | Subcommand | What it does |

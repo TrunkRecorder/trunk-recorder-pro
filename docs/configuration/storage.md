@@ -15,15 +15,29 @@ how much it writes. In Setup: **Data**. For where the files themselves are, see
 | `lowWrite` | `false` | Write as little as can be, for an SD card. See [Writing less](#writing-less) |
 | `talkgroupIndex`, `radioIndex` | `true` | The call indexes by talkgroup and by radio. See [Calls by talkgroup and by radio](#calls-by-talkgroup-and-by-radio) |
 | `retentionDays` | `120` | Days a call stays in the store; `0` keeps them all |
-| `commitSeconds` | `300` | Seconds between commits when calls are coming in, 10 to 3600 |
+| `commitSeconds` | `300` | Seconds between commits when calls are coming in, 10–3600 |
 | `statsDays` | `365` | Days of the dashboard's history; `0` keeps it all |
 | `registryRadios` | `20000` | Radios the radio registry keeps per system; `0`: no cap. See [The radio registry](#the-radio-registry) |
 | `registryDays` | `365` | Days a talkgroup, radio or pair not heard is kept; `0`: however old |
+| `siteActivity` | `true` | Where each talkgroup and radio is heard, for a system of several sites. See [The radio registry](#the-radio-registry) |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/shots/setup-data-dark.png">
   <img src="../img/shots/setup-data-light.png" alt="The Data tab of Setup">
 </picture>
+
+## When a change applies
+
+Most of these are read once, when Trunk Recorder Pro starts: the store is opened with them. Saved
+later, they're kept in the config, and Setup → Data marks each one **Next app start** until then
+(the `state` message's `appRestart` lists them). Stopping and starting recording doesn't take them;
+quitting and starting the app does.
+
+| Setting | Applies |
+|---|---|
+| `backend`, `url`, `lowWrite`, `talkgroupIndex`, `radioIndex`, `commitSeconds`, `retentionDays`, `statsDays` | at the app's next start |
+| `siteActivity` | at the next recording Start (the restart banner says so) |
+| `registryRadios`, `registryDays` | at once |
 
 ## What it keeps
 
@@ -64,7 +78,8 @@ of its databases. macOS doesn't count a thread's writes, so it isn't shown there
 
 - no call index (the call list and every query answer from the recent calls, and say so);
 - the dashboard's history by the hour only;
-- a commit an hour.
+- a commit an hour;
+- no activity by site (`siteActivity`).
 
 Everything else is kept as usual.
 
@@ -133,17 +148,23 @@ in days, so raise it on a computer with the memory. Both apply at once (Setup �
 Platform → Storage shows how full each system's registry is. `radioQuery`'s `summary` gives the
 caps (`caps`), and a `limit` up to `caps.radios` returns every radio heard.
 
+For a system of several sites, the registry also keeps where each talkgroup is heard (its grants and
+airtime on each site, by hour for a day and by day for the week) and the site each radio last
+affiliated through: a talkgroup's **Sites** card and the Talkgroups list's most active site. It
+writes a little more each time a talkgroup is heard (on a busy simulated system, a call a second,
+about a sixth more registry writes with two sites, a third more with four). `siteActivity: false`
+(Setup → Data → **Activity by site**) turns it off, and `lowWrite` does too; what was kept goes
+within a week. Switched while recording, it applies from the next Start (the restart banner says so). A system of one site keeps nothing more either way.
+
 ### Commits
 
-`commitSeconds` (default 300, 10 to 3600) is how far apart the store's commits are when calls are
+`commitSeconds` (default 300, 10–3600) is how far apart the store's commits are when calls are
 coming in. Each commit writes whole pages, twice on SQLite (the log, then the database), so fewer
 commits write far less: on the Pi's eMMC, a busy system (a call a second) writes 0.21 GB a day at
 300, 0.61 GB at 60. On a PostgreSQL server, 10 to 60 is fine. A finished call is in the call list
 and every query at once whatever this is. A crash loses at most one interval of the index, and
 the next start finds those calls again from their `.json` files (but not where none are kept, as
 with upload-only settings).
-
-These are read when the app starts.
 
 ### Talkgroups, history and the registry on disk
 

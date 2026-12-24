@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use num_complex::Complex32;
 
-use super::voice::{VoiceParams, VoiceSpec};
+use super::voice::{VoiceParams, VoiceSpec, SLOTS};
 
 /// The longest a voice channel is kept, s: a call that long is rare, and more isn't a better test.
 const VOICE_MAX_S: f64 = 120.0;
@@ -62,11 +62,25 @@ pub struct TapeMark {
     pub sample: u64,
     #[serde(rename = "trp:voice_params")]
     pub params: VoiceParams,
-    /// Which slots were being listened to.
+    /// The slots whose outputs went to a call: on a trunked channel, those with a call on them
+    /// (the others' are kept a pre-roll's worth, [`VoiceTape::preroll_s`]); on a conventional
+    /// one, those whose traffic no row refused.
     #[serde(rename = "trp:slots")]
-    pub slots: [bool; 2],
+    #[serde(serialize_with = "slots_to", deserialize_with = "slots_from")]
+    pub slots: [bool; SLOTS],
     #[serde(rename = "trp:squelch")]
     pub squelch: f32,
+}
+
+/// Two, as tapes always had; all of them when a later one is listened to (TETRA).
+fn slots_to<S: serde::Serializer>(slots: &[bool; SLOTS], s: S) -> Result<S::Ok, S::Error> {
+    let n = if slots[2..].contains(&true) { SLOTS } else { 2 };
+    serde::Serialize::serialize(&slots[..n], s)
+}
+
+fn slots_from<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; SLOTS], D::Error> {
+    let v: Vec<bool> = serde::Deserialize::deserialize(d)?;
+    Ok(std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)))
 }
 
 /// A voice channel, from its pre-roll to when it closed. Its fields but the marks and IQ are its
@@ -78,6 +92,12 @@ pub struct VoiceTape {
     /// Samples in its decoder's first push, and each later one.
     pub first: usize,
     pub block: usize,
+    /// A trunked channel's pre-roll, s: how long a slot's outputs with no call on it were kept
+    /// for a call put on it later ([`super::voice::Slots`]). None: a conventional channel,
+    /// which keeps none and isn't told of calls. (A tape from before it was written: the
+    /// default pre-roll.)
+    #[serde(default = "default_preroll_s")]
+    pub preroll_s: Option<f64>,
     #[serde(skip)]
     pub marks: Vec<TapeMark>,
     #[serde(skip)]
@@ -87,14 +107,16 @@ pub struct VoiceTape {
 }
 
 impl VoiceTape {
-    /// A tape of a channel decoded by `spec` (keys never go on a tape).
-    pub fn new(mut spec: VoiceSpec, freq_hz: f64) -> VoiceTape {
+    /// A tape of a channel decoded by `spec` (keys never go on a tape), trunked with pre-roll
+    /// `preroll_s` or (None) conventional.
+    pub fn new(mut spec: VoiceSpec, freq_hz: f64, preroll_s: Option<f64>) -> VoiceTape {
         spec.keys = None;
-        VoiceTape { freq_hz, spec, first: 0, block: 0, marks: Vec::new(), iq: Vec::new(), truncated: false }
+        spec.acelp = None;
+        VoiceTape { freq_hz, spec, first: 0, block: 0, preroll_s, marks: Vec::new(), iq: Vec::new(), truncated: false }
     }
 
     /// The decoder was given `iq`, told this.
-    pub fn run(&mut self, iq: &[Complex32], params: VoiceParams, slots: [bool; 2], squelch: f32) {
+    pub fn run(&mut self, iq: &[Complex32], params: VoiceParams, slots: [bool; SLOTS], squelch: f32) {
         if iq.is_empty() {
             return;
         }
@@ -113,6 +135,10 @@ impl VoiceTape {
         }
         self.iq.extend_from_slice(iq);
     }
+}
+
+fn default_preroll_s() -> Option<f64> {
+    Some(super::engine::EngineConfig::default().preroll_s)
 }
 
 /// A control channel carrier's latest samples.
@@ -174,37 +200,34 @@ impl ControlTape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::AnalogTuning;
-    use crate::mbe;
-    use crate::p25::diversity::BankConfig;
     use crate::trunk::voice::VoiceKind;
 
     fn spec(rate: f64) -> VoiceSpec {
-        VoiceSpec { kind: VoiceKind::Fdma, rate, t0: 0.0, seed: 1, vocoder: mbe::Profile::Fixed, bank: BankConfig::default(), squelch: 0.5, subaudible: false, analog: AnalogTuning::default(), audio: false, ignore_hz: Vec::new(), keys: None, taps: Default::default() }
+        VoiceSpec::for_channel(VoiceKind::Fdma, rate, 0.0, 1.0, 0.5, &Default::default())
     }
 
     #[test]
     fn a_voice_tape_notes_what_its_decoder_was_told_when_it_changes() {
-        let mut t = VoiceTape::new(spec(1000.0), 851e6);
+        let mut t = VoiceTape::new(spec(1000.0), 851e6, Some(1.0));
         let iq = [Complex32::new(1.0, 0.0); 10];
         let key = VoiceParams { tdma_key: Some((1, 2, 3)), nac: Some(1), ..Default::default() };
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq[..4], VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq[..4], key, [true, false], 0.5);
-        t.run(&iq[..4], key, [true, true], 0.5);
-        t.run(&[], key, [false, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq[..4], VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq[..4], key, [true, false, false, false], 0.5);
+        t.run(&iq[..4], key, [true, true, false, false], 0.5);
+        t.run(&[], key, [false; SLOTS], 0.5);
         assert_eq!((t.first, t.block, t.iq.len()), (10, 4, 22));
         assert_eq!(t.marks.iter().map(|m| m.sample).collect::<Vec<_>>(), [0, 14, 18]);
     }
 
     #[test]
     fn a_voice_tape_stops_at_the_longest_kept() {
-        let mut t = VoiceTape::new(spec(10.0), 851e6);
+        let mut t = VoiceTape::new(spec(10.0), 851e6, Some(1.0));
         let iq = vec![Complex32::default(); 700];
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
         assert!(t.iq.len() == 1400 && !t.truncated);
-        t.run(&iq, VoiceParams::default(), [true, false], 0.5);
+        t.run(&iq, VoiceParams::default(), [true, false, false, false], 0.5);
         assert!(t.truncated && t.iq.len() == 1400);
     }
 
@@ -223,10 +246,10 @@ mod tests {
     #[test]
     fn tapes_are_kept_only_while_on() {
         let tapes = Tapes::default();
-        tapes.keep(Some(VoiceTape::new(spec(10.0), 851e6)));
+        tapes.keep(Some(VoiceTape::new(spec(10.0), 851e6, Some(1.0))));
         assert!(tapes.take().is_empty());
         tapes.set(true);
-        tapes.keep(Some(VoiceTape::new(spec(10.0), 851e6)));
+        tapes.keep(Some(VoiceTape::new(spec(10.0), 851e6, Some(1.0))));
         tapes.set(false);
         assert!(tapes.take().is_empty(), "switched off: what was waiting goes");
     }

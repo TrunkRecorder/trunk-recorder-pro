@@ -3,7 +3,8 @@
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { behind, WsTransport } from "./transport.ts";
+import { TrunkClient, behind } from "../../docs/api/client.js";
+import { WsTransport } from "./transport.ts";
 
 /** The sockets opened, newest last: each says what it was told and whether it was closed. */
 const sockets: Socket[] = [];
@@ -105,4 +106,158 @@ test("a reconnected connection measures its lag afresh: the old one's least isn'
   assert.ok(!second.ws.closed, "no reconnecting over and over");
   assert.equal(seen.length, 6);
   tr.close();
+});
+
+// ── live audio: PCM, or Opus when the recorder sends it and this browser decodes it ──────────────────────
+
+/** A socket that keeps what it was sent (and says it is open), for the `listen`s. */
+class Wire {
+  static OPEN = 1;
+  readyState = 1;
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  closed = false;
+  sent: Record<string, unknown>[] = [];
+  constructor() {
+    wires.push(this);
+  }
+  send(d: string): void {
+    this.sent.push(JSON.parse(d));
+  }
+  close(): void {
+    this.closed = true;
+  }
+  say(m: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(m) });
+  }
+}
+const wires: Wire[] = [];
+
+/** WebCodecs' AudioDecoder as far as client.js uses it: every packet decodes to 20 ms at once. */
+class Decoder {
+  constructor(private init: { output: (d: unknown) => void }) {}
+  static async isConfigSupported() {
+    return { supported: true };
+  }
+  configure(): void {}
+  decode(): void {
+    this.init.output({ numberOfFrames: 160, sampleRate: 8000, copyTo: (d: Float32Array) => d.fill(0.5), close() {} });
+  }
+  close(): void {}
+}
+
+/** The globals of a browser that has WebCodecs, put back after the test. */
+function webCodecs(t: { after: (f: () => void) => void }): void {
+  const g = globalThis as Record<string, unknown>;
+  const was = { AudioDecoder: g.AudioDecoder, EncodedAudioChunk: g.EncodedAudioChunk, WebSocket: g.WebSocket };
+  Object.assign(g, { AudioDecoder: Decoder, EncodedAudioChunk: class {}, WebSocket: Wire });
+  t.after(() => {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete g[k];
+      else g[k] = v;
+    }
+  });
+}
+
+/** Until the probe of the browser's decoder (a few promises) has answered. */
+const settle = () => new Promise((r) => setImmediate(r));
+
+const codecs = (w: Wire) => w.sent.map((m) => m.codec);
+
+test("live audio is asked for as PCM until the recorder is known to send Opus, then as Opus", async (t) => {
+  webCodecs(t);
+  const tr = new WsTransport("ws://test");
+  const ws = wires.at(-1)!;
+  ws.onopen!();
+  tr.send({ type: "listen", on: true, filters: [{ system: 3 }] });
+  ws.say({ type: "hello", capabilities: ["calls", "audioOpus"] });
+  tr.send({ type: "listen", on: true, filters: [{ system: 3, talkgroup: 101 }] });
+  assert.deepEqual(codecs(ws), [undefined, undefined], "before the browser's decoder has been tried: PCM");
+  await settle();
+  assert.deepEqual(codecs(ws), [undefined, undefined, "opus"], "then the last one again, as Opus");
+  assert.deepEqual(ws.sent[2].filters, [{ system: 3, talkgroup: 101 }]);
+  tr.send({ type: "listen", on: true });
+  tr.send({ type: "listen", on: true, voice: true, audio: false });
+  tr.send({ type: "listen", on: false });
+  assert.deepEqual(codecs(ws).slice(3), ["opus", undefined, undefined], "no audio, or none at all: no codec");
+  tr.close();
+});
+
+test("a recorder that doesn't send Opus is asked for nothing it doesn't know", async (t) => {
+  webCodecs(t);
+  const tr = new WsTransport("ws://test");
+  const ws = wires.at(-1)!;
+  ws.onopen!();
+  tr.send({ type: "listen", on: true });
+  ws.say({ type: "hello", capabilities: ["calls"] });
+  await settle();
+  tr.send({ type: "listen", on: true, filters: [{ talkgroup: 5 }] });
+  assert.deepEqual(codecs(ws), [undefined, undefined]);
+  tr.close();
+});
+
+test("a new connection asks as PCM again until its own hello says Opus", async (t) => {
+  webCodecs(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tr = new WsTransport("ws://test");
+  const first = wires.at(-1)!;
+  first.onopen!();
+  first.say({ type: "hello", capabilities: ["audioOpus"] });
+  await settle();
+  first.onclose!();
+  t.mock.timers.tick(500);
+  const second = wires.at(-1)!;
+  assert.notEqual(second, first, "it reconnected");
+  second.onopen!();
+  tr.send({ type: "listen", on: true });
+  assert.deepEqual(codecs(second), [undefined]);
+  second.say({ type: "hello", capabilities: ["audioOpus"] });
+  await settle();
+  assert.deepEqual(codecs(second), [undefined, "opus"]);
+  tr.close();
+});
+
+test("audio comes out as chunks, from PCM frames and from Opus ones, in order", async (t) => {
+  webCodecs(t);
+  const tr = new WsTransport("ws://test");
+  const ws = wires.at(-1)!;
+  ws.onopen!();
+  const heard: { callId: number; talkgroup: number; samples: number }[] = [];
+  tr.onAudio = (c) => heard.push({ callId: c.callId, talkgroup: c.talkgroup, samples: c.samples.length });
+  const pcm = new ArrayBuffer(11 + 2 * 3);
+  const p = new DataView(pcm);
+  p.setUint8(0, 2);
+  p.setUint32(3, 7, true);
+  p.setUint32(7, 101, true);
+  const opus = new ArrayBuffer(13 + 2 + 4);
+  const o = new DataView(opus);
+  o.setUint8(0, 3);
+  o.setUint32(3, 8, true);
+  o.setUint32(7, 202, true);
+  o.setUint16(11, 1, true);
+  o.setUint16(13, 4, true);
+  ws.onmessage!({ data: pcm });
+  ws.onmessage!({ data: opus });
+  assert.deepEqual(heard, [
+    { callId: 7, talkgroup: 101, samples: 3 },
+    { callId: 8, talkgroup: 202, samples: 160 },
+  ]);
+  tr.close();
+});
+
+test("TrunkClient's live audio goes as Opus the same way, once its connection knows; opus: false keeps PCM", async (t) => {
+  webCodecs(t);
+  const rec = new TrunkClient({ server: "pi.invalid:1" });
+  const ws = wires.at(-1)!;
+  ws.onopen!();
+  rec.listen({ system: 3 });
+  ws.say({ type: "hello", capabilities: ["audioOpus"] });
+  await settle();
+  assert.deepEqual(codecs(ws), [undefined, undefined, "opus"], "PCM, again at hello, then as Opus");
+  rec.listen({ opus: false });
+  await settle();
+  assert.deepEqual(codecs(ws).slice(3), ["pcm"], "asked for PCM: kept PCM");
+  rec.close();
 });

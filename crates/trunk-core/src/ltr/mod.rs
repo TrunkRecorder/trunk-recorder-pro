@@ -9,7 +9,15 @@
 //!   → Decimator (400 Hz, ÷4 → 2 kHz) → Slicers (300 baud NRZ, 8 phases)
 //!   → each slicer's last 40 bits (LTR) and 68 (Passport) after a sync,
 //!     either polarity → checksum → Word
+//! repeater IQ → its power, fast, against its floor (Carrier)
+//!   → a word sent in a burst (a carrier up for it and gone within BURST_S): Heard::burst
 //! ```
+//!
+//! An idle burst is one word: the carrier comes up for ~200 ms, sends it, and
+//! goes. A 7-bit checksum lets about a word a second of noise through (with
+//! no carrier, or under voice), so a word is believed when heard again
+//! ([`site`]) or, alone, when it was a burst's: a word is held until its
+//! carrier goes or outlasts a burst.
 //!
 //! Every word starts with the sync `101011000` (a radio's inbound words are
 //! the same bits inverted). Fields are numbered from that first sync bit:
@@ -26,10 +34,12 @@
 //! do; a Passport talkgroup is its 16-bit group.
 //!
 //! The field layouts, checksum values and LTR-Net message numbers are
-//! those documented by the RadioReference wiki and sdrtrunk's decoders; no
-//! LTR system has been heard by this decoder yet (issue #267).
+//! those documented by the RadioReference wiki and sdrtrunk's decoders; an LTR
+//! Standard site's idle words and LCNs were checked against real captures (#321).
 
 pub mod site;
+
+use std::collections::VecDeque;
 
 use num_complex::Complex32;
 
@@ -37,7 +47,7 @@ use crate::dsp::fm::{Nbfm, AUDIO_RATE};
 use crate::dsp::nrz::{Decimator, Slicers, NPHASE};
 use crate::dsp::AnalogTuning;
 
-pub use site::{LtrConfig, Site, SiteStatus};
+pub use site::{LtrConfig, Site, SiteStatus, QUIET_S};
 
 /// Bits a second.
 pub const BAUD: f32 = 300.0;
@@ -279,9 +289,101 @@ pub enum Status {
     Other,
 }
 
+/// A word read, when it ended, and whether it was a burst's: a carrier up all the while it
+/// was sent, and gone within [`BURST_S`] of coming up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    pub at_s: f64,
+    pub word: Word,
+    pub burst: bool,
+}
+
+/// The carrier is up this far over the floor, dB.
+const CARRIER_UP_DB: f32 = 10.0;
+/// The fast power meter's time constant, s; the floor is the meter itself for the first
+/// CARRIER_SETTLE_S (it starts at nothing).
+const CARRIER_FAST_S: f64 = 0.005;
+const CARRIER_SETTLE_S: f64 = 0.05;
+/// The floor follows the power down at once, and up this fast, dB a second: a burst
+/// barely moves it, a repeater keyed for good lifts it to itself in ~20 s (its words
+/// repeat then).
+const FLOOR_RISE_DB_S: f64 = 1.0;
+/// A word ends this long after its first bit, s (40 bits at 300 baud), less some slack;
+/// and the carrier may go this long before the word is read (the filters' delay).
+const WORD_S: f64 = 0.12;
+const CARRIER_LAG_S: f64 = 0.05;
+/// A burst is a carrier up no longer than this, s (an idle burst: ~0.2 s).
+const BURST_S: f64 = 0.5;
+
+/// A repeater's carrier: up while its power is well over the floor it falls to between bursts.
+struct Carrier {
+    fast: f32,
+    floor: f32,
+    a: f32,
+    rise: f32,
+    up_k: f32,
+    /// Samples until the floor is its own.
+    settle: u32,
+    /// The last few runs up, the latest last: (from, to; to infinite while up).
+    runs: VecDeque<(f64, f64)>,
+    /// The air time it has been given up to, s.
+    now_s: f64,
+}
+
+impl Carrier {
+    fn new(rate: f64) -> Self {
+        Carrier {
+            fast: 0.0,
+            floor: f32::INFINITY,
+            a: (-1.0 / (CARRIER_FAST_S * rate)).exp() as f32,
+            rise: 10f64.powf(FLOOR_RISE_DB_S / 10.0 / rate) as f32,
+            up_k: 10f32.powf(CARRIER_UP_DB / 10.0),
+            settle: (CARRIER_SETTLE_S * rate) as u32,
+            runs: VecDeque::new(),
+            now_s: 0.0,
+        }
+    }
+
+    fn push(&mut self, iq: &[Complex32], t0: f64, rate: f64) {
+        for (k, x) in iq.iter().enumerate() {
+            self.fast = self.a * self.fast + (1.0 - self.a) * x.norm_sqr();
+            self.floor = if self.fast < self.floor || self.settle > 0 { self.fast } else { self.floor * self.rise };
+            self.settle = self.settle.saturating_sub(1);
+            let up = self.fast > self.floor * self.up_k && self.fast > 1e-12;
+            let t = t0 + k as f64 / rate;
+            match (up, self.runs.back_mut().filter(|r| r.1 == f64::INFINITY)) {
+                (true, None) => {
+                    if self.runs.len() == 4 {
+                        self.runs.pop_front();
+                    }
+                    self.runs.push_back((t, f64::INFINITY));
+                }
+                (false, Some(r)) => r.1 = t,
+                _ => {}
+            }
+        }
+        self.now_s = t0 + iq.len() as f64 / rate;
+    }
+
+    /// Whether a word ending at `t` was a burst's; None: not known yet (its carrier is still
+    /// up, and not for long).
+    fn burst(&self, t: f64) -> Option<bool> {
+        let Some(&(from, to)) = self.runs.iter().rev().find(|r| r.0 <= t - WORD_S && r.1 >= t - CARRIER_LAG_S) else { return Some(false) };
+        let long = to.min(self.now_s) - from > BURST_S;
+        if to == f64::INFINITY && !long {
+            return None;
+        }
+        Some(!long)
+    }
+}
+
 /// A repeater's receiver: IQ in, words out.
 pub struct Receiver {
     fm: Nbfm,
+    carrier: Carrier,
+    rate: f64,
+    /// Words read whose carrier is still up: a burst's, if it goes soon.
+    held: Vec<(f64, Word)>,
     decim: Decimator,
     slicers: Slicers,
     /// Each slicer's last bits, the latest lowest.
@@ -296,6 +398,9 @@ impl Receiver {
         let tuning = AnalogTuning { deemph_tau_s: 0.0, ..AnalogTuning::default() };
         Receiver {
             fm: Nbfm::with(rate, &tuning),
+            carrier: Carrier::new(rate),
+            rate,
+            held: Vec::new(),
             decim: Decimator::new(129, 400.0 / AUDIO_RATE, DECIM),
             // DC (the carrier's offset) followed over ~0.5 s: LTR's words aren't DC-free.
             slicers: Slicers::new(BAUD, RATE, 1.0 / (0.5 * RATE)),
@@ -305,13 +410,22 @@ impl Receiver {
         }
     }
 
-    /// IQ whose first sample was at air time `t0`: each word read, with when it ended.
-    /// Several slicers read one word: each is given.
-    pub fn push(&mut self, iq: &[Complex32], t0: f64, out: &mut Vec<(f64, Word)>) {
+    /// IQ whose first sample was at air time `t0`: each word read. Several slicers read
+    /// one word: each is given.
+    pub fn push(&mut self, iq: &[Complex32], t0: f64, out: &mut Vec<Heard>) {
         self.audio.clear();
         self.low.clear();
         self.fm.push_low(iq, 0.0, &mut self.audio, Some(&mut self.low));
-        let Receiver { decim, slicers, regs, low, .. } = self;
+        self.carrier.push(iq, t0, self.rate);
+        let carrier = &self.carrier;
+        self.held.retain(|&(at_s, word)| match carrier.burst(at_s) {
+            Some(burst) => {
+                out.push(Heard { at_s, word, burst });
+                false
+            }
+            None => true,
+        });
+        let Receiver { decim, slicers, regs, low, carrier, held, .. } = self;
         let mut n = 0usize;
         decim.push(low, |y| {
             n += 1;
@@ -319,8 +433,11 @@ impl Receiver {
             slicers.push(y, |k, b| {
                 let r = &mut regs[k];
                 *r = *r << 1 | b as u128;
-                if let Some(w) = read(*r) {
-                    out.push((t, w));
+                if let Some(word) = read(*r) {
+                    match carrier.burst(t) {
+                        Some(burst) => out.push(Heard { at_s: t, word, burst }),
+                        None => held.push((t, word)),
+                    }
                 }
             });
         });
@@ -440,7 +557,7 @@ pub(crate) mod tests {
                 rx.push(c, 0.0, &mut out);
             }
             assert!(out.len() >= 5, "{word:?} at {dev} Hz: {} read", out.len());
-            assert!(out.iter().all(|(_, w)| *w == word), "{out:?}");
+            assert!(out.iter().all(|h| h.word == word), "{out:?}");
         }
         let mut x = 7u32;
         let noise: Vec<Complex32> = (0..(rate * 10.0) as usize)
@@ -457,7 +574,8 @@ pub(crate) mod tests {
         let mut rx = Receiver::new(rate);
         let mut out = Vec::new();
         rx.push(&noise, 0.0, &mut out);
-        // (A 7-bit checksum lets the odd one through: the site wants a word twice.)
+        // (A 7-bit checksum lets the odd one through: the site wants a word twice, or a burst.)
         assert!(out.len() <= 3, "{out:?}");
+        assert!(out.iter().all(|h| !h.burst), "{out:?}");
     }
 }

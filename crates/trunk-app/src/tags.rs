@@ -197,7 +197,7 @@ fn boxes(b: &[u8]) -> Option<Vec<Mp4Box>> {
             1 => (16, u64::from_be_bytes(b.get(at + 8..at + 16)?.try_into().ok()?) as usize),
             s => (8, s),
         };
-        if size < head || at + size > b.len() {
+        if size < head || size > b.len() - at {
             return None;
         }
         out.push(Mp4Box { kind, at, end: at + size, body: at + head..at + size });

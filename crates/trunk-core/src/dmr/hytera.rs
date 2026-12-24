@@ -132,7 +132,7 @@ fn location_text(h: &Hdap, unit: u32) -> Option<(Position, String)> {
     let (time, date) = (digits(1, 7)?, digits(7, 13)?);
     let (speed, heading) = (digits(34, 37).unwrap_or("?"), digits(37, 40).unwrap_or("?"));
     let said = format!("UTC {}:{}:{}, {}-{}-{}; {speed} kn, heading {heading}°", &time[..2], &time[2..4], &time[4..], &date[4..], &date[2..4], &date[..2]);
-    Some((Position { unit, lat, lon, source: "HyteraDMR_LP" }, said))
+    Some((Position::new(unit, lat, lon, "HyteraDMR_LP")?, said))
 }
 
 /// Observed 25-byte compressed LP report, plus its two-byte short-data
@@ -176,10 +176,7 @@ pub fn compressed_gps(p: &Packet) -> Option<Position> {
         Some(d as f64 + m as f64 / 600_000.0)
     }
     let (lat, lon) = (degrees(lat, 90)?, -degrees(lon, 180)?);
-    if (lat, lon) == (0.0, 0.0) {
-        return None;
-    }
-    Some(Position { unit: p.source(), lat, lon, source: "HyteraDMRCompressed" })
+    Position::new(p.source(), lat, lon, "HyteraDMRCompressed")
 }
 
 /// Capture-verified data-channel profiles, not general XPT grants, for `trunk-pro tool dmr` (the

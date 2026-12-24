@@ -6,10 +6,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccKey, trpBase } from "./config.ts";
-import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
+import { formatMhz, trpBase } from "./config.ts";
+import { fccKey, hzOf } from "./rules.ts";
+import { editFcc, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
+import { TableWrap } from "./scrollRow.tsx";
+import { findPlaces, type Place } from "./trpApi.ts";
 
 const LOCATION_KEY = "trp.surveyLocation";
 const RADIUS_KEY = "trp.surveyRadiusKm";
@@ -128,14 +131,17 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
   const [find, setFind] = useState("");
   const [found, setFound] = useState<Place[] | null>(null);
   const [finding, setFinding] = useState(false);
+  const [notFound, setNotFound] = useState<string | null>(null);
   const search = async () => {
     setFound(null);
+    setNotFound(null);
     const p = parseLatLon(find);
     if (p) return onChange({ ...w, text: fmt(p.lat, p.lon) });
     if (find.trim().length < 3) return;
     setFinding(true);
-    const places = await findPlaces(find.trim());
+    const places = await findPlaces(base, find.trim()).catch((e: Error) => void setNotFound(e.message));
     setFinding(false);
+    if (!places) return;
     if (places.length === 1) onChange({ ...w, text: fmt(places[0].lat, places[0].lon) });
     else setFound(places);
   };
@@ -165,6 +171,7 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
           {finding ? "Finding…" : "Find"}
         </button>
       </form>
+      {notFound && <p className="warn small">{notFound}</p>}
       {found && (
         <div className="row small">
           {!found.length && <span className="muted">No place by that name. Try "City, ST" or a ZIP code.</span>}
@@ -305,7 +312,6 @@ export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify
   );
 }
 
-const mhzOf = (k: string) => (Number(k) / 1e6).toFixed(4);
 const FROM: Record<string, string> = { air: "heard", lookup: "lookup" };
 
 /** A system's FCC licenses by frequency, to edit: what's typed is the user's (never replaced). */
@@ -317,7 +323,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
       if (l) f[k] = l;
       else delete f[k];
     });
-  const hz = Math.round(Number(mhz) * 1e6);
+  const hz = hzOf(Number(mhz)) ?? 0;
   const add = () => {
     if (!(hz > 0)) return;
     const k = fccKey(hz);
@@ -327,30 +333,32 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
   return (
     <div className="stack">
       {rows.length > 0 && (
-        <div className="table-wrap">
+        <TableWrap>
           <table className="calls fcc-table">
             <thead>
               <tr>
                 <th>MHz</th>
                 <th>Call sign</th>
                 <th>Licensee</th>
-                <th />
+                <th>From</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {rows.map(([k, l]) => (
                 <tr key={k}>
-                  <td className="mono">{mhzOf(k)}</td>
+                  <td className="mono">{formatMhz(Number(k))}</td>
                   <td>
-                    <input className="mono" value={l.callSign} aria-label={`Call sign on ${mhzOf(k)} MHz`} onChange={(e) => set(k, { ...l, callSign: e.target.value.toUpperCase().trim(), from: undefined })} />
+                    <input className="mono" value={l.callSign} aria-label={`Call sign on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, callSign: e.target.value.toUpperCase().trim(), from: undefined })} />
                   </td>
                   <td>
-                    <input value={l.name ?? ""} aria-label={`Licensee on ${mhzOf(k)} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
+                    <input value={l.name ?? ""} aria-label={`Licensee on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
                   </td>
-                  <td className="muted small">{l.from ? FROM[l.from] : "yours"}</td>
+                  <td>
+                    <span className="chip">{l.from ? FROM[l.from] : "yours"}</span>
+                  </td>
                   <td className="actions">
-                    <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${mhzOf(k)} MHz`}>
+                    <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${formatMhz(Number(k))} MHz`}>
                       Remove
                     </button>
                   </td>
@@ -358,7 +366,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       <div className="row">
         <input className="mono" value={mhz} placeholder="MHz" aria-label="Frequency, MHz" onChange={(e) => setMhz(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
@@ -466,7 +474,7 @@ export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: 
                     .sort(([a], [b]) => Number(a) - Number(b))
                     .map(([k, x]) => (
                       <li key={k} className="row licensee small">
-                        <span className="mono">{mhzOf(k)}</span>
+                        <span className="mono">{formatMhz(Number(k))}</span>
                         <span className="mono">{x.callSign}</span>
                         <span>{x.name}</span>
                         <span className="spacer" />

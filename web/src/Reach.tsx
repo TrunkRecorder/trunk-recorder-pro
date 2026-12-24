@@ -1,14 +1,17 @@
-// Where the recorder can be reached (the recorder's `platform.reach`,
+// Where the recorder can be reached (the recorder's `reach` message,
 // crates/trunk-pro/src/reach.rs): the address it listens on (server.bind,
 // switched here between this computer and every address, from the next start;
 // a --bind on the command line overrides it), and every way to the built-in
 // interface it found this run: this computer, each network's address, the
 // tailnet's, Tailscale Serve or Funnel, a Cloudflare Tunnel, server.hostname.
-// A tunnel or proxy on this computer reaches it whatever it listens on.
+// A tunnel or proxy on this computer reaches it whatever it listens on. While
+// other devices can connect, it's announced on the local network
+// (server.advertise), and the name apps list it by is shown. Its name
+// (server.name, else this computer's) is the tab title's too.
 
-import { updateConfig, useSelect } from "./controller.ts";
+import { recorderName, updateConfig, useSelect } from "./controller.ts";
 import { Info } from "./charts.tsx";
-import { CopyButton } from "./inputs.tsx";
+import { CopyButton, Field, TextInput, Toggle } from "./inputs.tsx";
 import { Group } from "./SetupLayout.tsx";
 import type { Config, Reach, Route } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
@@ -39,8 +42,11 @@ const VIA_INFO: Record<Route["via"], string> = {
   hostname: "server.hostname (Interfaces → Ports): nothing found here leads to it, so it's reached however that name is (a proxy, a tunnel elsewhere).",
 };
 
+/** The ways to the built-in interface another device can use this run (every one but this computer's). */
+export const otherDevicesRoutes = (reach: Reach | null | undefined): Route[] => reach?.routes.filter((r) => r.via !== "local") ?? [];
+
 /** The recorder's last word on where it can be reached (none: an older recorder, or not yet sampled). */
-export const useReach = () => useSelect((x) => x.host?.platform.reach ?? null, (a, b) => JSON.stringify(a) === JSON.stringify(b));
+export const useReach = () => useSelect((x) => x.reach, (a, b) => JSON.stringify(a) === JSON.stringify(b));
 
 /**
  * Direct connections (server.bind): this computer only, or other devices too. Then where it can be
@@ -115,9 +121,45 @@ export function Connections(props: { c: Config; signIn: boolean }) {
             </Info>
           </span>
         </div>
+        {listen !== "thisComputer" && <Announce c={props.c} reach={reach} container={!!container} />}
+        <RecorderName c={props.c} listed={reach?.advertised} />
       </Group>
       {reach && <ReachList reach={reach} c={props.c} signIn={props.signIn} container={!!container} />}
     </>
+  );
+}
+
+/** Announced on the local network (server.advertise), by which name (server.name, else this computer's). */
+function Announce(props: { c: Config; reach: Reach | null; container: boolean }) {
+  const on = props.c.server.advertise !== false;
+  const listed = props.reach?.advertised;
+  const hint = !on ? "Off: apps list it only by an address typed in" : props.container ? "Not from inside a container: its network isn't yours" : listed ? `Apps list it as “${listed}”` : "Once it listens on other devices' network";
+  return (
+    <>
+      <Toggle
+        label="Announce on this network"
+        checked={on}
+        onChange={(v) => updateConfig((x) => void (x.server.advertise = v ? undefined : false))}
+        hint={hint}
+        info={
+          <>
+            Bonjour (mDNS), service <code>_trunk-pro._tcp</code>: apps on the same network (Trunk Monitor, phones) find it without an address. Sign-in still decides who gets in. Two recorders on this computer with one name: the
+            second is listed as “Name (2)”.
+          </>
+        }
+      />
+    </>
+  );
+}
+
+/** What this recorder is called (server.name): the tab title, the rail, and what apps on the network list it as. */
+function RecorderName(props: { c: Config; listed: string | null | undefined }) {
+  const computer = useSelect((x) => x.computer);
+  const shown = recorderName({ config: props.c, computer });
+  return (
+    <Field label="Name" hint={shown ? `Tabs say “${shown} · Trunk Recorder Pro”` : "Browser tabs and apps on the network. Empty: this computer's name"}>
+      <TextInput aria-label="Recorder name" value={props.c.server.name ?? ""} placeholder={props.listed ?? (computer || "This computer's name")} maxLength={63} onChange={(v) => updateConfig((x) => void (x.server.name = v || undefined))} />
+    </Field>
   );
 }
 
@@ -134,7 +176,7 @@ const hostOf = (url: string) => {
 export function ReachList(props: { reach: Reach; c: Config; signIn: boolean; container: boolean }) {
   const { reach } = props;
   const cfAccess = !!props.c.server.auth?.proxy?.cloudflare;
-  const open = reach.routes.filter((r) => r.via !== "local");
+  const open = otherDevicesRoutes(reach);
   const internet = open.some((r) => r.public && !(r.via === "cloudflare" && cfAccess));
   return (
     <Group title="Reachable at" hint={`This run, listening on ${reach.now.address}`} cols={1}>

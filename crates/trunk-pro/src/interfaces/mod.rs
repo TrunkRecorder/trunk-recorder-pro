@@ -42,12 +42,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{ApiAccess, Config, Interface};
-use crate::store::{Provenance, Shelf};
+use crate::store::{Api, ApiFit, Provenance, Shelf};
 
-/// The API version interfaces are written against: the WebSocket protocol
-/// (web/src/protocol.ts) and the files beside it. An interface that needs a
+/// The API version interfaces are written against, and what it promises. An interface that needs a
 /// newer one isn't installed.
-pub const API_VERSION: u32 = 1;
+pub use trunk_app::protocol::INTERFACE_API as API_VERSION;
+
+/// The oldest API an interface may be written for and still work here. Raised with
+/// [`API_VERSION`] when a change breaks the interfaces written before it: those are then
+/// marked as needing an update from their authors (and served still), and the store's
+/// releases of them aren't installed.
+pub const API_OLDEST: u32 = 1;
+
+/// The interface API, as what decides whether one fits.
+pub const API: Api = Api { of: "interface", oldest: API_OLDEST, version: API_VERSION };
 
 /// What an interface says it is: `interface.json` in its folder. Required
 /// for one from the store; a folder of the user's own may go without.
@@ -143,9 +151,8 @@ impl Manifest {
     /// Screenshot `n`'s file in `dir`, when it's there and small enough.
     pub fn screenshot(&self, dir: &Path, n: usize) -> Option<(PathBuf, &'static str)> {
         let shot = self.screenshots.get(n)?;
-        let file = dir.join(&shot.path);
-        let real = file.canonicalize().ok()?;
-        let ok = real.starts_with(dir.canonicalize().ok()?) && std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= MAX_SCREENSHOT);
+        let real = crate::paths::confined(dir, Path::new(&shot.path))?;
+        let ok = std::fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= MAX_SCREENSHOT);
         ok.then(|| (real, image_type(&shot.path).unwrap()))
     }
 }
@@ -298,6 +305,8 @@ impl Interfaces {
                 };
                 let installed = i.path.is_empty();
                 let from = if installed { Provenance::read(&dir) } else { None };
+                // (A folder without interface.json says nothing of its API: it's taken as it is.)
+                let fit = manifest.as_ref().map_or(ApiFit::Fits, |m| API.fit(m.api));
                 let problem = folder_problem(&dir).or(bad).or_else(|| self.problem(cfg, &id)).or_else(|| problems.get(&id).cloned());
                 json!({
                     "id": id,
@@ -310,11 +319,13 @@ impl Interfaces {
                     "port": i.port,
                     "access": i.access,
                     "serving": serving.get(&id).is_some_and(|s| s.port == i.port),
+                    "apiFit": fit,
+                    "apiWhy": manifest.as_ref().and_then(|m| API.why(m.api)),
                     "problem": if i.enabled { problem } else { None },
                 })
             })
             .collect();
-        ToClient::Interfaces(body(json!({ "interfaces": list, "api": API_VERSION })))
+        ToClient::Interfaces(body(json!({ "interfaces": list, "api": API_VERSION, "apiOldest": API_OLDEST })))
     }
 
     // ─── The store ─────────────────────────────────────────────────────────

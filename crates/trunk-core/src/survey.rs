@@ -18,12 +18,16 @@
 //! scan, per hop:  settle → spectrum: each ~1 kHz cell's 20th-percentile power
 //!                 over 0.35 s (a carrier that stays on keeps it high)
 //!                 → peaks ≥ 4 dB over the local floor, 3.5–30 kHz wide
-//!                 → P25 check: a head + receivers per peak for 0.9 s
+//!                 → an [`Identifier`] per peak for 0.9 s
 //!                 (frames, CRC-valid TSBKs, NAC, identity) → next hop
 //! monitor:        control channel head → receivers → TSBKs → SystemInfo;
 //!                 mean phase step of the channel → carrier offset → ppm;
 //!                 [gain steps: SNR, TSBK rate, clipping → best gain]
 //! ```
+//!
+//! Kept going ([`Survey::repeating`]) it does neither: a control channel is on the air on any pass, but a
+//! conventional channel only when somebody talks, so it goes round the hops till it is stopped, a
+//! [`Finder`] at each: what is new is listened to, what is known only counted.
 //!
 //! The frequency error: a reference off by ε puts every frequency the radio
 //! reports at f/(1+ε), so ε = announced / heard − 1 (plus the correction
@@ -36,22 +40,22 @@
 //! are dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::PI;
 
 use num_complex::Complex32;
 
 use crate::dsp::c4fm::SYMBOL_RATE;
-use crate::dsp::{Channelizer, HeadId};
-use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
-use crate::p25::frame::{LDU1, LDU2};
+use crate::dsp::iq_slice::IqSlice;
+use crate::dsp::{ChannelWidth, Channelizer, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
+use crate::finder::{Finder, Heard, Wants};
+use crate::identify::{same_signal, Decode, FreqEst, Hearing, Identifier, Kind, Receivers, Signal, SnRx, CUTOFF_HZ};
+use crate::p25::diversity::{Bank, BankConfig, Group};
+use crate::trunk::engine::{SourceConfig, Tuning};
 use crate::trunk::identity::{IdField, Identity};
+use trunk_recorder_plugin::SystemKind;
 use crate::smartnet::plan::{self, PlanConfig, PlanFinder};
 use crate::smartnet::{self as sn, Word};
-use crate::trunk::{AdjacentSite, Message, MessageType, Neighbours, P25Parser};
+use crate::trunk::{AdjacentSite, Message, MessageType, Neighbours};
 
-/// One-sided channel filter cutoff for P25, Hz.
-const CUTOFF_HZ: f64 = 7000.0;
-const MIN_CHANNEL_RATE: f64 = 24_000.0;
 /// Fraction of a hop's bandwidth searched (the edges are anti-alias roll-off).
 pub const USABLE: f64 = 0.85;
 const SPECTRUM_S: f64 = 0.35;
@@ -199,90 +203,25 @@ pub enum Command {
     Gain(f32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    /// A continuous signal that isn't P25 (another trunking type, data, …).
-    Other,
-    /// DMR bursts but no trunking control blocks (a conventional repeater, data).
-    Dmr,
-    /// NXDN frames but no control channel (a conventional repeater, a busy traffic channel).
-    Nxdn,
-    /// P25 frames but no control messages (a voice channel, conventional P25).
-    P25,
-    /// A trunked DMR control or rest channel ([`Candidate::dmr`] says which kind).
-    DmrControl,
-    /// An NXDN Type-C control channel (CRC-valid CAC; [`Candidate::nxdn`]).
-    NxdnControl,
-    /// An EDACS control channel (BCH-valid messages; its site ID in the identity).
-    Edacs,
-    /// A SmartNet / SmartZone control channel (CRC-valid OSWs).
-    SmartNet,
-    /// A P25 control channel.
-    Control,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Other => "other",
-            Kind::Dmr => "dmr",
-            Kind::Nxdn => "nxdn",
-            Kind::NxdnControl => "nxdnControl",
-            Kind::P25 => "p25",
-            Kind::DmrControl => "dmrControl",
-            Kind::Edacs => "edacs",
-            Kind::SmartNet => "smartnet",
-            Kind::Control => "control",
-        }
-    }
-}
-
 /// A signal the scan found.
 #[derive(Clone, Debug)]
 pub struct Candidate {
-    /// Where it was heard, in the radio's (uncorrected) frame.
-    pub freq_hz: f64,
+    /// What it is, and where.
+    pub signal: Signal,
     /// The band or range of the hop it was heard in (none: a frequency looked for outside every band).
     pub band: Option<ScanRange>,
+    /// Its power over the noise, the noise taken off ([`NoiseFloor::snr`]).
     pub snr_db: f64,
     pub width_hz: f64,
-    pub kind: Kind,
-    pub frames: u32,
-    pub good: u32,
-    pub bad: u32,
-    /// "C4FM" | "CQPSK" | "2FSK" (SmartNet) | "4FSK" (DMR) | "".
-    pub modulation: &'static str,
-    pub identity: Identity,
-    /// DMR: the trunking kind its blocks are, and its colour code.
-    pub dmr: Option<DmrFound>,
-    /// NXDN: its rate, RAN, and (a control channel) its system and site.
-    pub nxdn: Option<NxdnFound>,
     /// The frequency looked for it was probed for ([`SurveyConfig::targets`]), if one.
     pub target: Option<f64>,
     /// A target's carrier: the share of the time it was up.
     pub up: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NxdnFound {
-    pub rate: crate::nxdn::Rate,
-    pub ran: Option<u8>,
-    /// SITE_INFO / SRV_INFO: (system code, site code).
-    pub location: Option<(u32, u32)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DmrFound {
-    pub variant: Option<crate::dmr::Variant>,
-    pub color_code: Option<u8>,
-}
-
 impl Candidate {
-    fn ok_ratio(&self) -> f64 {
-        self.good as f64 / (self.good + self.bad).max(1) as f64
-    }
-    fn score(&self) -> f64 {
-        self.snr_db + 10.0 * self.ok_ratio()
+    fn hearing(&self) -> Hearing {
+        self.signal.hearing(self.snr_db)
     }
 }
 
@@ -354,6 +293,14 @@ pub struct SystemInfo {
     pub smartnet: Option<SmartnetSurvey>,
 }
 
+impl SystemInfo {
+    /// The kind of system the monitored control channel is: what its neighbours' addresses and the sites
+    /// added from it are.
+    pub fn kind(&self) -> SystemKind {
+        if self.smartnet.is_some() { SystemKind::Smartnet } else { SystemKind::P25 }
+    }
+}
+
 /// What a SmartNet control channel has shown the monitor.
 #[derive(Clone, Debug, Default)]
 pub struct SmartnetSurvey {
@@ -384,6 +331,15 @@ pub enum Stage {
     Done,
 }
 
+/// The cells [`find_peaks`] takes a spectrum of `chz` in: ~1 kHz or wider (a power of two dividing the FFT).
+pub fn spectrum_cells(chz: &Channelizer) -> usize {
+    let mut cells = chz.fft_size();
+    while cells > 16 && chz.fs() / (cells as f64) < 900.0 {
+        cells /= 2;
+    }
+    cells
+}
+
 /// A narrowband signal in a hop's spectrum.
 #[derive(Clone, Copy, Debug)]
 pub struct Peak {
@@ -395,10 +351,29 @@ pub struct Peak {
     pub score: f64,
 }
 
+/// The lower quartile of the `w` values either side of each of `v` and itself (at least 1e-30). The window is kept
+/// sorted as it slides: one value goes and one comes.
+fn lower_quartiles(v: &[f64], w: usize) -> Vec<f64> {
+    let mut win: Vec<f64> = v[..w.min(v.len())].to_vec();
+    win.sort_unstable_by(f64::total_cmp);
+    let at = |win: &[f64], x: f64| win.partition_point(|y| y.total_cmp(&x).is_lt());
+    (0..v.len())
+        .map(|c| {
+            if c > w {
+                win.remove(at(&win, v[c - w - 1]));
+            }
+            if let Some(&x) = v.get(c + w) {
+                win.insert(at(&win, x), x);
+            }
+            win[win.len() / 4].max(1e-30)
+        })
+        .collect()
+}
+
 /// The narrowband carriers that stayed on through `rows` (spectra from
 /// [`Channelizer::cell_powers`], `cells` each, oldest first), strongest first,
-/// within ±`max_offset_hz` of the centre.
-pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_hz: f64) -> Vec<Peak> {
+/// within ±`max_offset_hz` of the centre, `most` of them.
+pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_hz: f64, most: usize) -> Vec<Peak> {
     let kept = rows.len() / cells.max(1);
     if kept == 0 || cells < 16 {
         return vec![];
@@ -424,18 +399,7 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     }
     // Local floor: the lower quartile of ±80 kHz (follows the passband shape).
     let w = ((80_000.0 / cell_hz).round() as usize).max(8);
-    let floor = |v: &[f64]| -> Vec<f64> {
-        let mut win = Vec::with_capacity(2 * w + 1);
-        (0..cells)
-            .map(|c| {
-                win.clear();
-                win.extend_from_slice(&v[c.saturating_sub(w)..(c + w + 1).min(cells)]);
-                let q = win.len() / 4;
-                win.select_nth_unstable_by(q, f64::total_cmp).1.max(1e-30)
-            })
-            .collect()
-    };
-    let (f20, fmean) = (floor(&p20), floor(&mean));
+    let (f20, fmean) = (lower_quartiles(&p20, w), lower_quartiles(&mean, w));
     let r: Vec<f64> = (0..cells).map(|c| p20[c] / f20[c]).collect();
     let k = ((3500.0 / cell_hz).round() as usize).max(1);
     let s: Vec<f64> = (0..cells)
@@ -449,7 +413,7 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     let h = ((6000.0 / cell_hz).round() as usize).max(1);
     let mut taken = vec![false; cells];
     let mut peaks = Vec::new();
-    while peaks.len() < MAX_PROBES {
+    while peaks.len() < most {
         let Some(c) = (0..cells).filter(|&c| !taken[c] && off(c).abs() <= max_offset_hz).max_by(|&a, &b| s[a].total_cmp(&s[b])) else { break };
         if s[c] < thr {
             break;
@@ -487,416 +451,28 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     peaks
 }
 
-/// Carrier offset from the mean phase step Σ x[n]·x*[n−1] — unbiased for
-/// P25's symmetric symbol sets (C4FM deviations, π/4-DQPSK steps).
-#[derive(Clone, Copy, Default)]
-struct FreqEst {
-    re: f64,
-    im: f64,
-    last: Complex32,
-    n: u64,
-}
-
-impl FreqEst {
-    fn push(&mut self, iq: &[Complex32]) {
-        for &x in iq {
-            let d = x * self.last.conj();
-            self.re += d.re as f64;
-            self.im += d.im as f64;
-            self.last = x;
-        }
-        self.n += iq.len() as u64;
-    }
-    fn hz(&self, rate: f64) -> Option<f64> {
-        (self.n > 0 && (self.re != 0.0 || self.im != 0.0)).then(|| self.im.atan2(self.re) * rate / (2.0 * PI))
-    }
-}
-
-/// Frames → counts, NAC, identity and messages; shared by the scan's
-/// checks and the monitor.
-#[derive(Default)]
-struct Decode {
-    parser: P25Parser,
-    nac_votes: BTreeMap<u16, u32>,
-    frames: u32,
-    voice: u32,
-    good: u64,
-    bad: u64,
-    /// Symbols of air the decoded blocks account for.
-    air: u64,
-    id: Identity,
-}
-
-impl Decode {
-    fn group(&mut self, g: &Group, t: f64, out: &mut Vec<Message>) {
-        let f = best_frame(g);
-        self.frames += 1;
-        *self.nac_votes.entry(f.nid.nac).or_default() += 1;
-        self.id.set_opt(IdField::Nac, self.nac_votes.iter().max_by_key(|&(_, &c)| c).map(|(&n, _)| n as u32));
-        if f.nid.duid == LDU1 || f.nid.duid == LDU2 {
-            self.voice += 1;
-        }
-        let cf = control_frame(g, f.nid.duid);
-        self.bad += cf.lost as u64;
-        self.air += cf.air;
-        for o in &cf.osps {
-            self.good += 1;
-            for m in self.parser.parse(o, f.nid.nac, t) {
-                match m.kind {
-                    MessageType::SysId => {
-                        self.id.set(IdField::SysId, m.sys_id);
-                        self.id.set(IdField::Rfss, m.rfss);
-                        self.id.set(IdField::Site, m.site);
-                    }
-                    MessageType::Status => {
-                        self.id.set(IdField::Wacn, m.wacn);
-                        self.id.set(IdField::SysId, m.sys_id);
-                    }
-                    _ => {}
-                }
-                out.push(m);
-            }
-        }
-    }
-}
-
-/// Which of a probe's receivers run: each costs CPU on every signal probed,
-/// so a system of a known kind runs just its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Receivers {
-    pub p25: bool,
-    pub smartnet: bool,
-    pub edacs: bool,
-    pub dmr: bool,
-    pub nxdn: bool,
-}
-
-impl Receivers {
-    pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true };
-
-    /// Just the receivers of a system type ("p25", "smartnet", "edacs", "dmr", "nxdn"); every one for another.
-    pub fn of_type(t: &str) -> Receivers {
-        let none = Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false };
-        match t {
-            "p25" => Receivers { p25: true, ..none },
-            "smartnet" => Receivers { smartnet: true, ..none },
-            "edacs" => Receivers { edacs: true, ..none },
-            "dmr" => Receivers { dmr: true, ..none },
-            "nxdn" => Receivers { nxdn: true, ..none },
-            _ => Receivers::ALL,
-        }
-    }
-}
-
+/// A carrier being identified: one that stood out in the hop's spectrum, or a frequency looked for.
 struct Probe {
     peak: Peak,
-    head: HeadId,
-    bank: Bank,
-    est: FreqEst,
-    dec: Decode,
-    sn: SnRx,
-    edacs: EdacsRx,
-    /// The DMR side: one carrier's site decoder (what trunking it is, if any).
-    dmr: crate::dmr::Site,
-    dmr_samples: u64,
-    /// The NXDN side: a receiver per rate.
-    nxdn: [NxdnProbe; 2],
-    runs: Receivers,
+    rx: Identifier,
     /// The frequency looked for that it probes ([`SurveyConfig::targets`]), if one.
     target: Option<f64>,
-    /// A target's carrier meter: looks it was up, and its strongest over the band's floor (dB).
+    /// A target's carrier meter: half its width, where that may fill a slice of the noise floor; the looks it was
+    /// up; and its strongest over the noise (dB).
+    wide: Option<f64>,
     up: u64,
     looks: u64,
     peak_db: f64,
 }
 
 impl Probe {
-    /// A probe of the signal `peak.offset_hz` from `center`: a head on `chz`, and the receivers `runs`.
-    fn new(chz: &mut Channelizer, center: f64, peak: Peak, runs: Receivers, target: Option<f64>) -> Self {
-        let rate = chz.output_rate();
-        let (head, _, _) = chz.add_head(peak.offset_hz, CUTOFF_HZ, 0.0);
-        let dmr = crate::dmr::Site::new(&[center + peak.offset_hz], rate, Default::default());
-        let nxdn = [NxdnProbe::new(crate::nxdn::Rate::N48, rate), NxdnProbe::new(crate::nxdn::Rate::N96, rate)];
-        Probe {
-            peak,
-            head,
-            bank: Bank::new(rate, PROBE_BANK),
-            est: FreqEst::default(),
-            dec: Decode::default(),
-            sn: SnRx::new(rate),
-            edacs: EdacsRx::new(rate),
-            dmr,
-            dmr_samples: 0,
-            nxdn,
-            runs,
-            target,
-            up: 0,
-            looks: 0,
-            peak_db: f64::NEG_INFINITY,
-        }
-    }
-
-    /// The head's samples of the block `chz` just ran, through the receivers
-    /// (`flush`: the last block, so the P25 receivers give up what they hold).
-    fn feed(&mut self, chz: &Channelizer, rate: f64, groups: &mut Vec<Group>, msgs: &mut Vec<Message>, flush: bool) {
-        let iq = chz.output(self.head).unwrap_or(&[]);
-        let r = self.runs;
-        if r.p25 || r.smartnet {
-            self.est.push(iq);
-        }
-        if r.smartnet {
-            self.sn.push(iq, |_, _| {});
-        }
-        if r.edacs {
-            self.edacs.push(iq, rate);
-        }
-        if r.dmr {
-            let mut dm = Vec::new();
-            self.dmr.push(0, iq, 0.0, rate, &mut dm);
-            self.dmr_samples += iq.len() as u64;
-        }
-        if r.nxdn {
-            for n in self.nxdn.iter_mut() {
-                n.push(iq);
-            }
-        }
-        if !r.p25 {
-            return;
-        }
-        groups.clear();
-        self.bank.push(iq, groups);
-        if flush {
-            self.bank.flush(groups);
-        }
-        for g in groups.iter() {
-            msgs.clear();
-            self.dec.group(g, best_frame(g).sample / rate, msgs);
-        }
-    }
-
-    /// What the receivers made of it, `center` the hop's.
-    fn candidate(&self, center: f64, band: Option<ScanRange>, rate: f64) -> Candidate {
-        let p = self;
-        // DMR: a continuous carrier frames ~33 bursts a second, most with a sync.
-        let dmr_syncs = p.dmr.syncs(0);
-        // NXDN: the rate whose receiver framed more (a 9600 signal
-        // frames as noise at 2400 and the other way round).
-        let nx = p.nxdn.iter().max_by_key(|n| (n.cac, n.lich)).unwrap();
-        let kind = if p.dec.good >= 2 {
-            Kind::Control
-        } else if p.sn.framer.good >= 3 {
-            Kind::SmartNet
-        } else if p.edacs.framer.good >= 3 {
-            Kind::Edacs
-        } else if p.dmr.variant.is_some() && dmr_syncs >= 6 {
-            Kind::DmrControl
-        } else if nx.cac >= 2 {
-            Kind::NxdnControl
-        } else if p.dec.frames >= 3 {
-            Kind::P25
-        } else if dmr_syncs >= 6 {
-            Kind::Dmr
-        } else if nx.lich >= 4 {
-            Kind::Nxdn
-        } else {
-            Kind::Other
-        };
+    /// What it found, on `chz`.
+    fn candidate(&self, band: Option<ScanRange>) -> Candidate {
         // A target's level: where a peak stood out, the peak's; else what the meter saw.
-        let snr_db = if p.peak.width_hz > 0.0 || p.looks == 0 { p.peak.snr_db } else { p.peak_db.max(0.0) };
-        let base = Candidate {
-            freq_hz: center + p.peak.offset_hz,
-            band,
-            snr_db,
-            width_hz: p.peak.width_hz,
-            kind,
-            frames: 0,
-            good: 0,
-            bad: 0,
-            modulation: "",
-            identity: Identity::default(),
-            dmr: None,
-            nxdn: None,
-            target: p.target,
-            up: (p.looks > 0).then(|| p.up as f64 / p.looks as f64),
-        };
-        match kind {
-            Kind::Nxdn | Kind::NxdnControl => Candidate {
-                frames: nx.lich,
-                good: nx.cac,
-                modulation: if nx.rate == crate::nxdn::Rate::N48 { "NXDN48" } else { "NXDN96" },
-                nxdn: Some(nx.found()),
-                ..base
-            },
-            Kind::Dmr | Kind::DmrControl => {
-                let cc = p.dmr.color_code.or(p.dmr.carriers[0].chan.slots.iter().find_map(|s| s.color_code));
-                Candidate { frames: dmr_syncs as u32, modulation: "4FSK", dmr: Some(DmrFound { variant: p.dmr.variant, color_code: cc }), ..base }
-            }
-            Kind::Edacs => {
-                let e = &p.edacs;
-                let mut identity = Identity::default();
-                identity.set_opt(IdField::Site, e.parser.site);
-                Candidate { freq_hz: base.freq_hz + e.rx.offset_hz() as f64, frames: (e.framer.good + e.framer.bad) as u32, good: e.framer.good as u32, bad: e.framer.bad as u32, modulation: "2FSK", identity, ..base }
-            }
-            // The midpoint of the two tones.
-            Kind::SmartNet => Candidate {
-                freq_hz: base.freq_hz + p.sn.rx.offset_hz() as f64,
-                frames: p.sn.framer.good as u32,
-                good: p.sn.framer.good as u32,
-                bad: p.sn.framer.bad as u32,
-                modulation: "2FSK",
-                ..base
-            },
-            _ => {
-                // A decoding signal's own carrier beats the spectrum's centroid.
-                let fine = if kind == Kind::Other { 0.0 } else { p.est.hz(rate).filter(|r| r.abs() < 3000.0).unwrap_or(0.0) };
-                Candidate {
-                    freq_hz: base.freq_hz + fine,
-                    frames: p.dec.frames,
-                    good: p.dec.good as u32,
-                    bad: p.dec.bad as u32,
-                    modulation: p.bank.modulation(),
-                    identity: p.dec.id.clone(),
-                    ..base
-                }
-            }
-        }
+        let snr_db = if self.peak.width_hz > 0.0 || self.looks == 0 { self.peak.snr_db } else { self.peak_db.max(0.0) };
+        Candidate { signal: self.rx.signal(), band, snr_db, width_hz: self.peak.width_hz, target: self.target, up: (self.looks > 0).then(|| self.up as f64 / self.looks as f64) }
     }
 }
-
-/// An EDACS control channel receiver: 9600 baud 2FSK, the framer, and the
-/// parser for the site ID it broadcasts.
-struct EdacsRx {
-    rx: sn::Fsk2,
-    framer: crate::edacs::framer::Framer,
-    parser: crate::edacs::Parser,
-    bits: Vec<sn::Bit>,
-}
-
-impl EdacsRx {
-    fn new(rate: f64) -> Self {
-        let cfg = crate::edacs::EdacsConfig { lcns: Default::default(), esk: false };
-        EdacsRx { rx: crate::edacs::receiver(rate), framer: Default::default(), parser: crate::edacs::Parser::new(cfg), bits: Vec::new() }
-    }
-
-    fn push(&mut self, iq: &[Complex32], rate: f64) {
-        self.bits.clear();
-        self.rx.push(iq, &mut self.bits);
-        let mut out = Vec::new();
-        for b in &self.bits {
-            // (The receiver counts its samples from the first.)
-            if let Some(f) = self.framer.push(b.soft, b.sample / rate) {
-                out.clear();
-                self.parser.frame(f.msgs[0], f.msgs[1], f.t, &mut out);
-            }
-        }
-    }
-}
-
-/// An NXDN receiver and framer at one rate: frames with a valid LICH, CRC-valid CACs, the RAN and the site.
-struct NxdnProbe {
-    rate: crate::nxdn::Rate,
-    rx: crate::dsp::c4fm::C4fm,
-    framer: crate::nxdn::frame::Framer,
-    syms: Vec<crate::dsp::Symbol>,
-    frames: Vec<crate::nxdn::frame::Frame>,
-    lich: u32,
-    cac: u32,
-    ran: BTreeMap<u8, u32>,
-    location: Option<(u32, u32)>,
-}
-
-impl NxdnProbe {
-    fn new(rate: crate::nxdn::Rate, fs: f64) -> Self {
-        let mut o = crate::dsp::c4fm::C4fmOptions::nxdn(rate.baud());
-        o.msd = None;
-        NxdnProbe {
-            rate,
-            rx: crate::dsp::c4fm::C4fm::with_options(fs, o),
-            framer: crate::nxdn::frame::Framer::new(),
-            syms: Vec::new(),
-            frames: Vec::new(),
-            lich: 0,
-            cac: 0,
-            ran: BTreeMap::new(),
-            location: None,
-        }
-    }
-
-    fn push(&mut self, iq: &[Complex32]) {
-        use crate::dsp::Receiver;
-        use crate::nxdn::channel;
-        use crate::nxdn::layer3::{Context, Message as L3};
-        self.syms.clear();
-        self.rx.push(iq, &mut self.syms);
-        self.frames.clear();
-        for s in &self.syms {
-            self.framer.push(s, &mut self.frames);
-        }
-        for f in &self.frames {
-            let Some((l, _)) = f.lich() else { continue };
-            self.lich += 1;
-            if l.is_cac() {
-                let Some((sr, o, _)) = channel::cac(f) else { continue };
-                self.cac += 1;
-                *self.ran.entry(sr.ran).or_default() += 1;
-                let mut msgs = vec![L3::parse(&o, Context::Control, false)];
-                if sr.structure & 1 != 0 {
-                    msgs.push(L3::parse(&o[9..], Context::Control, false));
-                }
-                for m in msgs {
-                    if let L3::SiteInfo { location, .. } | L3::SrvInfo { location, .. } = m {
-                        self.location = Some((location.system(), location.site()));
-                    }
-                }
-            } else if let Some(s) = channel::sacch(f) {
-                *self.ran.entry(s.sr.ran).or_default() += 1;
-            }
-        }
-    }
-
-    fn found(&self) -> NxdnFound {
-        NxdnFound { rate: self.rate, ran: self.ran.iter().max_by_key(|&(_, n)| n).map(|(&r, _)| r), location: self.location }
-    }
-}
-
-/// A SmartNet receiver and framer (the probes' and the monitor's).
-struct SnRx {
-    rx: sn::Fsk2,
-    framer: sn::Framer,
-    bits: Vec<sn::Bit>,
-    out: Vec<Word>,
-}
-
-impl SnRx {
-    fn new(rate: f64) -> Self {
-        SnRx { rx: sn::Fsk2::new(rate), framer: sn::Framer::new(), bits: Vec::new(), out: Vec::new() }
-    }
-
-    /// Decode `iq`; each framer output with its channel-sample instant.
-    fn push(&mut self, iq: &[Complex32], mut each: impl FnMut(Word, f64)) {
-        self.bits.clear();
-        self.rx.push(iq, &mut self.bits);
-        for b in &self.bits {
-            self.out.clear();
-            self.framer.push(b.soft, &mut self.out);
-            for &o in &self.out {
-                each(o, b.sample);
-            }
-        }
-    }
-}
-
-const PROBE_BANK: BankConfig = BankConfig {
-    cqpsk: true,
-    cqpsk_eq: false,
-    c4fm: true,
-    eq_taps: 0,
-    eq_mu: 0.02,
-    framer: crate::p25::frame::FramerOptions { flywheel: true, flywheel_errs: 12, nid_recover: true, nid_max_errs: 11 },
-    soft: true,
-    // (A probe is short: it tells the modulation by which kind decodes.)
-    detect: false,
-};
 
 /// One hop of the scan: the spectrum, then a probe on each carrier that
 /// stands out and each frequency looked for. The probes may be shared out
@@ -929,23 +505,20 @@ struct ProbePart {
     blocks: u64,
     /// Blocks between looks at the targets' carriers (~20 ms).
     meter_stride: u64,
-    cells: Vec<f32>,
-    sorted: Vec<f32>,
-    groups: Vec<Group>,
-    msgs: Vec<Message>,
+    noise: NoiseFloor,
 }
 
-/// A target's carrier is up when its band is this much over the floor (power ratio, 6 dB).
-const UP_RATIO: f64 = 4.0;
-/// Half the width a target's carrier is measured over, Hz.
+/// A target's carrier is up at this over the noise, dB, within ± this, Hz ([`NoiseFloor::snr`]). More of both than the
+/// finder asks of one it follows ([`crate::finder`]): each look is one block, not an average, and nobody has seen where
+/// the carrier is, only where it should be, which a radio's error moves it from.
+const UP_DB: f64 = 4.8;
 const METER_HALF_HZ: f64 = 5_000.0;
-/// A peak this close to a target is its signal, Hz.
-const SAME_SIGNAL_HZ: f64 = 6_000.0;
 
 impl ProbePart {
-    fn new(chz: Channelizer, cells: usize) -> Self {
+    fn new(chz: Channelizer) -> Self {
         let meter_stride = ((0.02 / chz.block_seconds()).round() as u64).max(1);
-        ProbePart { chz, probes: Vec::new(), blocks: 0, meter_stride, cells: vec![0.0; cells], sorted: Vec::with_capacity(cells), groups: Vec::new(), msgs: Vec::new() }
+        let noise = NoiseFloor::new(false, chz.fs());
+        ProbePart { chz, probes: Vec::new(), blocks: 0, meter_stride, noise }
     }
 
     /// Samples through the probes, until `until` blocks have run (the rest dropped).
@@ -960,26 +533,28 @@ impl ProbePart {
         }
     }
 
+    fn add(&mut self, center: f64, peak: Peak, runs: Receivers, target: Option<f64>) {
+        // (A frequency looked for with no peak on it has no width.)
+        let width = (peak.width_hz > 0.0).then_some(peak.width_hz);
+        let rx = Identifier::new(&mut self.chz, center, peak.offset_hz, width, runs, 0.0);
+        // (Nothing seen there yet: as wide as what it is probed for.)
+        let shape = width.map_or(if runs.tetra { crate::tetra::WIDTH } else { ChannelWidth::narrow(CUTOFF_HZ) }, |w| ChannelWidth::narrow(w / 2.0));
+        self.probes.push(Probe { peak, rx, target, wide: shape.wide(), up: 0, looks: 0, peak_db: f64::NEG_INFINITY });
+    }
+
     fn on_block(&mut self, last: bool) {
-        let rate = self.chz.output_rate();
         for p in &mut self.probes {
-            p.feed(&self.chz, rate, &mut self.groups, &mut self.msgs, last);
+            p.rx.feed(&self.chz, last);
         }
         if !self.blocks.is_multiple_of(self.meter_stride) || !self.probes.iter().any(|p| p.target.is_some()) {
             return;
         }
-        // The floor: the median cell of the band's middle (its edges roll off).
-        self.chz.cell_powers(&mut self.cells);
-        let n = self.cells.len();
-        self.sorted.clear();
-        self.sorted.extend_from_slice(&self.cells[n / 10..n - n / 10]);
-        let mid = self.sorted.len() / 2;
-        let floor = (*self.sorted.select_nth_unstable_by(mid, f32::total_cmp).1 as f64).max(1e-30);
+        self.noise.take(&self.chz);
         for p in self.probes.iter_mut().filter(|p| p.target.is_some()) {
-            let r = self.chz.band_power(p.peak.offset_hz, METER_HALF_HZ) / floor;
+            let db = self.noise.snr(&self.chz, p.peak.offset_hz, METER_HALF_HZ, p.wide).map_or(f64::NEG_INFINITY, |r| 10.0 * r.log10());
             p.looks += 1;
-            p.up += (r >= UP_RATIO) as u64;
-            p.peak_db = p.peak_db.max(10.0 * r.max(1e-9).log10());
+            p.up += (db >= UP_DB) as u64;
+            p.peak_db = p.peak_db.max(db);
         }
     }
 }
@@ -988,11 +563,7 @@ impl HopScan {
     fn new(center: f64, band: Option<ScanRange>, cfg: &SurveyConfig, targets: Vec<f64>) -> Self {
         let rate = cfg.rate_hz;
         let chz = Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01);
-        // Cells of ~1 kHz or wider (a power of two dividing the FFT).
-        let mut cells = chz.fft_size();
-        while cells > 16 && rate / (cells as f64) < 900.0 {
-            cells /= 2;
-        }
+        let cells = spectrum_cells(&chz);
         let bs = chz.block_seconds();
         HopScan {
             center,
@@ -1011,7 +582,7 @@ impl HopScan {
             held: Vec::new(),
             // Handed over every 50 ms of samples: starting the threads is nothing beside that.
             batch: ((rate * 0.05) as usize).max(4096),
-            parts: vec![ProbePart::new(chz, cells)],
+            parts: vec![ProbePart::new(chz)],
         }
     }
 
@@ -1061,9 +632,8 @@ impl HopScan {
         if self.parts.iter().any(|p| p.blocks < until) {
             return None;
         }
-        let rate = self.parts[0].chz.output_rate();
-        let mut found: Vec<Candidate> = self.parts.iter().flat_map(|p| p.probes.iter().map(|x| x.candidate(self.center, self.band, rate))).collect();
-        found.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+        let mut found: Vec<Candidate> = self.parts.iter().flat_map(|p| p.probes.iter().map(|x| x.candidate(self.band))).collect();
+        found.sort_by(|a, b| a.signal.freq_hz.total_cmp(&b.signal.freq_hz));
         Some(found)
     }
 
@@ -1071,11 +641,11 @@ impl HopScan {
     /// out; false when there is nothing to probe.
     fn start_probes(&mut self) -> bool {
         let fs = self.parts[0].chz.fs();
-        let mut peaks: Vec<(Peak, Option<f64>)> = find_peaks(&self.rows, self.row.len(), fs, self.parts[0].chz.fft_size(), fs / 2.0 * USABLE).into_iter().map(|p| (p, None)).collect();
+        let mut peaks: Vec<(Peak, Option<f64>)> = find_peaks(&self.rows, self.row.len(), fs, self.parts[0].chz.fft_size(), fs / 2.0 * USABLE, MAX_PROBES).into_iter().map(|p| (p, None)).collect();
         // Each target is the carrier standing out there, else gets a probe of its own.
         for &t in &self.targets {
             let off = t - self.center;
-            match peaks.iter_mut().filter(|(p, x)| x.is_none() && (p.offset_hz - off).abs() < SAME_SIGNAL_HZ).min_by(|a, b| (a.0.offset_hz - off).abs().total_cmp(&(b.0.offset_hz - off).abs())) {
+            match peaks.iter_mut().filter(|(p, x)| x.is_none() && same_signal(p.offset_hz, off)).min_by(|a, b| (a.0.offset_hz - off).abs().total_cmp(&(b.0.offset_hz - off).abs())) {
                 Some(x) => x.1 = Some(t),
                 None => peaks.push((Peak { offset_hz: off, snr_db: 0.0, width_hz: 0.0, score: 0.0 }, Some(t))),
             }
@@ -1085,16 +655,14 @@ impl HopScan {
         }
         let n = self.threads.clamp(1, peaks.len());
         let per = peaks.len().div_ceil(n);
-        let cells = self.row.len();
         let rate = self.parts[0].chz.fs();
         for (k, share) in peaks.chunks(per).enumerate() {
             if k > 0 {
-                self.parts.push(ProbePart::new(Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01), cells));
+                self.parts.push(ProbePart::new(Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01)));
             }
             let part = &mut self.parts[k];
             for &(p, target) in share {
-                let probe = Probe::new(&mut part.chz, self.center, p, self.runs, target);
-                part.probes.push(probe);
+                part.add(self.center, p, self.runs, target);
             }
         }
         self.decoding = true;
@@ -1103,6 +671,44 @@ impl HopScan {
 
     fn spectrum(&self, bins: usize) -> Vec<f32> {
         self.parts[0].chz.power_spectrum(bins)
+    }
+}
+
+/// Signals a hop of a repeating scan listens to at once: the radio has nothing else to do.
+const LISTENS: usize = 6;
+/// A repeating scan stays this long at a hop at most, s, whatever is still to be listened to: the next pass's.
+const STAY_S: f64 = 10.0;
+
+/// One hop of a scan kept going.
+struct HopFind {
+    chz: Channelizer,
+    finder: Finder,
+    /// The radio, as it is tuned: the finder's to know what it reaches.
+    radio: SourceConfig,
+    left: u64,
+}
+
+impl HopFind {
+    fn new(center_hz: f64, rate_hz: f64, wants: Wants) -> Self {
+        let chz = Channelizer::new(rate_hz, MIN_CHANNEL_RATE, 1.0);
+        let finder = Finder::new(&chz, wants, LISTENS);
+        let left = (STAY_S / chz.block_seconds()).ceil() as u64;
+        HopFind { chz, finder, radio: SourceConfig { center_hz, rate_hz, guard_hz: rate_hz * (1.0 - USABLE) / 2.0, ..Default::default() }, left }
+    }
+
+    fn tuning(&self) -> Tuning {
+        Tuning { center_hz: self.radio.center_hz, ppm: 0.0 }
+    }
+
+    /// Samples of the hop: how many were taken, and whether there is no more to be had there.
+    fn push(&mut self, iq: &[Complex32]) -> (usize, bool) {
+        let (used, ran) = self.chz.feed(iq);
+        if ran {
+            let tuning = self.tuning();
+            self.finder.on_block(&mut self.chz, tuning, std::slice::from_ref(&self.radio));
+            self.left = self.left.saturating_sub(1);
+        }
+        (used, ran && (self.left == 0 || self.finder.settled()))
     }
 }
 
@@ -1122,7 +728,6 @@ struct SnMonitor {
     parser: sn::Parser,
     finder: PlanFinder,
     row: Vec<f32>,
-    sorted: Vec<f32>,
     cc_votes: BTreeMap<u16, u32>,
     /// System IDs: the OSW before a "this control channel" broadcast.
     sys_votes: BTreeMap<u16, u32>,
@@ -1136,16 +741,12 @@ struct SnMonitor {
 
 impl SnMonitor {
     fn new(chz: &Channelizer, center: f64) -> Self {
-        let mut cells = chz.fft_size();
-        while cells > 16 && chz.fs() / (cells as f64) < 900.0 {
-            cells /= 2;
-        }
+        let cells = spectrum_cells(chz);
         SnMonitor {
             rx: SnRx::new(chz.output_rate()),
             parser: sn::Parser::new(sn::Bandplan::Raw),
             finder: PlanFinder::new(center, chz.fs(), cells, chz.fs() / 2.0 * USABLE),
             row: vec![0.0; cells],
-            sorted: vec![0.0; cells],
             cc_votes: BTreeMap::new(),
             sys_votes: BTreeMap::new(),
             prev: None,
@@ -1180,14 +781,11 @@ impl SnMonitor {
         }
     }
 
-    /// One spectrum, scaled to its median (the noise floor), so gain steps don't count as carriers.
-    fn spectrum(&mut self, chz: &Channelizer, t: f64) {
+    /// One spectrum, scaled to the band's `noise` in the same block, so gain steps don't count as carriers.
+    fn spectrum(&mut self, chz: &Channelizer, noise: &NoiseFloor, t: f64) {
         chz.cell_powers(&mut self.row);
-        self.sorted.copy_from_slice(&self.row);
-        let mid = self.sorted.len() / 2;
-        let (_, m, _) = self.sorted.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        let m = m.max(1e-20);
-        self.row.iter_mut().for_each(|v| *v /= m);
+        let floor = noise.typical().max(1e-20) as f32;
+        self.row.iter_mut().for_each(|v| *v /= floor);
         self.finder.spectrum(&self.row, t);
     }
 
@@ -1223,7 +821,7 @@ struct Monitor {
     est_from: u64,
     blocks: u64,
     recenters: u32,
-    noise: Vec<f64>,
+    noise: NoiseFloor,
     snr: Option<f64>,
     secondary: BTreeSet<u64>,
     adjacent: Neighbours,
@@ -1260,7 +858,7 @@ impl Monitor {
             est_from: 2,
             blocks: 0,
             recenters: 0,
-            noise: vec![0.0; 64],
+            noise: NoiseFloor::new(false, cfg.rate_hz),
             snr: None,
             secondary: BTreeSet::new(),
             adjacent: Neighbours::default(),
@@ -1332,14 +930,13 @@ impl Monitor {
                 self.message(&m);
             }
         }
+        // (The band plan's spectra: only once it's known to be SmartNet.)
+        let learning = self.sn.rx.framer.good > 0;
+        if self.blocks % if learning { 2 } else { 4 } == 0 {
+            self.noise.take(&self.chz);
+        }
         if self.blocks % 4 == 0 {
-            self.chz.noise_profile(&mut self.noise);
-            let off = self.head_hz - self.center;
-            let fs = self.chz.fs();
-            let s = crate::dsp::channelizer::floor_slice(self.noise.len(), fs, off);
-            let nb = self.noise[s];
-            if nb > 0.0 {
-                let r = ((self.chz.band_power(off, 5000.0) - nb) / nb).max(1e-3);
+            if let Some(r) = self.noise.snr(&self.chz, self.head_hz - self.center, METER_HALF_HZ, None) {
                 self.snr = Some(self.snr.map_or(r, |v| v + 0.05 * (r - v)));
                 if let GainPhase::Measuring { snr, n, .. } = &mut self.gain {
                     *snr += r;
@@ -1347,9 +944,9 @@ impl Monitor {
                 }
             }
         }
-        if self.sn.rx.framer.good > 0 {
+        if learning {
             if self.blocks % 2 == 0 {
-                self.sn.spectrum(&self.chz, t);
+                self.sn.spectrum(&self.chz, &self.noise, t);
             }
             if self.blocks >= self.sn.next_fit || flush {
                 self.sn.next_fit = self.blocks + self.blocks_for(1.0);
@@ -1404,7 +1001,7 @@ impl Monitor {
                     .filter_map(|(&c, &n)| p.plan.rx_hz(c).map(|f| VoiceChannel { freq_hz: f, grants: n, tdma: false }))
                     .collect();
                 i.bandplan = if p.name == "400_custom" {
-                    format!("{} base {:.5} MHz, {} kHz steps from channel {}", p.name, p.base_hz / 1e6, p.spacing_hz / 1e3, p.offset)
+                    format!("{} base {}, {} kHz steps from channel {}", p.name, crate::mhz(p.base_hz), p.spacing_hz / 1e3, p.offset)
                 } else {
                     p.name.to_string()
                 };
@@ -1617,6 +1214,7 @@ fn target_plan(targets: &[f64], rate: f64, range: (f64, f64)) -> Vec<Hop> {
 enum Work {
     None,
     Hop(Box<HopScan>),
+    Find(Box<HopFind>),
     Monitor(Box<Monitor>),
 }
 
@@ -1645,10 +1243,25 @@ pub struct Survey {
     ppm: Option<f64>,
     /// The targets the scan has probed so far.
     probed: Vec<f64>,
+    /// Kept going: what is wanted of a signal; which pass this is, from 1; and what was heard since last asked.
+    wants: Option<Wants>,
+    pass: u32,
+    heard: Vec<Heard>,
 }
 
 impl Survey {
     pub fn new(cfg: SurveyConfig) -> Self {
+        Survey::with(cfg, None)
+    }
+
+    /// One that goes on scanning till it is stopped, telling of each signal once a pass ([`Survey::take_heard`]):
+    /// no candidates, and it listens to no control channel of its own accord. With one hop (a capture, a range the
+    /// radio takes in whole) it stays there.
+    pub fn repeating(cfg: SurveyConfig, wants: Wants) -> Self {
+        Survey::with(cfg, Some(wants))
+    }
+
+    fn with(cfg: SurveyConfig, wants: Option<Wants>) -> Self {
         let mut s = Survey {
             hops: Vec::new(),
             hop: 0,
@@ -1664,6 +1277,9 @@ impl Survey {
             clip: (0, 0),
             ppm: None,
             probed: Vec::new(),
+            wants,
+            pass: 1,
+            heard: Vec::new(),
             cfg,
         };
         s.rescan();
@@ -1675,6 +1291,7 @@ impl Survey {
         self.candidates.clear();
         self.probed.clear();
         self.message.clear();
+        self.pass = 1;
         self.stage = Stage::Scanning;
         let looking = !self.cfg.targets.is_empty();
         let half = self.cfg.rate_hz / 2.0 * USABLE;
@@ -1695,13 +1312,21 @@ impl Survey {
 
     fn go_hop(&mut self, i: usize) {
         self.hop = i;
-        let h = &self.hops[i];
         if self.cfg.fixed_center_hz.is_some() {
-            self.work = Work::Hop(Box::new(HopScan::new(self.center_hz, h.band, &self.cfg, h.targets.clone())));
+            self.work = self.at_hop(i);
         } else {
             self.work = Work::None;
-            self.pending = Some(Command::Tune(h.center));
+            self.pending = Some(Command::Tune(self.hops[i].center));
             self.awaiting = Some(AfterTune::Hop(i));
+        }
+    }
+
+    /// What is done at hop `i`, the radio there.
+    fn at_hop(&self, i: usize) -> Work {
+        let h = &self.hops[i];
+        match &self.wants {
+            Some(w) => Work::Find(Box::new(HopFind::new(self.center_hz, self.cfg.rate_hz, w.clone()))),
+            None => Work::Hop(Box::new(HopScan::new(self.center_hz, h.band, &self.cfg, h.targets.clone()))),
         }
     }
 
@@ -1712,7 +1337,7 @@ impl Survey {
         if self.cfg.fixed_center_hz.is_some() {
             if (freq_hz - self.center_hz).abs() > self.cfg.rate_hz / 2.0 * USABLE {
                 self.stage = Stage::Done;
-                self.message = format!("{:.5} MHz is outside the capture.", freq_hz / 1e6);
+                self.message = format!("{} is outside the capture.", crate::mhz(freq_hz));
                 self.work = Work::None;
                 return;
             }
@@ -1743,29 +1368,33 @@ impl Survey {
         self.center_hz = center_hz;
         self.skip = (self.cfg.settle_s * self.cfg.rate_hz) as u64;
         self.work = match after {
-            AfterTune::Hop(i) => Work::Hop(Box::new(HopScan::new(center_hz, self.hops[i].band, &self.cfg, self.hops[i].targets.clone()))),
+            AfterTune::Hop(i) => self.at_hop(i),
             AfterTune::Monitor(f) => Work::Monitor(Box::new(Monitor::new(center_hz, f, &self.cfg))),
         };
     }
 
-    /// RTL-SDR native unsigned 8-bit interleaved IQ.
-    pub fn push_u8(&mut self, bytes: &[u8]) {
+    /// A radio's samples in any format ([`IqSlice`]; real samples are made I/Q before they come
+    /// here). Clipping is counted where its rails say it ([`IqSlice::clipped`]): of 8- and 16-bit
+    /// samples, not float ones.
+    pub fn push_iq<'a>(&mut self, s: impl Into<IqSlice<'a>>) {
+        let s = s.into();
+        match s {
+            IqSlice::Iq(iq) => return self.take(iq),
+            IqSlice::Real16(_) => return,
+            _ => {}
+        }
+        self.clip.0 += (0..s.len()).filter(|&k| s.clipped(k)).count() as u64;
+        self.clip.1 += s.len() as u64;
         let mut iq = std::mem::take(&mut self.iq);
         iq.clear();
-        let mut clipped = 0u64;
-        for p in bytes.chunks_exact(2) {
-            if p[0] == 0 || p[0] == 255 || p[1] == 0 || p[1] == 255 {
-                clipped += 1;
-            }
-            iq.push(Complex32::new((p[0] as f32 - 127.5) / 127.5, (p[1] as f32 - 127.5) / 127.5));
+        iq.resize(s.len(), Complex32::default());
+        if s.to_iq(&mut iq) {
+            self.take(&iq);
         }
-        self.clip.0 += clipped;
-        self.clip.1 += iq.len() as u64;
-        self.push_iq(&iq);
         self.iq = iq;
     }
 
-    pub fn push_iq(&mut self, mut iq: &[Complex32]) {
+    fn take(&mut self, mut iq: &[Complex32]) {
         while !iq.is_empty() {
             if self.awaiting.is_some() {
                 return;
@@ -1785,6 +1414,16 @@ impl Survey {
                         self.next_hop();
                     }
                     return;
+                }
+                Work::Find(f) => {
+                    let (used, over) = f.push(iq);
+                    iq = &iq[used..];
+                    self.heard.extend(f.finder.take());
+                    if over && self.hops.len() > 1 {
+                        self.next_hop();
+                        return;
+                    }
+                    continue;
                 }
                 Work::Monitor(m) => {
                     let (used, ran) = m.chz.feed(iq);
@@ -1812,6 +1451,12 @@ impl Survey {
                     self.message = "The capture ended before the scan finished.".into();
                 }
             }
+            Work::Find(f) => {
+                let tuning = f.tuning();
+                f.finder.finish(&mut f.chz, tuning);
+                self.heard.extend(f.finder.take());
+                self.stage = Stage::Done;
+            }
             Work::None => {}
         }
     }
@@ -1827,17 +1472,17 @@ impl Survey {
                     self.ppm = m.info.ppm;
                 }
             }
-            Work::Hop(_) | Work::None => {}
+            Work::Hop(_) | Work::Find(_) | Work::None => {}
         }
     }
 
     fn merge(&mut self, found: Vec<Candidate>) {
         for c in found {
             // (Two targets close together are kept apart.)
-            match self.candidates.iter_mut().find(|x| (x.freq_hz - c.freq_hz).abs() < SAME_SIGNAL_HZ && (x.target.is_none() || c.target.is_none() || x.target == c.target)) {
+            match self.candidates.iter_mut().find(|x| same_signal(x.signal.freq_hz, c.signal.freq_hz) && (x.target.is_none() || c.target.is_none() || x.target == c.target)) {
                 Some(x) => {
                     let (target, up) = (x.target.or(c.target), match (x.up, c.up) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) });
-                    if (c.kind, c.score()) > (x.kind, x.score()) {
+                    if c.hearing().better(&x.hearing()) {
                         *x = c;
                     }
                     (x.target, x.up) = (target, up);
@@ -1845,10 +1490,16 @@ impl Survey {
                 None => self.candidates.push(c),
             }
         }
-        self.candidates.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+        self.candidates.sort_by(|a, b| a.signal.freq_hz.total_cmp(&b.signal.freq_hz));
     }
 
     fn next_hop(&mut self) {
+        if self.wants.is_some() {
+            let next = (self.hop + 1) % self.hops.len();
+            self.pass += u32::from(next == 0);
+            self.go_hop(next);
+            return;
+        }
         if self.hop + 1 < self.hops.len() && self.cfg.fixed_center_hz.is_none() {
             self.go_hop(self.hop + 1);
             return;
@@ -1858,8 +1509,8 @@ impl Survey {
             None => {
                 self.stage = Stage::Done;
                 self.work = Work::None;
-                let dmr = self.candidates.iter().filter(|c| c.kind == Kind::DmrControl).count();
-                let nxdn = self.candidates.iter().filter(|c| c.kind == Kind::NxdnControl).count();
+                let dmr = self.candidates.iter().filter(|c| c.signal.kind == Kind::DmrControl).count();
+                let nxdn = self.candidates.iter().filter(|c| c.signal.kind == Kind::NxdnControl).count();
                 let found: Vec<String> = [(dmr, "trunked DMR control / rest"), (nxdn, "NXDN control")].iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what} channel(s)")).collect();
                 let looked = self.cfg.targets.len();
                 self.message = if looked > 0 && !found.is_empty() {
@@ -1868,7 +1519,7 @@ impl Survey {
                     format!("No P25 or SmartNet control channel on the {looked} frequencies looked for.")
                 } else if !found.is_empty() {
                     format!("Found {} — add one below. No P25 or SmartNet control channel.", found.join(" and "))
-                } else if self.candidates.iter().any(|c| c.kind != Kind::Other) {
+                } else if self.candidates.iter().any(|c| c.signal.kind != Kind::Other) {
                     "P25, DMR or NXDN signals were found, but no control channel. Scan again, or add more bands.".into()
                 } else {
                     "No P25 or SmartNet control channel found. Check the antenna and gain, and add more bands.".into()
@@ -1880,8 +1531,8 @@ impl Survey {
     /// The control channel worth monitoring: one looked for first, then the
     /// best SNR among those decoding.
     pub fn best(&self) -> Option<f64> {
-        let rank = |c: &Candidate| (c.target.is_some(), c.score());
-        self.candidates.iter().filter(|c| matches!(c.kind, Kind::Control | Kind::SmartNet)).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.freq_hz)
+        let rank = |c: &Candidate| (c.target.is_some(), c.hearing().score());
+        self.candidates.iter().filter(|c| c.signal.kind.monitored()).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.signal.freq_hz)
     }
 
     /// The targets probed so far ([`SurveyConfig::targets`]; one out of the radio's range never is).
@@ -1909,6 +1560,14 @@ impl Survey {
             (self.hop + 1, self.hops.len(), h.band, h.center)
         })
     }
+    /// Which pass a scan kept going is on, from 1; None: it goes over its hops once.
+    pub fn pass(&self) -> Option<u32> {
+        (self.wants.is_some() && self.stage == Stage::Scanning).then_some(self.pass)
+    }
+    /// The signals a scan kept going has heard since last asked.
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard)
+    }
     /// The monitored channel's findings.
     pub fn system(&self) -> Option<&SystemInfo> {
         match &self.work {
@@ -1931,6 +1590,7 @@ impl Survey {
     pub fn spectrum(&self, bins: usize) -> Option<(f64, Vec<f32>)> {
         let bins = match &self.work {
             Work::Hop(h) => h.spectrum(bins),
+            Work::Find(f) => f.chz.power_spectrum(bins),
             Work::Monitor(m) => m.chz.power_spectrum(bins),
             Work::None => return None,
         };
@@ -1944,6 +1604,8 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identify::TetraFound;
+    use std::f64::consts::PI;
 
     fn rng(seed: u64) -> impl FnMut() -> f64 {
         let mut s = seed;
@@ -1991,31 +1653,6 @@ mod tests {
     }
 
     #[test]
-    fn an_nxdn_control_channel_is_recognised() {
-        use crate::nxdn::channel::Sr;
-        use crate::nxdn::layer3::build as l3;
-        use crate::nxdn::synth::{cac_frame, dibits, modulate};
-        use crate::nxdn::Rate;
-        let fs = 37_500.0;
-        let site = l3::site_info(0x2a << 12 | 0x07, 0x0200, 0, 0, [1, 0]);
-        let idle = l3::idle();
-        let frames: Vec<_> = (0..12).map(|k| cac_frame(Sr { structure: 2, ran: 7 }, if k % 3 == 0 { &site } else { &idle })).collect();
-        let mut d: Vec<u8> = (0..400u32).map(|i| (i.wrapping_mul(2654435761) >> 30) as u8).collect();
-        d.extend(dibits(&frames));
-        d.extend((0..800u32).map(|i| (i.wrapping_mul(2246822519) >> 30) as u8));
-        let mut ph = 0.0;
-        let iq = modulate(&d, None, Rate::N48, fs, 0.0, 1.0, &mut ph);
-        let mut probes = [NxdnProbe::new(Rate::N48, fs), NxdnProbe::new(Rate::N96, fs)];
-        for p in probes.iter_mut() {
-            p.push(&iq);
-        }
-        let best = probes.iter().max_by_key(|n| (n.cac, n.lich)).unwrap();
-        assert!(best.cac >= 10, "{} CACs", best.cac);
-        assert_eq!(best.found(), NxdnFound { rate: Rate::N48, ran: Some(7), location: Some((0x2a, 0x07)) });
-        assert_eq!(probes[1].cac, 0);
-    }
-
-    #[test]
     fn peaks_find_the_continuous_carrier_only() {
         let fs = 2_400_000.0;
         let x = air(fs, SPECTRUM_S + 0.05);
@@ -2038,7 +1675,7 @@ mod tests {
                 rows.extend_from_slice(&row);
             }
         }
-        let peaks = find_peaks(&rows, cells, fs, chz.fft_size(), fs / 2.0 * USABLE);
+        let peaks = find_peaks(&rows, cells, fs, chz.fft_size(), fs / 2.0 * USABLE, MAX_PROBES);
         assert!(!peaks.is_empty(), "nothing found");
         let p = peaks[0];
         assert!((p.offset_hz - 300_000.0).abs() < 800.0, "centre {:.0}", p.offset_hz);
@@ -2047,6 +1684,22 @@ mod tests {
         // The intermittent one is below the continuity threshold; the spur too narrow.
         assert!(peaks.iter().all(|p| (p.offset_hz + 500_000.0).abs() > 20_000.0), "voice counted: {peaks:?}");
         assert!(peaks.iter().all(|p| (p.offset_hz - 100_000.0).abs() > 20_000.0), "spur counted: {peaks:?}");
+    }
+
+    #[test]
+    fn the_sliding_quartile_is_the_windows() {
+        let mut u = rng(7);
+        let v: Vec<f64> = (0..300).map(|i| if i % 7 == 0 { 0.5 } else { u() }).collect();
+        for w in [1, 8, 40, 299, 400] {
+            let each: Vec<f64> = (0..v.len())
+                .map(|c| {
+                    let mut x = v[c.saturating_sub(w)..(c + w + 1).min(v.len())].to_vec();
+                    x.sort_by(f64::total_cmp);
+                    x[x.len() / 4]
+                })
+                .collect();
+            assert_eq!(lower_quartiles(&v, w), each, "{w}");
+        }
     }
 
     /// A capture of a DMR repeater 150 kHz above the centre, with a little noise.
@@ -2077,7 +1730,7 @@ mod tests {
                 fixed_center_hz: Some(851_000_000.0),
                 targets: targets.clone(),
                 probe_s: secs - SPECTRUM_S - 0.15,
-                receivers: Receivers::of_type("dmr"),
+                receivers: Receivers::of(trunk_recorder_plugin::SystemKind::Dmr),
                 threads,
                 ..Default::default()
             };
@@ -2088,11 +1741,11 @@ mod tests {
             assert_eq!(s.stage(), Stage::Done, "{threads} threads: {}", s.message());
             assert_eq!(s.probed(), &targets[..]);
             let on = |t: f64| s.candidates().iter().find(|c| c.target == Some(t)).unwrap_or_else(|| panic!("{t} not probed"));
-            assert!(matches!(on(851_150_000.0).kind, Kind::Dmr | Kind::DmrControl), "{threads} threads: {:?}", on(851_150_000.0).kind);
+            assert!(matches!(on(851_150_000.0).signal.kind, Kind::Dmr | Kind::DmrControl), "{threads} threads: {:?}", on(851_150_000.0).signal.kind);
             assert!(on(851_150_000.0).up.unwrap() > 0.5);
             // (The synthetic repeater is unfiltered: its splatter reaches 851.3.)
-            assert_eq!(on(851_300_000.0).kind, Kind::Other);
-            assert_eq!(on(850_800_000.0).kind, Kind::Other);
+            assert_eq!(on(851_300_000.0).signal.kind, Kind::Other);
+            assert_eq!(on(850_800_000.0).signal.kind, Kind::Other);
             assert!(on(850_800_000.0).up.unwrap() < 0.02, "up {:?}", on(850_800_000.0).up);
         }
     }
@@ -2109,12 +1762,41 @@ mod tests {
         let mut iq = crate::edacs::tests::modulate(&bits, fs, 2600.0, -200_000.0);
         crate::edacs::tests::noise(&mut iq, 0.1, 9);
         let secs = iq.len() as f64 / fs;
-        let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![850_800_000.0], probe_s: secs - SPECTRUM_S - 0.1, receivers: Receivers::of_type("edacs"), ..Default::default() };
+        let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![850_800_000.0], probe_s: secs - SPECTRUM_S - 0.1, receivers: Receivers::of(trunk_recorder_plugin::SystemKind::Edacs), ..Default::default() };
         let mut s = Survey::new(cfg);
         s.push_iq(&iq);
         let c = s.candidates().iter().find(|c| c.target.is_some()).expect("probed");
-        assert_eq!(c.kind, Kind::Edacs);
-        assert_eq!(c.identity.site(), Some(5));
+        assert_eq!(c.signal.kind, Kind::Edacs);
+        assert_eq!(c.signal.identity.site(), Some(5));
+    }
+
+    /// 16-bit samples count clipping as 8-bit ones do: a value at either rail, at the bits they hold.
+    #[test]
+    fn sixteen_bit_clipping_is_counted() {
+        let mut s = Survey::new(SurveyConfig { rate_hz: 1e6, fixed_center_hz: Some(851_000_000.0), ..Default::default() });
+        s.push_iq(IqSlice::I16(&[2047, 0, 0, -2048, 100, -100, 2046, -2047], crate::dsp::iq16::I16Scale::BITS12));
+        assert_eq!(s.clip, (2, 4));
+        s.push_iq(IqSlice::I16(&[i16::MAX, 0, i16::MIN + 1, 5], crate::dsp::iq16::I16Scale::BITS16));
+        assert_eq!(s.clip, (3, 6));
+    }
+
+    #[test]
+    fn a_tetra_carrier_is_recognised() {
+        use crate::tetra::synth;
+        let fs = 576_000.0;
+        let mut iq = synth::modulate(&synth::site_downlink(200), fs, 100_000.0, 0.0);
+        crate::edacs::tests::noise(&mut iq, 0.1, 9);
+        let secs = iq.len() as f64 / fs;
+        for (targets, runs) in [(vec![851_100_000.0], Receivers::of(trunk_recorder_plugin::SystemKind::Tetra)), (vec![], Receivers::ALL)] {
+            let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets, probe_s: secs - SPECTRUM_S - 0.1, receivers: runs, ..Default::default() };
+            let mut s = Survey::new(cfg);
+            s.push_iq(&iq);
+            let c = s.candidates().iter().find(|c| c.signal.kind == Kind::Tetra).unwrap_or_else(|| panic!("{:?}", s.candidates()));
+            assert!((c.signal.freq_hz - 851_100_000.0).abs() < 500.0, "{}", c.signal.freq_hz);
+            // (It fills a slice of the noise floor: not to be taken for the noise under itself.)
+            assert!(c.up.is_none_or(|up| up > 0.9) && c.snr_db > 10.0, "up {:?}, {:.1} dB", c.up, c.snr_db);
+            assert_eq!((c.signal.identity.site(), c.signal.identity.get(IdField::ColorCode), c.signal.tetra), (Some(401), Some(17), Some(TetraFound { main_hz: Some(858_562_500.0) })));
+        }
     }
 
     #[test]
@@ -2201,6 +1883,55 @@ mod tests {
             assert!(all.iter().any(|h| (f - h.center).abs() <= half), "{f} uncovered");
             f += 5000.0;
         }
+    }
+
+    /// Kept going, it goes round the hops: a signal is told of once a pass, listened to while that is wanted, and a
+    /// hop with nothing to listen to is soon left.
+    #[test]
+    fn a_scan_kept_going_goes_round() {
+        use crate::finder::Want;
+        use std::sync::{Arc, Mutex};
+        let fs = 960_000.0;
+        // A repeater 150 kHz up, longer on than any stay.
+        let tx = crate::dmr::synth::Tx { cc: 3, slot: 1, talkgroup: 101, source: 2001, superframes: 24, idle_before: 4, idle_after: 4, csbks: vec![], mobile: false };
+        let air = crate::dmr::synth::modulate(&crate::dmr::synth::dibits(&tx), fs, 150_000.0, 0.05, &mut 0.0);
+        let known = Arc::new(Mutex::new(false));
+        let k = known.clone();
+        let own = |lo: f64, hi: f64| ScanRange::own(HzRange { lo_hz: lo, hi_hz: hi }).unwrap();
+        let cfg = SurveyConfig { rate_hz: fs, ranges: vec![own(451.9e6, 452.1e6), own(460.0e6, 460.2e6)], ..Default::default() };
+        let mut s = Survey::repeating(cfg, Arc::new(move |_| if *k.lock().unwrap() { Want::Count } else { Want::Listen(Receivers::ALL) }));
+        let (mut heard, mut stays) = (Vec::new(), Vec::new());
+        let (mut center, mut at, mut seed) = (0.0, 0, 11);
+        while s.pass().unwrap() < 4 {
+            if let Some(Command::Tune(f)) = s.command() {
+                stays.push((f, 0));
+                (center, at) = (f, 0);
+                s.tuned(f);
+            }
+            // It is on the first hop; the other is quiet.
+            let n = (fs * 0.05) as usize;
+            let mut iq = vec![Complex32::default(); n];
+            crate::nxdn::synth::add_noise(&mut iq, 0.05, &mut seed);
+            if center == 452.0e6 {
+                iq.iter_mut().zip(&air[at..]).for_each(|(x, y)| *x += y);
+            }
+            at += n;
+            stays.last_mut().unwrap().1 += 1;
+            s.push_iq(&iq[..]);
+            heard.extend(s.take_heard());
+            *known.lock().unwrap() = !heard.is_empty();
+        }
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert!(heard.iter().all(|h| h.began && (h.freq_hz - 452.15e6).abs() < 2_500.0));
+        assert!(heard[0].signal.as_ref().is_some_and(|x| x.dmr.is_some()) && heard[1..].iter().all(|h| h.signal.is_none()), "{heard:?}");
+        assert!(s.candidates().is_empty() && s.stage() == Stage::Scanning);
+        // (Of 50 ms each: the first listens; the rest look, and go on.)
+        assert!(stays[0].1 > 40 && stays[1..6].iter().all(|x| x.1 <= 20), "{stays:?}");
+        // Stopped to listen to one, it is no longer going round; scanned again, it is from the start.
+        s.listen(452.15e6);
+        assert_eq!(s.pass(), None);
+        s.rescan();
+        assert_eq!(s.pass(), Some(1));
     }
 
     #[test]

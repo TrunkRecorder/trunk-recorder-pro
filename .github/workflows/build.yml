@@ -8,8 +8,9 @@
 # and the browser (WebAssembly) build.
 #
 # macOS signing is optional. With these repository secrets the app is signed
-# with a Developer ID and the DMG notarized; without them it is signed ad hoc
-# (users confirm it once in System Settings → Privacy & Security):
+# with a Developer ID and, for a release (a v* tag), the DMG notarized; without
+# them it is signed ad hoc (users confirm it once in System Settings → Privacy &
+# Security):
 #   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY,
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
 # (docs/developer/macos-signing.md: making the certificate and setting them).
@@ -27,6 +28,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # RadioReference's app key for Trunk Recorder Pro, built in (radioreference.rs). Empty on forks'
+  # PRs: such a build asks for one at sign-in.
+  TRP_RADIOREFERENCE_APP_KEY: ${{ secrets.TRP_RADIOREFERENCE_APP_KEY }}
 
 jobs:
   meta:
@@ -43,6 +47,11 @@ jobs:
             v=${GITHUB_REF_NAME#v}
             if [[ "$v" != "$cargo_v" && "$v" != "$cargo_v"-* ]]; then
               echo "::error::tag $GITHUB_REF_NAME doesn't match Cargo.toml version $cargo_v"
+              exit 1
+            fi
+            # A release names the corpus's expected output as its own (not for a prerelease).
+            if [[ "$v" == "$cargo_v" ]] && ls corpus/expected/*/next.jsonl >/dev/null 2>&1; then
+              echo "::error::corpus/expected has next.jsonl: run trunk-pro tool corpus release $v and commit it before tagging"
               exit 1
             fi
           else
@@ -100,6 +109,14 @@ jobs:
       - run: cargo test --release --workspace --locked
       - run: cargo check --release -p trunk-web --target wasm32-unknown-unknown --locked
 
+  # The Linux menu entry: distributions validate it when it's installed (Gentoo's QA check, for one).
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
+      - run: desktop-file-validate packaging/linux/trunk-pro.desktop
+
   # CPU cost: the instructions each stage takes on synthetic IQ, against
   # perf/baseline.json (perf/gate.py; fails when one rises more than 2%).
   # Valgrind's count is exact, so the compiler is pinned: a new Rust moves
@@ -155,7 +172,7 @@ jobs:
         env: { CHROME: /usr/bin/google-chrome }
 
   build:
-    needs: [meta, web, test]
+    needs: [meta, web, test, desktop]
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +232,8 @@ jobs:
 
       - name: Build (Windows)
         if: startsWith(matrix.kind, 'windows')
-        env: { RUSTFLAGS: "-C target-feature=+crt-static" }
+        # (RUSTFLAGS replaces .cargo/config.toml's flags: the x86-64 branch alignment is said again here.)
+        env: { RUSTFLAGS: "-C target-feature=+crt-static -C llvm-args=-x86-branches-within-32B-boundaries" }
         shell: bash
         run: |
           cargo build --locked --profile dist -p trunk-pro --target ${{ matrix.target }}
@@ -228,12 +246,14 @@ jobs:
           "./$BIN" --version
           "./$BIN" --help | head -3
 
+      # Notarized for a release only: Apple's notary service can keep a build waiting for hours, and
+      # only a release's DMG is what people download. (Without these, package.sh signs and skips it.)
       - name: Package
         shell: bash
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_APP_PASSWORD || '' }}
         run: packaging/package.sh ${{ matrix.kind }} "$VERSION" "$BIN" pkg
 
       - uses: actions/upload-artifact@v7

@@ -9,12 +9,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { App } from "./App.tsx";
-import { AccessSection, enableWith, unencrypted } from "./Access.tsx";
+import { AccessSection, enableWith, pairAddresses, pairingLink, unencrypted } from "./Access.tsx";
+import { QrCode } from "./qr.ts";
 import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
-import { InterfacesPage } from "./Interfaces.tsx";
-import { UserPasskeys } from "./Passkeys.tsx";
+import { InterfaceSetupPanel } from "./Interfaces.tsx";
+import { day, UserPasskeys } from "./Passkeys.tsx";
 import type { ApiAccess, Config, EngineStatus, FromRecorder, Phase, PlatformInfo, Reach, TgRow, ToRecorder } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -24,7 +25,7 @@ const nav = (html: string) => text(/<nav class="rail-nav"[\s\S]*?<\/nav>/.exec(h
 function full(): Config {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }));
-  c.plugins = { openmhz: { enabled: true, settings: { apiKey: "secret" } } };
+  c.plugins = { openmhz: { nextCopyId: 2, copies: [{ id: 1, enabled: true, settings: { apiKey: "secret" } }] } };
   c.keys = { fleet: { file: "/keys.ekc", passwordFile: "/pw" } };
   c.storage = { backend: "postgres", url: "postgres://u:p@db/trp", retentionDays: 120, commitSeconds: 300 };
   c.server.auth = { enabled: true, users: { luke: { access: "control", token: { hash: "aa", created: 1_763_000_000 } }, kiosk: { access: "listen", token: { hash: "bb", created: 1_763_100_000 } } } };
@@ -55,9 +56,9 @@ function hello(c: Config, access: ApiAccess, user?: string, phase: Phase = "idle
   transport.onMessage({ type: "status", status: { systems: [], recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: [] });
 }
 
-const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
+const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["events"], ["events", "dcfd"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
 const row = { tg: 101, alphaTag: "Fire Dispatch", ignore: false } as TgRow;
-const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [] };
+const sys = { name: "dcfd", key: "sys/dcfd", kind: "p25" as const, status: null, sites: [], scopes: [], enabled: true };
 
 test("View: every page renders on the config it's given, without setup, plugins, interfaces, Start or editors", () => {
   hello(redacted(), "listen", "kiosk");
@@ -175,7 +176,7 @@ test("Access: each user's passkeys by name, to remove; Add passkey for this brow
   const html = renderToString(<AccessSection c={c} />);
   assert.match(text(html), /luke .*Mac Safari .*iPhone .*Add passkey .*kiosk .*Wall tablet/);
   // Each passkey's day beside its name: one added unnoticed (a stolen session's) shows when.
-  const added = (t: number) => new Date(t * 1000).toLocaleDateString();
+  const added = day;
   for (const [name, t] of [["Mac Safari", 1_763_200_000], ["iPhone", 1_763_300_000], ["Wall tablet", 1_763_200_000]] as const) assert.ok(text(html).includes(`${name} ${added(t)}`), `${name}: ${added(t)}`);
   assert.equal(html.match(/>Add passkey</g)?.length, 1, "only for luke, signed in here");
   for (const l of ["Remove luke's passkey Mac Safari", "Remove luke's passkey iPhone", "Remove kiosk's passkey Wall tablet", "Remove luke's token", "Remove kiosk's token"]) assert.match(html, new RegExp(`aria-label="${l.replace("'", "&#x27;")}"`), l);
@@ -216,7 +217,7 @@ const NAME_BUTTON = /<button type="button" class="btn ghost small" title="Signed
 
 test("Top bar: the signed-in name opens their passkeys where passkeys work, any role, and Sign out everywhere; nothing passkey-related elsewhere or signed out", async () => {
   setView("overview");
-  const added = new Date(1_763_200_000_000).toLocaleDateString();
+  const added = day(1_763_200_000);
   // View, signed in, passkeys work here: the name opens them; Sign out beside it.
   await helloSession(redacted(), "listen", "kiosk", true, false, [{ id: "AQID", name: "Wall tablet", created: 1_763_200_000 }]);
   let html = renderToString(<App />);
@@ -322,6 +323,41 @@ test("Access: a user just made shows their token's secret once, to copy", () => 
   assert.doesNotMatch(text(renderToString(<AccessSection c={full()} />)), /trp_/, "nowhere else");
 });
 
+test("Access: a View token's banner has a QR code any app pairs with, at an address other devices reach; an Admin's has none", () => {
+  const secret = "trp_" + "0123abcd".repeat(8);
+  const made = { name: "Joe's iPhone", access: "listen" as const, secret };
+  // Setup opened on the recorder's own computer, which listens there only: no address a phone could use.
+  const route = (via: Reach["routes"][number]["via"], url: string) => ({ via, url, public: false, direct: via === "network" });
+  const bind = { address: "0.0.0.0", listen: "every" as const };
+  hosted({ now: bind, saved: bind, flag: false, routes: [route("local", "http://localhost:8080")] });
+  const none = text(renderToString(<AccessSection c={full()} made={made} />));
+  assert.match(none, /Scan with an app/);
+  assert.match(none, /No other device reaches this recorder/);
+  assert.doesNotMatch(renderToString(<AccessSection c={full()} made={made} />), /class="qr"/, "no code for an address only this computer has");
+  // Reached on the LAN and over Tailscale Serve: the first is the code's, the other offered.
+  hosted({ now: bind, saved: bind, flag: false, routes: [route("local", "http://localhost:8080"), route("network", "http://192.168.1.20:8080"), route("tailscaleServe", "https://radio.tail1.ts.net")] });
+  assert.deepEqual(pairAddresses({ origin: "http://localhost:8080", hostname: "localhost" }, snapshot().reach), ["http://192.168.1.20:8080", "https://radio.tail1.ts.net"]);
+  assert.deepEqual(pairAddresses({ origin: "https://radio.tail1.ts.net", hostname: "radio.tail1.ts.net" }, snapshot().reach), ["https://radio.tail1.ts.net", "http://192.168.1.20:8080"], "the page's own address first, once");
+  const html = renderToString(<AccessSection c={full()} made={made} />);
+  assert.match(html, /<svg class="qr"[^>]*aria-label="QR code: this recorder&#x27;s address and the token"/);
+  assert.match(html, /<option value="https:\/\/radio.tail1.ts.net">/);
+  // The payload: the address, the secret and the name, each percent-encoded (docs/api/README.md, Pairing with a QR code).
+  const link = pairingLink("http://192.168.1.20:8080", secret, "Joe's iPhone");
+  assert.equal(link, `trp://pair?url=http%3A%2F%2F192.168.1.20%3A8080&token=${secret}&name=Joe's%20iPhone`);
+  const url = new URL(link);
+  assert.equal(url.protocol, "trp:");
+  assert.equal(url.host, "pair");
+  assert.equal(url.searchParams.get("url"), "http://192.168.1.20:8080");
+  assert.equal(url.searchParams.get("token"), secret);
+  assert.equal(url.searchParams.get("name"), "Joe's iPhone");
+  assert.equal(pairingLink("https://t.example:8443", "trp_x", "a&b=c#d").split("&").length, 3, "no name can add a field");
+  // The code on screen is that link: the size the link needs.
+  const qr = QrCode.encodeText(link)!;
+  assert.match(html, new RegExp(`viewBox="0 0 ${qr.size + 8} ${qr.size + 8}"`));
+  assert.equal(text(renderToString(<AccessSection c={full()} made={{ name: "luke", access: "control", secret }} />)).includes("Scan with"), false);
+  assert.doesNotMatch(renderToString(<AccessSection c={full()} />), /class="qr"/, "only while the secret is on screen");
+});
+
 test("Access: signing in turns on only after this browser signed in as an Admin", async () => {
   const off = full();
   off.server.auth = { enabled: false };
@@ -363,13 +399,31 @@ test("Access: signing in turns on only after this browser signed in as an Admin"
 
 test("Interfaces: with signing in on, an allowed origin needs an Admin's token too", () => {
   hello(full(), "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(control, with an Admin token\)/);
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(control, with an Admin token\)/);
   const off = full();
   off.server.auth!.enabled = false;
   hello(off, "control");
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(with control\)/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(with control\)/);
   assert.equal(snapshot().user, null);
+});
+
+test("Interfaces: one written for an API this recorder no longer takes says it needs an update; one too new, a newer recorder", () => {
+  const c = full();
+  c.server.interfaces = { old: { port: 8081, enabled: true, access: "listen", path: "" }, next: { port: 8082, enabled: true, access: "listen", path: "" }, ok: { port: 8083, enabled: true, access: "listen", path: "" } };
+  hello(c, "control");
+  const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer", apiWhy: string | null = null) => ({
+    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit, apiWhy,
+    manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
+  });
+  transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate", "Needs an update from its author (interface API 1)"), row("next", 3, "needsNewer", "Needs a newer Trunk Recorder Pro (interface API 3)"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
+  const html = renderToString(<InterfaceSetupPanel />);
+  const page = text(html);
+  assert.match(page, /Iface old\s*v1\.0\.0\s*Not reviewed\s*Needs an update/);
+  assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
+  assert.doesNotMatch(page, /Iface ok\s*v1\.0\.0\s*Not reviewed\s*Needs/);
+  assert.match(html, /title="Needs an update from its author \(interface API 1\)">Needs an update</, "why, in the recorder's words");
+  assert.match(html, /title="Needs a newer Trunk Recorder Pro \(interface API 3\)">/);
 });
 
 test("Access: each user signed out everywhere from their row, signing in on; Unencrypted over plain HTTP from another computer", () => {
@@ -399,27 +453,28 @@ test("Access: each user signed out everywhere from their row, signing in on; Une
 test("Interfaces: HTTPS's certificate and key, and the host name, beside the ports", () => {
   const c = full();
   hello(c, "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /HTTPS every port .* Off/);
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HTTPS every port .* Off/);
   c.server.tls = { cert: "/etc/ssl/radiobox.crt", key: "/etc/ssl/radiobox.key" };
   hello(c, "control", "luke");
-  const html = renderToString(<InterfacesPage />);
+  const html = renderToString(<InterfaceSetupPanel />);
   assert.match(html, /aria-label="Certificate" [^>]*value="\/etc\/ssl\/radiobox.crt"/);
   assert.match(html, /aria-label="Key" [^>]*value="\/etc\/ssl\/radiobox.key"/);
   assert.match(text(html), /From next restart/, "served over plain HTTP until then");
   assert.match(text(html), /HSTS a year .* Off/, "HSTS: off unless set");
   c.server.tls.hsts = true;
   hello(c, "control", "luke");
-  assert.match(text(renderToString(<InterfacesPage />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
   assert.match(text(html), /Host name passkeys .* None/);
   c.server.hostname = "radiobox.tail1234.ts.net";
   hello(c, "control", "luke");
-  assert.match(renderToString(<InterfacesPage />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
+  assert.match(renderToString(<InterfaceSetupPanel />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
 });
 
-/** The recorder's `host` message, with where it can be reached (and, `container`, inside one). */
+/** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
 function hosted(reach: Reach, container: string | null = null): void {
-  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container, reach } as unknown as PlatformInfo });
+  transport.onMessage({ type: "host", t: 1, values: {}, platform: { container } as unknown as PlatformInfo, problems: [] });
+  transport.onMessage({ type: "reach", ...reach });
 }
 
 test("Access: Direct connections, this computer only or other devices too (server.bind), and every way it can be reached (forum: can you access from other devices?)", () => {
@@ -454,6 +509,16 @@ test("Access: Direct connections, this computer only or other devices too (serve
   assert.match(open, /Network en0 .*http:\/\/192\.168\.1\.100:8080 .*Tailnet utun4 .*http:\/\/radio\.tail1234\.ts\.net:8080/);
   assert.match(open, /Sign-in is off: anyone who can open these can change settings/);
   assert.doesNotMatch(open, /Restart to apply/);
+  assert.doesNotMatch(text(html), /Announce on this network/, "this computer alone: nothing to announce");
+  assert.match(open, /Announce on this network .*Once it listens on other devices' network/);
+  hosted({ ...every, advertised: "Luke's Mac mini (2)" });
+  const announced = renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, name: "Shack" } }} />);
+  assert.match(text(announced), /Apps list it as “Luke's Mac mini \(2\)”/, "the name in use, renamed when another recorder has it");
+  assert.match(announced, /aria-label="Recorder name" [^>]*value="Shack"/);
+  assert.match(text(announced), /Tabs say “Shack · Trunk Recorder Pro”/, "the name is the tab title's too (#382)");
+  const quiet = text(renderToString(<AccessSection c={{ ...lan, server: { ...lan.server, advertise: false } }} />));
+  assert.match(quiet, /Off: apps list it only by an address typed in/);
+  assert.match(quiet, /Name .*Browser tabs and apps on the network\. Empty: this computer's name/, "named whether announced or not: the tab title");
   const on = { ...lan, server: { ...lan.server, auth: full().server.auth } };
   assert.doesNotMatch(text(renderToString(<AccessSection c={on} />)), /Sign-in is off/, "not with sign-in on");
 
@@ -468,5 +533,5 @@ test("Access: Direct connections, this computer only or other devices too (serve
   hosted({ ...local, saved: { address: "192.168.1.20", listen: "one" } });
   assert.match(text(renderToString(<AccessSection c={{ ...off, server: { ...off.server, bind: "192.168.1.20" } }} />)), /Devices that reach 192\.168\.1\.20, as the config says/);
   hosted(every);
-  assert.match(text(renderToString(<InterfacesPage />)), /Listening on 0\.0\.0\.0 , every address/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Listening on 0\.0\.0\.0 , every address/);
 });

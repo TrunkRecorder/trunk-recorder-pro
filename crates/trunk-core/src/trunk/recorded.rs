@@ -27,11 +27,25 @@ pub struct Recorded {
     /// How far off its channel the voice came in, Hz from the nominal
     /// frequency: the sum of the measurements and their number.
     freq_error: (f64, u32),
+    /// Where the site moved it to another channel, in order ([`Seam`]).
+    pub seams: Vec<Seam>,
+    /// Samples of filler [`Recorded::trim`] took out: the transmissions were this much longer on the air.
+    pub filler: usize,
+}
+
+/// Where a call's recording went on on another channel, the site having moved
+/// the call ([`super::calls::RecorderHost::relocate`]): the channel it left,
+/// how far its audio had come (samples) and when (sample-clock seconds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seam {
+    pub left_hz: u64,
+    pub at_sample: usize,
+    pub at_s: f64,
 }
 
 impl Recorded {
     pub fn new(inband: InBandSpec) -> Self {
-        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0) }
+        Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0), seams: Vec::new(), filler: 0 }
     }
 
     /// Voice heard by air time `now_s`: `samples`, and (digital) the frames
@@ -81,16 +95,27 @@ impl Recorded {
 
     /// Leave out what the saved call won't have: transmissions shorter than
     /// `min_tx_s` and encrypted ones not decrypted ([`Transmissions::kept`]),
-    /// their frames, tones and error summary with them. Each source is placed
-    /// in the audio first, and moves with it.
+    /// and what filled a transmission's end after its radio unkeyed ([`CallFrames::filler`];
+    /// a transmission's length is with it, as it was on the air), their frames, tones and error
+    /// summary with them. Each source is placed in the audio first, and moves with it.
     pub fn trim(&mut self, sources: &mut [CallSource], min_tx_s: f64) {
         self.finish();
         self.tx.place(sources, self.audio.len());
-        if let Some(ranges) = self.tx.kept(self.audio.len(), min_tx_s, SAMPLE_RATE) {
+        let len = self.audio.len();
+        let kept = self.tx.kept(len, min_tx_s, SAMPLE_RATE);
+        let voice = self.frames.without_filler(kept.as_deref().unwrap_or(&[0..len]), len);
+        let total = |r: &[Range<usize>]| r.iter().map(Range::len).sum::<usize>();
+        if let Some(v) = &voice {
+            self.filler += kept.as_deref().map_or(len, total) - total(v);
+        }
+        if let Some(ranges) = voice.or(kept) {
             // Kept audio before it (a source in a part left out starts where the next kept part does).
             let moved = |p: usize| ranges.iter().map(|r| p.clamp(r.start, r.end) - r.start).sum::<usize>();
             for s in sources.iter_mut() {
                 s.audio_pos = s.audio_pos.map(moved);
+            }
+            for s in &mut self.seams {
+                s.at_sample = moved(s.at_sample);
             }
             self.keep(&ranges);
             self.tx = Default::default();
@@ -110,10 +135,47 @@ impl Recorded {
             return 0.0;
         }
         let iv = &self.frames.errors.intervals;
-        if iv.is_empty() {
+        if iv.is_empty() && self.frames.count() == 0 {
             return self.audio.len() as f64 / SAMPLE_RATE as f64;
         }
         let good: u32 = iv.iter().map(|i| i.frames - i.bad_frames).sum();
-        good as f64 * crate::mbe::FRAME_SAMPLES as f64 / SAMPLE_RATE as f64
+        good as f64 * self.frames.errors.frame_samples() as f64 / SAMPLE_RATE as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::frames::Codec;
+    use super::*;
+    use crate::mbe::{Kind, FRAME_SAMPLES};
+
+    fn say(r: &mut Recorded, frames: usize, filler: usize, at_s: f64) {
+        for k in 0..frames {
+            let kind = if k + filler >= frames { Kind::Repeat } else { Kind::Voice };
+            let f = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None };
+            r.push(&[0.1; FRAME_SAMPLES], &[f], at_s);
+        }
+        r.frames.filler(filler, 0);
+    }
+
+    /// Two transmissions, each ending in filler: cut from both, with what comes after moved up. The
+    /// second is kept: it was as long as asked on the air, though its voice alone isn't.
+    #[test]
+    fn trimming_cuts_filler_and_keeps_a_short_reply() {
+        let mut r = Recorded::new(InBandSpec::default());
+        say(&mut r, 54, 4, 1.0);
+        r.seams.push(Seam { left_hz: 1, at_sample: r.audio.len(), at_s: 5.0 });
+        say(&mut r, 27, 5, 5.0);
+        // (0.54 s with its filler, 0.44 s without.)
+        r.trim(&mut [], 0.5);
+        assert_eq!((r.audio.len(), r.frames.count(), r.filler), (72 * FRAME_SAMPLES, 72, 9 * FRAME_SAMPLES));
+        assert_eq!(r.frames.errors.clean_share(), Some(1.0));
+        assert_eq!(r.seams[0].at_sample, 50 * FRAME_SAMPLES);
+        // Nothing but filler: no voice.
+        let mut r = Recorded::new(InBandSpec::default());
+        say(&mut r, 9, 9, 1.0);
+        assert_eq!(r.clean_s(), 0.0);
+        r.trim(&mut [], 0.0);
+        assert!(r.audio.is_empty() && r.clean_s() == 0.0);
     }
 }

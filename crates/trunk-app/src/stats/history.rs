@@ -267,6 +267,11 @@ impl History {
         self.cap
     }
 
+    /// Series `key`'s minutes measured, oldest first: each one's start (Unix s) and average.
+    pub fn minutes(&self, key: &str) -> impl Iterator<Item = (i64, f32)> + '_ {
+        self.series.get(key).into_iter().flat_map(|g| g.vals.iter().enumerate().filter(|(_, p)| p[0].is_finite()).map(move |(i, p)| ((g.first + i as i64) * 60, p[0])))
+    }
+
     /// The first minute kept (Unix s), of any series.
     pub fn first(&self) -> Option<i64> {
         self.series.values().filter(|g| !g.vals.is_empty()).map(|g| g.first * 60).min()

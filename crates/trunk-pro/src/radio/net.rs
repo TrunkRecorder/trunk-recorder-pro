@@ -8,14 +8,6 @@ use std::time::{Duration, Instant};
 pub const CONNECT: Duration = Duration::from_secs(5);
 /// How long a read waits before a stream's loop looks at `stop` and the controls again.
 pub const POLL: Duration = Duration::from_millis(50);
-/// A stream that has said nothing for this long has stopped.
-pub const SILENT: Duration = Duration::from_secs(3);
-
-/// What a radio on the network of `kind` ("rtlsdr", "spyserver") at `server` (`host:port`) is remembered by
-/// ([`super::remember`]).
-pub fn key(kind: &str, server: &str) -> String {
-    format!("{kind}:{}", server.to_lowercase())
-}
 
 /// A TCP connection to `target` (`host:port`): each address it names is tried in turn, `within` each.
 /// Commands are small and wait for nothing, so Nagle's delay is off.

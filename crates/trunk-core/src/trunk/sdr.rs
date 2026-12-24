@@ -111,7 +111,8 @@ fn kind_code(k: Kind) -> u8 {
     match k {
         Kind::Voice => 0,
         Kind::Repeat => 1,
-        Kind::Muted => 2,
+        // (A kind this build has no name for is not voice: it has no code of its own.)
+        Kind::Muted | Kind::Other => 2,
         Kind::Erasure => 3,
         Kind::Tone => 4,
     }

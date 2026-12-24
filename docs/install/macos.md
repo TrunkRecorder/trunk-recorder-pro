@@ -7,7 +7,7 @@ It runs on macOS 11 (Big Sur) or newer, on Apple silicon and Intel Macs.
 
 1. Download `trunk-pro-<version>-macos.dmg` from the
    [releases page](https://github.com/TrunkRecorder/trunk-recorder-pro/releases).
-2. Open it and drag **Trunk Recorder Pro** to **Applications**.
+2. Open it and drag **Trunk Recorder Pro** to **Applications**, as the window that opens shows.
 3. Open **Trunk Recorder Pro** from Applications.
 
 If the release isn't signed with an Apple Developer ID, macOS blocks the first launch and says it
@@ -19,15 +19,34 @@ RTL-SDR dongles need no driver on macOS. Plug one in before or after you start t
 
 ## Running it
 
-The app has no Dock icon and no menu bar. It runs in the background and opens its interface in
-your default browser at `http://localhost:8080`. From there:
+The app runs in the background and opens its interface in your default browser at
+`http://localhost:8080`. While it runs, its icon is in the menu bar: grey when it isn't recording, with
+a dot when something is wrong. Its menu says how many calls are on the air, and has **Open**,
+**Start Recording** / **Stop Recording** and **Quit**.
+
+To have the icon in the Dock instead, in both or in neither, choose it in **Setup → Recording → Mac app**. It
+changes at once.
 
 - If you close the browser tab, the app keeps running and recording. Open **Trunk Recorder Pro**
   again and it brings up the running one in your browser instead of starting a second copy.
-- To stop it, click **Quit** in the top bar of the interface. Calls in progress are saved before
-  it exits.
+- To stop it, choose **Quit** in the icon's menu, or click it in the top bar of the interface. Calls in
+  progress are saved before it exits.
 
 Now go to [Getting started](../getting-started.md) to set up your system.
+
+### More than one recorder
+
+Opening the app again shows the one that's running. To run another beside it, give it a config file and a
+port of its own, from Terminal:
+
+```bash
+open -n -a "Trunk Recorder Pro" --args --config ~/county/config.json --port 8081
+```
+
+Each has its own icon, whose menu controls that recorder alone. While there is more than one, each icon has
+its recorder's name in small letters under it (**Name** in **Setup → Access**), or its port if it has no name.
+A name of more than six letters is cut to its initials there (**DC Fire** is **DCF**); the menu starts with it in
+full. A recorder started from Terminal or as a service has no icon.
 
 ### Recording unattended
 
@@ -42,7 +61,7 @@ To have a Mac record by itself after a restart:
 
 ## The command-line version
 
-The program inside the app is the full command-line tool. You can run it from Terminal:
+The program inside the app is the full command-line tool. You can run it from Terminal, where it shows no icon:
 
 ```bash
 "/Applications/Trunk Recorder Pro.app/Contents/MacOS/trunk-pro" --help

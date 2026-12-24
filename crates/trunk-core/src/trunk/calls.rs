@@ -15,6 +15,8 @@ use super::message::{Message, MessageType};
 use super::patches::Patches;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::{CipherId, VoiceKind};
+use crate::nxdn::Rate;
+use trunk_recorder_plugin::VoiceMode;
 use crate::dsp::inband::subaudible::{Tone, ToneHeard};
 use crate::position::Position;
 
@@ -40,6 +42,8 @@ pub enum Voice {
     Am,
     /// EDACS ProVoice (9600 baud 2FSK, IMBE 7100).
     ProVoice,
+    /// TETRA on slot `slot` (0–3): ACELP.
+    Tetra { slot: u8 },
 }
 
 impl Voice {
@@ -53,14 +57,23 @@ impl Voice {
             Voice::Fm => VoiceKind::Analog,
             Voice::Am => VoiceKind::Am,
             Voice::ProVoice => VoiceKind::ProVoice,
+            Voice::Tetra { .. } => VoiceKind::Tetra,
         }
     }
 
-    /// Its slot (0 / 1) on a two-slot channel: P25 Phase 2 or DMR.
+    /// Its slot on a channel of several: P25 Phase 2 or DMR (0 / 1), TETRA (0–3).
     pub fn slot(self) -> Option<u8> {
         match self {
-            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } => Some(slot),
+            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } | Voice::Tetra { slot } => Some(slot),
             _ => None,
+        }
+    }
+
+    /// Its slot as its system numbers it, to show: TETRA's from 1, the others as [`Voice::slot`].
+    pub fn slot_shown(self) -> Option<u8> {
+        match self {
+            Voice::Tetra { slot } => Some(slot + 1),
+            v => v.slot(),
         }
     }
 
@@ -86,17 +99,19 @@ impl Voice {
         }
     }
 
-    /// Its name in the call JSON's `voice_mode`: a conventional row's `mode`
-    /// (`p25`, `dmr`, `nxdn48`, `nxdn96`, `fm`, `am`), `p25_phase2` or `provoice`.
-    pub fn mode_name(self) -> &'static str {
+    /// What its voice is, as the call JSON's `voice_mode` names it (a conventional row's `mode`
+    /// is the same word).
+    pub fn mode(self) -> VoiceMode {
         match self {
-            Voice::P25 => "p25",
-            Voice::P25Tdma { .. } => "p25_phase2",
-            Voice::Dmr { .. } => "dmr",
-            Voice::Nxdn(r) => r.name(),
-            Voice::Fm => "fm",
-            Voice::Am => "am",
-            Voice::ProVoice => "provoice",
+            Voice::P25 => VoiceMode::P25,
+            Voice::P25Tdma { .. } => VoiceMode::P25Phase2,
+            Voice::Dmr { .. } => VoiceMode::Dmr,
+            Voice::Nxdn(Rate::N48) => VoiceMode::Nxdn48,
+            Voice::Nxdn(Rate::N96) => VoiceMode::Nxdn96,
+            Voice::Fm => VoiceMode::Fm,
+            Voice::Am => VoiceMode::Am,
+            Voice::ProVoice => VoiceMode::Provoice,
+            Voice::Tetra { .. } => VoiceMode::Tetra,
         }
     }
 
@@ -106,6 +121,7 @@ impl Voice {
         match self {
             Voice::P25 | Voice::ProVoice => Some(Codec::Imbe),
             Voice::P25Tdma { .. } | Voice::Dmr { .. } | Voice::Nxdn(_) => Some(Codec::Ambe),
+            Voice::Tetra { .. } => Some(Codec::Acelp),
             Voice::Fm | Voice::Am => None,
         }
     }
@@ -151,84 +167,8 @@ impl CallIds {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    /// Marked Ignore in the talkgroup file.
-    Ignored,
-    UnknownTg,
-    Encrypted,
-    NoSource,
-    NoRecorder,
-    /// Its grants named a channel never turned into a frequency (no channel
-    /// table for its band): never a call, only counted ([`super::tally::CopyTally`]).
-    NoFrequency,
-}
-
-impl Reason {
-    pub const ALL: [Reason; 6] = [Reason::Ignored, Reason::UnknownTg, Reason::Encrypted, Reason::NoSource, Reason::NoRecorder, Reason::NoFrequency];
-
-    /// As calls carry it (Trunk Recorder's words).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Reason::Ignored => "ignored",
-            Reason::UnknownTg => "unknown_tg",
-            Reason::Encrypted => "encrypted",
-            Reason::NoSource => "no_source",
-            Reason::NoRecorder => "no_recorder",
-            Reason::NoFrequency => "no_frequency",
-        }
-    }
-
-    /// As series keys name it (`calls/why/noRecorder`), the way node health reports do.
-    pub fn key(self) -> &'static str {
-        match self {
-            Reason::Ignored => "ignored",
-            Reason::UnknownTg => "unknownTg",
-            Reason::Encrypted => "encrypted",
-            Reason::NoSource => "noSource",
-            Reason::NoRecorder => "noRecorder",
-            Reason::NoFrequency => "noFrequency",
-        }
-    }
-}
-
-/// Why a recorded call wasn't kept: the counterpart of [`Reason`] for calls
-/// that were recorded. As series keys and messages name it ([`NotSaved::key`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotSaved {
-    /// No audio decoded, and its system doesn't keep silent calls.
-    Silent,
-    /// Shorter than its system's minimum (`minCallS`), once transmissions
-    /// shorter than `minTransmissionS` were left out.
-    Short,
-    /// Its voice turned out encrypted after it was recorded (the grant didn't
-    /// say), and its system doesn't record encrypted calls.
-    Encrypted,
-    /// Its files couldn't be written (the platform's: the engine never says it).
-    WriteFailed,
-    /// Its system keeps what's decoded from its calls and not their audio (`dataOnly`), and
-    /// nothing was decoded from it (the platform's, as [`NotSaved::WriteFailed`] is).
-    NoData,
-    /// An analog conventional call that held one steady sound throughout: hiss, or a whistle (two
-    /// carriers beating), not speech ([`crate::dsp::content`]); its system doesn't keep them (`keepNoiseCalls`).
-    Noise,
-}
-
-impl NotSaved {
-    pub const ALL: [NotSaved; 6] = [NotSaved::Silent, NotSaved::Short, NotSaved::Encrypted, NotSaved::WriteFailed, NotSaved::NoData, NotSaved::Noise];
-
-    /// `notSaved/why/<key>`, `callDropped.why`, and the capture rules' `call.not_saved`.
-    pub fn key(self) -> &'static str {
-        match self {
-            NotSaved::Silent => "silent",
-            NotSaved::Short => "short",
-            NotSaved::Encrypted => "encrypted",
-            NotSaved::WriteFailed => "writeFailed",
-            NotSaved::NoData => "noData",
-            NotSaved::Noise => "noise",
-        }
-    }
-}
+pub use trunk_recorder_plugin::{fates, CallEnd, CallLoss, NotRecorded, NotSaved};
+pub use trunk_recorder_plugin::TalkgroupFilter;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallSource {
@@ -305,53 +245,15 @@ pub enum CarriesOn {
     Terminated,
 }
 
-/// Why a call ended: in its record (`end_reason`) and the log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallEnd {
-    /// Its voice channel's terminator (conversation mode off: a call is one transmission).
-    Terminator,
-    /// Analog, which has no terminator: its squelch shut for the transmission gap (conversation mode off).
-    Squelch,
-    /// The next transmission's audio on its channel (conversation mode off).
-    NextTransmission,
-    /// Nothing heard of it, on the control channel or its voice, for the call timeout.
-    Timeout,
-    /// It ran as long as a call may, and carries on in a new one.
-    TooLong,
-    /// Its channel was given to another talkgroup.
-    Reassigned,
-    /// The recording stopped.
-    Stopped,
-}
-
-impl CallEnd {
-    pub fn as_str(self) -> &'static str {
+impl CarriesOn {
+    /// Why a call on `voice` that carries on this way ended.
+    pub fn end(self, voice: Voice) -> CallEnd {
         match self {
-            CallEnd::Terminator => "terminator",
-            CallEnd::Squelch => "squelch",
-            CallEnd::NextTransmission => "next_transmission",
-            CallEnd::Timeout => "timeout",
-            CallEnd::TooLong => "too_long",
-            CallEnd::Reassigned => "reassigned",
-            CallEnd::Stopped => "stopped",
-        }
-    }
-}
-
-impl CallEnd {
-    /// Why a call on `voice` that carries on (`how`) ended.
-    pub fn of(how: CarriesOn, voice: Voice) -> CallEnd {
-        match how {
             CarriesOn::TooLong => CallEnd::TooLong,
             CarriesOn::NewTransmission => CallEnd::NextTransmission,
             CarriesOn::Terminated if voice.analog() => CallEnd::Squelch,
             CarriesOn::Terminated => CallEnd::Terminator,
         }
-    }
-
-    /// Its transmission's end, as [`super::voice::TrackerOut::Ended`] says it for `voice`.
-    pub fn ended(voice: Voice) -> CallEnd {
-        Self::of(CarriesOn::Terminated, voice)
     }
 }
 
@@ -376,7 +278,7 @@ pub struct Call {
     /// Followed without a recorder (its voice channel's link control only:
     /// encrypted, not recorded).
     pub followed: bool,
-    pub reason: Option<Reason>,
+    pub reason: Option<NotRecorded>,
     pub encrypted: bool,
     /// The cipher its voice's encryption sync named (the latest, if more than one).
     pub cipher: Option<CipherId>,
@@ -395,6 +297,9 @@ pub struct Call {
     /// `last_update_s` would end every call that much early.
     pub heard_s: f64,
     pub last_audio_s: f64,
+    /// When it came onto its channel: its grant, or the site moving it there
+    /// (a call follows a move only as it's set up: [`MOVE_SETUP_S`]).
+    pub channel_s: f64,
     pub sources: Vec<CallSource>,
     pub talkgroup_info: Option<Talkgroup>,
     /// Every talkgroup patched with this one while the call lasted, its own
@@ -408,6 +313,9 @@ pub struct Call {
     pub tone: Option<ToneHeard>,
     /// Conventional FM: the tone its channel row records (None: any).
     pub tone_set: Option<Tone>,
+    /// Conventional: how much of its steady noise is taken out of its .m4a, dB, if it's analog: its
+    /// channel row's, over its system's (0: none; None: as its system, [`super::record::SaveRules::analog_denoise_db`]).
+    pub denoise_db: Option<f32>,
     /// Why it ended, once it has.
     pub end: Option<CallEnd>,
     /// Not told yet: a channel kept after a transmission's terminator
@@ -447,6 +355,7 @@ impl Call {
             last_update_s: start_s,
             heard_s: now_s,
             last_audio_s: start_s,
+            channel_s: start_s,
             sources: Vec::new(),
             talkgroup_info,
             patched_talkgroups: Vec::new(),
@@ -454,6 +363,7 @@ impl Call {
             nac: None,
             tone: None,
             tone_set: None,
+            denoise_db: None,
             end: None,
             untold: false,
         }
@@ -486,6 +396,7 @@ impl Call {
             last_update_s,
             heard_s: _,
             last_audio_s: _,
+            channel_s: _,
             sources: _,
             talkgroup_info,
             patched_talkgroups,
@@ -493,6 +404,7 @@ impl Call {
             nac,
             tone,
             tone_set,
+            denoise_db,
             end: _,
             untold: _,
         } = self.clone();
@@ -519,6 +431,7 @@ impl Call {
             last_update_s: last_update_s.max(now_s),
             heard_s: now_s,
             last_audio_s: now_s,
+            channel_s: now_s,
             sources,
             talkgroup_info,
             patched_talkgroups,
@@ -526,6 +439,7 @@ impl Call {
             nac,
             tone,
             tone_set,
+            denoise_db,
             end: None,
             untold: false,
         };
@@ -564,6 +478,11 @@ impl Call {
     /// Who is talking now: the last source named.
     pub fn talker(&self) -> Option<&CallSource> {
         self.sources.last()
+    }
+
+    /// Its voice's encryption sync named `cipher`. Whether that changed it.
+    pub fn note_cipher(&mut self, cipher: CipherId) -> bool {
+        self.cipher.replace(cipher) != Some(cipher)
     }
 
     /// Audio of it was heard at `time_s`.
@@ -663,15 +582,20 @@ impl CallConfig {
 
     /// Why call `c` isn't recorded (Trunk Recorder's start_recorder() gates,
     /// in its order), or None: record it. A talkgroup not in the file is
-    /// recorded while it's patched with one that is.
-    pub fn gate(&self, c: &Call, p: Policy) -> Option<Reason> {
+    /// recorded while it's patched with one that is; so is one not picked
+    /// ([`Policy::picked`]) while it's patched with one that is. Unit-to-unit
+    /// calls name no talkgroup to pick by.
+    pub fn gate(&self, c: &Call, p: Policy) -> Option<NotRecorded> {
         let known = c.talkgroup_info.is_some() || c.patched_talkgroups.iter().any(|g| p.talkgroups.contains_key(g));
+        let picked = c.unit_to_unit || p.picked.passes(c.talkgroup) || c.patched_talkgroups.iter().any(|&g| p.picked.passes(g));
         if c.talkgroup_info.as_ref().is_some_and(|t| t.ignore) {
-            Some(Reason::Ignored)
+            Some(NotRecorded::Ignored)
+        } else if !picked {
+            Some(NotRecorded::NotPicked)
         } else if !known && !self.record_unknown && !p.talkgroups.is_empty() {
-            Some(Reason::UnknownTg)
+            Some(NotRecorded::UnknownTg)
         } else if c.encrypted && !self.record_encrypted && !(p.can_decrypt && c.voice.decryptable()) {
-            Some(Reason::Encrypted)
+            Some(NotRecorded::Encrypted)
         } else {
             None
         }
@@ -684,7 +608,7 @@ impl CallConfig {
 pub trait RecorderHost {
     /// Record `call`: a recorder of the pool, its voice channel opened; `Err`
     /// when out of band / no recorder free / unsupported.
-    fn record(&mut self, call: &Call) -> Result<(), Reason>;
+    fn record(&mut self, call: &Call) -> Result<(), NotRecorded>;
     /// Follow a call that isn't recorded — its voice channel's link control
     /// only (who talks, talker aliases); true when a channel was opened.
     fn follow(&mut self, _call: &Call) -> bool {
@@ -696,8 +620,17 @@ pub trait RecorderHost {
     fn release(&mut self, call: &Call);
     /// A long call goes on as `new`: record it on `old`'s channel. `old`'s
     /// recorder is freed as it ends, so this takes none more from the pool.
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), Reason> {
+    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.record(new)
+    }
+    /// The site moved a recording call to a new channel (`moved`'s `freq_hz`
+    /// and `voice`; it was on `was`'s): move its recorder there, keeping its
+    /// id, recorder and audio so far, so the call follows the move instead of
+    /// a new one starting and the old being left behind. `Err` (no source
+    /// covers the new channel): it can't follow, and the caller ends it. The
+    /// default can't move a recorder, so a host that records implements it.
+    fn relocate(&mut self, _was: &Call, _moved: &Call) -> Result<(), NotRecorded> {
+        Err(NotRecorded::NoSource)
     }
 }
 
@@ -711,11 +644,55 @@ pub enum CallEvent {
     Discard(Call),
 }
 
+/// A call moved back to a channel it left this soon after leaving it has
+/// bounced ([`Bounce`]).
+pub const BOUNCE_S: f64 = 2.0;
+
+/// A site moves a call to another channel as it sets it up, after a voice
+/// frame or two on the first (P25 Phase 2 simulcast): a grant on a new channel
+/// for a call with more audio than this on its own is the talkgroup's next
+/// transmission, a call of its own (a reply, a SmartNet channel per PTT).
+pub const MOVE_SETUP_S: f64 = 0.5;
+
+/// A call the site moved back to a channel it had left within [`BOUNCE_S`]:
+/// the control channel named both (a stale update for the old channel, say).
+/// Each move reopens the voice channel, so the call's audio may break up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bounce {
+    pub talkgroup: u32,
+    /// The channel it moved off, and the one it went back to.
+    pub from_hz: u64,
+    pub to_hz: u64,
+    pub to: Voice,
+    /// How long after leaving it the call went back.
+    pub after_s: f64,
+    /// What named the channel again: a grant or an update.
+    pub kind: MessageType,
+}
+
+impl std::fmt::Display for Bounce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let slot = self.to.slot().map_or(String::new(), |s| format!(" slot {s}"));
+        let by = if matches!(self.kind, MessageType::Update | MessageType::UuVUpdate | MessageType::PhoneUpdate) { "an update" } else { "a grant" };
+        write!(
+            f,
+            "Talkgroup {} moved back to {:.5} MHz{slot} {:.1} s after leaving it for {:.5} MHz, by {by}: the control channel named both. Each move reopens the channel, so the call's audio may break up.",
+            self.talkgroup,
+            self.to_hz as f64 / 1e6,
+            self.after_s,
+            self.from_hz as f64 / 1e6
+        )
+    }
+}
+
 /// What a system decides about its calls that can change while recording,
 /// as its sites' call managers see it when the control channel speaks.
 #[derive(Clone, Copy, Debug)]
 pub struct Policy<'a> {
     pub talkgroups: &'a Talkgroups,
+    /// The talkgroups the system records (numbers, ranges, patterns): the
+    /// rest aren't ([`NotRecorded::NotPicked`]). Empty: every one.
+    pub picked: &'a TalkgroupFilter,
     /// The system has encryption keys: encrypted calls it may be able to
     /// decrypt are recorded, to find out (the key ID comes with the voice).
     pub can_decrypt: bool,
@@ -758,13 +735,19 @@ pub struct CallManager {
     /// Entry), which may be longer than the call timeout: a call is held as
     /// long as that, so each repeat goes on with it rather than starting a
     /// call with no voice.
-    pub hold_repeats: bool,
+    hold_repeats: bool,
     /// How often a call's update has come (seconds, smoothed), heard with `hold_repeats`.
     repeat_s: Option<f64>,
     /// With `hold_repeats`: calls that went quiet lately (talkgroup,
     /// frequency, slot) and when they were last heard of: an update for one
     /// says how often the site repeats too, longer than it was held.
     gone: Vec<(u32, u64, Voice, f64)>,
+    /// Channels calls moved off lately (call, frequency, slot, when), to
+    /// tell a call moved back ([`BOUNCE_S`]).
+    left: Vec<(CallId, u64, Voice, f64)>,
+    /// Calls that bounced, for the owner to warn of: each talkgroup's first only.
+    pub bounced: Vec<Bounce>,
+    bounce_told: std::collections::BTreeSet<(u32, bool)>,
 }
 
 /// Repeats this close are one grant heard twice (a burst), and this far apart
@@ -773,7 +756,24 @@ const REPEAT_S: std::ops::Range<f64> = 1.0..10.0;
 
 impl CallManager {
     pub fn new(cfg: CallConfig) -> Self {
-        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new() }
+        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new(), left: Vec::new(), bounced: Vec::new(), bounce_told: Default::default() }
+    }
+
+    /// Its control channel repeats a call's grant while the call goes on ([`CallManager::hold_repeats`]),
+    /// about every `every_s` as far as known before it's heard doing so.
+    pub fn holds_repeats(&mut self, repeats: bool, every_s: Option<f64>) {
+        self.hold_repeats = repeats;
+        self.repeat_s = every_s.filter(|_| repeats);
+    }
+
+    /// The air showed calls going on at these channels and slots, though no message named them
+    /// ([`super::control::Step::heard`]): each call there is heard of, as an update would have it.
+    pub fn heard_of(&mut self, on: &[(u64, Voice, f64)], now_s: f64) {
+        for &(freq_hz, voice, time_s) in on {
+            for c in self.calls.iter_mut().filter(|c| c.freq_hz == freq_hz && c.voice.same_place(voice)) {
+                (c.heard_s, c.last_update_s) = (now_s, c.last_update_s.max(time_s));
+            }
+        }
     }
 
     /// How long a call is held for the control channel ([`CallConfig::quiet_held`]):
@@ -822,7 +822,7 @@ impl CallManager {
                             // as unknown gets another look.
                             for c in self.calls.iter_mut() {
                                 if c.note_patch(self.patches.members_of(c.talkgroup)) {
-                                    if c.reason == Some(Reason::UnknownTg) {
+                                    if c.reason == Some(NotRecorded::UnknownTg) {
                                         Self::admit(c, &self.cfg, policy, host);
                                     }
                                     ev.push(CallEvent::Update(c.clone()));
@@ -836,6 +836,7 @@ impl CallManager {
                         self.patches.delete(&p);
                     }
                 }
+                MessageType::Release => self.released(m, host, ev),
                 _ => {}
             }
         }
@@ -898,6 +899,27 @@ impl CallManager {
         }
         !std::mem::replace(&mut c.decrypted, true)
     }
+
+    /// Call `c`'s voice heard at `now_s` (`samples`, and the `frames` they were vocoded from), trunked or
+    /// conventional: into its recording `rec`, with who it says is talking ([`Self::note_units`]).
+    pub fn heard(c: &mut Call, rec: &mut super::recorded::Recorded, samples: &[f32], frames: &[super::frames::VoiceFrame], now_s: f64) -> Voiced {
+        let news = rec.push(samples, frames, now_s);
+        let changed = Self::note_units(c, &mut rec.tx, &news.units, now_s);
+        Voiced { changed, patterns: rec.talkers(&c.sources, news.patterns), live: !rec.tx.current_dropped() }
+    }
+}
+
+/// What a call's voice heard brought ([`CallManager::heard`]).
+pub struct Voiced {
+    /// The call changed (a talker named).
+    pub changed: bool,
+    /// Tone patterns it made, each with who sent it.
+    pub patterns: Vec<(crate::dsp::inband::pattern::Pattern, u32)>,
+    /// It is played live: not an encrypted transmission left undecrypted, which isn't saved either.
+    pub live: bool,
+}
+
+impl CallManager {
 
     /// Radio `p.unit` was at `p`, whatever carried it (GPS sent with its voice, a location report
     /// sent as data): kept on each of `calls` it's on ([`Self::note_position`]), each one that
@@ -965,7 +987,7 @@ impl CallManager {
         self.unresolved.retain(|u| {
             let over = now_s - u.heard_s > timeout;
             if over && u.first_s - start >= NO_FREQUENCY_GRACE_S {
-                tally.missed(Reason::NoFrequency);
+                tally.missed(NotRecorded::NoFrequency);
             }
             !over
         });
@@ -998,7 +1020,7 @@ impl CallManager {
             Ok(()) => c.recording = true,
             Err(r) => c.reason = Some(r),
         }
-        let why = CallEnd::of(how, self.calls[i].voice);
+        let why = how.end(self.calls[i].voice);
         Self::close(self.calls.remove(i), why, host, ev);
         // (A channel kept after a terminator is a call once it has audio.)
         c.untold = how == CarriesOn::Terminated;
@@ -1035,10 +1057,18 @@ impl CallManager {
         Some(c.clone())
     }
 
-    /// End everything (source stopped).
-    pub fn end_all(&mut self, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+    /// The control channel said the call `m` names (its talkgroup or radio, channel and slot) is
+    /// over: it ends now, not once the call timeout has passed unheard.
+    fn released(&mut self, m: &Message, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+        while let Some(i) = self.calls.iter().position(|c| Self::matches(c, m)) {
+            Self::close(self.calls.remove(i), CallEnd::Released, host, ev);
+        }
+    }
+
+    /// End everything (`why`: recording stopped, or the site's decoding panicked).
+    pub fn end_all(&mut self, why: CallEnd, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         for c in std::mem::take(&mut self.calls) {
-            Self::close(c, CallEnd::Stopped, host, ev);
+            Self::close(c, why, host, ev);
         }
     }
 
@@ -1073,7 +1103,18 @@ impl CallManager {
     }
 
     fn matches(c: &Call, m: &Message) -> bool {
-        c.talkgroup == m.talkgroup && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
+        (c.talkgroup == m.talkgroup || Self::answered(c, m)) && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
+    }
+
+    /// `m` is unit-to-unit call `c` the other way: the unit called (its
+    /// "talkgroup") now talks to a unit that talked on it. One call, whichever
+    /// unit is source and target (TIA-102.AABD-B §3.5.1, Table 3-1); so is its
+    /// release (TETRA's names the call's latest direction).
+    fn answered(c: &Call, m: &Message) -> bool {
+        c.unit_to_unit
+            && matches!(m.kind, MessageType::UuVGrant | MessageType::UuVUpdate | MessageType::Release)
+            && m.source == c.talkgroup as i64
+            && c.sources.iter().any(|s| s.src == m.talkgroup)
     }
 
     fn refresh(c: &mut Call, m: &Message, now_s: f64, patches: &Patches) -> bool {
@@ -1126,6 +1167,45 @@ impl CallManager {
             Voice::P25 if tg.as_ref().is_some_and(|t| t.mode.starts_with('A')) => Voice::Fm,
             v => v,
         };
+        // A talkgroup is in one place at a time. If the site put it on a new
+        // channel while a call of its own was recording there, still mid
+        // transmission, that call follows the move — it keeps its id, recorder
+        // and audio — rather than a new one starting with the old left behind
+        // as a fragment. (A P25 Phase 2 simulcast grants a call then moves it,
+        // often to another frequency or the carrier's other slot, at setup;
+        // without this the stray one or two voice frames upload and, sharing
+        // the real call's dedup key, push the real call out.) A call that has
+        // gone quiet for a gap and reappears on a new channel is its next
+        // transmission, a call of its own as before — not a move. So is one
+        // granted again after a transmission's worth of audio on its channel
+        // ([`MOVE_SETUP_S`]: the next transmission, begun right after the last
+        // on a new channel), for another talker than the call's, or after its
+        // terminator (a channel kept for what comes next, [`Call::untold`]). Only a
+        // recording call moves: a followed or skipped one uploads nothing, and
+        // a host that can't move a recorder ([`RecorderHost::relocate`]) ends
+        // it and starts anew too.
+        if let Some(i) = self.calls.iter().position(|c| {
+            let setting_up = c.last_audio_s - c.channel_s <= MOVE_SETUP_S;
+            let talker = m.source == 0 || c.sources.last().is_none_or(|s| s.src == m.source as u32);
+            c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && !c.untold && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S && setting_up && talker
+        }) {
+            let was = self.calls[i].clone();
+            let mut moved = Call { freq_hz: m.freq_hz, voice, channel_s: now_s, ..was.clone() };
+            Self::refresh(&mut moved, m, now_s, &self.patches);
+            Self::granted(&mut moved, m);
+            match host.relocate(&was, &moved) {
+                Ok(()) => {
+                    self.moved(&was, &moved, m.kind, now_s);
+                    self.calls[i] = moved.clone();
+                    ev.push(CallEvent::Update(moved));
+                    return;
+                }
+                // The new channel isn't covered (or its decoding is left off): the call
+                // can't follow it. It ends where it was, and the grant makes a call of
+                // its own below.
+                Err(_) => Self::close(self.calls.remove(i), CallEnd::Moved, host, ev),
+            }
+        }
         let mut c = Call {
             unit_to_unit,
             emergency: m.emergency,
@@ -1137,14 +1217,33 @@ impl CallManager {
             ran: m.ran,
             ..Call::begin(self.ids.next(), self.system, Some(self.site), m.talkgroup, tg, m.freq_hz, voice, m.time_s, now_s)
         };
-        c.encrypted |= m.encrypted;
-        // P25 voice: the site's NAC (its voice channels carry the control channel's).
-        if c.voice.decryptable() && m.nac != 0 {
-            c.nac = Some(m.nac);
-        }
+        Self::granted(&mut c, m);
         Self::admit(&mut c, &self.cfg, p, host);
         ev.push(CallEvent::Start(c.clone()));
         self.calls.push(c);
+    }
+
+    /// Call `was` followed the site to a new channel (`moved`'s), named by a
+    /// message of `kind`: if that's one it left within [`BOUNCE_S`], it
+    /// bounced, told once a talkgroup ([`CallManager::bounced`]).
+    fn moved(&mut self, was: &Call, moved: &Call, kind: MessageType, now_s: f64) {
+        self.left.retain(|l| now_s - l.3 <= BOUNCE_S);
+        let back = self.left.iter().find(|l| l.0 == was.id && l.1 == moved.freq_hz && l.2.same_place(moved.voice));
+        if let Some(&(_, _, _, at_s)) = back {
+            if self.bounce_told.insert((was.talkgroup, was.unit_to_unit)) {
+                self.bounced.push(Bounce { talkgroup: was.talkgroup, from_hz: was.freq_hz, to_hz: moved.freq_hz, to: moved.voice, after_s: now_s - at_s, kind });
+            }
+        }
+        self.left.push((was.id, was.freq_hz, was.voice, now_s));
+    }
+
+    /// What grant `m` says of call `c` on its channel: encrypted, and (P25
+    /// voice) the site's NAC, which its voice channels carry.
+    fn granted(c: &mut Call, m: &Message) {
+        c.encrypted |= m.encrypted;
+        if c.voice.decryptable() && m.nac != 0 {
+            c.nac = Some(m.nac);
+        }
     }
 
     /// Call `id`'s voice channel named another talkgroup (Phase 2 MAC_PTT):
@@ -1171,7 +1270,7 @@ impl CallManager {
         match c.reason {
             // No audio to record, but its terminators' link control is in
             // the clear: who spoke, and their talker aliases.
-            Some(Reason::Encrypted) => c.followed = host.follow(c),
+            Some(NotRecorded::Encrypted) => c.followed = host.follow(c),
             Some(_) => {}
             None if c.recording => {}
             None => match host.record(c) {
@@ -1190,7 +1289,20 @@ mod tests {
 
     struct Host;
     impl RecorderHost for Host {
-        fn record(&mut self, _: &Call) -> Result<(), Reason> {
+        fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
+            Ok(())
+        }
+        fn release(&mut self, _: &Call) {}
+        fn relocate(&mut self, _: &Call, _: &Call) -> Result<(), NotRecorded> {
+            Ok(())
+        }
+    }
+
+    /// A host that can't move a recorder (`relocate` declines): a moved call
+    /// ends where it was and a new one starts, as before the move was handled.
+    struct NoRelocate;
+    impl RecorderHost for NoRelocate {
+        fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
             Ok(())
         }
         fn release(&mut self, _: &Call) {}
@@ -1200,11 +1312,12 @@ mod tests {
     struct Sys {
         m: CallManager,
         tgs: Talkgroups,
+        picked: TalkgroupFilter,
         can_decrypt: bool,
     }
     impl Sys {
         fn new(cfg: CallConfig, tgs: Talkgroups) -> Self {
-            Sys { m: CallManager::new(cfg), tgs, can_decrypt: false }
+            Sys { m: CallManager::new(cfg), tgs, picked: TalkgroupFilter::default(), can_decrypt: false }
         }
         /// `msgs`, taken in as they were on the air (no control channel delay).
         fn handle(&mut self, msgs: &[Message], host: &mut Host, ev: &mut Vec<CallEvent>) {
@@ -1212,7 +1325,7 @@ mod tests {
             self.handle_at(msgs, now_s, host, ev);
         }
         fn handle_at(&mut self, msgs: &[Message], now_s: f64, host: &mut Host, ev: &mut Vec<CallEvent>) {
-            self.m.handle(msgs, now_s, Policy { talkgroups: &self.tgs, can_decrypt: self.can_decrypt }, host, ev);
+            self.m.handle(msgs, now_s, Policy { talkgroups: &self.tgs, picked: &self.picked, can_decrypt: self.can_decrypt }, host, ev);
         }
     }
     impl std::ops::Deref for Sys {
@@ -1248,7 +1361,7 @@ mod tests {
         // Start-up: grants before the channel tables come round aren't counted.
         m.handle(&[unresolved(0.0, 101)], &mut Host, &mut ev);
         m.tick(1.0 + timeout, &mut Host, &mut ev);
-        let missed = |m: &CallManager| m.tally.not_recorded(Reason::NoFrequency);
+        let missed = |m: &CallManager| m.tally.not_recorded(NotRecorded::NoFrequency);
         assert_eq!(missed(&m), 0, "in the start-up grace");
         // After the grace: a call granted again and again, never resolved, counts once.
         for t in [20.0, 20.5, 21.0, 21.5] {
@@ -1281,7 +1394,7 @@ mod tests {
         // Patch gone (no repeats): a new call on the supergroup isn't recorded.
         m.tick(20.0, &mut Host, &mut ev);
         m.handle(&[msg(MessageType::Grant, 20.0, 65001)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::UnknownTg));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::UnknownTg));
         assert!(m.calls[0].patched_talkgroups.is_empty());
     }
 
@@ -1290,7 +1403,7 @@ mod tests {
         let mut m = manager();
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 32816)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::UnknownTg));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::UnknownTg));
         ev.clear();
         m.handle(&[patch(0.1, 32816, [101, 0, 0])], &mut Host, &mut ev);
         assert!(m.calls[0].recording && m.calls[0].reason.is_none());
@@ -1401,14 +1514,14 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
         let mut ev = Vec::new();
         m.handle(&[enc(0.0, 101, false)], &mut Host, &mut ev);
-        assert_eq!(m.calls[0].reason, Some(Reason::Encrypted));
+        assert_eq!(m.calls[0].reason, Some(NotRecorded::Encrypted));
         m.can_decrypt = true;
         // P25: recorded, to see whether a key fits; DMR not yet.
         let dmr = Message { voice: Voice::Dmr { slot: 0, color_code: Some(1) }, ..enc(0.0, 104, false) };
         m.handle(&[enc(0.0, 102, false), enc(0.0, 103, true), dmr], &mut Host, &mut ev);
         assert!(m.calls[1].recording && m.calls[1].reason.is_none());
         assert!(m.calls[2].recording && m.calls[2].reason.is_none());
-        assert_eq!(m.calls[3].reason, Some(Reason::Encrypted));
+        assert_eq!(m.calls[3].reason, Some(NotRecorded::Encrypted));
     }
 
     #[test]
@@ -1417,8 +1530,23 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), tgs);
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 101), Message { freq_hz: 851_012_500, ..msg(MessageType::Grant, 0.0, 102) }], &mut Host, &mut ev);
-        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(Reason::Ignored)));
+        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(NotRecorded::Ignored)));
         assert!(m.calls[1].recording, "talkgroups not in the file are as before");
+    }
+
+    /// #350: a system that records all but its dynamic talkgroups (20000 up, `2????`).
+    #[test]
+    fn talkgroups_not_picked_are_not_recorded() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        m.picked = TalkgroupFilter::parse(&[], &["2????".into()]).unwrap();
+        let mut ev = Vec::new();
+        let at = |tg: u32, n: u64| Message { freq_hz: 851_000_000 + n * 12_500, ..msg(MessageType::Grant, 0.0, tg) };
+        m.handle(&[at(20002, 0), at(101, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls[0].recording, m.calls[0].reason), (false, Some(NotRecorded::NotPicked)));
+        assert!(m.calls[1].recording, "the rest are as before");
+        // Patched with one that's picked: recorded, as an unlisted talkgroup patched with a listed one is.
+        m.handle(&[patch(1.0, 20004, [101, 0, 0]), Message { time_s: 1.5, ..at(20004, 2) }], &mut Host, &mut ev);
+        assert!(m.calls.iter().any(|c| c.talkgroup == 20004 && c.recording));
     }
 
     #[test]
@@ -1427,7 +1555,7 @@ mod tests {
         let mut ev = Vec::new();
         m.handle(&[patch(0.0, 65001, [101, 0, 0]), msg(MessageType::Grant, 0.5, 65001), Message { freq_hz: 851_012_500, ..msg(MessageType::Grant, 0.5, 303) }], &mut Host, &mut ev);
         let errors = Default::default();
-        let info = ConcludeInfo { short_name: "s", system_type: "p25", system_id: Default::default(), site: "", site_id: Default::default(), sites: &[], epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None };
+        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::P25, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None, seams: &[] };
         assert!(call_record(&m.calls[0], &info).0.to_json().contains("\"short_name\":\"s\",\"patched_talkgroups\":[101,65001],\"freqList\""));
         assert!(!call_record(&m.calls[1], &info).0.to_json().contains("patched"));
     }
@@ -1466,6 +1594,191 @@ mod tests {
         assert_eq!(m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [301, 11501, 65001]);
     }
 
+    /// A talkgroup is in one place at a time: when the site moves a recording
+    /// call to a new channel (a P25 Phase 2 simulcast does, at setup, often to
+    /// another frequency), the call follows — one call, its id and audio kept
+    /// — not a new one with the first left as a 1-2 frame fragment. (Forum
+    /// 505632 / node 6987: those fragments upload and, sharing the real call's
+    /// dedup key, push the real call out.)
+    #[test]
+    fn a_talkgroup_the_site_moves_to_a_new_channel_is_one_call() {
+        let slot = |s| Voice::P25Tdma { slot: s };
+        let grant = |t, freq, s| Message { voice: slot(s), freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[grant(0.0, 771_506_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls.len(), 1);
+        let id = m.calls[0].id;
+        assert!(m.calls[0].recording);
+        ev.clear();
+        // Moved to another frequency a moment later.
+        m.handle(&[grant(0.1, 771_831_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls.len(), 1, "one call, not a fragment and a real call");
+        assert_eq!((m.calls[0].id, m.calls[0].freq_hz), (id, 771_831_250), "the same call, now on the new channel");
+        assert!(matches!(&ev[..], [CallEvent::Update(c)] if c.id == id), "it moved, with no new Start: {ev:?}");
+        // The carrier's other slot is a new channel too: the move follows there.
+        m.handle(&[grant(0.2, 771_831_250, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].voice), (1, id, slot(1)));
+    }
+
+    /// The move is seen on an Update as well as a Grant (`new_call_from_update`).
+    #[test]
+    fn an_update_on_a_new_channel_moves_the_call() {
+        let on = |kind, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(kind, 0.1, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[on(MessageType::Grant, 771_506_250)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.handle(&[on(MessageType::Update, 771_831_250)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].freq_hz), (1, id, 771_831_250));
+    }
+
+    /// Only a call being set up moves. The talkgroup's next transmission,
+    /// granted on a new channel right after the last ended there (a reply; a
+    /// SmartNet site gives each PTT a channel of its own), is a call of its
+    /// own: after a transmission's worth of audio ([`MOVE_SETUP_S`]), or for
+    /// another talker. (Corpus smartnet, s-5f5542aeecae82ae: replies 0.1–0.3 s
+    /// apart were folded into one call.) A frame or two, the same talker: a move.
+    #[test]
+    fn the_next_transmission_on_a_new_channel_is_a_call_of_its_own() {
+        let grant = |t, freq, source| Message { freq_hz: freq, source, ..msg(MessageType::Grant, t, 1680) };
+        // (Audio until `until_s` on the first channel, then the grant on another.)
+        let next = |until_s: f64, t: f64, source: i64| {
+            let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+            let mut ev = Vec::new();
+            m.handle(&[grant(0.0, 496_487_500, 7)], &mut Host, &mut ev);
+            m.calls[0].note_audio(until_s);
+            let id = m.calls[0].id;
+            m.handle(&[grant(t, 490_962_500, source)], &mut Host, &mut ev);
+            (m.calls.iter().map(|c| (c.id == id, c.freq_hz)).collect::<Vec<_>>(), id)
+        };
+        let (calls, _) = next(2.81, 3.1, 7);
+        assert_eq!(calls, [(true, 496_487_500), (false, 490_962_500)], "2.8 s of audio, then the next PTT: two calls");
+        let (calls, _) = next(0.1, 0.2, 8);
+        assert_eq!(calls, [(true, 496_487_500), (false, 490_962_500)], "another talker: two calls");
+        let (calls, _) = next(0.1, 0.2, 7);
+        assert_eq!(calls, [(true, 490_962_500)], "a frame or two, the same talker: moved");
+        let (calls, _) = next(0.1, 0.2, 0);
+        assert_eq!(calls, [(true, 490_962_500)], "no talker named: moved");
+    }
+
+    /// A channel kept after a transmission's terminator (conversation mode
+    /// off, [`Call::untold`]) doesn't move: its transmission is over, and the
+    /// next, granted on another channel, is a call of its own begun at its
+    /// grant. (Corpus s-fe3823612d1c2389: the kept channel followed the next
+    /// grant and its call began only at its audio, 0.8 s late.)
+    #[test]
+    fn a_channel_kept_after_its_terminator_doesnt_move() {
+        let grant = |t, freq| Message { freq_hz: freq, ..msg(MessageType::Grant, t, 10253) };
+        let mut m = Sys::new(CallConfig { conversation: false, ..Default::default() }, Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[grant(0.0, 852_387_500)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.calls[0].note_audio(0.1);
+        let kept = m.m.terminated(id, 0.2, &mut Host, &mut ev).unwrap();
+        m.handle(&[grant(0.4, 852_662_500)], &mut Host, &mut ev);
+        let on: Vec<(CallId, u64, f64)> = m.calls.iter().map(|c| (c.id, c.freq_hz, c.start_s)).collect();
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert_eq!((on[0].0, on[0].1), (kept, 852_387_500), "the kept channel stays");
+        assert_eq!((on[1].1, on[1].2), (852_662_500, 0.4), "the next transmission, begun at its grant");
+    }
+
+    /// A call moved twice as it's set up (the carrier, then its other slot) follows both: its
+    /// time on a channel counts from the move there.
+    #[test]
+    fn a_call_moved_as_its_set_up_follows_each_move() {
+        let g = |t, freq, s| Message { voice: Voice::P25Tdma { slot: s }, freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(0.0, 771_506_250, 0)], &mut Host, &mut ev);
+        let id = m.calls[0].id;
+        m.calls[0].note_audio(0.4);
+        m.handle(&[g(0.6, 771_831_250, 0)], &mut Host, &mut ev);
+        assert_eq!(m.calls[0].channel_s, 0.6);
+        m.calls[0].note_audio(0.9);
+        m.handle(&[g(1.0, 771_831_250, 1)], &mut Host, &mut ev);
+        assert_eq!((m.calls.len(), m.calls[0].id, m.calls[0].voice), (1, id, Voice::P25Tdma { slot: 1 }));
+    }
+
+    /// A call moved back to the channel it just left (a stale update naming
+    /// it) bounced: told once for its talkgroup, however often it does.
+    #[test]
+    fn a_call_moved_back_to_the_channel_it_left_is_a_bounce() {
+        let on = |kind, t, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(kind, t, 3017) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[on(MessageType::Grant, 0.0, 771_506_250)], &mut Host, &mut ev);
+        m.handle(&[on(MessageType::Grant, 0.1, 771_831_250)], &mut Host, &mut ev);
+        assert!(m.bounced.is_empty(), "a move isn't a bounce");
+        m.handle(&[on(MessageType::Update, 0.3, 771_506_250)], &mut Host, &mut ev);
+        let b = std::mem::take(&mut m.bounced);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].talkgroup, b[0].from_hz, b[0].to_hz, b[0].kind), (3017, 771_831_250, 771_506_250, MessageType::Update));
+        assert!(b[0].to_string().starts_with("Talkgroup 3017 moved back to 771.50625 MHz slot 0 0.2 s after leaving it for 771.83125 MHz, by an update"), "{}", b[0]);
+        m.handle(&[on(MessageType::Update, 0.4, 771_831_250)], &mut Host, &mut ev);
+        assert!(m.bounced.is_empty(), "told once a talkgroup");
+        assert_eq!(m.calls.len(), 1, "still one call");
+    }
+
+    /// Two talkgroups sharing a Phase 2 carrier (its two slots) are two calls:
+    /// the move folds a call into itself, never one talkgroup into another.
+    #[test]
+    fn two_talkgroups_on_one_carrier_stay_two_calls() {
+        let g = |tg, s| Message { voice: Voice::P25Tdma { slot: s }, freq_hz: 771_831_250, ..msg(MessageType::Grant, 0.0, tg) };
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(3017, 0), g(3750, 1)], &mut Host, &mut ev);
+        assert_eq!(m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [3017, 3750]);
+    }
+
+    /// A host that can't move a recorder ([`RecorderHost::relocate`] declines):
+    /// the moved call ends where it was and a new one starts — no fragment is
+    /// left to time out, but it is two calls, not one.
+    #[test]
+    fn without_relocation_a_moved_call_ends_and_a_new_one_starts() {
+        let g = |t, freq| Message { voice: Voice::P25Tdma { slot: 0 }, freq_hz: freq, ..msg(MessageType::Grant, t, 3017) };
+        let tgs = Talkgroups::default();
+        let none = TalkgroupFilter::default();
+        let pol = || Policy { talkgroups: &tgs, picked: &none, can_decrypt: false };
+        let mut m = CallManager::new(CallConfig::default());
+        let mut ev = Vec::new();
+        m.handle(&[g(0.0, 771_506_250)], 0.0, pol(), &mut NoRelocate, &mut ev);
+        let id = m.calls[0].id;
+        ev.clear();
+        m.handle(&[g(0.1, 771_831_250)], 0.1, pol(), &mut NoRelocate, &mut ev);
+        assert_eq!(m.calls.len(), 1, "the stale call ended, not left to time out");
+        assert_ne!(m.calls[0].id, id, "a new call");
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Moved) && b.talkgroup == 3017), "{ev:?}");
+    }
+
+    #[test]
+    fn a_unit_to_unit_call_answered_on_its_channel_is_one_call() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        let uu = |kind, t, source: i64, target| Message { source, ..msg(kind, t, target) };
+        m.handle(&[uu(MessageType::UuVGrant, 0.0, 1001, 2002)], &mut Host, &mut ev);
+        ev.clear();
+        // 2002 answers 1001 on the same channel: the same call, 2002 a talker on it.
+        m.handle(&[uu(MessageType::UuVGrant, 2.0, 2002, 1001), uu(MessageType::UuVUpdate, 2.5, 2002, 1001)], &mut Host, &mut ev);
+        assert!(ev.iter().all(|e| matches!(e, CallEvent::Update(_))), "{ev:?}");
+        assert_eq!(m.calls.len(), 1);
+        assert_eq!((m.calls[0].talkgroup, m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>()), (2002, vec![1001, 2002]));
+        // A third unit given the channel: that's another call, and this one is over.
+        m.handle(&[uu(MessageType::UuVGrant, 3.0, 3003, 1001)], &mut Host, &mut ev);
+        assert!(matches!(&ev[ev.len() - 2..], [CallEvent::End(a), CallEvent::Start(b)] if a.talkgroup == 2002 && b.talkgroup == 1001));
+        // A group grant naming the same two numbers isn't the call answered.
+        let mut ev = Vec::new();
+        m.handle(&[Message { source: 1001, ..msg(MessageType::Grant, 4.0, 3003) }], &mut Host, &mut ev);
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.talkgroup == 1001 && a.end == Some(CallEnd::Reassigned) && b.talkgroup == 3003 && !b.unit_to_unit));
+        // Released by the reply's direction: this call is over.
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        m.handle(&[uu(MessageType::UuVGrant, 0.0, 1001, 2002), uu(MessageType::UuVGrant, 1.0, 2002, 1001)], &mut Host, &mut ev);
+        m.handle(&[uu(MessageType::Release, 2.0, 2002, 1001)], &mut Host, &mut ev);
+        assert!(m.calls.is_empty());
+        assert!(matches!(ev.last(), Some(CallEvent::End(c)) if c.talkgroup == 2002 && c.end == Some(CallEnd::Released)));
+    }
+
     /// A site that sends a call's grant again as an update every 5.3 s (DMR's
     /// Late Entry, through its hang time; the call timeout 3 s): held, each repeat goes on with the
     /// call: the first call, before the site's been heard repeating, ends
@@ -1475,7 +1788,7 @@ mod tests {
     fn a_site_repeating_its_grant_slower_than_the_timeout_holds_the_call() {
         let starts = |hold: bool| {
             let mut m = manager();
-            m.m.hold_repeats = hold;
+            m.m.holds_repeats(hold, None);
             let mut ev = Vec::new();
             let mut now = 0.0;
             for (t, kind) in [(0.0, MessageType::Grant), (0.12, MessageType::Grant), (0.78, MessageType::Update), (6.1, MessageType::Update), (11.4, MessageType::Update), (16.7, MessageType::Update), (22.0, MessageType::Update)] {
@@ -1499,12 +1812,44 @@ mod tests {
         assert_eq!((n, held), (5, 3.0), "the burst is one, then each repeat a call of its own");
         // A new grant after a call is over is a call of its own (a reply), not a repeat: nothing learned.
         let mut m = manager();
-        m.m.hold_repeats = true;
+        m.m.holds_repeats(true, None);
         let mut ev = Vec::new();
         m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
         m.tick(3.5, &mut Host, &mut ev);
         m.handle(&[Message { source: 8, ..msg(MessageType::Grant, 6.0, 101) }], &mut Host, &mut ev);
         assert_eq!(m.held_s(), 3.0);
+    }
+
+    /// A site whose repeats are known before they're heard (TETRA's late entry, about 5 s) holds its first
+    /// call between them too; what the air shows of a call that no message names holds it as an update
+    /// would, and nothing is told of it; with neither, the call ends (its release missed).
+    #[test]
+    fn a_known_repeat_and_a_call_heard_of_hold_the_call() {
+        let mut m = manager();
+        m.m.holds_repeats(true, Some(5.0));
+        assert_eq!(m.held_s(), 6.75);
+        let mut ev = Vec::new();
+        m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
+        let mut now = 0.0;
+        while now < 25.0 {
+            now += 0.25;
+            if now % 5.0 == 0.0 && now <= 10.0 {
+                m.handle(&[msg(MessageType::Update, now, 101)], &mut Host, &mut ev);
+            }
+            // Its slot heard of up to 14 s.
+            if now <= 14.0 && now > 10.0 {
+                let c = &m.calls[0];
+                let at = [(c.freq_hz, c.voice, now)];
+                m.m.heard_of(&at, now);
+            }
+            m.tick(now, &mut Host, &mut ev);
+            if now < 14.0 + 6.75 - 0.25 {
+                assert_eq!(m.calls.len(), 1, "held at {now}");
+            }
+        }
+        assert!(m.calls.is_empty(), "over once nothing more is heard of it");
+        assert_eq!(ev.iter().filter(|e| matches!(e, CallEvent::Start(_))).count(), 1, "one call");
+        assert!(ev.iter().all(|e| !matches!(e, CallEvent::Update(_))), "nothing new told of it");
     }
 
     /// The rules trunked and conventional calls share, on one call.
@@ -1545,7 +1890,8 @@ mod tests {
         let again = c.continued(3, 5.0, talker(Flags { encrypted: true, emergency: true, ..Default::default() }), CarriesOn::NewTransmission);
         assert!(again.encrypted && again.emergency, "its own");
         assert!(c.continued(4, 5.0, vec![], CarriesOn::NewTransmission).encrypted, "no talker named");
-        let long = c.continued(5, 5.0, talker(Flags::default()), CarriesOn::TooLong);
+        let long = Call { denoise_db: Some(12.0), ..c.clone() }.continued(5, 5.0, talker(Flags::default()), CarriesOn::TooLong);
+        assert_eq!(long.denoise_db, Some(12.0), "a long call's next part is its channel's too");
         assert!(long.encrypted && long.decrypted && long.emergency, "the same conversation");
     }
 
@@ -1602,5 +1948,24 @@ mod tests {
         let mut m = Sys::new(CallConfig::default(), tgs("D"));
         m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
         assert_eq!(m.m.calls[0].voice, Voice::P25);
+    }
+
+    /// The control channel's release ends the call it names at once, conversation mode or not, and
+    /// no other: another slot's on the channel, another talkgroup's, or one released already.
+    #[test]
+    fn a_release_ends_its_call() {
+        let slot = |slot| Voice::Tetra { slot };
+        for conversation in [false, true] {
+            let mut m = Sys::new(CallConfig { conversation, ..Default::default() }, Talkgroups::default());
+            let mut ev = Vec::new();
+            m.handle(&[Message { voice: slot(1), ..msg(MessageType::Grant, 0.0, 2001) }, Message { voice: slot(2), ..msg(MessageType::Grant, 0.0, 2002) }], &mut Host, &mut ev);
+            ev.clear();
+            for (t, tg, s) in [(1.0, 2001, 2), (1.0, 2003, 1), (1.5, 2001, 1), (2.0, 2001, 1)] {
+                m.handle(&[Message { voice: slot(s), ..msg(MessageType::Release, t, tg) }], &mut Host, &mut ev);
+            }
+            let ended: Vec<_> = ev.iter().filter_map(|e| if let CallEvent::End(c) = e { Some((c.talkgroup, c.voice, c.end)) } else { None }).collect();
+            assert_eq!(ended, [(2001, slot(1), Some(CallEnd::Released))], "conversation {conversation}");
+            assert_eq!(m.m.calls.iter().map(|c| c.talkgroup).collect::<Vec<_>>(), [2002]);
+        }
     }
 }

@@ -22,18 +22,13 @@ use super::mac::MacMsg;
 const MOTOROLA: u8 = 0x90;
 const HARRIS: u8 = 0xa4;
 
-/// A believable position: on the globe, and not the 0, 0 of no fix.
-fn plausible(lat: f64, lon: f64) -> Option<(f64, f64)> {
-    (lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat, lon) != (0.0, 0.0)).then_some((lat, lon))
-}
-
-/// Motorola's: a link control word's octets 3..9.
+/// Motorola's: a link control word's octets 3..9 (latitude, longitude; the position's [`Position::new`] vets them).
 fn motorola(w: &[u8; 9]) -> Option<(f64, f64)> {
     let half = |o: usize, turn: f64| {
         let v = ((w[o] as u32 & 0x7f) << 16 | (w[o + 1] as u32) << 8 | w[o + 2] as u32) as f64 * turn / 0x7f_ffff as f64;
         if w[o] & 0x80 != 0 { -v } else { v }
     };
-    plausible(half(3, 90.0), half(6, 180.0))
+    Some((half(3, 90.0), half(6, 180.0)))
 }
 
 /// L3Harris's: latitude then longitude, 4 octets each.
@@ -49,7 +44,7 @@ fn harris(d: &[u8]) -> Option<(f64, f64)> {
     if d.len() < 8 {
         return None;
     }
-    plausible(coord(0, 90)?, coord(4, 180)?)
+    Some((coord(0, 90)?, coord(4, 180)?))
 }
 
 /// Collects positions from one voice channel's Phase 1 link control.
@@ -80,7 +75,7 @@ impl LcPositions {
             }
             _ => return None,
         };
-        Some(Position { unit: talker.filter(|&u| u != 0)?, lat, lon, source })
+        Position::new(talker.unwrap_or(0), lat, lon, source)
     }
 }
 
@@ -90,7 +85,7 @@ pub fn mac(m: &MacMsg, talker: Option<u32>) -> Option<Position> {
         return None;
     }
     let (lat, lon) = harris(m.bytes.get(3..)?)?;
-    Some(Position { unit: talker.filter(|&u| u != 0)?, lat, lon, source: "HarrisP25_TDMA" })
+    Position::new(talker.unwrap_or(0), lat, lon, "HarrisP25_TDMA")
 }
 
 #[cfg(test)]

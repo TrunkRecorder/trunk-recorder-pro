@@ -58,6 +58,9 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # RadioReference's app key, built in (radioreference.rs); none on forks' PRs.
+          secrets: |
+            rr_app_key=${{ secrets.TRP_RADIOREFERENCE_APP_KEY }}
       - name: Smoke test
         run: |
           docker buildx build --load --platform ${{ matrix.platform }} --cache-from type=gha,scope=${{ matrix.arch }} -t trunk-pro-test .

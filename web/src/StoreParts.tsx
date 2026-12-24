@@ -1,12 +1,14 @@
 // The plugin store and the interface store on screen: one panel (search, the
 // listings, installs from GitHub), one card, one GitHub form, by kind; and
-// what they share: version order, how an install is going, a listing's tier,
+// what they share: when there's an update, how an install is going, a listing's tier,
 // and how fresh the list is. Each page says only what its own listing's
 // button is (installed, an update, your own copy…).
 
 import { useEffect, useState } from "react";
 import { fetchStore, installFromGitHub, useApp } from "./controller.ts";
 import type { InstallProgress, InterfaceListing, PluginListing, StoreKind, StoreListing } from "./protocol.ts";
+import { newer } from "./rules.ts";
+import { ago, dateAt } from "./fmt.ts";
 
 /** A listing of store `K`. */
 export type ListingOf<K extends StoreKind> = K extends "plugin" ? PluginListing : InterfaceListing;
@@ -92,19 +94,9 @@ export function Screenshots(props: { shots: { src: string; caption?: string }[];
   );
 }
 
-/** Is version `a` newer than `b`? Semver: a prerelease is older than its release. */
-export function newer(a: string, b: string): boolean {
-  const parse = (v: string) => {
-    const [core, pre] = v.replace(/^v/, "").split("+")[0].split(/-(.*)/s);
-    const n = core.split(".").map(Number);
-    return n.length === 3 && n.every(Number.isInteger) ? { n, pre: pre ?? null } : null;
-  };
-  const x = parse(a);
-  const y = parse(b);
-  if (!x || !y) return false;
-  for (let i = 0; i < 3; i++) if (x.n[i] !== y.n[i]) return x.n[i] > y.n[i];
-  if (x.pre === null || y.pre === null) return x.pre === null && y.pre !== null;
-  return x.pre > y.pre;
+/** `listing` when it's an update of what's installed, version `have` of it from the same store (`listed`: not a build or a release of the user's own): newer, and one this recorder can install. */
+export function updateOf<L extends StoreListing>(listing: L | undefined, have: string | undefined, listed: boolean): L | null {
+  return listing && have && listed && !listing.unavailable && newer(listing.version, have) ? listing : null;
 }
 
 export const STAGES: Record<InstallProgress["stage"], string> = {
@@ -140,19 +132,10 @@ export function TierChip(props: { tier: StoreListing["tier"] | "unreviewed"; tit
   }
 }
 
-/** "3 minutes ago", for when the list was fetched. */
-function ago(t: number): string {
-  const s = Math.max(0, Date.now() / 1000 - t);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(t * 1000).toLocaleDateString();
-}
-
 export function StoreSource(props: { store: { source: "registry" | "saved" | "built-in"; fetched: number | null; problem: string | null } }) {
   const st = props.store;
   if (st.source === "registry") return <p className="muted small">Registry checked {st.fetched ? ago(st.fetched) : "now"}.</p>;
-  const when = st.source === "saved" && st.fetched ? `the list from ${new Date(st.fetched * 1000).toLocaleString()}` : "the built-in list";
+  const when = st.source === "saved" && st.fetched ? `the list from ${dateAt(st.fetched, true, true)}` : "the built-in list";
   return (
     <p className="small warn-text" title={st.problem ?? undefined}>
       Registry unreachable; showing {when}.
@@ -226,8 +209,8 @@ export interface StoreWords {
   template: string;
 }
 
-/** A store: its source, a search, its listings (each drawn by `card`), installs from GitHub under way, and the GitHub form. */
-export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWords; card: (l: ListingOf<K>) => React.ReactNode }) {
+/** A store: its source, a search, its listings (each drawn by `card`), installs from GitHub under way, and the GitHub form. `actions`: other ways to add one (a file, a folder), in its head. */
+export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWords; card: (l: ListingOf<K>) => React.ReactNode; actions?: React.ReactNode }) {
   const s = useApp();
   const { kind, words } = props;
   const store = s.stores[kind];
@@ -248,9 +231,12 @@ export function StorePanel<K extends StoreKind>(props: { kind: K; words: StoreWo
     <section className="panel" aria-labelledby={titleId}>
       <header className="panel-head">
         <h2 id={titleId}>{words.title}</h2>
-        <button className="btn ghost small" onClick={() => fetchStore(kind, true)} disabled={!store}>
-          Check again
-        </button>
+        <div className="row">
+          {props.actions}
+          <button className="btn ghost small" onClick={() => fetchStore(kind, true)} disabled={!store}>
+            Check again
+          </button>
+        </div>
       </header>
       {!store ? (
         <p className="muted">Loading…</p>

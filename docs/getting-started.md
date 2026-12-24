@@ -4,6 +4,12 @@ This page walks you through a first run, from looking up your radio system to he
 recorded call. It assumes Trunk Recorder Pro is already installed; if it isn't, start with
 [Installing](install/README.md).
 
+> **Keep the interface off the internet.** The app answers only on this computer unless you change
+> that. The supplied Docker Compose file publishes port 8080 on every host address: see
+> [Docker](install/docker.md#security). Signing in is off until you turn it on. To reach it
+> from elsewhere use a VPN or a reverse proxy with authentication and HTTPS, never an open port:
+> [Keeping the recorder safe](guides/security.md).
+
 It takes a little research to set up a trunked system, but once it's working you shouldn't have
 to touch it again. Most of the work is done for you: **Find my system** scans the air, finds the
 control channel, measures your radio's frequency error and gain, and fills in the settings.
@@ -100,8 +106,9 @@ The welcome screen offers three ways in:
 The guide has six steps:
 
 1. **Radios.** It lists every radio it can see (RTL-SDRs, Airspys, USRPs and SoapySDR devices)
-   and asks *Which radios should record?* All free ones are ticked. A radio another program is
-   using shows as busy. An Airspy, HydraSDR, bladeRF or HackRF card has a **Bias-T** switch: turn it on if an LNA
+   and asks *Which radios should record?* All of them are ticked. One another program had when the app last
+   tried to open it says *in use by another program, as of* when; it can still be picked, as the program may have
+   let go since. An Airspy, HydraSDR, bladeRF or HackRF card has a **Bias-T** switch: turn it on if an LNA
    is powered through the antenna cable, and the scan in the next step uses it. If none shows
    up, **Help me find it** walks through the usual fixes for your operating system (USB driver,
    udev rule, TV-tuner driver, other SDR apps).
@@ -132,8 +139,9 @@ The last screen, *You're all set*, sums up what was set up. Press **Start record
 
 ## Setting it up without the guide
 
-Everything the guide does can be done on the **Setup** page, which has six tabs: **Systems**,
-**Conventional**, **Radios**, **Recording**, **Data** and **Plugins**.
+Everything the guide does can be done on the **Setup** page, whose tabs are in three groups:
+**Capture** (**Systems**, **Radios**), **Recordings** (**Recording**, **Data**) and **Connections**
+(**Access**, **Plugins**, **Interfaces**). **Find a setting**, at the top right, finds one by name.
 
 ### Find my system
 
@@ -149,7 +157,7 @@ If you know the control channels, press **Add a system** on the **Systems** tab 
 
 - **Short name**: the folder its calls go in (letters, digits, `.`, `_` and `-`).
 - **Name**: optional, for display.
-- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **DMR (trunked)**,
+- **Type**: **P25**, **SmartNet / SmartZone**, **EDACS (analog / ProVoice)**, **TETRA**, **DMR (trunked)**,
   **NXDN (trunked)** or **LTR / LTR-Net / Passport**.
 
 Then, on its site under **Sites** (open it):
@@ -163,7 +171,7 @@ Then, on its site under **Sites** (open it):
 
 Each system card shows whether its control channel lands inside a source ("CC → 1")
 or not ("CC → none"). To record another site of the same
-system, **Add site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
+system, **Add a site** under **Sites**: see [Multi-site](guides/multi-site.md). The other keys are described in the
 [configuration reference](configuration/systems.md).
 
 ## Set up the radio

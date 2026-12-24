@@ -378,7 +378,10 @@ impl Framer {
         let n = self.count;
         self.count += 1;
         self.times[(n % 24) as usize] = s.sample;
+        // Soft bits or none for a whole frame, as its sync symbol has them: a symbol after it without
+        // (a NaN from silence's 0/0) has none to give, 0, not fewer bits (#358's kind of panic).
         let soft = s.rel_hi >= 0.0;
+        let rel = |v: f32| if v.is_finite() && v >= 0.0 { v } else { 0.0 };
         // A new sync ends whatever was running (ignoring matches inside the sync
         // we are already in).
         if !(self.active && self.pos < 48) {
@@ -430,9 +433,9 @@ impl Framer {
         let d = if self.inv { s.dibit ^ 0b10 } else { s.dibit };
         self.f.raw.push(d >> 1);
         self.f.raw.push(d & 1);
-        if soft {
-            self.f.raw_soft.push(s.rel_hi);
-            self.f.raw_soft.push(s.rel_lo);
+        if !self.f.raw_soft.is_empty() {
+            self.f.raw_soft.push(rel(s.rel_hi));
+            self.f.raw_soft.push(rel(s.rel_lo));
         }
         if (p + 1) % 36 == 0 {
             // status symbol
@@ -443,9 +446,9 @@ impl Framer {
         }
         self.f.bits.push(d >> 1);
         self.f.bits.push(d & 1);
-        if soft {
-            self.f.soft.push(s.rel_hi);
-            self.f.soft.push(s.rel_lo);
+        if !self.f.soft.is_empty() {
+            self.f.soft.push(rel(s.rel_hi));
+            self.f.soft.push(rel(s.rel_lo));
         }
         if self.f.bits.len() == 112 {
             let acc = self.f.bits[48..112].iter().fold(0u64, |a, &b| (a << 1) | b as u64);
@@ -597,6 +600,25 @@ mod tests {
         assert_eq!(frames[1].symbol, blocks_dibits(2) as u64);
         let Pdu::Mbt(m) = mbt::decode(std::iter::once((&frames[0].bits[..], None))) else { panic!("no MBT") };
         assert_eq!((m.opcode(), &m.data[..3]), (0x3b, &[0xbe, 0xe0, 0x00][..]));
+    }
+
+    /// A symbol without soft bits (a NaN) inside a frame that has them: a 0 for it, the soft
+    /// bits as many as the bits (fewer took a TSBK's block past their end).
+    #[test]
+    fn a_symbol_without_soft_bits_keeps_the_frame_whole() {
+        let tsbk = vec![0u8; 3 * 196];
+        let mut air = on_air(0x332, TSDU, &tsbk, 360);
+        air.extend(on_air(0x332, TSDU, &tsbk, 360));
+        let mut fr = Framer::new(FramerOptions::default());
+        let mut frames = Vec::new();
+        for (k, &dibit) in air.iter().enumerate() {
+            let rel = if k == 100 { f32::NAN } else { 1.0 };
+            fr.push(&Symbol { dibit, sample: k as f64, rel_hi: rel, rel_lo: rel }, &mut frames);
+        }
+        let f = &frames[0];
+        assert_eq!((f.soft.len(), f.raw_soft.len()), (f.bits.len(), f.raw.len()));
+        assert!(f.soft.iter().all(|v| v.is_finite()) && f.soft.contains(&0.0));
+        super::super::tsbk::decode_tsdu(f, super::super::tsbk::Trellis::Viterbi);
     }
 
     /// A receiver whose first symbols land inside a frame sync: the tail

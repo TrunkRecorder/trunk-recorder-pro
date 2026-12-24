@@ -21,6 +21,8 @@ The same engine also runs in the browser with nothing to install. On a Raspberry
   not yet on a live trunked system.
 - **EDACS**: Standard and Networked sites, analog and ProVoice voice. Analog calls tested live on
   a three-site networked system; ProVoice on synthesized signals.
+- **TETRA**: trunked mode, voice on all four slots (the speech codec's tables aren't included). Tested on
+  recordings and synthesized signals; not yet on a live system.
 - **Conventional channels**: analog FM and AM (airband), P25, DMR and NXDN, split by CTCSS / DCS tone, NAC, colour
   code or RAN; or `auto`, whichever of them turns up
 - Several systems and several sites at once; a call heard on more than one site is saved once,
@@ -58,6 +60,12 @@ trunk-pro          # opens http://localhost:8080
 2. Let **Find my system** scan for a control channel, or enter the system by hand.
 3. Press **Start**. Calls are saved to `~/TrunkRecorderPro/<system>/<year>/<month>/<day>/`.
 
+> **Don't expose the web interface to the internet.** The app listens only on this computer unless
+> you tell it otherwise. The supplied Docker Compose file publishes port 8080 on every host address.
+> Signing in is off until you turn it on. Keep it on your own network, and for remote use go through
+> a VPN or a reverse proxy with authentication and HTTPS:
+> [Keeping the recorder safe](docs/guides/security.md).
+
 [Getting started](docs/getting-started.md) walks through it step by step, including how to
 research a system on RadioReference and set gain and frequency correction.
 
@@ -68,7 +76,7 @@ research a system on RadioReference and set gain and frequency correction.
 | | |
 |---|---|
 | **Setting up** | [Getting started](docs/getting-started.md) · [Radios](docs/guides/radios.md) · [Find my system](docs/guides/find-my-system.md) |
-| **Radio systems** | [P25](docs/guides/p25.md) · [SmartNet](docs/guides/smartnet.md) · [DMR](docs/guides/dmr.md) · [NXDN](docs/guides/nxdn.md) · [Several systems and sites](docs/guides/multi-site.md) · [Talkgroups and units](docs/guides/talkgroups-and-units.md) |
+| **Radio systems** | [P25](docs/guides/p25.md) · [SmartNet](docs/guides/smartnet.md) · [DMR](docs/guides/dmr.md) · [NXDN](docs/guides/nxdn.md) · [TETRA](docs/guides/tetra.md) · [Several systems and sites](docs/guides/multi-site.md) · [Talkgroups and units](docs/guides/talkgroups-and-units.md) |
 | **Conventional** | [Conventional channels](docs/guides/conventional.md) · [Tones, NACs and colour codes](docs/guides/tones.md) |
 | **Using it** | [The interface](docs/guides/interface.md) · [The dashboard](docs/guides/dashboard.md) · [Recordings](docs/guides/recordings.md) · [Troubleshooting](docs/troubleshooting.md) |
 | **Plugins** | [Using plugins](docs/plugins/README.md) · [OpenMHz](docs/plugins/openmhz.md) · [Broadcastify](docs/plugins/broadcastify.md) · [Rdio Scanner](docs/plugins/rdioscanner.md) · [simplestream](docs/plugins/simplestream.md) · [Upload script](docs/plugins/upload-script.md) |

@@ -11,10 +11,13 @@ import { Fig, Figs } from "./charts.tsx";
 import { downloadText, mayReplaceNames, setNotice, setTalkgroups, setUnitNames, useApp } from "./controller.ts";
 import { Field, FileInput } from "./inputs.tsx";
 import { ORIGIN_SHORT, originCounts } from "./origins.ts";
-import type { Origin, OriginFrom, System, UnitNames } from "./protocol.ts";
-import type { TalkgroupFileReport, UnitNamesFileReport } from "./rules.ts";
+import type { Origin, OriginFrom, System, UnitName, UnitNames } from "./protocol.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
+import { unitNameOf, type TalkgroupFileReport, type UnitNamesFileReport } from "./rules.ts";
 import { isEncryptedMode, parseRadioReferencePaste, readTalkgroupFile, talkgroupFileText, type Talkgroup } from "./talkgroups.ts";
 import { isPattern, readUnitNamesFile, unitNamesFileText } from "./units.ts";
+import { TableWrap } from "./scrollRow.tsx";
+import { hex } from "./fmt.ts";
 
 /** A system with a talkgroup file: trunked (its first site's identity helps find it on RadioReference), or conventional. */
 type TalkgroupsOf = Pick<System, "shortName"> & Partial<Pick<System, "sites">>;
@@ -128,7 +131,8 @@ export function TalkgroupsField(props: { sys: TalkgroupsOf; needs?: string; anch
 /**
  * A system's own names for its radios (Trunk Recorder's unitTagsFile, kept
  * as rows) and which names come first (its unitTagsMode, in the config:
- * `value`). Radios are named one at a time on their Radio page.
+ * `value`). Radios are named one at a time on their Radio page, or many
+ * at once by a range or pattern of their IDs here.
  */
 export function UnitNamesField(props: { system: string; value: UnitNames | undefined; onChange: (u: UnitNames | undefined) => void; anchor: string; needs?: string }) {
   const rows = useApp().unitNames[props.system] ?? [];
@@ -139,7 +143,8 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
   const bad = loaded && rows.length ? loaded.bad : [];
   const mode = props.value?.mode ?? "";
   return (
-    <Field label="Unit names" needs={props.needs} anchor={props.anchor}>
+    <>
+    <Field label="Unit names" hint={rows.length ? undefined : "Your own names for radios, from a CSV"} needs={props.needs} anchor={props.anchor}>
       <div className="row">
         {rows.length ? (
           <>
@@ -168,12 +173,6 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
             </button>
           </>
         )}
-        <select value={mode} aria-label="Which names come first" onChange={(e) => props.onChange(e.target.value ? { mode: e.target.value as UnitNames["mode"] } : undefined)}>
-          <option value="">These first, then on-air aliases</option>
-          <option value="ota">On-air aliases first</option>
-          <option value="user_only">Only these</option>
-          <option value="none">No names</option>
-        </select>
       </div>
       {rows.length > 0 && (
         <div className="row tg-facts">
@@ -199,6 +198,84 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
         }}
       />
     </Field>
+    <RadioRanges system={props.system} rows={rows} />
+    <Field label="Show a radio as" info="An on-air alias is the name a radio sends about itself, on systems that carry them. Your names are the ones loaded here or typed on a radio's page.">
+      <select value={mode} aria-label="Show a radio as" onChange={(e) => props.onChange(e.target.value ? { mode: e.target.value as UnitNames["mode"] } : undefined)}>
+        <option value="">Your name, else its on-air alias</option>
+        <option value="ota">Its on-air alias, else your name</option>
+        <option value="user_only">Your name only</option>
+        <option value="none">Its ID only</option>
+      </select>
+    </Field>
+    </>
+  );
+}
+
+/** Ranges and patterns listed at most (the rest: Download). */
+const RANGES_SHOWN = 20;
+
+/** An ID a range or a pattern of digits names, to show its name on: a range's first; a pattern's `?` a 1, `*` "23". None for a regular expression. */
+function exampleUnit(unit: string): number | undefined {
+  const range = /^(\d+)\s*-\s*(\d+)$/.exec(unit);
+  const id = Number(range ? Math.min(Number(range[1]), Number(range[2])) : /^[\d?*]+$/.test(unit) ? unit.replace(/\?/g, "1").replace(/\*/g, "23") : NaN);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * A system's unit names that name many radios (issue #370): each range or
+ * pattern with its name (× takes it out), and a line to add one, read as a
+ * unit names file's line is and shown on an ID it names. A radio's own name
+ * wins over them all.
+ */
+function RadioRanges(props: { system: string; rows: UnitName[] }) {
+  const [unit, setUnit] = useState("");
+  const [name, setName] = useState("");
+  const many = props.rows.filter(isPattern);
+  const typed = useMemo(() => (unit.trim() && name.trim() ? readUnitNamesFile(unitNamesFileText([{ unit: unit.trim(), name: name.trim() }])) : null), [unit, name]);
+  const row = typed && !typed.bad.length ? typed.unitNames[0] : undefined;
+  const example = row && exampleUnit(row.unit);
+  const shown = useMemo(() => (row && example ? unitNameOf([row], "user_only", example, undefined) : undefined), [row?.unit, row?.name, example]);
+  const add = () => {
+    if (!row) return;
+    const at = props.rows.findIndex((r) => r.unit === row.unit);
+    setUnitNames(props.system, at < 0 ? [...props.rows, row] : props.rows.map((r, i) => (i === at ? row : r)), { kind: "edited" });
+    setUnit("");
+    setName("");
+  };
+  return (
+    <Field
+      label="Radios by range"
+      info="Names many radios at once by their IDs: a range (47000-47999) or a pattern (55* — ? is one digit, * any number). The name can use what each run of ? or * matched as $1, $2: 89?* named DOT District $1 Truck $2 names 89152 DOT District 1 Truck 52. A radio's own name wins; among these, the first that takes a radio."
+    >
+      {many.length > 0 && (
+        <div className="row wrap">
+          {many.slice(0, RANGES_SHOWN).map((r) => (
+            <span key={r.unit} className="stage">
+              <span className="mono small">{r.unit}</span>
+              <span className="small">{r.name}</span>
+              <button className="btn ghost small danger" aria-label={`Remove ${r.unit}`} title="Remove" onClick={() => setUnitNames(props.system, props.rows.filter((x) => x !== r))}>
+                ×
+              </button>
+            </span>
+          ))}
+          {many.length > RANGES_SHOWN && <span className="muted small">+{many.length - RANGES_SHOWN} more (Download)</span>}
+        </div>
+      )}
+      <div className="row wrap">
+        <input className="mono narrow" value={unit} placeholder="55*" aria-label="Radio IDs" onChange={(e) => setUnit(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
+        <input value={name} placeholder="Cruiser $1" aria-label="Their name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
+        <button className="btn ghost small" disabled={!row} onClick={add}>
+          Add
+        </button>
+        {typed?.bad.length ? (
+          <span className="warn-text small">Not an ID, range or pattern</span>
+        ) : example && shown !== undefined ? (
+          <span className="muted small">
+            <span className="mono">{example}</span> → {shown}
+          </span>
+        ) : null}
+      </div>
+    </Field>
   );
 }
 
@@ -206,7 +283,6 @@ export function UnitNamesField(props: { system: string; value: UnitNames | undef
 function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUse: (list: Talkgroup[]) => void; onCancel: () => void }) {
   const [text, setText] = useState("");
   const { sysId, wacn } = props.sys.sites?.[0]?.expect ?? {};
-  const hex = (n: number) => n.toString(16).toUpperCase();
   const parsed = useMemo(() => parseRadioReferencePaste(text), [text]);
   const shown = 8;
   return (
@@ -214,7 +290,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
       <div className="row">
         <span className="small">
           Paste the talkgroup tables from{" "}
-          <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+          <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
             RadioReference
           </a>
         </span>
@@ -230,7 +306,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
       {text.trim() && !parsed.length && <span className="field-needs">No talkgroups found.</span>}
       {parsed.length > 0 && (
         <>
-          <div className="table-wrap">
+          <TableWrap>
             <table className="tg-preview">
               <thead>
                 <tr>
@@ -257,7 +333,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
           <Figs inline items={summary(parsed, shown)} />
         </>
       )}

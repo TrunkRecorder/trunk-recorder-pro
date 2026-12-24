@@ -1,16 +1,17 @@
 // The dashboard's frame: the sections on the left (each with a light for
 // how it's doing), the recorder's controls on top, the section below.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { startProblem } from "./config.ts";
 import { ARRIVED_TO_IMPORT, DirectoryImport } from "./directoryImport.tsx";
-import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useApp, useSelect, web, type View } from "./controller.ts";
+import { isRecording, can, clearCountsReset, closeGuide, dismissError, mayEdit, openGuide, quitApp, recorderName, resetCounts, setNotice, setView, start, stop, undoRestartChanges, useSelect, useTopic, VIEW_LABEL, web, type View } from "./controller.ts";
 import { clockAt } from "./fmt.ts";
 import { guideWanted, SetupGuide } from "./Onboarding.tsx";
 import { InterfacesPage } from "./Interfaces.tsx";
-import { PluginPage, PluginsPage, usePluginPages } from "./Plugins.tsx";
+import { PluginPage, usePluginPages } from "./Plugins.tsx";
 import { Setup, WaitingPill } from "./Setup.tsx";
 import { SignedInAs } from "./Passkeys.tsx";
+import { ScrollRow } from "./scrollRow.tsx";
 import { Light } from "./charts.tsx";
 import { ListenPage } from "./dash/Listen.tsx";
 import { pageHealth, type Health } from "./dash/data.ts";
@@ -18,8 +19,10 @@ import { Overview } from "./dash/Overview.tsx";
 import { RfPage } from "./dash/Rf.tsx";
 import { DecodePage } from "./dash/Decode.tsx";
 import { RadioPage } from "./dash/Radio.tsx";
+import { EventsPage } from "./dash/Events.tsx";
 import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { PlatformPage } from "./dash/Platform.tsx";
+import { UpdatePanel } from "./UpdatePanel.tsx";
 import { useWakeLock } from "./web/wakeLock.ts";
 
 const ICON: Record<View, ReactNode> = {
@@ -31,29 +34,18 @@ const ICON: Record<View, ReactNode> = {
   plugin: <path d="M4 4h5v3a1.5 1.5 0 0 0 3 0V4h4v5h-3a1.5 1.5 0 0 0 0 3h3v4H4z" fill="none" strokeWidth="1.6" />,
   plugins: <path d="M7 2v4M13 2v4M5 6h10v4a5 5 0 0 1-10 0zM10 15v3" fill="none" strokeWidth="1.6" />,
   interfaces: <path d="M4 3.5h12a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V5A1.5 1.5 0 0 1 4 3.5zM2.5 7.5h15" fill="none" strokeWidth="1.6" />,
+  events: <path d="M4 4h12M4 8h12M4 12h8M4 16h6M15 12v5M15 12l2.5 2.5" fill="none" strokeWidth="1.6" />,
   platform: <path d="M3 4h14v9H3zM7 17h6M10 13v4" fill="none" strokeWidth="1.6" />,
   setup: <path d="M10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM10 1.5v3M10 15.5v3M1.5 10h3M15.5 10h3M4 4l2 2M14 14l2 2M4 16l2-2M14 6l2-2" fill="none" strokeWidth="1.6" />,
 };
 
-const LABEL: Record<View, string> = {
-  overview: "Overview",
-  rf: "RF",
-  decode: "Decode",
-  radio: "Radio system",
-  listen: "Listen",
-  plugin: "Plugin",
-  plugins: "Plugins",
-  interfaces: "Interfaces",
-  platform: "Platform",
-  setup: "Setup",
-};
 
 /** The pages that change the recorder: not shown to a connection that may only look (one asked for shows the Overview). */
 const EDITING: View[] = ["plugin", "plugins", "interfaces", "setup"];
 const shownView = (v: View): View => (EDITING.includes(v) && !mayEdit() ? "overview" : v);
 
 function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
-  const pages: View[] = (["overview", "listen", "rf", "decode", "radio", ...((["platform", "plugins", "interfaces"] as const).filter((v) => can(v === "platform" ? "host" : v)) as View[]), "setup"] as View[]).filter((v) => shownView(v) === v);
+  const pages: View[] = (["overview", "listen", "rf", "decode", "radio", "events", ...((["platform", "plugins", "interfaces"] as const).filter((v) => can(v === "platform" ? "host" : v)) as View[]), "setup"] as View[]).filter((v) => shownView(v) === v);
   // Plugins with a page of their own go under Plugins (in a row: between two thin rules).
   const plugins = usePluginPages();
   const own = can("plugins") && mayEdit() ? plugins : [];
@@ -70,7 +62,7 @@ function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
   return (
     <nav className="rail-nav" aria-label="Sections">
       {pages.flatMap((p) => [
-        item(p, view === p, ICON[p], LABEL[p], () => setView(p), health[p], p === "listen" ? " nav-listen" : ""),
+        item(p, view === p, ICON[p], VIEW_LABEL[p], () => setView(p), health[p], p === "listen" ? " nav-listen" : ""),
         ...(p === "plugins" && own.length
           ? [
               <span key="plugins-from" className="nav-rule" aria-hidden="true" />,
@@ -84,7 +76,8 @@ function Nav({ view, health }: { view: View; health: Record<string, Health> }) {
 }
 
 function Page({ view }: { view: View }) {
-  const s = useApp();
+  // (Only what it picks by: a page takes what it shows itself, so one that shows little isn't drawn again with every message: #449.)
+  const id = useSelect((x) => x.path[0] ?? "");
   switch (view) {
     case "overview":
       return <Overview />;
@@ -94,12 +87,14 @@ function Page({ view }: { view: View }) {
       return <DecodePage />;
     case "radio":
       return <RadioPage />;
+    case "events":
+      return <EventsPage />;
     case "listen":
       return <ListenPage />;
     case "plugin":
-      return can("plugins") ? <PluginPage id={s.path[0] ?? ""} /> : null;
+      return can("plugins") ? <PluginPage id={id} /> : null;
     case "plugins":
-      return can("plugins") ? <PluginHealthPage manage={<PluginsPage />} /> : null;
+      return can("plugins") ? <PluginHealthPage /> : null;
     case "interfaces":
       return can("interfaces") ? <InterfacesPage /> : null;
     case "platform":
@@ -110,6 +105,8 @@ function Page({ view }: { view: View }) {
 }
 
 export function App() {
+  // What plugins make of calls comes to those that ask, and every page lists them with their calls.
+  useTopic("product");
   const s0 = useSelect((x) => ({
     connected: x.connected,
     quit: x.quit,
@@ -128,6 +125,7 @@ export function App() {
     user: x.user,
     signingIn: x.signingIn,
     countsReset: x.countsReset,
+    name: recorderName(x),
   }));
   const s = { ...s0, view: shownView(s0.view) };
   const edit = mayEdit();
@@ -136,9 +134,15 @@ export function App() {
   const health = useSelect((x) => pageHealth(x), (a, b) => Object.keys(a).every((k) => a[k].level === b[k].level && a[k].why === b[k].why));
   // Only re-renders when a release actually shows up (or goes away), not every `host` tick.
   const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version);
+  const docker = useSelect((x) => x.host?.platform.container === "docker");
+  const [updating, setUpdating] = useState(false);
   const running = isRecording(s.phase);
   // The browser build records in this tab: keep the screen (and so the tab) awake.
   useWakeLock(!!web && running);
+  // The tab says which recorder (#382): several open at once are told apart by name, not address.
+  useEffect(() => {
+    document.title = s.name ? `${s.name} · Trunk Recorder Pro` : "Trunk Recorder Pro";
+  }, [s.name]);
   const problem = s.config ? startProblem(s.config) : "Connecting to the recorder…";
   const liveDongle = s.config?.sources.some((x) => x.type !== "file") ?? false;
   // The setup guide: offered once, when the recorder first reports an empty config.
@@ -166,27 +170,33 @@ export function App() {
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
-      <aside className="rail">
+      {updating && update && <UpdatePanel running={s.version} update={update} docker={docker} onClose={() => setUpdating(false)} />}
+      <ScrollRow as="aside" className="rail">
         <div className="brand">
           <span className="logo" aria-hidden="true" />
           <div className="brand-text">
             <b>Trunk Recorder Pro</b>
+            {s.name && (
+              <span className="brand-name" title={s.name}>
+                {s.name}
+              </span>
+            )}
             <span className="muted small">
               {s.version ? `v${s.version}` : ""}
               {update && (
-                <a className="badge update" href={update.url} target="_blank" rel="noreferrer" title="A newer release, on GitHub">
+                <button className="badge update" onClick={() => setUpdating(true)} title="A newer release: how to update">
                   v{update.version} available
-                </a>
+                </button>
               )}
             </span>
           </div>
         </div>
         <Nav view={s.view} health={health} />
-      </aside>
+      </ScrollRow>
       <div className="main">
         <header className="topbar">
           <div>
-            <h1>{s.view === "plugin" ? (own.find((o) => o.id === s.path[0])?.title ?? LABEL.plugin) : LABEL[s.view]}</h1>
+            <h1>{s.view === "plugin" ? (own.find((o) => o.id === s.path[0])?.title ?? VIEW_LABEL.plugin) : VIEW_LABEL[s.view]}</h1>
           </div>
           <div className="row">
             {s.user ? (

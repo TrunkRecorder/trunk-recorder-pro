@@ -38,18 +38,25 @@ that filter rolls off and signals from outside the band fold back in. Trunk Reco
 **guard band** unused at each edge (75 kHz by default, see [Guard band](#guard-band-and-roll-off)).
 At 2.4 MSPS that leaves 2.25 MHz you can record from.
 
+Under the fields, the card draws that band with what's in it: a thick mark for each control
+channel and a thin one for each voice channel, in the system's colour. A P25 or SmartNet system's
+voice channels aren't in the config (the system grants them on the air), so the marks are the
+frequencies its calls were heard on in the last 7 days, brighter for the busier ones, and the
+figure beside the system's name says how many of them this source's band holds ("14/16 voice
+channels"). Pick a rate that holds them all, and no wider.
+
 The sample rates offered for each kind:
 
 | Kind | Offered | Notes |
 |---|---|---|
-| RTL-SDR | 2.4, 2.048, 2.56, 3.2, 1.92, 1.024 MSPS | 2.4 MSPS is the default; above 2.4 the card says *May drop samples · 2.4 is dependable* |
+| RTL-SDR | 2.4, 2.048, 2.56, 3.2, 1.92, 1.024, 0.256 MSPS | 2.4 MSPS is the default; above 2.4 the card says *May drop samples · 2.4 is dependable*; 0.256 is for a single channel or a few neighbours (see [Guard band](#guard-band-and-roll-off)), and only by hand: Setup's suggestions never pick it |
 | HackRF | 1 to 20 MSPS | |
-| SpyServer | 2.5, 3, 2.4, 5, 6, 10, 1.25 MSPS, or any rate typed in | one the server offers: its top rate halved, to the nearest whole Hz (an R2's usually starts at 2.5, then 1.25…); another is refused, with the ones it offers (the recorder asks the server at the address, and Setup lists those) |
-| USRP | 2.4 to 20 MSPS, or any rate typed in | any rate its master clock divides to; default 8 MSPS |
+| SpyServer | 2.5, 3, 2.4, 5, 6, 10, 1.25 MSPS, or any rate (**Other…** in the menu) | one the server offers: its top rate halved, to the nearest whole Hz (an R2's usually starts at 2.5, then 1.25…); another is refused, with the ones it offers (the recorder asks the server at the address, and Setup lists those) |
+| USRP | 2.4 to 20 MSPS, or any rate (**Other…** in the menu) | any rate its master clock divides to; default 8 MSPS |
 | Airspy | 10, 6, 3, 2.5 MSPS | R2: 10 or 2.5; Mini: 6 or 3 |
 | HydraSDR | 10, 5, 2.5 MSPS | |
-| bladeRF | any rate typed in, 0.52 to 61.44 MSPS | over ~40 MSPS needs USB 3 and a fast CPU |
-| SoapySDR | 2 to 10 MSPS, or any rate typed in | one the device supports |
+| bladeRF | any rate typed in, 0.52 to 61.44 MSPS; 6.25 to 122.88 oversampling (bladeRF 2.0) | over ~40 MSPS needs USB 3 and a fast CPU |
+| SoapySDR | 2 to 10 MSPS, or any rate (**Other…** in the menu) | one the device supports |
 
 Wider costs more CPU, but not by much: see [CPU](#cpu). A system whose frequencies spread wider
 than one radio can cover needs a wider radio or several radios.
@@ -98,6 +105,11 @@ just outside the band fold back over the edge. A wider guard band is safer; a na
 more. If you're coming from Trunk Recorder, its usable bandwidth was set by its own filter chain;
 here it is this one number per source.
 
+At low sample rates the default is too much. An RTL-SDR at 256 kS/s with the default keeps only
+the middle 128 kHz (a guard band is never more than a quarter of the rate). Profile its roll-off
+(below), or set the guard band to about 25 kHz, which leaves about 200 kHz: room for a channel or
+a few neighbours. If that isn't enough, use the next rate up rather than a smaller guard band.
+
 ### Profile roll-off
 
 **Profile roll-off…** measures where your radio's edges sag. It opens a panel:
@@ -145,15 +157,15 @@ usually works better for trunked systems, so the default is AGC off (except on S
 
 | Kind | Gain setting | Default |
 |---|---|---|
-| RTL-SDR | **Gain, dB**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
-| rtl_tcp | as an RTL-SDR: **Gain, dB** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
-| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain, dB** (blank: automatic) | step 14, automatic |
+| RTL-SDR | **Gain**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
+| rtl_tcp | as an RTL-SDR: **Gain** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
+| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain** (blank: automatic) | step 14, automatic |
 | HackRF | **LNA (IF) gain** 0 to 40 dB in steps of 8, **VGA (baseband) gain** 0 to 62 dB in steps of 2, and the **Amp** (+14 dB, overloads near strong signals) | LNA 16, VGA 20, amp off |
-| USRP | **Gain, dB** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
+| USRP | **Gain** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
 | Airspy | **Gain**: **Linearity** or **Sensitivity**, a step 0 to 21; or **Each stage**: **LNA** 0 to 14, **Mixer** and **VGA (IF)** 0 to 15, with **AGC** for the LNA and mixer | Linearity, step 14 |
 | HydraSDR | as an Airspy (below); an **Input** setting picks ANT, CABLE1 or CABLE2, with the Bias-T on the first | Linearity, step 14 |
-| bladeRF | **Gain, dB** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
-| SoapySDR | **Gain, dB** overall (blank leaves it as the device has it), then **Gain stages, dB** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
+| bladeRF | **Gain** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
+| SoapySDR | **Gain** overall (blank leaves it as the device has it), then **Gain stages** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
 
 On an Airspy, **Linearity** is best near transmitters and **Sensitivity** for weak signals.
 
@@ -211,7 +223,9 @@ There are three ways to find the number:
   to N ppm** when the error is 0.3 ppm or more. The error is measured whether AutoTune is on or
   not. The **RF** page shows it too, and the dashboard warns when a source is more than 2 ppm off
   with AutoTune off. (The RF page also shows the *sample clock*, `clockPpm` in a source's status:
-  the radio's crystal measured against the computer's clock, which times the calls.)
+  the radio's crystal measured against the computer's clock, which times the calls. It isn't shown
+  for a radio over the network whose samples are going missing on the way: see
+  [A radio over the network](../troubleshooting.md#a-radio-over-the-network).)
 - **AutoTune** corrects for it automatically (see below).
 
 ### AutoTune
@@ -243,7 +257,8 @@ from their calls instead. See [Conventional channels: frequency correction](conv
 
 When the calls heard (weighted by how many) show that a source could be set better, Setup →
 **Radios** shows a **Suggested settings** banner above the sources. Its figures say what taking the
-advice does: **Systems missed**, **Channels reached**, **Radios needed** and **Sample rate**.
+advice does: **Systems missed**, **Channels reached**, **Radios needed** and **Total sample rate** (every source's rate added up, before → after: lower
+takes less CPU and USB).
 **Apply all** takes all of it. Each card shows its own change as **Suggested**, with the center
 and sample rate, and a **Use** button, or **Suggested Remove** when the other sources reach
 everything it does. The **RF** page shows the same banner with **Review in Setup**.
@@ -261,8 +276,8 @@ the first source that covers it. Where two radios overlap, the one higher in the
 channels in the overlap.
 
 To keep a trunked system on particular radios (a band on one antenna, say), tick them under **Receive on** in
-its Setup page, or list their labels in its `receiveOn` (`["RTL-SDR SN 200"]`, as the dashboard names
-them). A pin names the radio, so moving it in the list keeps it; taking it out stops Start until the
+its Setup page, or list their ids in its `receiveOn` (`[1, 3]`, see [Id](../configuration/sources.md#id)).
+A pin names the source, so moving it in the list, or changing its serial, keeps it; taking it out stops Start until the
 system's sources are chosen again, rather than letting another radio stand in. Its control and voice
 channels are then taken only from those radios, still the first that reaches each, and a channel none of
 them reaches isn't recorded. A conventional system is kept to radios channel by channel instead: each
@@ -293,30 +308,41 @@ falls inside a source's bandwidth — move the center frequency*.
 
 RTL-SDR dongles are told apart by their USB serial number. The **Dongle** list on a source card
 shows each connected dongle as its product name and serial (`· SN 200`); one another source
-names is greyed out, marked with that source (*(Source 1's)*). **First available** (an empty serial) opens the first
-RTL-SDR found. **Refresh** looks again after you plug one in.
+names is greyed out, marked with that source (*(Source 1's)*). **First available** (no serial, no index) opens the
+first dongle no other source names; with several sources on it, each takes the next one, in the order of the
+sources, so two never try to open the same dongle; one another program has open is passed over for the
+next. The hint under the list says which one each takes
+(*Source 2 on First available takes Index 1*). **Refresh** looks again after you plug one in.
 
 With more than one dongle, give each source a specific dongle, not **First available**: which
-dongle is "first" can change from one start to the next.
+dongle it takes can change when one is plugged in or unplugged, or from one start to the next.
 
 Many dongles leave the factory with the same serial (often `00000001`), or none. Trunk Recorder
-Pro can't tell those apart, and it has no way to change a dongle's serial. Use librtlsdr's
-`rtl_eeprom` tool to give each one its own serial (for example `rtl_eeprom -d 0 -s 00000200` for
-the first dongle), unplug and replug it, then pick it in Setup. With more than one dongle plugged in,
-Setup's **Dongle** list greys out each one it can't tell apart, *(no serial)* or *(same serial as
-another)*, and says what to run, with a serial none of them has. The first steps of the setup
-guide list every radio found; one that can't be told apart from one before it is shown but can't
-be picked. While another source is on **First available**, the list says it may take any of
-them: give it its own too.
+Pro can't tell those apart by serial, so Setup's **Dongle** list picks each of them by its index
+instead, *(by index)* (a dongle with no serial too, even alone). The list shows every dongle's
+index, *Index 1 ·*: its place among the dongles plugged in,
+counted from 0, as Trunk Recorder's `rtl=1` (the config's `deviceIndex`). An index is a place in
+USB's order, not a dongle: unplugging one, a restart or another hub can move it, and one another
+program has still counts. For a pick that stays put, use librtlsdr's `rtl_eeprom` tool to give
+each one its own serial (for example `rtl_eeprom -d 0 -s 00000200` for the first dongle; Trunk
+Recorder Pro can't change a serial itself), unplug and replug it, then pick it in Setup; the list
+says what to run, with a serial none of them has. While another source names the serial they
+share, the list says it may take any of them: give it its own too.
+A source that already names a serial several dongles share keeps it, listed as *SN 00000001 (2 dongles
+have it)*: it opens the first of them that's free, until you pick one.
 
 Every kind is checked the same way: an Airspy, HydraSDR, HackRF or bladeRF reporting the serial
 of another (clones can) is greyed out as *(same serial as another)*. Their serials are set by
 their makers, so **First available** is the way to use one of them. A HydraSDR RFOne isn't counted
 with the Airspys: an Airspy source on **First available** never opens an RFOne.
 
-Airspys, HydraSDRs and bladeRFs are picked by serial the same way. USRPs and SoapySDR devices are picked by their device
-arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); **Find** lists what's
-connected.
+Airspys, HydraSDRs, HackRFs and bladeRFs are picked by serial the same way, **First available** too: with
+several sources on it, each takes the next radio of its kind no other source names, one another program has is
+passed over, and the hint says which (*Source 2 on First available takes #2 listed*, in the list's order). A
+bladeRF named by a libbladeRF device identifier (`libusb:instance=1`) opens that. USRPs and SoapySDR devices
+are picked by their device arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); a
+source on **First available** opens whichever its driver finds first, and the hint says it may be any of
+them. **Find** lists what's connected.
 
 `trunk-pro devices` lists the RTL-SDRs with their serials from a terminal.
 

@@ -66,6 +66,11 @@ const LINE_EDGE_HZ: f64 = 1000.0;
 /// The noise limiter, in full scale.
 const LIMIT: f32 = 1.5;
 
+/// Whether `freq_hz` is the air band's, whose voice is AM: 118–137 MHz, and military air from 225 to 400.
+pub fn airband(freq_hz: f64) -> bool {
+    (118e6..137e6).contains(&freq_hz) || (UHF_AIR_HZ..400e6).contains(&freq_hz)
+}
+
 /// The default filter half-width for a channel at `freq_hz`.
 pub fn default_half_bw(freq_hz: f64) -> f64 {
     if freq_hz >= UHF_AIR_HZ { HALF_BW_UHF } else { HALF_BW_VHF }
@@ -686,26 +691,24 @@ mod tests {
     #[test]
     fn noise_alone_reads_zero_db() {
         // The detector's statistic over pure noise, averaged: where line_noise_peak says, at any rate.
-        use crate::dsp::channelizer::floor_slices;
-        use crate::dsp::Channelizer;
+        use crate::dsp::{Channelizer, NoiseFloor};
         for fs in [240_000.0, 2_400_000.0, 8_000_000.0] {
             let mut chz = Channelizer::new(fs, 24_000.0, 0.01);
-            let (off, n) = (fs * 0.1, floor_slices(fs));
-            let mut prof = vec![0.0; n];
+            let (off, mut floor) = (fs * 0.1, NoiseFloor::new(false, fs));
             let (mut sum, mut blocks) = (0.0, 0);
             let mut bins = Vec::new();
             let mut seed = 7;
-            let iq = gauss(60 * 16_384, 0.1, &mut seed);
+            // (60 of its blocks: their length goes with the rate, `filter_taps`.)
+            let iq = gauss((60.0 * chz.block_seconds() * fs) as usize, 0.1, &mut seed);
             let mut at = 0;
             while at < iq.len() {
                 let (took, ran) = chz.feed(&iq[at..]);
                 at += took;
                 if ran {
-                    chz.noise_profile(&mut prof);
-                    let slice = (((off + fs / 2.0) / fs * n as f64) as usize).min(n - 1);
+                    floor.take(&chz);
                     let first = chz.band_bins(off, 5000.0, &mut bins);
                     // (A fresh watch each block, past its warm-up: the statistic unsmoothed, nothing learned.)
-                    sum += 10f64.powf(LineWatch { age_s: WARM_S, ..Default::default() }.update(&bins, first, chz.bin_hz(), prof[slice], chz.block_seconds(), 1.0) / 10.0);
+                    sum += 10f64.powf(LineWatch { age_s: WARM_S, ..Default::default() }.update(&bins, first, chz.bin_hz(), floor.under(off, None, None), chz.block_seconds(), 1.0) / 10.0);
                     blocks += 1;
                 }
             }

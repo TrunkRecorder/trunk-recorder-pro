@@ -245,6 +245,8 @@ mod tests {
         assert!(lcs.iter().all(|&(s, _, tg, src)| s == 1 && tg == 4321 && src == 98765), "{lcs:?}");
         assert_eq!(lcs.iter().filter(|l| l.1 == crate::dmr::LcFrom::Embedded).count(), 6);
         assert_eq!(ch.slots[1].color_code, Some(5));
+        // Each link control a good block, the embedded ones too (a failed one is a lost block).
+        assert_eq!((ch.slots[1].good_blocks, ch.slots[1].bad_blocks), (lcs.len() as u64, 0));
     }
 
 
@@ -332,7 +334,7 @@ mod tests {
             let iq = modulate(&packet_dibits(damaged), fs, freq - center, 0.3, &mut ph);
             for (trunked, wrong_code) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut cfg = EngineConfig {
-                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                     ..Default::default()
                 };
                 if trunked {
@@ -364,6 +366,36 @@ mod tests {
         assert!(matches!(out.as_slice(), [SlotEvent::Data { data_type: 6, ok: false }]));
     }
 
+    /// Unified Single Block Data has a CRC-CCITT under mask $3333 (ETSI TS 102 361-1
+    /// Table B.21): a block that passes its BPTC but not its CRC is bad, keyed system or
+    /// not, and USBD doesn't vote on whether the system keys its CRCs.
+    #[test]
+    fn usbd_crc_is_checked() {
+        use crate::dmr::slot::{SlotDecoder, DT_USBD};
+        let usbd = |good: bool| {
+            let mut bits = unpack(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a]);
+            let crc = crc_ccitt(&bits) ^ super::super::fec::MASK_USBD ^ (!good) as u16;
+            bits.extend((0..16).rev().map(|i| (crc >> i & 1) as u8));
+            crate::dmr::Burst { cach: [0; 12], dibits: data_burst(5, DT_USBD, &bptc196_encode(&bits.try_into().unwrap())), rel: [1.0; 264], sync: Some(SyncKind::BsData), sync_errs: 0, sample: 0.0 }
+        };
+        for keyed in [false, true] {
+            let mut s = SlotDecoder::default();
+            s.keyed = keyed;
+            let mut out = Vec::new();
+            s.burst(&usbd(true), &mut out);
+            assert!(matches!(out.as_slice(), [SlotEvent::Data { data_type: 11, ok: true }]), "keyed {keyed}: {out:?}");
+            assert_eq!((s.good_blocks, s.color_code), (1, Some(5)));
+            let mut s = SlotDecoder::default();
+            s.keyed = keyed;
+            let mut out = Vec::new();
+            for _ in 0..8 {
+                s.burst(&usbd(false), &mut out);
+            }
+            assert!(out.iter().all(|e| matches!(e, SlotEvent::Data { data_type: 11, ok: false })), "keyed {keyed}: {out:?}");
+            assert_eq!((s.bad_blocks, s.color_code, s.keyed), (8, None, keyed));
+        }
+    }
+
     #[test]
     fn gps_reaches_call_json_and_unit_events_on_conventional_and_trunked_channels() {
         let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_050_000.0);
@@ -372,7 +404,7 @@ mod tests {
             let iq = modulate(&gps_dibits(&tx(), fid), fs, freq - center, 0.3, &mut ph);
             for trunked in [false, true] {
                 let mut cfg = EngineConfig {
-                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                     ..Default::default()
                 };
                 if trunked {
@@ -455,7 +487,7 @@ mod tests {
     fn an_auto_channel_settles_on_dmr() {
         let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_050_000.0);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![ConvChannel::new(freq, ConvMode::Auto)],
             ..Default::default()
         };
@@ -474,7 +506,7 @@ mod tests {
         let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_050_000.0);
         let iq = wideband(fs, freq - center);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![ConvChannel::new(freq, ConvMode::Dmr)],
             ..Default::default()
         };
@@ -501,7 +533,7 @@ mod tests {
             ..ConvChannel::new(freq, ConvMode::Dmr)
         };
         let calls = |rows: Vec<ConvChannel>| {
-            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }], conventional: rows, ..Default::default() };
+            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }], conventional: rows, ..Default::default() };
             run(cfg, &iq).into_iter().map(|k| (k.call.talkgroup, k.call.talkgroup_ota, k.call.talkgroup_info.map(|t| t.alpha_tag))).collect::<Vec<_>>()
         };
         // The most specific row that fits wins; no number of its own: the air's.
@@ -515,7 +547,7 @@ mod tests {
         // Nothing fits, no row without a code: not recorded, reported once.
         let rows = vec![row("CC3", Some(1), "A"), row("CC5 TS1", Some(2), "B"), row("CC5 TG 999", Some(3), "C")];
         assert!(calls(rows.clone()).is_empty());
-        let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }], conventional: rows, ..Default::default() };
+        let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }], conventional: rows, ..Default::default() };
         let e = Engine::new(cfg).unwrap();
         for c in iq.chunks(8192) {
             e.push_iq(0, c);
@@ -534,7 +566,7 @@ mod tests {
         let t = Tx { mobile: true, slot: 0, ..tx() };
         let iq = wideband_of(&t, fs, freq - center);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![ConvChannel::new(freq, ConvMode::Dmr)],
             ..Default::default()
         };
@@ -556,7 +588,7 @@ mod tests {
             let t = Tx { mobile, slot: if mobile { 0 } else { 1 }, ..tx() };
             let iq: Vec<Complex32> = wideband_of(&t, fs, center - freq).iter().map(|v| v.conj()).collect();
             let cfg = EngineConfig {
-                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                 conventional: vec![ConvChannel::new(freq, ConvMode::Dmr)],
                 ..Default::default()
             };
@@ -576,7 +608,7 @@ mod tests {
         for t in [tx(), Tx { mobile: true, slot: 0, ..tx() }] {
             let iq = wideband_of(&t, fs, freq - center + 600.0);
             let cfg = EngineConfig {
-                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                 conventional: vec![ConvChannel::new(freq, ConvMode::Dmr)],
                 ..Default::default()
             };
@@ -594,7 +626,7 @@ mod tests {
         let t = Tx { superframes: 1, idle_before: 420, idle_after: 10, csbks: vec![[0x19, 0, 0, 0, 0, 0, 0, 0, 0, 0]], ..tx() };
         let iq = wideband_of(&t, fs, freq - center + 600.0);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             systems: vec![SystemConfig::trunked("cap", vec![SiteConfig { control_channels: vec![freq], protocol: crate::trunk::Protocol::Dmr(Default::default()), ..Default::default() }])],
             ..Default::default()
         };
@@ -614,7 +646,7 @@ mod tests {
             }
         }
         let mut c = Collect::default();
-        e.report(&["src".to_string()], &mut c);
+        e.report(&[Some("src".to_string())], &mut c);
         let cc = |n: &str| c.0.iter().find(|(k, _)| k.ends_with(&format!("/cc/{n}"))).map(|(_, v)| *v);
         let off = cc("offset").expect("the offset reported");
         assert!((off - 600.0).abs() < 100.0, "{off:.0} Hz");
@@ -627,7 +659,7 @@ mod tests {
         let (fs, center, freq) = (240_000.0, 460_000_000.0, 460_050_000.0);
         let iq = wideband(fs, freq - center);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             systems: vec![SystemConfig::trunked("cap", vec![SiteConfig { control_channels: vec![freq], protocol: crate::trunk::Protocol::Dmr(Default::default()), ..Default::default() }])],
             ..Default::default()
         };
@@ -659,7 +691,7 @@ mod tests {
             for (sum, sample) in iq.iter_mut().zip(channel) { *sum += sample; }
         }
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             systems: vec![SystemConfig::trunked("xpt", vec![SiteConfig {
                 control_channels: vec![frequencies[0] as f64],
                 protocol: crate::trunk::Protocol::Dmr(DmrConfig { channels: vec![frequencies[1] as f64], lcn_table: BTreeMap::from([(1, frequencies[0]), (2, frequencies[1])]), ..Default::default() }),

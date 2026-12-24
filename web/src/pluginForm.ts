@@ -3,7 +3,7 @@
 // and the items a plugin's buttons elsewhere add (`contribute`).
 
 import { fieldsOf } from "./pluginSettings.ts";
-import type { PluginSchema, PluginValues, SignalDef } from "./protocol.ts";
+import type { PluginSchema, PluginValues, SignalDef, TalkgroupMode, TalkgroupPick } from "./protocol.ts";
 import { signalText } from "./rules.ts";
 
 /** How other settings name an item of a list: its `id`, else its `name`. */
@@ -98,14 +98,69 @@ export function mentions(v: unknown, s: string): boolean {
   return !!v && typeof v === "object" && Object.values(v).some((x) => mentions(x, s));
 }
 
-/** Whether field `f` applies, given its object's `values` (`x-when`: {field: value or [values]}; `schema`: the object's). */
-export function applies(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
-  const siblings = schema?.properties ?? {};
-  return Object.entries(f["x-when"] ?? {}).every(([k, want]) => {
-    const v = values[k] ?? siblings[k]?.default ?? siblings[k]?.enum?.[0];
-    return Array.isArray(want) ? want.includes(v as string) : v === want;
-  });
+/** The plugin SDK's `Talkgroups` (Rust `trunk_recorder_plugin::filter::Talkgroups`), flattened among a form's fields: drawn as one picker. */
+export const PICK_KEYS = ["talkgroupMode", "talkgroupAllow", "talkgroupDeny"] as const;
+
+/** Whether a form's fields include the SDK's `Talkgroups`. */
+export const picksTalkgroups = (schema: PluginSchema | undefined) => PICK_KEYS.every((k) => !!schema?.properties?.[k]);
+
+/** The pick a form's values hold, if they hold any of it (lists' numbers as text: the SDK takes both). */
+export function pickOf(values: PluginValues | undefined): TalkgroupPick | undefined {
+  if (!values || PICK_KEYS.every((k) => values[k] === undefined)) return undefined;
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : v === undefined || v === null ? undefined : [String(v)]);
+  return { talkgroupMode: values.talkgroupMode as TalkgroupMode | undefined, talkgroupAllow: list(values.talkgroupAllow), talkgroupDeny: list(values.talkgroupDeny) };
 }
+
+/** `values` with `pick` in place of whatever pick they held. */
+export function withPick(values: PluginValues, pick: TalkgroupPick | undefined): PluginValues {
+  const next = { ...values };
+  for (const k of PICK_KEYS) {
+    if (pick?.[k] === undefined) delete next[k];
+    else next[k] = pick[k];
+  }
+  return next;
+}
+
+/**
+ * Whether a field's value `v` is what a condition wants: the value itself, one
+ * of a list, `{"pattern": "<regular expression>"}` (its text matches, letters
+ * of either case) or `{"not": <any of these>}`.
+ */
+function meets(v: unknown, want: unknown): boolean {
+  if (Array.isArray(want)) return want.includes(v);
+  if (want && typeof want === "object") {
+    const w = want as { pattern?: unknown; not?: unknown };
+    if ("not" in w) return !meets(v, w.not);
+    if (typeof w.pattern === "string") {
+      try {
+        return new RegExp(w.pattern, "i").test(v === undefined || v === null ? "" : String(v));
+      } catch {
+        // Not a pattern this browser reads: the condition isn't met.
+        return false;
+      }
+    }
+  }
+  return v === want;
+}
+
+/** Whether the object's `values` are as `when` says ({field: condition}, each as [`meets`] reads it; a field not set counts as its default). */
+function holds(schema: PluginSchema | undefined, values: PluginValues, when: Record<string, unknown> | undefined): boolean {
+  const siblings = schema?.properties ?? {};
+  return Object.entries(when ?? {}).every(([k, want]) => meets(values[k] ?? siblings[k]?.default ?? siblings[k]?.enum?.[0], want));
+}
+
+/** Whether field `f` applies (is shown), given its object's `values` (`x-when`; `schema`: the object's). */
+export function applies(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
+  return holds(schema, values, f["x-when"]);
+}
+
+/** Whether field `f` can be set, given its object's `values` (`x-enabled-when`): when not, it's shown off and greyed, its value kept. */
+export function settable(schema: PluginSchema | undefined, values: PluginValues, f: PluginSchema): boolean {
+  return holds(schema, values, f["x-enabled-when"]);
+}
+
+/** Whether there's anything to edit in an object with these `values`: a field that applies and isn't read-only. */
+export const editable = (schema: PluginSchema | undefined, values: PluginValues) => fieldsOf(schema).some(([, f]) => !f.readOnly && applies(schema, values, f));
 
 /** A secret's value as it's shown anywhere it isn't typed (`x-secret`): dots, never its text. */
 export const SECRET_SHOWN = "••••••••";

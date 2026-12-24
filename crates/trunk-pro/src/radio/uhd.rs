@@ -3,16 +3,17 @@
 //! or the Ettus PPA), or the Ettus installer on Windows — plus the FPGA
 //! images (`uhd_images_downloader`) that UHD needs to open a device.
 
+use trunk_core::dsp::iq16::I16Scale;
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use libloading::Library;
-use num_complex::Complex32;
+use trunk_app::config::WireFormat;
 
-use super::{cstr, ppm_corrected, Deadline, DriverInfo, Handed};
-use crate::sdr::{Applied, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use super::{cstr, ppm_corrected, Deadline, DriverState, Handed};
+use crate::sdr::{pump, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Handle = *mut c_void;
 type Err = c_int;
@@ -171,7 +172,7 @@ fn api() -> Result<&'static Api, String> {
 }
 
 /// Whether UHD could be loaded, and which (for the interface).
-pub fn info() -> DriverInfo {
+pub fn info() -> DriverState {
     match api() {
         Ok(a) => {
             let mut buf = [0 as c_char; 128];
@@ -180,9 +181,9 @@ pub fn info() -> DriverInfo {
                 unsafe { f(buf.as_mut_ptr(), buf.len()) };
                 unsafe { cstr(buf.as_ptr()) }
             });
-            DriverInfo { loaded: true, detail: format!("UHD {}", v.unwrap_or_else(|| "(version unknown)".into())) }
+            DriverState { available: true, detail: format!("UHD {}", v.unwrap_or_else(|| "(version unknown)".into())), searched: false }
         }
-        Err(e) => DriverInfo { loaded: false, detail: format!("UHD {e}") },
+        Err(e) => DriverState { available: false, detail: format!("UHD {e}"), searched: false },
     }
 }
 
@@ -232,8 +233,8 @@ pub struct UsrpConfig {
     pub agc: bool,
     pub antenna: String,
     pub ppm: f64,
-    /// Samples on the wire: "sc16", "sc12" (B2xx), "sc8", or "" to choose ([`wire_format`]).
-    pub wire_format: String,
+    /// Samples on the wire; Auto chooses ([`wire_format`]).
+    pub wire_format: WireFormat,
 }
 
 impl crate::sdr::Radio for UsrpConfig {
@@ -249,9 +250,6 @@ impl crate::sdr::Radio for UsrpConfig {
             self.gain_db = db as f64;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(if self.agc { Gain::Agc } else { Gain::Db(self.gain_db as f32) })
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -261,9 +259,6 @@ impl crate::sdr::Radio for UsrpConfig {
 /// whenever the receive thread waits a few ms for the CPU; 1024 frames hold
 /// ~260 ms (256 still lost ~100 ms an hour on a Mac). Kept when `args` sets its own.
 const RECV_FRAMES: usize = 1024;
-
-/// A USRP that has sent no samples for this long has stopped ([`Silence`]).
-const SILENT: Duration = Duration::from_secs(3);
 
 pub(crate) fn device_args(args: &str) -> String {
     if args.split(',').any(|kv| kv.trim().starts_with("num_recv_frames=")) {
@@ -281,10 +276,10 @@ const MAX_MASTER_CLOCK_HZ: f64 = 61.44e6;
 /// carries, with no room to catch up after the host stalls — where sc12
 /// (the AD9364's ADC is 12-bit: nothing real is lost) takes a quarter less
 /// (sdr-uhd's policy).
-fn wire_format(set: &str, b2xx: bool, usb2: bool, rate_hz: f64) -> &str {
-    match set.trim() {
-        "" if b2xx && usb2 && rate_hz > 8e6 => "sc12",
-        "" => "sc16",
+fn wire_format(set: WireFormat, b2xx: bool, usb2: bool, rate_hz: f64) -> WireFormat {
+    match set {
+        WireFormat::Auto if b2xx && usb2 && rate_hz > 8e6 => WireFormat::Sc12,
+        WireFormat::Auto => WireFormat::Sc16,
         f => f,
     }
 }
@@ -390,6 +385,8 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
     s.ppm = cfg.ppm;
     let (board, serial) = s.board();
     sink.opened(serial.as_str(), board.as_str());
+    // (As a search lists it, by the device arguments that open it: its serial's, else as the source gives them.)
+    sink.holds("usrp", &if serial.is_empty() { cfg.args.clone() } else { format!("serial={serial}") });
     let b2xx = board.starts_with("B2");
     // SAFETY: UHD C API calls on handles this session owns.
     unsafe {
@@ -429,12 +426,12 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         }
         s.tune(cfg.center_hz)?;
         if !cfg.agc {
-            sink.gained(cfg.gain(), s.gain_set());
+            sink.gained(s.gain_set());
         }
 
         // A B2xx on USB 2.0 (a port, a hub, a cable) is the usual cause of overflows at high rates.
         let usb2 = b2xx && super::usb_speed::slowest(super::usb_speed::ETTUS_VID).is_some_and(super::usb_speed::is_usb2_class);
-        let otw = wire_format(&cfg.wire_format, b2xx, usb2, cfg.rate_hz);
+        let otw = wire_format(cfg.wire_format, b2xx, usb2, cfg.rate_hz).as_str();
         log::info!(
             "{} {}{}: {:.3} MSPS, {otw} on the wire{}",
             if board.is_empty() { "USRP" } else { &board },
@@ -443,7 +440,9 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
             actual / 1e6,
             if usb2 && cfg.rate_hz > 8e6 && otw == "sc16" { " — USB 2.0 has little room for that: expect overflows (a USB 3 port, or wire format sc12)" } else { "" }
         );
-        let (cpu, otw, sargs) = (c"fc32".to_owned(), CString::new(otw).map_err(|e| e.to_string())?, c"".to_owned());
+        // 16-bit on the host whatever the wire carries (UHD scales sc12 and sc8 up): sent as such
+        // ([`Block::I16`]), not made float here.
+        let (cpu, otw, sargs) = (c"sc16".to_owned(), CString::new(otw).map_err(|e| e.to_string())?, c"".to_owned());
         let mut chan = [0usize];
         let mut sa = StreamArgs {
             cpu_format: cpu.as_ptr() as *mut c_char,
@@ -464,27 +463,18 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
         s.streaming = true;
 
         let mut next_t: Option<f64> = None;
-        let mut silence = Silence::new(SILENT);
-        while !stop.load(Ordering::Relaxed) {
-            if let Some(c) = ctl
-                && c.apply(&mut s, cfg.center_hz, sink)? == Applied::Closed
-            {
-                return Ok(());
-            }
-            let mut buf = sink.iq_buffer(per);
-            buf.vec().resize(per, Complex32::default());
+        // (A USRP that has sent no samples for this long has stopped.)
+        pump(sink, stop, ctl, Silence::new(Silence::LINK), &mut s, |s, c, sink| c.apply(s, cfg.center_hz, sink), |s, sink, silence, _| {
+            let mut buf = sink.i16_buffer(per * 2);
             let mut ptr = buf.vec().as_mut_ptr() as *mut c_void;
             let mut n = 0usize;
             check(a, "receive", (a.rx_streamer_recv)(s.rx, &mut ptr, per, &mut s.md, 1.0, false, &mut n))?;
             let mut code = 0;
             (a.rx_metadata_error_code)(s.md, &mut code);
-            // A read without samples, timed out or not, is nothing yet: only SILENT of them is an error.
+            // A read without samples, timed out or not, is nothing yet: only a quiet spell of them is an error.
             // (One that came back at once with none, MD_NONE, used to count as samples.)
             match code {
-                MD_NONE | MD_OVERFLOW | MD_TIMEOUT if n == 0 => {
-                    silence.check("USRP", Instant::now())?;
-                    continue;
-                }
+                MD_NONE | MD_OVERFLOW | MD_TIMEOUT if n == 0 => return silence.check("USRP", Instant::now()).map(|()| true),
                 MD_NONE | MD_OVERFLOW => silence.heard(Instant::now()),
                 c => return Err(format!("USRP: receive error 0x{c:x}")),
             }
@@ -504,18 +494,16 @@ fn stream_once(cfg: &UsrpConfig, sink: &mut Sink, stop: &AtomicBool, ctl: Option
                 }
                 next_t = Some(t + n as f64 / cfg.rate_hz);
             }
-            buf.vec().truncate(n);
-            if !sink.send(Block::Iq(buf), dropped, Instant::now()) {
-                return Ok(());
-            }
-        }
+            // SAFETY: its capacity is per × 2 values (i16_buffer), and the read filled n ≤ per samples of two.
+            buf.vec().set_len(n.min(per) * 2);
+            Ok(sink.send(Block::I16 { iq: buf, scale: I16Scale::BITS16 }, dropped, Instant::now()))
+        })
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{device_args, wire_format};
+    use super::{device_args, wire_format, WireFormat};
 
     #[test]
     fn recv_frames_added_unless_set() {
@@ -526,10 +514,10 @@ mod tests {
 
     #[test]
     fn wire_format_chosen_for_the_link() {
-        assert_eq!(wire_format("", true, true, 10e6), "sc12", "a B2xx on USB 2.0 above 8 MSPS");
-        assert_eq!(wire_format("", true, true, 8e6), "sc16");
-        assert_eq!(wire_format("", true, false, 20e6), "sc16", "USB 3");
-        assert_eq!(wire_format("", false, true, 10e6), "sc16", "not a B2xx");
-        assert_eq!(wire_format("sc8", true, false, 1e6), "sc8", "as set");
+        assert_eq!(wire_format(WireFormat::Auto, true, true, 10e6), WireFormat::Sc12, "a B2xx on USB 2.0 above 8 MSPS");
+        assert_eq!(wire_format(WireFormat::Auto, true, true, 8e6), WireFormat::Sc16);
+        assert_eq!(wire_format(WireFormat::Auto, true, false, 20e6), WireFormat::Sc16, "USB 3");
+        assert_eq!(wire_format(WireFormat::Auto, false, true, 10e6), WireFormat::Sc16, "not a B2xx");
+        assert_eq!(wire_format(WireFormat::Sc8, true, false, 1e6), WireFormat::Sc8, "as set");
     }
 }

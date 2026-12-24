@@ -9,6 +9,12 @@ Trunk Recorder Pro is one program, `trunk-pro`, with its web interface built in.
 else to install for RTL-SDR dongles: no GNU Radio, no OP25, no driver libraries. You start it, it
 opens `http://localhost:8080` in your browser, and you set everything up from there.
 
+> **Don't make the web interface reachable from the internet.** The app listens only on this
+> computer unless you ask it to. The supplied Docker Compose file publishes port 8080 on every host
+> address ([Docker](docker.md#security)). Signing in is off until you
+> turn it on. Keep it on your own network; for remote use, a VPN or a reverse proxy with
+> authentication and HTTPS. See [Keeping the recorder safe](../guides/security.md).
+
 | You have | Use | Page |
 |---|---|---|
 | A Mac (macOS 11 or newer, Apple silicon or Intel) | The app in a DMG | [macOS](macos.md) |

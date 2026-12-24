@@ -77,6 +77,12 @@ pub fn write_registry(db: &Db, system: SystemId, changes: Box<RegistryChanges>) 
     db.send(Change::Registry { system_id: system.into(), changes });
 }
 
+/// Read the heard codes and the signals found kept by earlier runs into `shared`.
+pub fn load_lists(db: &Db, shared: &trunk_app::stats::Shared) {
+    let kept = |kind| read(db, kind, "").unwrap_or_default();
+    shared.load_lists(&kept(Kind::Heard), &kept(Kind::Found));
+}
+
 /// Read the radio registry kept by earlier runs into `shared`.
 pub fn load_registry(db: &Db, shared: &trunk_app::stats::Shared) {
     if db.is_disabled() {

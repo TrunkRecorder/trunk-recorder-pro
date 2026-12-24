@@ -6,15 +6,16 @@
 // tell is listed, greyed, with why.
 
 import { useState } from "react";
-import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData } from "../protocol.ts";
-import { mayEdit, updateConfig, useApp, useTopic, type StatsRange } from "../controller.ts";
-import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
-import { ago, bytes, clockAt, dur, ms, num, pct } from "../fmt.ts";
-import { FOLDER_LABEL, connections, connectionsSummary, folderWhy, platformHealth, total, useHistory, useRanges } from "./data.ts";
+import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
+import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
+import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, levelOf, type Level } from "../charts.tsx";
+import { ago, bytes, clockAt, dateAt, dur, ms, num, pct } from "../fmt.ts";
+import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges, ZONES } from "./data.ts";
 import { Field, NumberInput, TextArea, TextInput, Toggle } from "../inputs.tsx";
 import { Switch } from "../SetupLayout.tsx";
 import { StorageView } from "./Storage.tsx";
 import { diskCounted } from "./counts.ts";
+import { TableWrap } from "../scrollRow.tsx";
 
 const PRESSURE = ["normal", "warning", "critical"];
 
@@ -29,7 +30,7 @@ function FolderProblem({ f, label }: { f: FolderRow; label?: boolean }) {
       </p>
       <Figs
         items={[
-          label && { k: "Path", v: f.path },
+          label && !!f.path && { k: "Path", v: f.path },
           f.since != null && { k: "Since", v: ago(f.since) },
           { k: "Not saved", v: num(f.lost ?? 0, 0), u: f.lost === 1 ? "file" : "files", level: f.lost ? "bad" : undefined },
         ]}
@@ -51,6 +52,12 @@ export function PlatformPage() {
   const v = h.values;
   const p = h.platform;
   const health = platformHealth(s);
+  // (A figure coloured as the recorder judges it: its problem's light.)
+  const light = (of: "computer" | "disk", kinds: string[], id?: string) => {
+    const p = problemsOf(s, of, id).find((x) => kinds.includes(x.what.kind));
+    return p && PROBLEM_LIGHT[p.level];
+  };
+  const memory = light("computer", ["memoryShort"]);
   const checks = s.config?.monitor?.networkChecks ?? true;
   const links = connections(s);
   const net = connectionsSummary(links);
@@ -94,7 +101,7 @@ export function PlatformPage() {
           value={pct(v["plat/cpu"])}
           sub={p.cpuLimitCores ? <><Fig v={num(p.cpuLimitCores, 1)} u="cores" /> container limit</> : <Fig v={p.cores} u="cores" />}
           spark={<LiveSpark k="plat/cpu" lo={0} hi={100} />}
-          level={(v["plat/cpu"] ?? 0) > 90 ? "warn" : undefined}
+          level={light("computer", ["cpuBusy"])}
         />
         <Stat
           label="Trunk Recorder Pro"
@@ -107,14 +114,14 @@ export function PlatformPage() {
           value={pct(v["plat/mem"])}
           sub={
             v["plat/memPsi"] !== undefined ? (
-              <Figs inline items={[{ k: "Stalled", v: num(v["plat/memPsi"], 1), u: "%", level: v["plat/memPsi"] >= 10 ? "warn" : undefined }]} />
+              <Figs inline items={[{ k: "Stalled", v: num(v["plat/memPsi"], 1), u: "%", level: memory }]} />
             ) : v["plat/memLevel"] !== undefined ? (
-              <Figs inline items={[{ k: "Pressure", v: PRESSURE[v["plat/memLevel"]] ?? "?", level: v["plat/memLevel"] >= 2 ? "bad" : v["plat/memLevel"] >= 1 ? "warn" : undefined }]} />
+              <Figs inline items={[{ k: "Pressure", v: PRESSURE[v["plat/memLevel"]] ?? "?", level: memory }]} />
             ) : (
               <Figs inline items={[{ k: "Free", v: bytes(v["plat/memAvail"]) }]} />
             )
           }
-          spark={<Meter value={v["plat/mem"] ?? null} max={100} zones={[85, 95]} label="memory used" />}
+          spark={<Meter value={v["plat/mem"] ?? null} max={100} zones={METER_ZONES.memory} label="memory used" />}
           hint="Stalled: share of time spent waiting for memory."
         />
         <Stat
@@ -126,7 +133,7 @@ export function PlatformPage() {
           spark={<LiveSpark k="net/rtt" color="var(--series-3)" lo={0} />}
         />
         {v["plat/temp"] !== undefined ? (
-          <Stat label="Temperature" value={num(v["plat/temp"], 0)} unit="°C" level={v["plat/temp"] > 80 ? "warn" : undefined} sub={v["plat/piThrottled"] ? <Fig v="throttled" level="warn" /> : "hottest sensor"} />
+          <Stat label="Temperature" value={num(v["plat/temp"], 0)} unit="°C" level={light("computer", ["hot"])} sub={v["plat/piThrottled"] ? <Fig v="throttled" level={light("computer", ["throttled"])} /> : "hottest sensor"} />
         ) : (
           <Stat label="Temperature" value="—" sub={missing("temp") ?? "not reported"} />
         )}
@@ -149,7 +156,7 @@ export function PlatformPage() {
           />
           {p.perCore && (
             <div className="cores">
-              <HeatStrip v={p.perCore} max={100} titles={p.perCore.map((c, i) => `core ${i}: ${c}%`)} h={16} label="each core" />
+              <HeatStrip v={p.perCore} max={100} title={(i) => `core ${i}: ${p.perCore?.[i]}%`} h={16} label="each core" />
               <span className="muted small">each core now</span>
             </div>
           )}
@@ -192,20 +199,20 @@ export function PlatformPage() {
                   <div className="row">
                     <b>{spool ? "RAM spool" : d.name === "recordings" ? "Recordings" : "App data"}</b>
                     {spool && <Info>Calls waiting for plugins to upload, held in memory; overflows to disk.</Info>}
-                    <span className="muted small mono">{d.path}</span>
+                    {d.path && <span className="muted small mono">{d.path}</span>}
                   </div>
-                  <Meter value={d.missing ? null : used} max={100} zones={spool ? [75, 90] : [90, 95]} label={`${d.name} disk used`} />
+                  <Meter value={d.missing ? null : used} max={100} zones={spool ? METER_ZONES.spool : METER_ZONES.disk} label={`${d.name} disk used`} />
                   {p.folders?.filter((f) => f.name === d.name && f.ok === false).map((f) => <FolderProblem key={f.name} f={f} />)}
                   {d.missing ? (
                     <p className="bad small">Gone: calls go to the recordings folder</p>
                   ) : (
                     <Figs
                       items={[
-                        { k: "Free", v: bytes(d.freeBytes), level: used >= (spool ? 90 : 95) ? "bad" : used >= (spool ? 75 : 90) ? "warn" : undefined },
+                        { k: "Free", v: bytes(d.freeBytes), level: light("disk", ["diskFull", "spoolFilling"], d.name) },
                         { k: "Size", v: bytes(d.totalBytes) },
-                        !spool && { k: "Mount", v: d.mount },
+                        !spool && !!d.mount && { k: "Mount", v: d.mount },
                         spool && { k: "Kind", v: d.kind === "RAM disk" ? "RAM disk" : d.kind === "tmpfs" ? "/dev/shm" : d.kind === "service" ? "service folder" : "your folder" },
-                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: days < 7 ? "warn" : undefined, title: "At last week's average, before M4A or clean-up" },
+                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: levelOf(days, ZONES.diskDays), title: "At last week's average, before M4A or clean-up" },
                         days !== null && { k: "Per day", v: bytes(audioPerDay) },
                         spool && !!d.overflowed && { k: "Overflowed", v: num(d.overflowed, 0), u: d.overflowed === 1 ? "call" : "calls", level: "warn", title: "Calls that didn't fit and went to disk" },
                         spool && !!d.removed && { k: "Deleted", v: num(d.removed, 0), u: d.removed === 1 ? "time" : "times", level: "warn", title: "Deleted while running" },
@@ -236,7 +243,7 @@ export function PlatformPage() {
           <p className="empty" title="monitor.networkChecks">Checks off: no hosts, no time server</p>
         ) : upCells.length > 0 ? (
           <>
-            <Ribbon cells={upCells} titles={(up?.v ?? []).map((x, i) => `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round((x ?? 0) * 100)}% of checks answered`}`)} h={18} label="the hosts checked, answering" />
+            <Ribbon cells={upCells} title={(i) => { const x = up?.v[i] ?? null; return `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round(x * 100)}% of checks answered`}`; }} h={18} label="the hosts checked, answering" />
             <Figs inline items={[{ k: "Stretches with failures", v: downSteps, level: downSteps ? "warn" : undefined }]} />
           </>
         ) : (
@@ -257,7 +264,7 @@ export function PlatformPage() {
           />
         </div>
         {links.length > 0 && (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="calls">
               <thead>
                 <tr>
@@ -282,37 +289,49 @@ export function PlatformPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
         {v["net/dns"] !== undefined && <Figs inline items={[{ k: "Name lookup", v: num(v["net/dns"], 0), u: "ms" }]} />}
         {s.config?.monitor && mayEdit() && <NetworkSettings m={s.config.monitor} />}
       </Card>
       <ClockCard c={p.clock} offsets={hist?.["clock/offsetMs"] ?? null} osMissing={missing("clockSynced")} checksOff={!checks} />
-      <Card title="This computer">
-        <div className="kv">
-          <span>
-            <b>{p.os}</b> · {p.arch}
-          </span>
-          {p.host && <span>{p.host}</span>}
-          <span>{p.cores} cores</span>
-          <span>up {dur(p.uptimeS)}</span>
-          {p.container && (
-            <span className="badge-kind">
-              in {p.container}
-              {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+      {/* (Side by side, stacked when the window is narrow.) */}
+      <div className={s.startedAt !== null ? "columns" : undefined}>
+        <Card title="This computer">
+          <div className="kv">
+            <span>
+              <b>{p.os}</b> · {p.arch}
             </span>
+            {p.host && <span>{p.host}</span>}
+            <span>{p.cores} cores</span>
+            <span>up {dur(p.uptimeS)}</span>
+            {p.container && (
+              <span className="badge-kind">
+                in {p.container}
+                {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+              </span>
+            )}
+          </div>
+          {p.unavailable.length > 0 && (
+            <ul className="unavailable small">
+              {p.unavailable.map((u) => (
+                <li key={u.field}>
+                  <b>{u.field}</b>: {u.why}
+                </li>
+              ))}
+            </ul>
           )}
-        </div>
-        {p.unavailable.length > 0 && (
-          <ul className="unavailable small">
-            {p.unavailable.map((u) => (
-              <li key={u.field}>
-                <b>{u.field}</b>: {u.why}
-              </li>
-            ))}
-          </ul>
+        </Card>
+        {s.startedAt !== null && (
+          <Card title="This recorder">
+            <div className="kv">
+              {s.config?.server.name?.trim() && <b>{s.config.server.name.trim()}</b>}
+              <span>Started {dateAt(s.startedAt)}</span>
+              <span>up {dur(h.t - s.startedAt)}</span>
+            </div>
+          </Card>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

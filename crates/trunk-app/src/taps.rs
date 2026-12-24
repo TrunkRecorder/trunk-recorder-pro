@@ -16,7 +16,7 @@
 
 use serde_json::{json, Map, Value};
 use trunk_core::trunk::sdr::{call_sdr, SdrInfo, SdrMode};
-use trunk_recorder_plugin::{bits_hex, FrameErrors, Tap, TapChunk, TapData, TapNote, VoiceFrame};
+use trunk_recorder_plugin::{bits_hex, FrameErrors, Tap, TapChunk, TapData, TapNote, VoiceFrame, VoiceMode};
 
 /// A stream being gathered, from its first chunk to its last.
 pub struct TapFile {
@@ -42,9 +42,7 @@ impl TapFile {
     pub fn push(&mut self, chunk: TapChunk) {
         let h = &mut self.head;
         (h.call_id, h.talkgroup, h.unit) = (h.call_id.or(chunk.call_id), h.talkgroup.or(chunk.talkgroup), h.unit.or(chunk.unit));
-        if h.voice_mode.is_empty() {
-            h.voice_mode.clone_from(&chunk.voice_mode);
-        }
+        h.voice_mode = h.voice_mode.or(chunk.voice_mode);
         h.decrypted |= chunk.decrypted;
         let n = chunk.items() as u64;
         self.notes.extend(chunk.notes.into_iter().map(|TapNote { at, fields }| (chunk.offset + at as u64, fields)));
@@ -101,10 +99,10 @@ impl TapFile {
     /// The vocoded frames as an `.sdr` file, where the stream's voice has a layout there.
     fn sdr(&self) -> Option<Vec<u8>> {
         let h = &self.head;
-        let mode = match (h.tap, h.voice_mode.as_str()) {
-            (Tap::VoiceFrames, "p25") => SdrMode::P25Fdma,
-            (Tap::VoiceFrames, "p25_phase2") => SdrMode::P25Tdma,
-            (Tap::VoiceFrames, "dmr") => SdrMode::Dmr,
+        let mode = match (h.tap, h.voice_mode) {
+            (Tap::VoiceFrames, Some(VoiceMode::P25)) => SdrMode::P25Fdma,
+            (Tap::VoiceFrames, Some(VoiceMode::P25Phase2)) => SdrMode::P25Tdma,
+            (Tap::VoiceFrames, Some(VoiceMode::Dmr)) => SdrMode::Dmr,
             _ => return None,
         };
         let frames = self.voice_frames();
@@ -140,7 +138,7 @@ mod tests {
     use trunk_recorder_plugin::{AirFrame, Codec, FrameKind};
 
     fn chunk(tap: Tap, seq: u32, offset: u64, data: TapData, notes: Vec<TapNote>) -> TapChunk {
-        TapChunk { tap, stream: 7, seq, first: seq == 0, last: false, offset, system: 0, system_id: 3, short_name: "dcfd".into(), freq_hz: 854_612_500.0, slot: 0, call_id: Some(9), talkgroup: Some(101), unit: None, voice_mode: String::new(), decrypted: false, time: 1_800_000_000.0, data, notes }
+        TapChunk { tap, stream: 7, seq, first: seq == 0, last: false, offset, system: 0, system_id: 3, short_name: "dcfd".into(), freq_hz: 854_612_500.0, slot: 0, call_id: Some(9), talkgroup: Some(101), unit: None, voice_mode: None, decrypted: false, time: 1_800_000_000.0, data, notes }
     }
 
     fn lines(bytes: &[u8]) -> Vec<Value> {
@@ -186,16 +184,16 @@ mod tests {
     fn vocoded_frames_are_an_sdr_file_and_lines_that_are_frames() {
         let frame = |k: u32| VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| ((i + k) % 3 == 0) as u8).collect(), e0: 0, errs: k % 4, erased: false, kind: FrameKind::Voice, tone: None };
         let all: Vec<VoiceFrame> = (0..27).map(frame).collect();
-        let part = |seq: u32, mode: &str, f: &[VoiceFrame], offset: u64| TapChunk {
+        let part = |seq: u32, mode: VoiceMode, f: &[VoiceFrame], offset: u64| TapChunk {
             call_id: (seq > 0).then_some(12),
             talkgroup: (seq > 0).then_some(101),
             unit: (seq > 0).then_some(7001),
-            voice_mode: mode.into(),
+            voice_mode: Some(mode),
             decrypted: seq > 0,
             ..chunk(Tap::VoiceFrames, seq, offset, TapData::Frames { codec: f[0].codec, frames: f.iter().map(|f| f.bits.clone()).collect() }, f.iter().enumerate().map(|(i, f)| TapNote::of(i as u32, &FrameErrors::of(f))).collect())
         };
-        let mut f = TapFile::new(part(0, "p25", &all[..9], 0));
-        f.push(part(1, "p25", &all[9..], 9));
+        let mut f = TapFile::new(part(0, VoiceMode::P25, &all[..9], 0));
+        f.push(part(1, VoiceMode::P25, &all[9..], 9));
         assert_eq!(f.voice_frames(), all);
         let files = f.files();
         assert_eq!(files.iter().map(|f| f.0).collect::<Vec<_>>(), ["sdr", "jsonl"]);
@@ -209,7 +207,7 @@ mod tests {
         assert!(sidecar_frames(&VoiceFrame::to_jsonl(&all)).is_none(), "bare frame lines aren't one");
         // A voice the format has no layout for: the sidecar alone. And the frames as they came off the air are no .sdr.
         let ambe: Vec<VoiceFrame> = (0..4).map(|k| VoiceFrame { codec: Codec::Ambe, bits: vec![(k % 2) as u8; 49], ..frame(k) }).collect();
-        assert_eq!(TapFile::new(part(0, "nxdn48", &ambe, 0)).files().iter().map(|f| f.0).collect::<Vec<_>>(), ["jsonl"]);
-        assert_eq!(TapFile::new(TapChunk { tap: Tap::VoiceAir, ..part(0, "p25", &all, 0) }).files().len(), 1);
+        assert_eq!(TapFile::new(part(0, VoiceMode::Nxdn48, &ambe, 0)).files().iter().map(|f| f.0).collect::<Vec<_>>(), ["jsonl"]);
+        assert_eq!(TapFile::new(TapChunk { tap: Tap::VoiceAir, ..part(0, VoiceMode::P25, &all, 0) }).files().len(), 1);
     }
 }

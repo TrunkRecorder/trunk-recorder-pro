@@ -10,6 +10,7 @@
 //! channel numbers (LCNs, 1–25) the site's channel list turns into frequencies.
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::mhz;
 
 use crate::trunk::message::UNSAID_PRIORITY;
 use crate::trunk::{Message, MessageType, Voice};
@@ -135,7 +136,7 @@ impl Parser {
                 } else {
                     "which the channel list puts on this control channel's frequency: the list's LCN numbers don't match the site's".to_string()
                 };
-                self.notes.push((true, format!("{what} was granted LCN {lcn} ({:.4} MHz), {why}. Not followed (it carries control data)", f as f64 / 1e6)));
+                self.notes.push((true, format!("{what} was granted LCN {lcn} ({}), {why}. Not followed (it carries control data)", mhz(f as f64))));
             }
             return;
         }
@@ -146,11 +147,11 @@ impl Parser {
         m.emergency = emergency;
         m.voice = if digital { Voice::ProVoice } else { Voice::Fm };
         m.meta = format!(
-            "{} {} {} LCN {lcn} {:.4} MHz{}{}{}",
+            "{} {} {} LCN {lcn} {}{}{}{}",
             if group { "tg" } else { "radio" },
             if group { format!("{target} ({})", afs(target)) } else { target.to_string() },
             kind.as_str(),
-            f as f64 / 1e6,
+            mhz(f as f64),
             source.map_or(String::new(), |s| format!(" src {s}")),
             if digital { " ProVoice" } else { " analog" },
             if emergency { " emerg" } else { "" },
@@ -175,15 +176,14 @@ impl Parser {
         self.cfg.lcns.insert(cc_lcn, cc);
         if !self.corrected {
             self.corrected = true;
-            let mhz = |f: u64| format!("{:.4} MHz", f as f64 / 1e6);
             let listed = if listed_as.is_empty() { String::new() } else { format!(" (the list has it as LCN {})", listed_as.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(", ")) };
-            let had = was.map_or("no frequency".to_string(), mhz);
+            let had = was.map_or("no frequency".to_string(), |w| mhz(w as f64));
             self.notes.push((
                 true,
                 format!(
                     "Site {site} says its control channel, {}{listed}, is LCN {cc_lcn}; the channel list has {had} for LCN {cc_lcn}. The list's LCN numbers are off: following LCN {cc_lcn} = {} for now. Check the site's channel list",
-                    mhz(cc),
-                    mhz(cc)
+                    mhz(cc as f64),
+                    mhz(cc as f64)
                 ),
             ));
         }

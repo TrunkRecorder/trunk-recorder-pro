@@ -3,11 +3,13 @@
 // server, so the interface is identical. Calls are stored in OPFS.
 
 import { withEdit } from "../talkgroups.ts";
+import { askTrp } from "../trpApi.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
-import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, learn_call_sign, link_shared, survey_bands, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
-import type { CallEntry, Config, FromRecorder, HeardCode, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import { readConfig, talkgroupsReplace, unitNamesReplace } from "../rules.ts";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, interface_api, learn_call_sign, link_shared, lists, load_lists, scan_saved_every_ms, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
+import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
 import { listCalls, readText, saveCall, writeText } from "./opfs.ts";
 
@@ -56,8 +58,8 @@ let session: WebSession | null = null;
 let rtls: WebRtl[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
-/** `system`: a short name. */
-let listen: { on: boolean; system: string | null; talkgroup: number | null } = { on: false, system: null, talkgroup: null };
+/** What `listen` asked for: its filters (none: every call). */
+let listen: { on: boolean; filters: ListenFilter[] } = { on: false, filters: [] };
 let phase: FromRecorder & { type: "state" } = { type: "state", phase: "idle", error: null, ended: false, restartNeeded: false };
 /** The config the recording started with: what an edit is held against (restartCheck). */
 let runConfig: Config | null = null;
@@ -80,8 +82,9 @@ function setPhase(p: "idle" | "starting" | "running" | "stopping", error: string
   post(phase);
 }
 
-/** The config changed: whether it waits for the next Start (the recorder's rule, Config::needs_restart), told with the phase when that changes. */
+/** The config changed: what's found while recording goes by it, and whether it waits for the next Start (the recorder's rule, Config::needs_restart), told with the phase when that changes. */
 function restartCheck(): void {
+  if (config) follow_config(JSON.stringify(config));
   const need = !!runConfig && !!config && configNeedsRestart(JSON.stringify(config), JSON.stringify(runConfig));
   if (need !== phase.restartNeeded) {
     phase = { ...phase, restartNeeded: need };
@@ -89,17 +92,20 @@ function restartCheck(): void {
   }
 }
 
-async function devices() {
+/** The dongles the browser was given, as the recorder's `radios` message says them (no drivers here: WebUSB only). */
+async function radios(): Promise<FromRecorder> {
+  let found: FoundRadio[] = [];
   try {
     await ready;
-    return (await WebRtl.devices()) as { index: number; serial: string; product: string }[];
+    found = JSON.parse(await WebRtl.devices()) as FoundRadio[];
   } catch {
-    return [];
+    // none
   }
+  return { type: "radios", radios: found, drivers: null };
 }
 
 /** Hand the session's outputs to the page / storage. */
-function deliver(outs: { t: string; json?: string; system?: number; shortName?: string; tg?: number; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
+function deliver(outs: { t: string; json?: string; systemId?: number; shortName?: string; tg?: number; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
   for (const o of outs) {
     if (o.t === "text") post(JSON.parse(o.json!) as FromRecorder);
     else if (o.t === "callSign") {
@@ -113,7 +119,7 @@ function deliver(outs: { t: string; json?: string; system?: number; shortName?: 
     }
     else if (o.t === "share") void share(o.shortName!, o.json!, o.siteNames!);
     else if (o.t === "audio") {
-      if (listen.on && (listen.system === null || listen.system === o.shortName) && (listen.talkgroup === null || listen.talkgroup === o.tg)) {
+      if (listen.on && listenWants(listen.filters, o.systemId!, o.tg!)) {
         const buf = o.frame!.slice().buffer;
         postMessage({ audio: buf, tg: o.tg! } satisfies FromWorker, { transfer: [buf] });
       }
@@ -144,7 +150,7 @@ async function profileSource(req: { source: number; centerHz: number }): Promise
     if (src.type === "rtlsdr") {
       if (!(req.centerHz > 0)) throw new Error("Choose a frequency to look at.");
       const p = new WebProfiler(req.source, req.centerHz, src.rateHz);
-      rtl = await WebRtl.open(src.serial, req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      rtl = await WebRtl.open(JSON.stringify(config), req.source, req.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       while (!p.done()) {
         const b = (await rtl.next()) as { bytes: Uint8Array } | undefined;
         if (!b) break;
@@ -175,9 +181,15 @@ let survey: WebSurvey | null = null;
 let surveyRtl: WebRtl | null = null;
 let surveyTimer: ReturnType<typeof setInterval> | null = null;
 let surveying = false;
+let surveySavedMs = 0;
 
 function surveyPoll(): void {
-  if (survey) deliver(survey.poll(performance.now()));
+  if (!survey) return;
+  deliver(survey.poll(wallMs()));
+  // (One kept going may run for days: what it found is saved as it goes, and at the end.)
+  if (wallMs() - surveySavedMs < scan_saved_every_ms()) return;
+  surveySavedMs = wallMs();
+  void saveLists();
 }
 
 async function surveyStart(req: { source: number; bands: string[]; findGain: boolean }): Promise<void> {
@@ -193,10 +205,11 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
     const s = new WebSurvey(JSON.stringify(config), JSON.stringify(req));
     survey = s;
     surveying = true;
+    surveySavedMs = wallMs();
     surveyTimer = setInterval(surveyPoll, 100);
     if (src.type === "rtlsdr") {
       const first = s.command() as { tune?: number } | undefined;
-      const rtl = await WebRtl.open(src.serial, first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
+      const rtl = await WebRtl.open(JSON.stringify(config), req.source, first?.tune ?? src.centerHz, src.rateHz, src.agc ? undefined : src.gainDb, src.ppm);
       surveyRtl = rtl;
       s.tuned(first?.tune ?? src.centerHz);
       void pumpSurveyRtl(s, rtl);
@@ -215,21 +228,19 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
 /** Who is licensed on some frequencies near the location the user gave:
  *  asked of the trunkrecorder.pro API (as the desktop app does). */
 async function licenseQuery(m: Extract<ToRecorder, { type: "licenseQuery" }>): Promise<void> {
-  const base = trpBase(config);
   const answer = (results: unknown[], error: string | null) => post({ type: "licenseResult", id: m.id, results: results as never, error });
   const body = JSON.stringify({ lat: m.lat, lon: m.lon, radiusM: m.radiusM, signals: m.signals.slice(0, 64) });
-  try {
-    const r = await fetch(`${base}/api/v1/fcc/identify`, { method: "POST", headers: { "content-type": "application/json" }, body });
-    const v = await r.json().catch(() => null);
-    if (r.ok && Array.isArray(v?.results)) answer(v.results, null);
-    else if (r.status === 429) answer([], "Too many license lookups for now: try again in a minute.");
-    else answer([], `The license lookup failed: ${v?.error ?? `HTTP ${r.status}`}`);
-  } catch (e) {
-    answer([], `Couldn't reach ${base} to look up licenses (${e instanceof Error ? e.message : String(e)}).`);
-  }
+  await licenses("identify", body).then((v) => answer(v, null), (e: Error) => answer([], e.message));
 }
 
-/** Who holds some call signs heard on the air (no location): asked of the trunkrecorder.pro API. */
+/** The licenses the trunkrecorder.pro API answers `what` with; throws why there are none. */
+async function licenses(what: "identify" | "callsigns", body: string): Promise<unknown[]> {
+  const url = `${trpBase(config)}/api/v1/fcc/${what}`;
+  const v = await askTrp<{ results?: unknown[] }>(url, "The license lookup failed", { post: body });
+  if (!Array.isArray(v?.results)) throw new Error(`${url} answered with something other than licenses.`);
+  return v.results;
+}
+
 const RECORDER_ID_FILE = "directory-recorder-id";
 
 /** This browser's directory recorder ID, made the first time (crates/trunk-pro directory.rs). */
@@ -243,16 +254,12 @@ async function recorderId(): Promise<string> {
 
 /** A system's share, to the directory: its answer links the system in the config (the page stores it). */
 async function share(shortName: string, observation: string, siteNames: string): Promise<void> {
-  const base = trpBase(config);
   let error: string | null = null;
   let id: string | undefined;
   let rev = 0;
   try {
-    const r = await fetch(`${base}/directory/api/v1/observations`, { method: "POST", headers: { "content-type": "application/json" }, body: observation });
-    const v = (await r.json().catch(() => null)) as { system?: string; rev?: number; sites?: string[]; error?: string } | null;
-    if (r.status === 429) error = "Too many shares from this address for now: it tries again later.";
-    else if (r.status !== 201 && r.status !== 202) error = `The directory didn't take it: ${v?.error ?? `HTTP ${r.status}`}`;
-    else if (v?.system && config) {
+    const v = await askTrp<{ system?: string; rev?: number; sites?: string[] }>(`${trpBase(config)}/directory/api/v1/observations`, "The directory didn't take it", { post: observation });
+    if (v?.system && config) {
       // The config gets the link only when it's new (a first share, a new site); the version and time are kept apart.
       const linked = link_shared(JSON.stringify(config), shortName, v.system, siteNames, JSON.stringify(v.sites ?? []));
       if (linked) {
@@ -264,23 +271,16 @@ async function share(shortName: string, observation: string, siteNames: string):
       rev = v.rev ?? 0;
     }
   } catch (e) {
-    error = `Couldn't reach ${base} (${e instanceof Error ? e.message : String(e)}).`;
+    error = (e as Error).message;
   }
   // (Kept with the rest of what's due: saveDue.)
   session?.share_done(shortName, wallMs(), id, rev, error ?? undefined);
 }
 
+/** Who holds some call signs heard on the air (no location): asked of the trunkrecorder.pro API. */
 async function callSignQuery(m: Extract<ToRecorder, { type: "callSignQuery" }>): Promise<void> {
-  const base = trpBase(config);
   const answer = (results: unknown[], error: string | null) => post({ type: "callSignResult", id: m.id, results: results as never, error });
-  try {
-    const r = await fetch(`${base}/api/v1/fcc/callsigns`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ callSigns: m.callSigns.slice(0, 64) }) });
-    const v = await r.json().catch(() => null);
-    if (r.ok && Array.isArray(v?.results)) answer(v.results, null);
-    else answer([], r.status === 429 ? "Too many license lookups for now: try again in a minute." : `The license lookup failed: ${v?.error ?? `HTTP ${r.status}`}`);
-  } catch (e) {
-    answer([], `Couldn't reach ${base} to look up licenses (${e instanceof Error ? e.message : String(e)}).`);
-  }
+  await licenses("callsigns", JSON.stringify({ callSigns: m.callSigns.slice(0, 64) })).then((v) => answer(v, null), (e: Error) => answer([], e.message));
 }
 
 async function pumpSurveyRtl(s: WebSurvey, rtl: WebRtl): Promise<void> {
@@ -323,8 +323,12 @@ async function surveyStop(tell = true): Promise<void> {
   const rtl = surveyRtl;
   surveyRtl = null;
   if (rtl) await rtl.close().catch(() => {});
-  survey?.free();
+  if (survey) {
+    deliver(survey.end(wallMs()));
+    survey.free();
+  }
   survey = null;
+  if (was) await saveLists();
   if (was && tell) post({ type: "survey", stage: "idle" });
 }
 
@@ -338,16 +342,12 @@ async function savedUnits(cfg: Config): Promise<Record<string, string>> {
   return units;
 }
 
-/** The codes conventional frequencies carried (trunk-app heard.rs). */
-const heardFile = (_cfg: Config) => "heard-conventional.json";
+/** The codes conventional frequencies carried (trunk-app heard.rs), and the signals found (found.rs). */
+const HEARD_FILE = "heard-conventional.json";
+const FOUND_FILE = "found.json";
 
-async function savedHeard(cfg: Config): Promise<Record<string, HeardCode[]>> {
-  try {
-    return JSON.parse((await readText(heardFile(cfg))) ?? "{}");
-  } catch {
-    return {};
-  }
-}
+/** Keep those of the two that changed: a scan ended, or a signal was ignored. */
+const saveLists = () => writeKept(JSON.parse(unsaved_lists()));
 
 /** What sharing with the directory did (each record's version, the last share): kept apart from the config. */
 const SHARING_FILE = "sharing.json";
@@ -359,11 +359,14 @@ const TUNE_FILE = "tune.json";
  * Write what the session says is due to be kept between runs (trunk-app's
  * saving.rs says when each is); `all`: everything that changed (the end).
  */
-async function saveDue(s: WebSession, cfg: Config, all: boolean): Promise<void> {
-  const due = JSON.parse(s.due(wallMs(), all)) as { kind: string; name: string; text: string }[];
+async function saveDue(s: WebSession, all: boolean): Promise<void> {
+  await writeKept(JSON.parse(s.due(wallMs(), all)));
+}
+
+async function writeKept(due: { kind: string; name: string; text: string }[]): Promise<void> {
   const registry: Record<string, string> = {};
   for (const d of due) {
-    const file = { units: `units-${d.name}.csv`, sharing: SHARING_FILE, bandplan: `bandplan-${d.name}.txt`, heard: heardFile(cfg), tune: TUNE_FILE }[d.kind];
+    const file = { units: `units-${d.name}.csv`, sharing: SHARING_FILE, bandplan: `bandplan-${d.name}.txt`, heard: HEARD_FILE, found: FOUND_FILE, tune: TUNE_FILE }[d.kind];
     if (file) await writeText(file, d.text).catch(() => {});
     else if (d.kind === "registry") registry[d.name] = d.text;
   }
@@ -403,7 +406,6 @@ async function start(): Promise<void> {
     // The session's clock: Unix ms that never jump (performance.now() from the page's start).
     session = new WebSession(JSON.stringify(cfg), JSON.stringify(sessionNames()), wallMs(), JSON.stringify(plans));
     session.load_units(JSON.stringify(await savedUnits(cfg)));
-    session.load_heard((await readText(heardFile(cfg))) ?? "");
     session.load_sharing((await readText(SHARING_FILE)) ?? "");
     session.load_tune((await readText(TUNE_FILE)) ?? "");
     session.load_registry((await readText(REGISTRY_FILE)) ?? "{}");
@@ -421,7 +423,7 @@ async function start(): Promise<void> {
       if (why) {
         throw new Error(`${sourceTitle(cfg, i)}: ${why}`);
       } else if (s.type === "rtlsdr") {
-        const rtl = await WebRtl.open(s.serial, centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
+        const rtl = await WebRtl.open(JSON.stringify(cfg), i, centers[i] ?? s.centerHz, s.rateHz, s.agc ? undefined : s.gainDb, s.ppm);
         rtls.push(rtl);
         void pumpRtl(i, rtl);
       } else if (s.type === "file") {
@@ -434,7 +436,7 @@ async function start(): Promise<void> {
     timer = setInterval(() => {
       if (!session) return;
       deliver(session.poll(wallMs()));
-      void saveDue(session, cfg, false);
+      void saveDue(session, false);
     }, 50);
     setPhase("running");
   } catch (e) {
@@ -495,7 +497,7 @@ async function stop(ended = false): Promise<void> {
   const s = session;
   session = null;
   deliver(s.finish());
-  if (config) await saveDue(s, config, true);
+  if (config) await saveDue(s, true);
   s.free();
   setPhase("idle", null, ended);
 }
@@ -512,15 +514,20 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       for (const [system, rows] of Object.entries(m.names.talkgroups)) post({ type: "talkgroups", system, talkgroups: rows });
       for (const [system, rows] of Object.entries(m.names.unitNames)) post({ type: "unitNames", system, unitNames: rows });
       for (const [system, csv] of Object.entries(await savedUnits(m.config))) post({ type: "units", system, csv });
-      post({ type: "heard", heard: await savedHeard(m.config) });
+      await ready
+        .then(async () => {
+          load_lists((await readText(HEARD_FILE)) ?? "", (await readText(FOUND_FILE)) ?? "");
+          for (const x of JSON.parse(lists(false))) post(x);
+        })
+        .catch(() => {});
       post({ type: "history", ...callsPage(await listCalls(Number.MAX_SAFE_INTEGER), { limit: 300 }), dropped: [] });
       post({ type: "survey", stage: "idle" });
-      post({ type: "devices", devices: await devices() });
+      post(await radios());
       post({
         type: "hello",
         version: __APP_VERSION__,
         platform: "web",
-        api: 1,
+        api: await ready.then(interface_api).catch(() => 0),
         configPath: "this browser",
         surveyBands: await ready.then(() => JSON.parse(survey_bands())).catch(() => []),
         // The page is the recorder: no program of its own, no drivers but WebUSB's RTL-SDR, no plugins.
@@ -540,11 +547,18 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
     }
     case "setConfig": {
       const before = config;
-      config = m.config;
+      // As the recorder reads it (Config::from_json): a system added has its id from here on, and the page is told, as the desktop app tells it.
+      const read = readConfig(m.config);
+      if (read.error) {
+        post({ type: "configSaved", version: configVersion, error: read.error });
+        break;
+      }
+      config = read.config;
       post({ type: "configSaved", version: ++configVersion });
+      post({ type: "config", config, version: configVersion });
       restartCheck();
       // Sharing switched on or off (or what it uses changed, like licenses): at once, as on the desktop.
-      for (const x of m.config.systems) {
+      for (const x of config.systems) {
         const was = before?.systems.find((y) => y.shortName === x.shortName);
         if (session && JSON.stringify(was) !== JSON.stringify(x)) {
           if (x.share) session.set_recorder(await recorderId());
@@ -611,12 +625,16 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
     case "stop":
       await serialized(() => stop());
       break;
-    case "devices":
-      post({ type: "devices", devices: await devices() });
+    case "listRadios":
+    case "findRadios":
+      post(await radios());
       break;
     case "listen":
-      listen = { on: m.on, system: m.system, talkgroup: m.talkgroup };
+      listen = { on: m.on, filters: m.filters ?? [] };
       session?.set_want_audio(m.on);
+      break;
+    case "shareNow":
+      session?.share_now(m.system);
       break;
     case "surveyStart":
       await surveyStart(m);
@@ -626,12 +644,18 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       break;
     case "surveyRescan":
       survey?.rescan();
+      await saveLists();
       break;
     case "licenseQuery":
       void licenseQuery(m);
       break;
     case "callSignQuery":
       void callSignQuery(m);
+      break;
+    case "foundIgnore":
+      if (!found_ignore(m.freqHz, m.ignore)) post({ type: "error", message: "That signal is no longer on the list." });
+      for (const x of JSON.parse(lists(true))) post(x);
+      await saveLists();
       break;
     case "surveyStop":
       await surveyStop();

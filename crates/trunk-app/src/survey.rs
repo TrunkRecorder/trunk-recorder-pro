@@ -14,16 +14,21 @@
 //! The platform drives it: [`SurveySession::survey`]'s commands tune the
 //! radio; samples and tune confirmations go back in.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
+use trunk_core::identify::{Kind, Receivers};
 use trunk_core::sitecheck::{self, Site};
-use trunk_core::survey::{Command, GainState, HzRange, Kind, Receivers, ScanRange, Stage, Survey, SurveyConfig, BANDS};
+use trunk_core::survey::{Command, GainState, HzRange, ScanRange, Stage, Survey, SurveyConfig, BANDS};
 
 use crate::config::{Config, SiteIdentity, Source, SourceKind};
+use crate::found::Reading;
 use crate::place::{busiest_window, Placing, Weighted};
 use crate::protocol::ToClient;
 #[cfg(test)]
 use crate::config::DEFAULT_GUARD_HZ;
 use crate::session::Output;
+use crate::stats::Shared;
 
 /// The R820T / R828D gains worth trying (19.7 to 49.6 dB), by place in its table ([`crate::gain::R82XX_DB`]).
 const RTL_GAINS: [usize; 7] = [11, 15, 18, 21, 23, 26, 28];
@@ -47,6 +52,9 @@ pub struct Request {
     /// Step the gain while monitoring (RTL-SDR).
     pub find_gain: bool,
     pub look_for: Option<LookFor>,
+    /// Go on scanning till it's stopped, for the signals that come and go ([`Survey::repeating`]). Not when looking
+    /// for a system: that is judged by one look at each frequency.
+    pub repeat: bool,
     /// CPU cores the probes may use (the platform's to say).
     pub threads: usize,
 }
@@ -57,22 +65,14 @@ pub struct Request {
 pub struct LookFor {
     pub freqs_hz: Vec<f64>,
     pub sites: Vec<Site>,
-    /// "p25", "smartnet", "edacs", "dmr", "nxdn"; None: not known (every receiver runs).
-    pub system_type: Option<String>,
+    /// The kind of system; None: not known (every receiver runs).
+    pub system_type: Option<crate::config::SystemKind>,
     /// How long each frequency is listened to, s.
     pub listen_s: f64,
 }
 
-/// Each frequency's listen when none is asked for, s: long enough for a
-/// control channel to say who it is; a DMR site without one (Capacity Plus)
-/// may only key up for a call.
-fn default_listen_s(system_type: Option<&str>) -> f64 {
-    match system_type {
-        Some("dmr") => 60.0,
-        Some(_) => 5.0,
-        None => 2.0,
-    }
-}
+/// Each frequency's listen when none is asked for and the kind of system isn't known, s ([`crate::config::KindInfo::listen_s`]).
+pub const LISTEN_S: f64 = 2.0;
 
 impl LookFor {
     /// `lookFor`: { freqsHz, sites: [{ label, freqsHz, expect, colorCode }], type, listenS }.
@@ -98,8 +98,8 @@ impl LookFor {
         if freqs_hz.is_empty() {
             return None;
         }
-        let system_type = v["type"].as_str().filter(|t| ["p25", "smartnet", "edacs", "dmr", "nxdn"].contains(t)).map(str::to_string);
-        let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| default_listen_s(system_type.as_deref())).clamp(0.5, 600.0);
+        let system_type = v["type"].as_str().and_then(|t| crate::config::SystemKind::ALL.iter().copied().find(|k| k.name() == t));
+        let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| system_type.map_or(LISTEN_S, |k| k.info().listen_s)).clamp(0.5, 600.0);
         Some(LookFor { freqs_hz, sites, system_type, listen_s })
     }
 }
@@ -121,6 +121,7 @@ impl Request {
             ranges,
             find_gain: v["findGain"].as_bool().unwrap_or(true),
             look_for: LookFor::from_json(&v["lookFor"]),
+            repeat: v["repeat"].as_bool().unwrap_or(false),
             threads: 1,
         }
     }
@@ -131,6 +132,11 @@ impl Request {
             Some(r) => Ok(r),
             None => cfg.sources.get(self.source).ok_or_else(|| "No such source.".into()),
         }
+    }
+
+    /// How it takes that radio among those found ([`Config::takes`]): a spare, none a source names.
+    pub fn takes(&self, cfg: &Config) -> Result<crate::config::Takes, String> {
+        Ok(cfg.takes(self.radio.is_none().then_some(self.source), self.radio(cfg)?))
     }
 }
 
@@ -170,7 +176,7 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     if let Some(l) = &req.look_for {
         sc.targets = l.freqs_hz.clone();
         sc.probe_s = l.listen_s;
-        sc.receivers = l.system_type.as_deref().map_or(Receivers::ALL, Receivers::of_type);
+        sc.receivers = l.system_type.map_or(Receivers::ALL, |k| Receivers::of(k.into()));
     }
     sc.ppm = src.ppm;
     match &src.kind {
@@ -232,8 +238,13 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     Ok(sc)
 }
 
+/// An unidentified carrier this strong is shown, dB over the noise.
+const SHOWN_DB: f64 = 6.0;
+
 pub struct SurveySession {
     survey: Survey,
+    /// Where what it finds goes ([`crate::found`], [`crate::heard`]).
+    shared: Arc<Shared>,
     source: usize,
     /// The spare radio scanned with, for the interface ("RTL-SDR SN 200"); None: source `source`.
     spare: Option<String>,
@@ -250,10 +261,23 @@ pub struct SurveySession {
 
 impl SurveySession {
     pub fn new(cfg: &Config, req: &Request) -> Result<SurveySession, String> {
+        SurveySession::on(Shared::new(), cfg, req)
+    }
+
+    /// A scan whose finds go on `shared`'s lists. [`SurveySession::end`] it when it's over.
+    pub fn on(shared: Arc<Shared>, cfg: &Config, req: &Request) -> Result<SurveySession, String> {
         let sc = survey_config(cfg, req)?;
         let src = req.radio(cfg)?;
+        shared.recall_own(cfg);
+        let survey = if req.repeat && req.look_for.is_none() {
+            let of = shared.clone();
+            Survey::repeating(sc, Arc::new(move |hz| of.want(hz)))
+        } else {
+            Survey::new(sc)
+        };
         Ok(SurveySession {
-            survey: Survey::new(sc),
+            survey,
+            shared,
             source: req.source,
             spare: req.radio.as_ref().map(Source::label),
             look_for: req.look_for.clone(),
@@ -272,6 +296,41 @@ impl SurveySession {
         &mut self.survey
     }
 
+    /// Scan again from the start: what's found so far is kept.
+    pub fn rescan(&mut self) {
+        self.shared.end_scan();
+        self.survey().rescan();
+    }
+
+    /// It's over: what it found is kept, and told (to `out`).
+    pub fn end(&mut self, now_ms: f64, out: &mut Vec<Output>) {
+        self.tell_heard(now_ms);
+        self.tell_found(now_ms);
+        self.shared.end_scan();
+        out.extend(self.shared.changed_lists().map(Output::Message));
+    }
+
+    /// What a scan kept going has heard since, to the list.
+    fn tell_heard(&mut self, now_ms: f64) {
+        for h in self.survey.take_heard() {
+            self.shared.found_signal(&h, now_ms);
+        }
+    }
+
+    /// What it has found so far, each where it is once the radio's error is taken off.
+    fn readings(&self) -> impl Iterator<Item = Reading> + '_ {
+        let s = &self.survey;
+        s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB).map(|c| {
+            let r = Reading::new(&c.signal, c.snr_db, c.width_hz);
+            Reading { freq_hz: s.corrected(c.signal.freq_hz).unwrap_or(c.signal.freq_hz), ..r }
+        })
+    }
+
+    /// What it has found so far, to the list.
+    fn tell_found(&self, now_ms: f64) {
+        self.shared.scan_found(self.readings(), now_ms);
+    }
+
     /// Take the survey's next radio command.
     pub fn command(&mut self) -> Option<Command> {
         self.survey.command()
@@ -282,23 +341,14 @@ impl SurveySession {
         self.changed = true;
     }
 
-    /// What to look licenses up for: the monitored system's control
-    /// channels first (the ones that name it), then the signals found, the
-    /// strongest first (not the weak unknown ones).
+    /// What to look licenses up for ([`crate::licenses::of_signals`]).
     pub fn heard(&self) -> Vec<crate::licenses::Signal> {
-        let s = &self.survey;
-        let mut out: Vec<crate::licenses::Signal> = Vec::new();
-        if let Some(m) = s.system() {
-            out.extend(m.advertised_hz.into_iter().chain(m.secondary.iter().copied()).map(|f| crate::licenses::Signal { freq_hz: f as f64, width_hz: None }));
-        }
-        let mut cands: Vec<_> = s.candidates().iter().filter(|c| c.kind != Kind::Other || c.snr_db >= 10.0).collect();
-        cands.sort_by(|a, b| (a.kind == Kind::Other).cmp(&(b.kind == Kind::Other)).then(b.snr_db.total_cmp(&a.snr_db)));
-        out.extend(cands.iter().map(|c| crate::licenses::Signal { freq_hz: s.corrected(c.freq_hz).unwrap_or(c.freq_hz), width_hz: Some(c.width_hz) }));
-        out
+        let controls: Vec<f64> = self.survey.system().map_or_else(Vec::new, |m| m.advertised_hz.iter().chain(&m.secondary).map(|&f| f as f64).collect());
+        crate::licenses::of_signals(&controls, self.readings())
     }
 
-    /// A snapshot every 400 ms of wall clock (at once after a stage change),
-    /// the spectrum every 150 ms.
+    /// A snapshot every 400 ms (at once after a stage change), with the found list when it
+    /// changed; the spectrum every 150 ms. `now_ms`: Unix ms.
     pub fn poll(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         if now_ms - self.last_spec_ms >= 150.0 {
             self.last_spec_ms = now_ms;
@@ -307,10 +357,13 @@ impl SurveySession {
                 out.push(Output::Message(ToClient::SurveySpectrum { source: self.source, center_hz: center, rate_hz: self.survey.rate_hz(), bins }));
             }
         }
+        self.tell_heard(now_ms);
         if self.changed && now_ms - self.last_ms >= 400.0 {
             self.last_ms = now_ms;
             self.changed = false;
             out.push(Output::Message(ToClient::Survey(crate::protocol::body(self.snapshot()))));
+            self.tell_found(now_ms);
+            out.extend(self.shared.changed_lists().map(Output::Message));
         }
     }
 
@@ -321,21 +374,20 @@ impl SurveySession {
             .candidates()
             .iter()
             // (A frequency looked for is shown whatever it showed: a site check needs its quiet ones.)
-            .filter(|c| c.target.is_some() || c.kind != Kind::Other || c.snr_db >= 6.0)
+            .filter(|c| c.target.is_some() || c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB)
             .map(|c| {
-                json!({
-                    "freqHz": c.freq_hz.round(), "correctedHz": s.corrected(c.freq_hz).map(f64::round), "band": c.band, "snrDb": (c.snr_db * 10.0).round() / 10.0,
-                    "widthHz": c.width_hz.round(), "kind": c.kind.as_str(), "frames": c.frames, "good": c.good, "bad": c.bad,
-                    "modulation": c.modulation, "identity": id(&c.identity),
-                    "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
-                    "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
-                    "targetHz": c.target, "up": c.up.map(|u| (u * 100.0).round() / 100.0),
-                })
+                let x = &c.signal;
+                let mut v = Reading::new(x, c.snr_db, c.width_hz).json();
+                v["correctedHz"] = json!(s.corrected(x.freq_hz).map(f64::round));
+                v["band"] = json!(c.band);
+                v["targetHz"] = json!(c.target);
+                v["up"] = json!(c.up.map(|u| (u * 100.0).round() / 100.0));
+                v
             })
             .collect();
         let monitor = s.system().map(|m| {
             json!({
-                "freqHz": s.monitoring_hz().map(f64::round), "heardHz": m.heard_hz.round(), "identity": id(&m.identity), "advertisedHz": m.advertised_hz,
+                "freqHz": s.monitoring_hz().map(f64::round), "kind": m.kind().name(), "heardHz": m.heard_hz.round(), "identity": id(&m.identity), "advertisedHz": m.advertised_hz,
                 "secondary": m.secondary, "adjacent": m.adjacent,
                 "voice": m.voice.iter().map(|v| json!({ "freqHz": v.freq_hz, "grants": v.grants, "tdma": v.tdma })).collect::<Vec<_>>(),
                 "idens": m.idens, "good": m.good, "bad": m.bad, "airS": (m.air_s * 100.0).round() / 100.0, "modulation": m.modulation, "snrDb": m.snr_db.map(|v| (v * 10.0).round() / 10.0),
@@ -354,13 +406,13 @@ impl SurveySession {
                 })),
             })
         });
-        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center }));
+        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center, "pass": s.pass() }));
         json!({
             "type": "survey",
             "stage": match s.stage() { Stage::Scanning => "scanning", Stage::Monitoring => "monitoring", Stage::Done => "done" },
             "source": if self.spare.is_some() { Value::Null } else { json!(self.source) },
             "radio": self.spare,
-            "lookFor": self.look_for.as_ref().map(|l| json!({ "freqs": l.freqs_hz.len(), "probed": s.probed().len(), "listenS": l.listen_s, "type": l.system_type })),
+            "lookFor": self.look_for.as_ref().map(|l| json!({ "freqs": l.freqs_hz.len(), "probed": s.probed().len(), "listenS": l.listen_s, "type": l.system_type.map(|k| k.name()) })),
             "sites": self.sites(),
             "message": s.message(),
             "error": self.error,
@@ -375,8 +427,7 @@ impl SurveySession {
     fn sites(&self) -> Vec<Value> {
         let Some(l) = &self.look_for else { return vec![] };
         let s = &self.survey;
-        let ty = l.system_type.as_deref().unwrap_or("");
-        let judged = sitecheck::judge_all(ty, &l.sites, s.candidates(), s.probed());
+        let judged = sitecheck::judge_all(l.system_type.map(Into::into), &l.sites, s.candidates(), s.probed());
         let scanning = s.stage() == Stage::Scanning;
         l.sites
             .iter()
@@ -454,6 +505,16 @@ mod tests {
         for f in &voice[..5] {
             assert!(Placing { rate_hz: 2_400_000.0, guard_hz: DEFAULT_GUARD_HZ, fixed_hz: None, band: None }.reaches(c, *f), "{f} outside {c}");
         }
+    }
+
+    /// Every kind of system is one a survey is told it looks for (none forgotten as kinds are added).
+    #[test]
+    fn a_survey_looks_for_each_kind_of_system() {
+        for k in crate::config::SystemKind::ALL {
+            let l = LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": k.name() })).unwrap();
+            assert_eq!(l.system_type, Some(*k));
+        }
+        assert_eq!(LookFor::from_json(&json!({ "freqsHz": [851_012_500.0], "type": "conventional" })).unwrap().system_type, None);
     }
 
     #[test]

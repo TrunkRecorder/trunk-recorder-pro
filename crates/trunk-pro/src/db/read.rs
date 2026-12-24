@@ -31,13 +31,15 @@ pub struct Where {
     unit: Option<i64>,
     from: Option<i64>,
     to: Option<i64>,
+    /// One call, by its path (the unique `path` index).
+    path: Option<String>,
     after: Option<Cursor>,
 }
 
 impl Where {
     /// `q` over `systems` (its system's id, or each system's; none: any).
     pub fn of(q: &CallsQuery, systems: &[i64]) -> Where {
-        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, after: q.cursor.as_deref().and_then(Cursor::decode) }
+        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, path: q.path.clone(), after: q.cursor.as_deref().and_then(Cursor::decode) }
     }
 
     /// One system's (or, with `system` none, every system's) part: the
@@ -63,6 +65,9 @@ impl Where {
         }
         if let Some(t) = self.to {
             w.push(format!("{start} < {}", ps.add(t)));
+        }
+        if let Some(p) = &self.path {
+            w.push(format!("c.path = {}", ps.add(p.clone())));
         }
         if let Some(a) = &self.after {
             // (The index's range first, then the path within the millisecond.)
@@ -97,7 +102,7 @@ mod tests {
     use crate::db::{Change, Db};
     use std::time::Duration;
     use trunk_app::calls::StoredCall;
-    use trunk_recorder_plugin::{CallRecord, ErrorInterval, SiteRef, SrcEntry, ToneEntry};
+    use trunk_recorder_plugin::{CallCopy, CallRecord, CopyFate, ErrorInterval, SrcEntry, ToneEntry};
 
     /// Each backend with 12 calls: talkgroup 2 (odd i) and 1 (even i),
     /// starts i*1000, except call 6 shares call 5's start 5000 and call 12
@@ -205,7 +210,10 @@ mod tests {
             r.signals = vec!["Page".into()];
             r.patched_talkgroups = vec![9181];
             (r.site, r.site_id) = ("north".into(), 7);
-            r.sites = vec![SiteRef { id: 7, name: "north".into() }, SiteRef { id: 8, name: "south".into() }];
+            r.copies = vec![
+                CallCopy { site_id: 7, site: "north".into(), fate: Some(CopyFate::MostAudio), audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: Some(-62.5), snr: Some(21.0), ..Default::default() },
+                CallCopy { site_id: 8, site: "south".into(), source_id: 3, fate: Some(CopyFate::Duplicate), preferred: true, audio_ms: 4300, clean_ms: 2700, ..Default::default() },
+            ];
             r.extra.insert("newField".into(), serde_json::json!({ "a": [1, 2] }));
             db.send(Change::Call { row: call_row("ohmarcs/x", &r, true, false, None, 0), live: true });
             db.flush().unwrap();
@@ -323,7 +331,7 @@ mod tests {
             assert_eq!(db.one("s/b").unwrap().unwrap().products.len(), 2);
 
             // Setup → Data, delete calls: the same.
-            db.delete(&[trunk_app::protocol::DataKind::Calls], None, false, 10_000).unwrap();
+            db.delete(&[trunk_app::protocol::DataKind::Calls], None, 10_000).unwrap();
             let mut r = crate::db::row::tests::record(1, 20_000);
             r.transmission_id = "t-b".into();
             db.send(Change::Call { row: call_row("s/b-again", &r, true, true, None, 0), live: true });

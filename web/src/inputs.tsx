@@ -15,13 +15,69 @@ import { can } from "./controller.ts";
 import { asTyped, decimal, finishDraft, gain, hex, talkgroupProblem, type TextCodec } from "./fieldText.ts";
 import type { Source } from "./protocol.ts";
 
-/** A labelled setting. `needs`: what an import left to fill in here (highlighted); `anchor`: its place, for the to-do list's Show; `info`: the longer why, as an ⓘ beside the label. */
-export function Field(props: { label: string; hint?: ReactNode; info?: ReactNode; children: ReactNode; wide?: boolean; needs?: string; anchor?: string; className?: string }) {
+/** The units a label can end with ("Pre-roll, s"), and how each is said inside its field. */
+const UNITS: Record<string, string> = { s: "s", ms: "ms", min: "min", minutes: "min", days: "days", MB: "MB", Hz: "Hz", kHz: "kHz", MHz: "MHz", MSPS: "MSPS", dB: "dB", ppm: "ppm", "%": "%", kbps: "kbps" };
+
+/** A label's name and its unit, when it ends with one: "Pre-roll, s" is "Pre-roll" in "s". */
+export function unitOf(label: string): { name: string; unit?: string; tail: string } {
+  const at = label.lastIndexOf(", ");
+  const unit = at > 0 ? UNITS[label.slice(at + 2)] : undefined;
+  return unit ? { name: label.slice(0, at), unit, tail: label.slice(at) } : { name: label, tail: "" };
+}
+
+/**
+ * A setting's label as shown: its unit (", s") is left out when the field
+ * says it itself, inside its box (a NumberInput does; styles.css hides it).
+ */
+export function LabelText(props: { label: string }) {
+  const { name, tail } = unitOf(props.label);
+  return (
+    <span>
+      {name}
+      {tail && <span className="label-unit">{tail}</span>}
+    </span>
+  );
+}
+
+/**
+ * Where a setting's value is from, beside its label. `from`: it isn't set
+ * here, and whose value applies ("Recording", "OpenMHz · Home"), with `onShow`
+ * the way there; `changed`: it is set here (`changedTitle`: what it replaces).
+ */
+export type Origin = { from?: string; onShow?: () => void; changed?: boolean; changedTitle?: string };
+
+export function OriginMark(props: { origin?: Origin }) {
+  const o = props.origin;
+  if (!o) return null;
+  if (o.changed) return <span className="origin-dot" role="img" aria-label="Changed here" title={o.changedTitle ?? "Changed here"} />;
+  if (!o.from) return null;
+  return o.onShow ? (
+    <button
+      type="button"
+      className="origin"
+      title={`Not set here: ${o.from}'s applies. Show it`}
+      onClick={(e) => {
+        e.preventDefault();
+        o.onShow!();
+      }}
+    >
+      from {o.from}
+    </button>
+  ) : (
+    <span className="origin" title={`Not set here: ${o.from}'s applies`}>
+      from {o.from}
+    </span>
+  );
+}
+
+/** A labelled setting. `needs`: what an import left to fill in here (highlighted); `anchor`: its place, for the to-do list's Show; `info`: the longer why, as an ⓘ beside the label; `origin`: where its value is from. */
+export function Field(props: { label: string; hint?: ReactNode; info?: ReactNode; children: ReactNode; wide?: boolean; needs?: string; anchor?: string; className?: string; origin?: Origin }) {
   return (
     <label className={`field${props.wide ? " wide" : ""}${props.needs ? " needs" : ""}${props.className ? ` ${props.className}` : ""}`} id={props.anchor && `need-${props.anchor}`}>
       <span className="field-label">
-        {props.label}
+        <LabelText label={props.label} />
         {props.info && <LabelInfo label={props.label}>{props.info}</LabelInfo>}
+        <OriginMark origin={props.origin} />
       </span>
       {props.children}
       {props.needs && <span className="field-needs">{props.needs}</span>}
@@ -46,7 +102,7 @@ export function TalkgroupHint(props: { list: readonly unknown[] | undefined; tex
 }
 
 /** A checkbox with its label and hint; `info`: the longer why, as an ⓘ beside the label. */
-export function Toggle(props: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: ReactNode; info?: ReactNode; disabled?: boolean; id?: string }) {
+export function Toggle(props: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: ReactNode; info?: ReactNode; disabled?: boolean; id?: string; origin?: Origin }) {
   return (
     <label className={`toggle${props.disabled ? " disabled" : ""}`}>
       <input id={props.id} type="checkbox" checked={props.checked} disabled={props.disabled} onChange={(e) => props.onChange(e.target.checked)} />
@@ -54,6 +110,7 @@ export function Toggle(props: { label: string; checked: boolean; onChange: (v: b
         <span>
           {props.label}
           {props.info && <LabelInfo label={props.label}>{props.info}</LabelInfo>}
+          <OriginMark origin={props.origin} />
         </span>
         {props.hint && <span className="field-hint">{props.hint}</span>}
       </span>
@@ -65,7 +122,7 @@ export function Toggle(props: { label: string; checked: boolean; onChange: (v: b
 export function BiasT(props: { src: Source; checked: boolean; onChange: (v: boolean) => void }) {
   // (A dongle's is switched by the desktop app's driver: the browser's WebUSB one leaves it as it is.)
   const offered = hasBiasT(props.src) && (props.src.type !== "rtlsdr" || can("drivers"));
-  return offered ? <Toggle label="Bias-T" hint={SOURCE_KINDS[props.src.type].biasT} checked={props.checked} onChange={props.onChange} /> : null;
+  return offered ? <Toggle label="Bias-T" hint={SOURCE_KINDS[props.src.type].biasTHint} checked={props.checked} onChange={props.onChange} /> : null;
 }
 
 /**
@@ -196,9 +253,71 @@ export function TextArea(props: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>
  * hex; `gain` shows it to a tenth. The caller clamps or defaults it: the text
  * typed stays until the field is left.
  */
-export function NumberInput(props: Omit<InputProps, "className"> & { value: number | undefined; onChange: (v: number | undefined) => void; label: string; hex?: boolean; gain?: boolean; narrow?: boolean }) {
+export function NumberInput(props: Omit<InputProps, "className"> & { value: number | undefined; onChange: (v: number | undefined) => void; onDraft?: (v: number | undefined) => void; label: string; hex?: boolean; gain?: boolean; narrow?: boolean }) {
   const { label, hex: isHex, gain: isGain, narrow, ...rest } = props;
-  return <DraftInput {...rest} className={`mono${narrow ? " narrow" : ""}`} aria-label={label} codec={isHex ? hex : isGain ? gain : decimal} />;
+  const input = <DraftInput {...rest} className={`mono${narrow ? " narrow" : ""}`} aria-label={label} codec={isHex ? hex : isGain ? gain : decimal} />;
+  // Its unit (the label's: "Pre-roll, s") is said inside its box, after the number.
+  const { unit } = unitOf(label);
+  if (!unit) return input;
+  return (
+    <span className="with-unit" style={{ ["--unit-ch" as string]: unit.length }}>
+      {input}
+      <span className="unit" aria-hidden="true">
+        {unit}
+      </span>
+    </span>
+  );
+}
+
+/** A slider's value as it's dragged, kept once it's let go (see [`ReleaseSlider`]). */
+function useRelease(value: number, onChange: (v: number) => void) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const done = () => {
+    if (draft !== null && draft !== value) onChange(draft);
+    setDraft(null);
+  };
+  return { shown: draft ?? value, drag: (v: number) => setDraft(v), handlers: { onPointerUp: done, onKeyUp: done, onBlur: done } };
+}
+
+/**
+ * A number with a known range: a slider to drag and its box to type in, one
+ * value. The slider saves once let go, the box once left ([`NumberInput`]):
+ * what's typed may pass the slider's ends (the caller holds it to its range).
+ * `fallback`: where the slider sits while the number is blank (its default).
+ */
+export function SliderNumber(props: {
+  min: number;
+  max: number;
+  step?: number;
+  value: number | undefined;
+  fallback?: number;
+  onChange: (v: number | undefined) => void;
+  label: string;
+  disabled?: boolean;
+  placeholder?: string;
+  gain?: boolean;
+  id?: string;
+}) {
+  const at = props.value ?? props.fallback ?? props.min;
+  const r = useRelease(at, props.onChange);
+  const dragged = r.shown !== at;
+  return (
+    <span className="slider-number">
+      <input
+        type="range"
+        min={props.min}
+        max={props.max}
+        step={props.step ?? 1}
+        value={Math.max(props.min, Math.min(props.max, r.shown))}
+        disabled={props.disabled}
+        aria-label={`${unitOf(props.label).name}: slider`}
+        tabIndex={-1}
+        onChange={(e) => r.drag(Number(e.target.value))}
+        {...r.handlers}
+      />
+      <NumberInput id={props.id} label={props.label} gain={props.gain} value={dragged ? r.shown : props.value} placeholder={props.placeholder} disabled={props.disabled} onChange={props.onChange} />
+    </span>
+  );
 }
 
 /**
@@ -219,13 +338,8 @@ export function ReleaseSlider(props: {
   text?: (v: number) => string;
   onChange: (v: number) => void;
 }) {
-  const [draft, setDraft] = useState<number | null>(null);
-  const shown = draft ?? props.value;
-  const text = props.text ? props.text(shown) : String(shown);
-  const done = () => {
-    if (draft !== null && draft !== props.value) props.onChange(draft);
-    setDraft(null);
-  };
+  const r = useRelease(props.value, props.onChange);
+  const text = props.text ? props.text(r.shown) : String(r.shown);
   return (
     <span className={props.className ?? "row"}>
       <input
@@ -234,32 +348,57 @@ export function ReleaseSlider(props: {
         min={props.min ?? 0}
         max={props.max}
         step={props.step}
-        value={shown}
+        value={r.shown}
         disabled={props.disabled}
         aria-label={props.label}
         aria-valuetext={text}
-        onChange={(e) => setDraft(Number(e.target.value))}
-        onPointerUp={done}
-        onKeyUp={done}
-        onBlur={done}
+        onChange={(e) => r.drag(Number(e.target.value))}
+        {...r.handlers}
       />
       <span className="mono small">{text}</span>
     </span>
   );
 }
 
+/** Copies `text` to the clipboard: by `navigator.clipboard`, which pages over plain HTTP don't
+ *  have (only HTTPS and localhost do), else as a selection copied (call from a click). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // (Refused: the old way next.)
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
 /** A button that copies `text` to the clipboard, and says so for a moment. */
 export function CopyButton(props: { text: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [said, setSaid] = useState<"Copied" | "Not copied" | null>(null);
   const copy = () => {
-    void navigator.clipboard?.writeText(props.text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+    void copyText(props.text).then((ok) => {
+      setSaid(ok ? "Copied" : "Not copied");
+      setTimeout(() => setSaid(null), 1500);
     });
   };
   return (
     <button type="button" className={props.className ?? "btn small"} onClick={copy}>
-      {copied ? "Copied" : "Copy"}
+      {said ?? "Copy"}
     </button>
   );
 }

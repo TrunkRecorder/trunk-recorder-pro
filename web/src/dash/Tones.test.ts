@@ -4,9 +4,10 @@
 import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ToneRow } from "../protocol.ts";
+import type { CallEntry, ToRecorder, ToneRow } from "../protocol.ts";
+import { transport } from "../controller.ts";
 import { signalId, signalNote, signalProblem, toneSteps } from "../rules.ts";
-import { rowSignal } from "./Tones.tsx";
+import { recordedToneCall, rowSignal } from "./Tones.tsx";
 
 const row = (r: Partial<ToneRow>): ToneRow => ({
   tg: 20341, alphaTag: "Norwalk EMS 1", pattern: "two_tone", tones: [781.25, 875], lengths: [0.98, 2.98], digits: "", knox: false, cycles: 0, format: "Quick Call II",
@@ -30,6 +31,10 @@ test("a signal's problems and note are the recorder's", () => {
   assert.match(signalProblem({ id: "X", pattern: "digits" }) ?? "", /digits/);
   assert.equal(signalProblem({ id: "X", pattern: "beep", tonesHz: [1000] }), null);
   assert.ok(signalNote({ id: "X", pattern: "two_tone", tonesHz: [313.0, 1642.0] }).length > 0);
+  // A tone only a Phase 2 tone frame can carry is taken, and said; one nothing can is refused.
+  assert.equal(signalProblem({ id: "X", pattern: "long", tonesHz: [200] }), null);
+  assert.match(signalNote({ id: "X", pattern: "long", tonesHz: [200] }), /only a P25 Phase 2 tone frame can carry it/);
+  assert.match(signalProblem({ id: "X", pattern: "long", tonesHz: [100] }) ?? "", /100 Hz is never heard/);
   assert.equal(signalId("Norwalk EMS 1 page"), "NORWALK_EMS_1_PAGE");
 });
 
@@ -39,4 +44,20 @@ test("patterns play as the recorder says they sound", () => {
   assert.deepEqual(keys[0].hz, [770, 1336], "DTMF 5");
   assert.notDeepEqual(toneSteps({ pattern: "digits", tones: [], lengths: [], digits: "5", knox: true })[0].hz, keys[0].hz, "KNOX's pad is another");
   assert.ok(toneSteps({ pattern: "morse", tones: [990], lengths: [0.05], digits: "E" }).length > 0);
+});
+
+test("▶ asks for the call a row was last heard on by the path the recorder kept with it", async () => {
+  const sent: ToRecorder[] = [];
+  const send = transport.send.bind(transport);
+  const call = { path: "dcfd/2026/12/12/20341-1765500000_851012500", record: { talkgroup: 20341 } } as unknown as CallEntry;
+  transport.send = (m) => {
+    sent.push(m);
+    if (m.type === "callsQuery") queueMicrotask(() => transport.onMessage({ type: "callsResult", id: m.id, entries: [call] }));
+  };
+  try {
+    assert.equal(await recordedToneCall(call.path), call);
+    assert.deepEqual(sent.map((m) => ({ ...m, id: 0 })), [{ type: "callsQuery", id: 0, path: call.path, limit: 1 }], "that call, by its path alone");
+  } finally {
+    transport.send = send;
+  }
 });

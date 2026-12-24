@@ -45,17 +45,17 @@ screenshots.
 
 ### 2. Install the plugin
 
-On **Plugins** > **Install & settings**, find **OpenMHz** under **Find plugins** and press
+On **Setup** > **Plugins** > **Install**, find **OpenMHz** under **Find plugins** and press
 **Install** (or run `trunk-pro plugin install openmhz`).
 
 ### 3. Give it your key
 
 1. In **Setup** > **Plugins**, turn **OpenMHz** on. Leave **Upload server** as it is.
-2. Go to the card of the system you're uploading (the chip under the plugin's card takes you
-   there) and, under **Plugins** > **OpenMHz**, paste the **API key**.
+2. Under it, open the system you're uploading and paste the **API key**. Turn off the systems you
+   don't upload (the **Systems** chips).
 3. If the system's short name in the recorder isn't the same as its Short Name on OpenMHz, put the
    OpenMHz one in **Name on OpenMHz**. (Or rename the system here to match.)
-4. To upload only some of the system's talkgroups, choose **Only some** or **All but some** under
+4. To upload only some of the system's talkgroups, choose **Only these** or **All but these** under
    **Talkgroups** and list them (see [Choosing talkgroups](../configuration/plugins.md#choosing-talkgroups)).
    (Plugin 0.1.7 and later. OpenMHz's own **Ignore Unknown Talkgroups** drops the rest on its side.)
 5. Repeat for any other system you upload. Systems without an API key aren't uploaded.
@@ -83,13 +83,15 @@ That uses your real settings, so the calls really are uploaded.
 
 ## Settings
 
-For the whole recorder (Setup > **Plugins**, or `plugins.openmhz.settings` in `config.json`):
+For the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`). Another upload server
+(your own OpenMHz) is another copy: **Add a server** on its card ([Copies](../configuration/plugins.md#copies)).
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
 | `server` | | `https://api.openmhz.com` | string (URL) | **Upload server.** Where to upload. Leave it as it is unless you run your own OpenMHz server. |
 
-For each system (the system's card, or its `plugins.openmhz` in `config.json`):
+For each system (its section under the copy in Setup > **Plugins**, or its `plugins.openmhz` in
+`config.json`, by copy number):
 
 | Key | Required | Default | Type | Description |
 |---|---|---|---|---|
@@ -101,23 +103,23 @@ For each system (the system's card, or its `plugins.openmhz` in `config.json`):
 
 ```json
 {
-  "plugins": { "openmhz": { "enabled": true } },
+  "plugins": { "openmhz": { "nextCopyId": 2, "copies": [{ "id": 1, "enabled": true }] } },
   "systems": [
     {
       "shortName": "dcfd",
       "sites": [{ "controlChannelsHz": [857987500] }],
-      "plugins": { "openmhz": { "apiKey": "your-openmhz-api-key" } }
+      "plugins": { "openmhz": { "1": { "apiKey": "your-openmhz-api-key" } } }
     }
   ]
 }
 ```
 
 The plugin won't start without at least one system with an API key
-(*No system has an API key: add one on its card in Setup*), or with a talkgroup list entry
+(*No system has an API key*), or with a talkgroup list entry
 that isn't a talkgroup, a range or a pattern.
 
 A site that is a system of its own on OpenMHz gets its own **API key** and **Name on OpenMHz**
-in its row under **Plugins** > **OpenMHz** on the system's card (`perSite`, by the site's id:
+in its row of the system's section under **OpenMHz** in Setup > **Plugins** (`perSite`, by the site's id:
 `"perSite": { "8": { "apiKey": "…", "systemName": "…" } }`). A call goes to every site that heard
 it and has a system of its own there; one only sites without a system of their own heard goes to
 the system's. A site turned off for the plugin (**Sites** chips) is left out. See

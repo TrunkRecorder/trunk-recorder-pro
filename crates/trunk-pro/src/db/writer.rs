@@ -7,7 +7,7 @@
 //! interface are told by whoever sends the write. Retention runs here too, a
 //! chunk at a time between batches.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -28,12 +28,22 @@ const RETAIN_EVERY: Duration = Duration::from_secs(3600);
 const BACKUP_FIRST: Duration = Duration::from_secs(600);
 const BACKUP_EVERY: Duration = Duration::from_secs(86_400);
 
+/// What the writer failed at last, while it fails: a batch, the backup, retention, each with what
+/// the store said (cleared by its next success): the store's problems ([`super::Db::faults`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Faults {
+    pub batch: Option<String>,
+    pub backup: Option<String>,
+    pub retention: Option<String>,
+}
+
 /// Start the `db-writer` thread over `store`; it runs until every sender of
 /// `rx` is gone. `batch`: the least time between two commits under load.
-/// `retention_days`: calls kept (0: all).
-pub(super) fn spawn(store: Arc<Store>, rx: Receiver<Msg>, commits: Arc<AtomicU64>, written: Arc<AtomicU64>, batch: Duration, retention_days: u32, report: super::Reporter) -> Option<std::thread::JoinHandle<()>> {
+/// `retention_days`: calls kept (0: all). `faults`: what it fails at, as it goes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn(store: Arc<Store>, rx: Receiver<Msg>, commits: Arc<AtomicU64>, written: Arc<AtomicU64>, batch: Duration, retention_days: u32, report: super::Reporter, faults: Arc<Mutex<Faults>>) -> Option<std::thread::JoinHandle<()>> {
     let spawned = std::thread::Builder::new().name("db-writer".into()).spawn(move || {
-        let mut w = Writer { store, commits, written, batch, retention_days, retiring: None, retain_at: Instant::now(), report, backup_at: Instant::now() + BACKUP_FIRST };
+        let mut w = Writer { store, commits, written, batch, retention_days, retiring: None, retain_at: Instant::now(), report, backup_at: Instant::now() + BACKUP_FIRST, faults };
         w.measure();
         w.run(rx);
     });
@@ -55,6 +65,7 @@ struct Writer {
     report: super::Reporter,
     /// When the next backup of what can't be rebuilt is made.
     backup_at: Instant,
+    faults: Arc<Mutex<Faults>>,
 }
 
 impl Writer {
@@ -139,6 +150,7 @@ impl Writer {
                 }
                 Err(e) => log::warn!("Store: {e}"),
             }
+            self.faults.lock().unwrap().batch = applied.as_ref().err().cloned();
             applied.map(drop)
         };
         if let Some(b) = retire.filter(|_| outcome.is_ok()) {
@@ -166,11 +178,13 @@ impl Writer {
         }
         if now >= self.backup_at {
             self.backup_at = now + BACKUP_EVERY;
-            match self.store.backup() {
+            let backup = self.store.backup();
+            match &backup {
                 Ok(Some(to)) => log::info!("Store: what can't be rebuilt backed up to {to}"),
                 Ok(None) => {}
                 Err(e) => log::warn!("Store: backup failed: {e}"),
             }
+            self.faults.lock().unwrap().backup = backup.err();
         }
         self.measure();
     }
@@ -193,7 +207,9 @@ impl Writer {
             self.retiring = Some(now - i64::from(self.retention_days) * DAY_MS);
         }
         let Some(before_ms) = self.retiring else { return };
-        match self.store.retire(before_ms, RETAIN_CHUNK) {
+        let retired = self.store.retire(before_ms, RETAIN_CHUNK);
+        self.faults.lock().unwrap().retention = retired.as_ref().err().cloned();
+        match retired {
             Ok(n) => {
                 if n > 0 {
                     self.commits.fetch_add(1, Ordering::Relaxed);

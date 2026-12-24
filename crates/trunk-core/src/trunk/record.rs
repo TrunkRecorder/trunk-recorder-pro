@@ -2,7 +2,7 @@
 //! create_call_json) so existing tooling reads it, and TR's file base name.
 
 
-pub use trunk_recorder_plugin::{CallRecord, ErrorInterval, FreqEntry, SiteRef, SrcEntry, ToneEntry, TonePattern};
+pub use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
@@ -10,21 +10,21 @@ use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
 use super::frames::FrameErrors;
 use super::multisite::Held;
-use super::recorded::Recorded;
+use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
-use crate::{loudness, mbe};
+use crate::denoise::Cleaning;
+use crate::loudness::Level;
+use crate::mbe;
 
 pub struct ConcludeInfo<'a> {
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id ([`CallRecord::system_id`]).
     pub system_id: super::SystemId,
     /// Its site's name and id (empty, 0: a conventional system's call, which has none).
     pub site: &'a str,
     pub site_id: super::SiteId,
-    /// Every site it was recorded on, `site` first ([`CallRecord::sites`]).
-    pub sites: &'a [(super::SiteId, String)],
     /// Wall-clock epoch ms at sample-clock time 0.
     pub epoch_ms_at_zero: f64,
     pub audio_seconds: f64,
@@ -53,6 +53,8 @@ pub struct ConcludeInfo<'a> {
     /// The talker its `transmission_id` names, the same for each of its
     /// copies: its call's best copy's first (multi-site; None: its own first).
     pub first_talker: Option<u32>,
+    /// Where the site moved it to another channel ([`Recorded::seams`]): its `freqList` names each.
+    pub seams: &'a [Seam],
 }
 
 /// How strong a call came in: its channel's power while it carried the call,
@@ -146,6 +148,37 @@ impl Transmissions {
         Some((self.marks.first()?.0, self.last_s?))
     }
 
+    /// When its audio was appended, each stretch with no gap over
+    /// [`TRANSMISSION_GAP_S`]: (start, end), s, in order.
+    pub fn stretches(&self) -> Vec<(f64, f64)> {
+        self.stretches_where(|_| true)
+    }
+
+    /// [`Transmissions::stretches`] of only the audio in `ranges` (sample
+    /// ranges, as [`Transmissions::kept`] gives them): when what the saved
+    /// call will have was heard.
+    pub fn stretches_in(&self, ranges: &[std::ops::Range<usize>]) -> Vec<(f64, f64)> {
+        self.stretches_where(|at| ranges.iter().any(|r| r.contains(&at)))
+    }
+
+    /// The stretches of the pieces appended at a sample index `keep` takes.
+    fn stretches_where(&self, keep: impl Fn(usize) -> bool) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for &(t, _) in self.marks.iter().filter(|&&(_, at)| keep(at)) {
+            match out.last_mut() {
+                Some(r) if t - r.1 <= TRANSMISSION_GAP_S => r.1 = t,
+                _ => out.push((t, t)),
+            }
+        }
+        // (The last piece's time, when it's taken: appended at an index already marked, it's no mark of its own.)
+        if let (Some(&(_, at)), Some(r), Some(l)) = (self.marks.last(), out.last_mut(), self.last_s) {
+            if keep(at) {
+                r.1 = r.1.max(l);
+            }
+        }
+        out
+    }
+
     /// Where in the call's `len` samples of audio each source not yet
     /// placed starts talking: the first audio appended at or after it was
     /// heard (the gaps between transmissions aren't in the audio, so its
@@ -204,6 +237,38 @@ impl Transmissions {
 
 /// A call's record (Trunk Recorder's call JSON, [`CallRecord`]), and its
 /// base name `<talkgroup>-<start epoch>_<freq>[.slot]`.
+/// Its `freqList`: an entry for each channel it was recorded on, in order (more than one when the site
+/// moved it: [`ConcludeInfo::seams`]), each with when it began there, where in its audio and for how
+/// long, and the frame errors in that stretch.
+fn freq_list(call: &Call, info: &ConcludeInfo, ms: impl Fn(f64) -> i64) -> Vec<FreqEntry> {
+    let secs = info.audio_seconds;
+    let round = |s: f64| (s * 100.0).round() / 100.0;
+    let pos_of = |s: &Seam| (s.at_sample as f64 / crate::mbe::SAMPLE_RATE as f64).min(secs);
+    let seams = info.seams;
+    (0..=seams.len())
+        .map(|k| {
+            // (The last stretch's errors run to the end, past `secs` if they were counted there.)
+            let (freq, end, errors_to) = match seams.get(k) {
+                Some(s) => (s.left_hz, pos_of(s), pos_of(s)),
+                None => (call.freq_hz, secs, f64::INFINITY),
+            };
+            let (pos, at_s) = match k.checked_sub(1).map(|j| &seams[j]) {
+                Some(s) => (pos_of(s), s.at_s),
+                None => (0.0, call.start_s),
+            };
+            FreqEntry {
+                freq,
+                time: ms(at_s).div_euclid(1000),
+                pos: round(pos),
+                len: round((end - pos).max(0.0)),
+                error_count: info.errors.errors_in(pos, errors_to),
+                spike_count: 0,
+                extra: Default::default(),
+            }
+        })
+        .collect()
+}
+
 pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
     let ms = |s: f64| (info.epoch_ms_at_zero + s * 1000.0).round() as i64;
     let (start_ms, stop_ms) = (ms(call.start_s), ms(info.end_s));
@@ -214,7 +279,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
     let record = CallRecord {
         call_num: info.call_num.unwrap_or(call.id) as u64,
         transmission_id: format!("{}-{}-{talker}-{}", info.short_name, call.talkgroup, ms(info.first_s.unwrap_or(call.start_s))),
-        end_reason: call.end.map_or_else(String::new, |e| e.as_str().into()),
+        end_reason: call.end,
         freq: call.freq_hz,
         freq_error: info.freq_error_hz as i64,
         signal: info.reception.signal_db(),
@@ -261,24 +326,17 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         tone_detected: call.tone.map_or(String::new(), |t| t.tone.to_string()),
         tone_confidence: call.tone.map_or(0.0, |t| t.confidence as f64),
         audio_type: if call.voice.analog() { "analog" } else if call.voice.tdma() { "digital tdma" } else { "digital" }.into(),
-        system_type: info.system_type.to_string(),
-        voice_mode: call.voice.mode_name().to_string(),
+        system_type: info.system_type.name().to_string(),
+        voice_mode: call.voice.mode().name().to_string(),
         short_name: info.short_name.to_string(),
         system_id: info.system_id.0,
         site: info.site.to_string(),
         site_id: info.site_id.0,
-        sites: info.sites.iter().map(|(id, name)| SiteRef { id: id.0, name: name.clone() }).collect(),
+        // (Told once each copy is judged: the engine's save_copies.)
+        copies: Vec::new(),
         // Only when patched with another, as Trunk Recorder writes it.
         patched_talkgroups: if super::patches::patched(call.patched_talkgroups.len()) { call.patched_talkgroups.clone() } else { Vec::new() },
-        freq_list: vec![FreqEntry {
-            freq: call.freq_hz,
-            time: start_ms.div_euclid(1000),
-            pos: 0.0,
-            len: (secs * 100.0).round() / 100.0,
-            error_count: info.errors.total_errors(),
-            spike_count: 0,
-            extra: Default::default(),
-        }],
+        freq_list: freq_list(call, info, ms),
         error_list: info.errors.intervals(),
         src_list: call
             .sources
@@ -361,7 +419,7 @@ fn tone_entry(t: &ToneSeg, sources: &[super::calls::CallSource]) -> ToneEntry {
 pub fn tone_pattern(p: &inband::pattern::Pattern, src: u32, signals: Vec<String>) -> TonePattern {
     TonePattern {
         signals,
-        pattern: p.kind.name().into(),
+        pattern: p.kind,
         tones: p.hz.iter().map(|&f| hundredths(f as f64)).collect(),
         lengths: p.lengths.iter().map(|&l| hundredths(l as f64)).collect(),
         digits: p.digits.clone(),
@@ -382,13 +440,71 @@ mod tests {
     use super::*;
     use super::super::calls::Voice;
 
+    /// `secs` of a call on `voice` in hiss, a 1 kHz tone held through its second half, saved with its
+    /// channel's `denoise_db` and its system's `system_db`.
+    fn saved(voice: Voice, denoise_db: Option<f32>, system_db: f32, secs: f64) -> Concluded {
+        let audio: Vec<f32> = crate::dsp::inband::units::tests::noise((secs * 8000.0) as usize, 1)
+            .into_iter()
+            .enumerate()
+            .map(|(i, hiss)| {
+                let tone = if i as f64 >= secs * 4000.0 { 0.3 * (std::f32::consts::TAU * i as f32 / 8.0).sin() } else { 0.0 };
+                tone + 0.01 * hiss
+            })
+            .collect();
+        let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+        rec.push(&audio, &[], 0.0);
+        rec.finish();
+        assert!(!rec.inband.segs().is_empty(), "the tone is found");
+        let cx = SaveContext {
+            rules: SaveRules { normalize: false, analog_denoise_db: system_db, ..Default::default() },
+            keep_encrypted: false,
+            short_name: "conv",
+            system_type: SystemKind::Conventional,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 0.0,
+            units: None,
+            unit_tags: None,
+            signals: &[],
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+        };
+        save_call(Held::new(Call { voice, denoise_db, ..Default::default() }, rec, RecordedOn { recorder: 0, source: 0 }), &cx).expect("kept")
+    }
+
+    /// Asked for on its channel or its system, an analog call asks for a cleaned copy beside its audio,
+    /// which is as it was: quieter where there was only hiss, its tone untouched. Not a digital one, nor
+    /// one whose channel says 0.
+    #[test]
+    fn an_analog_call_asks_for_a_cleaned_copy() {
+        let db = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        for voice in [Voice::Fm, Voice::Am] {
+            let (off, on) = (saved(voice, None, 0.0, 8.0), saved(voice, Some(12.0), 0.0, 8.0));
+            assert!(off.cleaning.is_none());
+            assert_eq!((&on.audio, on.record.to_json()), (&off.audio, off.record.to_json()));
+            let cleaned = on.cleaning.expect("asked for").cleaned();
+            assert_eq!(cleaned.len(), on.audio.len());
+            assert!(db(&cleaned[4000..28_000]) < db(&on.audio[4000..28_000]) - 8.0);
+            assert_eq!(cleaned[40_000..56_000], on.audio[40_000..56_000], "the tone");
+        }
+        assert_eq!(saved(Voice::Fm, None, 9.0, 8.0).cleaning.map(|c| c.max_db), Some(9.0), "its system's");
+        assert_eq!(saved(Voice::Fm, Some(12.0), 9.0, 8.0).cleaning.map(|c| c.max_db), Some(12.0), "its channel's wins");
+        assert!(saved(Voice::Fm, Some(0.0), 9.0, 8.0).cleaning.is_none(), "off on its channel");
+        assert!(saved(Voice::P25, Some(12.0), 9.0, 8.0).cleaning.is_none(), "digital");
+        // (Asked for, levelled as the call is.)
+        let level = saved(Voice::Fm, Some(12.0), 0.0, 8.0).cleaning.unwrap().level;
+        assert_eq!(level, Level { normalize: false, gain_db: 0.0 });
+    }
+
     #[test]
     fn tones_are_written_with_their_sender() {
         use super::super::calls::CallSource;
         use crate::dsp::inband::{Origin, ToneKind};
         let src = |src, audio_pos| CallSource { src, time_s: 0.0, audio_pos, ..Default::default() };
         let sources = [src(7, Some(0)), src(9, Some(16000)), src(11, None)];
-        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame };
+        let t = ToneSeg { kind: ToneKind::Dtmf('#'), start: 20000, len: 800, level: Some(127), origin: Origin::Frame, doubtful: false };
         let e = tone_entry(&t, &sources);
         assert_eq!((e.kind.as_str(), e.value.as_str(), e.pos, e.len, e.src, e.origin.as_str()), ("dtmf", "#", 2.5, 0.1, 9, "frame"));
         let r = CallRecord { tones: vec![e], ..Default::default() };
@@ -396,7 +512,7 @@ mod tests {
         assert!(json.contains(r##""tones":[{"type":"dtmf","value":"#","pos":2.5,"len":0.1,"src":9,"origin":"frame","level":3.2}]"##), "{json}");
         assert!(!CallRecord::default().to_json().contains("tones"), "none: no field");
         // Its pattern: a page, written with its format.
-        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame }];
+        let page = [ToneSeg { kind: ToneKind::Single(781.25), start: 16000, len: 7840, level: None, origin: Origin::Frame, doubtful: false }, ToneSeg { kind: ToneKind::Single(875.0), start: 24000, len: 23840, level: None, origin: Origin::Frame, doubtful: false }];
         let p: Vec<TonePattern> = inband::pattern::patterns(&page).iter().map(|p| tone_pattern(p, talking_at(&sources, p.start), vec!["NORWALK_EMS".into()])).collect();
         let r = CallRecord { tone_patterns: p, ..Default::default() };
         let json = r.to_json();
@@ -436,6 +552,47 @@ mod tests {
         assert!(!tx.current_dropped());
     }
 
+    /// A call the site moved has a `freqList` entry for each channel: when it
+    /// began there, where in its audio and how long, and that stretch's errors.
+    #[test]
+    fn a_moved_call_lists_each_channel() {
+        use super::super::frames::ErrorInterval as Interval;
+        let call = Call { talkgroup: 3017, freq_hz: 771_831_250, start_s: 100.0, ..Default::default() };
+        let mut errors = FrameErrors::default();
+        // 12 s of IMBE frames: 10 s, then 2 s.
+        errors.intervals = vec![Interval { frames: 500, errors: 7, ..Default::default() }, Interval { frames: 100, errors: 3, ..Default::default() }];
+        let seams = [Seam { left_hz: 771_506_250, at_sample: 8000, at_s: 101.0 }];
+        let info = ConcludeInfo {
+            short_name: "s",
+            system_type: SystemKind::P25,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 1_700_000_000_000.0,
+            audio_seconds: 12.0,
+            errors: &errors,
+            tones: &[],
+            patterns: &[],
+            signals: &[],
+            on: RecordedOn::default(),
+            end_s: 112.0,
+            units: None,
+            unit_tags: None,
+            freq_error_hz: 0,
+            reception: Reception::default(),
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+            seams: &seams,
+        };
+        let f = call_record(&call, &info).0.freq_list;
+        let got: Vec<_> = f.iter().map(|e| (e.freq, e.time, e.pos, e.len, e.error_count)).collect();
+        assert_eq!(got, [(771_506_250, 1_700_000_100, 0.0, 1.0, 0), (771_831_250, 1_700_000_101, 1.0, 11.0, 10)]);
+        // Not moved: one entry, the whole call, every error.
+        let f = call_record(&call, &ConcludeInfo { seams: &[], ..info }).0.freq_list;
+        assert_eq!(f.iter().map(|e| (e.freq, e.pos, e.len, e.error_count)).collect::<Vec<_>>(), [(771_831_250, 0.0, 12.0, 10)]);
+    }
+
     #[test]
     fn a_sources_position_is_in_the_call_json() {
         use crate::position::Position;
@@ -450,11 +607,10 @@ mod tests {
         let errors = FrameErrors::default();
         let info = ConcludeInfo {
             short_name: "s",
-            system_type: "p25",
+            system_type: SystemKind::P25,
             system_id: Default::default(),
             site: "",
             site_id: Default::default(),
-            sites: &[],
             epoch_ms_at_zero: 0.0,
             audio_seconds: 1.0,
             errors: &errors,
@@ -470,6 +626,7 @@ mod tests {
             first_s: None,
             call_num: None,
             first_talker: None,
+            seams: &[],
         };
         let json = call_record(&call, &info).0.to_json();
         assert!(json.contains("\"src\":7,") && json.matches("\"lat\"").count() == 1, "{json}");
@@ -520,6 +677,9 @@ pub struct SaveRules {
     /// under the limiter (Trunk Recorder's digitalLevels / analogLevels).
     pub digital_gain_db: f32,
     pub analog_gain_db: f32,
+    /// Analog calls' steady noise reduced by up to this in their .m4a, dB; 0 = left as it is (a
+    /// conventional channel's own wins: [`Call::denoise_db`]).
+    pub analog_denoise_db: f32,
     /// Drop an analog conventional call that held one steady sound throughout (hiss, a whistle:
     /// [`NotSaved::Noise`]). The app's config turns it on (`keepNoiseCalls` off), except where calls
     /// are kept for what's decoded from them (`dataOnly`).
@@ -528,7 +688,7 @@ pub struct SaveRules {
 
 impl Default for SaveRules {
     fn default() -> Self {
-        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, drop_noise: false }
+        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, analog_denoise_db: 0.0, drop_noise: false }
     }
 }
 
@@ -545,6 +705,15 @@ pub struct Concluded {
     pub base_name: String,
     /// 8 kHz mono in [−1, 1].
     pub audio: Vec<f32>,
+    /// Its .m4a's cleaned copy, to be made where the .m4a is ([`Cleaning::cleaned`]). None: not asked
+    /// for ([`denoise_asked`]), or not analog.
+    pub cleaning: Option<Cleaning>,
+}
+
+/// How far a call's steady noise is reduced in its .m4a, dB: an analog one's, as its channel says, else
+/// its system ([`SaveRules::analog_denoise_db`]). None: it isn't.
+fn denoise_asked(call: &Call, rules: &SaveRules) -> Option<f32> {
+    Some(call.denoise_db.unwrap_or(rules.analog_denoise_db)).filter(|&db| db > 0.0 && call.voice.analog())
 }
 
 /// What saving a call needs from its system.
@@ -555,14 +724,12 @@ pub struct SaveContext<'a> {
     pub keep_encrypted: bool,
     pub short_name: &'a str,
     /// Its system's kind ([`super::Protocol::kind`], or "conventional").
-    pub system_type: &'a str,
+    pub system_type: SystemKind,
     /// Its system's id.
     pub system_id: super::SystemId,
     /// The site's name and id (empty, 0: conventional).
     pub site: &'a str,
     pub site_id: super::SiteId,
-    /// Every site it was recorded on, `site` first ([`ConcludeInfo::sites`]).
-    pub sites: &'a [(super::SiteId, String)],
     /// Wall clock (Unix ms) at the engine's time 0.
     pub epoch_ms_at_zero: f64,
     /// Its radios' talker aliases, and its unit names file.
@@ -595,27 +762,52 @@ pub struct Unsaved {
     pub call_num: super::CallId,
     /// Silent, short, encrypted or noise (never [`NotSaved::WriteFailed`] or [`NotSaved::NoData`]: the platform's).
     pub why: NotSaved,
-    /// Seconds of audio, its voice frames and how many were bad: what was left once short and encrypted transmissions were.
-    pub audio_s: f64,
+    /// What it had: its record as a saved call's is (its length is the audio left once short and encrypted
+    /// transmissions were), and its voice frames and how many were bad.
+    pub record: CallRecord,
     pub frames: u64,
     pub bad_frames: u64,
-    pub on: RecordedOn,
-    pub reception: Reception,
 }
 
 /// A finished call made ready to save: transmissions shorter than its
 /// rules allow left out, its loudness and level set, Trunk Recorder's call
 /// JSON written. `Err` when it isn't kept (silent, encrypted, or shorter
 /// than its system's minimum).
-pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
+pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
-    // Short transmissions and encrypted ones left out (an encrypted one's
-    // "audio" is a few frames vocoded before the cipher was known: noise).
-    h.trim(rules.min_transmission_s);
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, steady, .. } = rec;
-    let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
+    let Recorded { mut audio, frames, inband, reception, steady, seams, filler, .. } = rec;
+    let record_of = |call: &Call, audio_seconds: f64| {
+        call_record(
+            call,
+            &ConcludeInfo {
+                short_name: cx.short_name,
+                system_type: cx.system_type,
+                system_id: cx.system_id,
+                site: cx.site,
+                site_id: cx.site_id,
+                epoch_ms_at_zero: cx.epoch_ms_at_zero,
+                audio_seconds,
+                errors: &frames.errors,
+                tones: inband.segs(),
+                patterns: inband.patterns(),
+                signals: cx.signals,
+                on,
+                end_s: call.last_audio_s,
+                units: cx.units,
+                unit_tags: cx.unit_tags,
+                reception,
+                freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
+                first_s: cx.first_s,
+                call_num: cx.call_num,
+                first_talker: cx.first_talker,
+                seams: &seams,
+            },
+        )
+    };
+    // (As long as it was on the air: what filled its end counts here, though it isn't saved.)
+    let short = ((audio.len() + filler) as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
     let noise = rules.drop_noise && steady == Some(true);
     if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
         let bad_frames = frames.errors.intervals.iter().map(|i| i.bad_frames as u64).sum();
@@ -628,39 +820,14 @@ pub fn save_call(mut h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         } else {
             NotSaved::Silent
         };
-        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, audio_s: audio.len() as f64 / mbe::SAMPLE_RATE as f64, frames: frames.count() as u64, bad_frames, on, reception, call });
+        let record = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64).0;
+        return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
-    if rules.normalize {
-        loudness::normalize(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    } else {
-        loudness::gain(&mut audio, mbe::SAMPLE_RATE, gain_db);
-    }
-    let (record, base_name) = call_record(
-        &call,
-        &ConcludeInfo {
-            short_name: cx.short_name,
-            system_type: cx.system_type,
-            system_id: cx.system_id,
-            site: cx.site,
-            site_id: cx.site_id,
-            sites: cx.sites,
-            epoch_ms_at_zero: cx.epoch_ms_at_zero,
-            audio_seconds: audio.len() as f64 / mbe::SAMPLE_RATE as f64,
-            errors: &frames.errors,
-            tones: inband.segs(),
-            patterns: inband.patterns(),
-            signals: cx.signals,
-            on,
-            end_s: call.last_audio_s,
-            units: cx.units,
-            unit_tags: cx.unit_tags,
-            reception,
-            freq_error_hz: freq_error_hz.map_or(0, |e| e.round() as i32),
-            first_s: cx.first_s,
-            call_num: cx.call_num,
-            first_talker: cx.first_talker,
-        },
-    );
-    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio })
+    let level = Level { normalize: rules.normalize, gain_db };
+    // (Before levelling, so its level is set from the cleaned speech; done off this thread.)
+    let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level });
+    level.apply(&mut audio);
+    let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
+    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning })
 }

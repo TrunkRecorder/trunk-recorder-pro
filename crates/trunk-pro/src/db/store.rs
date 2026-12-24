@@ -238,6 +238,13 @@ impl Store {
         self.read(|x| Ok(x.query("select s from stats_minutes where t >= $1 order by t, id", vals![since])?.iter().map(|r| r.text(0)).collect()))
     }
 
+    /// The first hour the dashboard's history keeps, of any series (Unix s; none: no hours yet).
+    /// (Each series' first by its key, `(series_id, t)`: one seek a series, not a scan.)
+    pub fn stats_first(&self) -> Result<Option<i64>, String> {
+        let sql = "select min((select min(h.t) from stats_hours h where h.series_id = s.id)) from series s";
+        self.read(|x| Ok(x.query_opt(sql, &[])?.and_then(|r| r.opt_int(0))))
+    }
+
     /// The dashboard's hours, added up by bucket ([`HoursQuery`]): (series,
     /// bucket, what its hours add up to).
     pub fn stats_hours(&self, q: &HoursQuery) -> Result<Vec<(String, i64, Bucket)>, String> {
@@ -262,9 +269,10 @@ impl Store {
     }
 
     /// Every system the store has (the config's and those gone from it):
-    /// its id, short name and how many of each it keeps. The radio
-    /// registry's counts are left for the caller (it holds the registry).
-    pub fn data_systems(&self) -> Result<Vec<(i64, String, DataCounts)>, String> {
+    /// its id, short name and how many of each it keeps (`config`: the
+    /// config's system ids, for whose the dashboard's series are: [`history_owner`]).
+    /// The radio registry's counts are left for the caller (it holds the registry).
+    pub fn data_systems(&self, config: &[i64]) -> Result<Vec<(i64, String, DataCounts)>, String> {
         self.read(|x| {
             let mut out: Vec<(i64, String, DataCounts)> = x.query("select id, short_name from systems order by short_name, id", &[])?.iter().map(|r| (r.int(0), r.text(1), DataCounts::default())).collect();
             let mut each = |x: &mut dyn Exec, table: &str, f: fn(&mut DataCounts) -> &mut i64| -> Result<(), String> {
@@ -280,9 +288,13 @@ impl Store {
             each(x, "unit_names", |c| &mut c.unit_names)?;
             each(x, "units", |c| &mut c.talker_aliases)?;
             let series: Vec<String> = x.query("select name from series", &[])?.iter().map(|r| r.text(0)).collect();
-            for (_, name, c) in &mut out {
+            let names: Vec<(i64, String)> = out.iter().map(|(id, n, _)| (*id, n.clone())).collect();
+            for (id, name, c) in &mut out {
+                if history_owner(&names, config, name) != Some(*id) {
+                    continue;
+                }
                 let key = system_key(name);
-                c.history_series = series.iter().filter(|s| **s == key || s.strip_prefix(key.as_str()).is_some_and(|r| r.starts_with('/'))).count() as i64;
+                c.history_series = series.iter().filter(|s| series_of(&key, s)).count() as i64;
             }
             Ok(out)
         })
@@ -294,12 +306,12 @@ impl Store {
     }
 
     /// Delete `kinds` of system `system_id`'s data (none: every system's),
-    /// in one transaction; `forget`: the system's own row too, if nothing
-    /// is left that refers to it (it's gone from the config). How many of
-    /// each went (the registry's are its rows', not its radios'). A call
-    /// deleted isn't indexed again from its files by the next start's
-    /// backfill ([`deleted_before_key`]).
-    pub fn delete(&self, kinds: &[DataKind], system_id: Option<i64>, forget: bool, now_ms: i64) -> Result<DataCounts, String> {
+    /// in one transaction, and with it the rows of systems gone from the
+    /// config (`config`: its system ids) that nothing is left of
+    /// ([`forget_removed`]). How many of each went (the registry's are its
+    /// rows', not its radios'). A call deleted isn't indexed again from its
+    /// files by the next start's backfill ([`deleted_before_key`]).
+    pub fn delete(&self, kinds: &[DataKind], system_id: Option<i64>, config: &[i64], now_ms: i64) -> Result<DataCounts, String> {
         self.write(|x| {
             let mut n = DataCounts::default();
             let ps: Vec<V> = system_id.map(V::Int).into_iter().collect();
@@ -322,22 +334,27 @@ impl Store {
                         delete(x, "registry")?;
                         delete(x, "registry_changes")?;
                     }
-                    DataKind::DashboardHistory => n.history_series = delete_history(x, system_id)?,
+                    DataKind::DashboardHistory => n.history_series = delete_history(x, system_id, config)?,
                 }
             }
-            if let (true, Some(id)) = (forget, system_id) {
-                // (Something still refers to it, a call that came in meanwhile: it stays.)
-                let _ = savepoint(x, |x| x.execute("delete from systems where id = $1", vals![id]).map(drop));
-            }
+            forget_removed(x, config)?;
             Ok(n)
         })
+    }
+
+    /// Forget the systems gone from the config (`config`: its system ids)
+    /// that the store keeps nothing of: their rows, so they're no longer
+    /// listed. Their ids, of systems forgotten.
+    pub fn forget_removed(&self, config: &[i64]) -> Result<Vec<i64>, String> {
+        self.write(|x| forget_removed(x, config))
     }
 
     /// A page of table `table` (one of the store's, not the registry's) to
     /// export: system `system_id`'s rows (none: every system's), oldest
     /// first, after `after` (the last page's `next`; none: from the start),
-    /// `limit` at most.
-    pub fn export(&self, table: DataTable, system_id: Option<i64>, after: Option<&[V]>, limit: usize) -> Result<ExportPage, String> {
+    /// `limit` at most (`config`: the config's system ids, for whose the
+    /// dashboard's series are: [`history_owner`]).
+    pub fn export(&self, table: DataTable, system_id: Option<i64>, config: &[i64], after: Option<&[V]>, limit: usize) -> Result<ExportPage, String> {
         let q = ExportQuery::of(table).ok_or_else(|| format!("{} isn't a table of the store's", table.name()))?;
         self.read(|x| {
             let mut ps = Params::default();
@@ -345,8 +362,9 @@ impl Store {
             match (system_id, q.system) {
                 (Some(id), Some(col)) => terms.push(format!("{col} = {}", ps.add(id))),
                 // (The dashboard's series are a system's by name: `sys/<short name>`, and those under it.)
+                // (None of its own, a removed system named as another is: nothing.)
                 (Some(id), None) => {
-                    let name = x.query_opt("select short_name from systems where id = $1", vals![id])?.map(|r| r.text(0)).unwrap_or_default();
+                    let Some(name) = own_history(x, id, config)? else { return Ok(ExportPage { cols: q.cols, rows: Vec::new(), next: None }) };
                     let key = system_key(&name);
                     // ('0' is the character after '/': every name under `key/`.)
                     terms.push(format!("(se.name = {} or (se.name > {} and se.name < {}))", ps.add(key.clone()), ps.add(format!("{key}/")), ps.add(format!("{key}0"))));
@@ -834,15 +852,15 @@ pub fn deleted_before_key(system_id: Option<i64>) -> String {
 /// Delete system `system_id`'s dashboard series (none: the whole history),
 /// their hours with them, and their values from the minutes kept; how
 /// many series went.
-fn delete_history(x: &mut dyn Exec, system_id: Option<i64>) -> Result<i64, String> {
+fn delete_history(x: &mut dyn Exec, system_id: Option<i64>, config: &[i64]) -> Result<i64, String> {
     let Some(id) = system_id else {
         x.execute("delete from stats_minutes", &[])?;
         x.execute("delete from stats_hours", &[])?;
         return Ok(x.execute("delete from series", &[])? as i64);
     };
-    let Some(name) = x.query_opt("select short_name from systems where id = $1", vals![id])?.map(|r| r.text(0)) else { return Ok(0) };
+    let Some(name) = own_history(x, id, config)? else { return Ok(0) };
     let key = system_key(&name);
-    let mine = |k: &str| k == key || k.strip_prefix(key.as_str()).is_some_and(|r| r.starts_with('/'));
+    let mine = |k: &str| series_of(&key, k);
     let mut n = 0;
     for r in x.query("select id, name from series", &[])? {
         if mine(&r.text(1)) {
@@ -860,6 +878,51 @@ fn delete_history(x: &mut dyn Exec, system_id: Option<i64>) -> Result<i64, Strin
         }
     }
     Ok(n)
+}
+
+/// Whether dashboard series `series` is system key `key`'s (`sys/<name>`):
+/// it or one under it, not `sys/<name>2`'s.
+fn series_of(key: &str, series: &str) -> bool {
+    series == key || series.strip_prefix(key).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Which of the systems named `name` (of `systems`, the store's: id and
+/// short name) the dashboard's series under that name (`sys/<name>`) are:
+/// they're kept by name, not id, so a system removed and added again (a new
+/// id), or a config with no ids read again, leaves rows of the same name.
+/// The config's (`config`: its system ids) one of that name, or with none
+/// there, the newest. The others of the name have none.
+pub fn history_owner(systems: &[(i64, String)], config: &[i64], name: &str) -> Option<i64> {
+    let named = || systems.iter().filter(|(_, n)| n == name).map(|(id, _)| *id);
+    named().filter(|id| config.contains(id)).max().or_else(|| named().max())
+}
+
+/// System `id`'s short name, if the dashboard's series under it are its own ([`history_owner`]).
+fn own_history(x: &mut dyn Exec, id: i64, config: &[i64]) -> Result<Option<String>, String> {
+    let systems: Vec<(i64, String)> = x.query("select id, short_name from systems", &[])?.iter().map(|r| (r.int(0), r.text(1))).collect();
+    Ok(systems.iter().find(|(i, _)| *i == id).filter(|(_, n)| history_owner(&systems, config, n) == Some(id)).map(|(_, n)| n.clone()))
+}
+
+/// Forget the systems gone from the config (`config`: its system ids) that
+/// the store keeps nothing of. Their calls, talkgroups, names, aliases and
+/// registry refer to them by id (so a row still referred to can't be
+/// deleted, and stays); their dashboard series, by name: one that has
+/// series of its own ([`history_owner`]) stays too. The ids forgotten.
+fn forget_removed(x: &mut dyn Exec, config: &[i64]) -> Result<Vec<i64>, String> {
+    let systems: Vec<(i64, String)> = x.query("select id, short_name from systems order by id", &[])?.iter().map(|r| (r.int(0), r.text(1))).collect();
+    let series: Vec<String> = x.query("select name from series", &[])?.iter().map(|r| r.text(0)).collect();
+    let mut gone = Vec::new();
+    for (id, name) in systems.iter().filter(|(id, _)| !config.contains(id)) {
+        let key = system_key(name);
+        let charted = series.iter().any(|s| series_of(&key, s));
+        if charted && history_owner(&systems, config, name) == Some(*id) {
+            continue;
+        }
+        if savepoint(x, |x| x.execute("delete from systems where id = $1", vals![*id]).map(drop)).is_ok() {
+            gone.push(*id);
+        }
+    }
+    Ok(gone)
 }
 
 /// A page of a table to export ([`Store::export`]): its columns, and its

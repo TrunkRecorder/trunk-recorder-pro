@@ -30,8 +30,9 @@ anywhere a source covers, including alongside a trunked system. Analog channels 
 | `name` | | `""` | string | What people call it ("County Fire"), for display |
 | `id` | | given | integer | The system's number, as a [trunked system's](systems.md#keys-for-every-trunked-system): given when the config is read, the same through renames, never reused. Leave it to the recorder |
 | `fcc` | | `{}` | object | Optional: who is licensed on each channel's frequency (they can be different licensees'). See [FCC licenses](systems.md#fcc-licenses) |
-| `enabled` | | `true` | bool | `false` keeps it without recording any of its channels |
-| `squelchDb` | | `8` | number | How far above the measured noise floor a signal must rise to open a channel, dB. The interface allows 3–40. With `autoSquelch`, the lowest the learned squelch goes |
+| `radioReference` | | none | object | The RadioReference subcategories its channels are taken from: `{ subcats, keepUpdated }`. See [RadioReference](#radioreference) |
+| `enabled` | | `true` | bool | `false` keeps it without recording any of its channels. Switched while recording, it stops or starts at once and the other systems keep recording ([Stopping one system](../guides/dashboard.md#stopping-one-system)) |
+| `squelchDb` | | `8` | number | How far above the measured noise floor a signal must rise to open a channel, dB, 3–40. With `autoSquelch`, the lowest the learned squelch goes |
 | `autoSquelch` | | `true` | bool | Each channel learns its squelch from what opens it: over the hiss and whistles (analog) or carriers nothing decodes on (digital), under the traffic it hears. See [Auto squelch](../guides/conventional.md#auto-squelch) |
 | `demod` | | `{}` | object | How its FM, AM and auto channels are demodulated (an auto one's analog receiver). See [Demodulation](#demodulation-demod) |
 | `channels` | | `[]` | array | The channels. See [Channel keys](#channel-keys) |
@@ -101,11 +102,12 @@ Notes:
 | `code` | | `""` (any) | string | Record only transmissions carrying this code: a tone, NAC, colour code or RAN. See [Codes, slots and talkgroups](#codes-slots-and-talkgroups) |
 | `slot` | | any | integer | `dmr`: record only this slot, 1 or 2 |
 | `matchTalkgroup` | | any | integer | `p25`, `dmr`, `nxdn48`, `nxdn96`: record only transmissions naming this talkgroup (Setup: Match TG) |
-| `squelchDb` | | the system's | number | This channel's own squelch, dB above the noise floor |
+| `squelchDb` | | the system's | number | This channel's own squelch, dB above the noise floor, 3–40 |
 | `bandwidthKhz` | | the mode's | number | `fm`, `am` and `auto` (its analog receiver's): the channel filter's width, kHz, 4–20. FM: 11 (12.5 kHz channels), 16 for wide FM (25 kHz). AM: 11 below 225 MHz, 16 from 225 MHz (UHF military air); 6 for 8.33 kHz channels. Rows sharing a frequency need the same |
 | `enabled` | | `true` | bool | `false` keeps the row without recording it |
-| `receiveOn` | | `[]` | array | The sources it may be received on, by label (`"RTL-SDR SN 200"`, as the dashboard names a source: the radio, wherever it is in `sources`). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. A label that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). A source's label edited in Setup (its serial, address or args) is followed here. See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
+| `receiveOn` | | `[]` | array | The sources it may be received on, by source `id` (`[1, 3]`; see [Id](sources.md#id): it stays the same wherever the source is in `sources` and whatever it is set to). Empty: any source that reaches it. Rows sharing a frequency need the same ones. Not set by a linked channel file. An id that isn't one of the sources' leaves it out of a run (the rest records; the log and the dashboard say why, naming the sources there are). See [How channels are shared out](../guides/radios.md#how-channels-are-shared-out) |
 | `autoTune` | | `false` | bool | `p25`, `dmr`, `nxdn`: its calls' carrier offsets correct its source's AutoTune (a repeater output to trust; see [Frequency correction](../guides/conventional.md#frequency-correction)) |
+| `denoiseDb` | | the system's | number | `fm`, `am` and `auto` (its analog calls): reduce steady noise in the calls' `.m4a` by up to this, dB, in place of the system's [`recording.denoiseDb`](recording.md): a whole number, 0–30; `0` is off on this channel. The `.wav` and live audio stay as received. See [Noise reduction](../guides/recordings.md#noise-reduction) |
 | `stereo` | | `"mix"` | string | A stream's row: `"left"` or `"right"` records that side of a stereo stream (some carry a channel on each), `"mix"` both mixed. Rows on one side of one stream share it, as rows share a frequency |
 
 ### Talkgroup numbers
@@ -190,14 +192,30 @@ in the call (half a second; the squelch's hang if that's longer); the quiet afte
 - Its calls' frequency is 0; the dashboard lists them as "stream".
 
 ```json
-"sources": [ { "type": "stream", "url": "https://feeds.example.com/12345" } ],
+"sources": [ { "id": 1, "type": "stream", "url": "https://feeds.example.com/12345" } ],
 "conventional": [ { "shortName": "county", "channels": [
-  { "mode": "fm", "talkgroup": 9001, "name": "County Fire Dispatch", "stereo": "left", "receiveOn": ["stream feeds.example.com/12345"] },
-  { "mode": "fm", "talkgroup": 9002, "name": "County EMS", "stereo": "right", "receiveOn": ["stream feeds.example.com/12345"] } ] } ]
+  { "mode": "fm", "talkgroup": 9001, "name": "County Fire Dispatch", "stereo": "left", "receiveOn": [1] },
+  { "mode": "fm", "talkgroup": 9002, "name": "County EMS", "stereo": "right", "receiveOn": [1] } ] } ]
 ```
 
 In a channel file, a row with no frequency is a stream's when the file has a `Stereo` column (written
 when one of its rows is a stream's).
+
+## RadioReference
+
+With your RadioReference premium login ([signing in](systems.md#radioreference)), a conventional
+system's channels can be taken from RadioReference: on its card, **RadioReference** → paste one or more
+subcategory pages (a county's or agency's Fire Dispatch, Law …) or their numbers → **Take channels**.
+
+Each frequency becomes a channel with its name, description, tag, mode and code. RadioReference's codes
+read as a pasted table's do: `151.4 PL`, `023 DPL`, a P25 NAC, DMR's colour code, slot and talkgroup,
+NXDN's RAN. Carrier squelch (`CSQ`) is any. FM, AM, P25, DMR and NXDN channels are taken; other modes
+(D-Star, Fusion, telemetry) are left out and counted.
+
+A channel the system already has (the same frequency, code, slot and talkgroup) stays as you have it.
+New ones are added. None is renamed or removed. **Keep updated** adds new ones once a day
+([sooner after a failure](systems.md#radioreference)). While the
+channels are a [channel file](#channel-file-channelfile)'s, they aren't taken: that file is theirs.
 
 ## Channel file (`channelFile`)
 
@@ -220,8 +238,8 @@ it isn't shown while a channel file is linked) and **Export CSV** writes it.
 ### CSV format
 
 ```csv
-TG Number,Frequency,Code,Slot,Match TG,Mode,Alpha Tag,Description,Tag,Category,Squelch dB,Bandwidth kHz,Enable,AutoTune
-1001,154.4300,,,,fm,County Fire Dispatch,,Fire Dispatch,Fire,,,true
+TG Number,Frequency,Code,Slot,Match TG,Mode,Alpha Tag,Description,Tag,Category,Squelch dB,Bandwidth kHz,Enable,AutoTune,Denoise dB
+1001,154.4300,,,,fm,County Fire Dispatch,,Fire Dispatch,Fire,,,true,,12
 ,154.3250,D223N,,,fm,County A Fire,,,Fire,,,true
 ,154.3250,151.4,,,fm,County B Fire,,,Fire,,,true
 ,460.1250,,,,p25,PD Tac 2,,Law Tac,Police,12,,true
@@ -247,6 +265,7 @@ A header row is required. Columns are matched in any case and any order; others 
 | `Bandwidth kHz` | `BandwidthKhz`, `Bandwidth` | `fm`, `am` and `auto` rows: the filter's width, 4–20; empty = the mode's |
 | `Enable` | `Enabled` | `false`, `no`, `0` or `off` = off; anything else or empty = on |
 | `AutoTune` | `Auto Tune` | `true`, `yes`, `1` or `on` = its calls correct the source (digital rows); empty = off |
+| `Denoise dB` | `DenoiseDb`, `Denoise` | `fm`, `am` and `auto` rows: a whole number, 0–30, as `denoiseDb` above; empty = the system's |
 | `Stereo` | | A stream's row: `left`, `right`, or empty (both mixed). Written only when a row is a stream's; in a file with it, an empty `Frequency` is a stream's row |
 
 Parsing:
@@ -255,7 +274,7 @@ Parsing:
   (`154,43`) are read as decimal points, as Excel writes them in some locales.
 - Fields can be quoted. Blank lines, `#` comments and a byte-order mark are skipped.
 - A row with no usable frequency is skipped. A bad `Mode`, `TG Number`, `Squelch dB`, `Bandwidth kHz`,
-  `Code`, `Slot` or `Match TG` is read as the default. Setup lists each such row after reading the file.
+  `Denoise dB`, `Code`, `Slot` or `Match TG` is read as the default. Setup lists each such row after reading the file.
 - A file with a `Tone` column and no `Code` (Trunk Recorder's) has its `Tone` read as `Code`, and
   P25 rows sharing a frequency with no `TG Number` are each given their own number.
 - **Trunk Recorder's channel file reads as is.** Its `Squelch` column (an absolute level) is not

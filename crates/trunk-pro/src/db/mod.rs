@@ -73,6 +73,8 @@ struct Inner {
     written: Arc<AtomicU64>,
     /// Who's told when a change people made couldn't be saved.
     report: Reporter,
+    /// What the writer is failing at ([`Db::faults`]).
+    faults: Arc<std::sync::Mutex<writer::Faults>>,
     /// The config's systems: each short name its calls were filed under (a
     /// system's own, and its sites' from before it had them) to its id.
     systems: std::sync::RwLock<Systems>,
@@ -123,12 +125,7 @@ impl Db {
     /// keeps no call index and commits at most once an hour.
     pub fn from_settings(storage: &trunk_app::config::StorageSettings, data: &Path) -> Db {
         use trunk_app::config::StorageBackend;
-        let range = trunk_app::config::StorageSettings::COMMIT_SECONDS;
-        let commit = storage.commit_seconds.clamp(*range.start(), *range.end());
-        if commit != storage.commit_seconds {
-            log::warn!("storage.commitSeconds {} is outside {} to {}; using {commit}", storage.commit_seconds, range.start(), range.end());
-        }
-        let commit = if storage.low_write { commit.max(LOW_WRITE_COMMIT_S) } else { commit };
+        let commit = if storage.low_write { storage.commit_seconds.max(LOW_WRITE_COMMIT_S) } else { storage.commit_seconds };
         let batch = Duration::from_secs(u64::from(commit));
         let opened = match storage.backend {
             StorageBackend::Sqlite => sqlite::open(&data.join("trunk-pro.sqlite")),
@@ -167,7 +164,8 @@ impl Db {
         let commits = Arc::new(AtomicU64::new(0));
         let written = Arc::new(AtomicU64::new(u64::MAX));
         let report: Reporter = Default::default();
-        let writer = writer::spawn(store.clone(), rx, commits.clone(), written.clone(), batch, retention_days, report.clone());
+        let faults: Arc<std::sync::Mutex<writer::Faults>> = Default::default();
+        let writer = writer::spawn(store.clone(), rx, commits.clone(), written.clone(), batch, retention_days, report.clone(), faults.clone());
         Db(
             Some(Arc::new(Inner {
             store,
@@ -178,6 +176,7 @@ impl Db {
             index_radios: true,
             index_talkgroups: true,
             report,
+            faults,
             backfill_running: AtomicBool::new(false),
             systems: Default::default(),
             written,
@@ -229,6 +228,15 @@ impl Db {
     /// There is no store: it couldn't be opened (or a test has none).
     pub fn is_disabled(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// The store's problems now ([`trunk_app::problems::StoreFacts`]): off, its writer stopped
+    /// (nothing is written), and what the writer is failing at.
+    pub fn facts(&self) -> trunk_app::problems::StoreFacts {
+        let Some(i) = self.0.as_deref() else { return trunk_app::problems::StoreFacts { off: self.failure().map(str::to_string), ..Default::default() } };
+        let f = i.faults.lock().unwrap().clone();
+        let stopped = i.writer.as_ref().is_none_or(|w| w.is_finished());
+        trunk_app::problems::StoreFacts { off: None, writer_stopped: stopped, batch: f.batch, backup: f.backup, retention: f.retention }
     }
 
     /// The store keeps the call index (not in low-write mode).
@@ -405,6 +413,11 @@ impl Db {
     }
 
     /// The dashboard's hours, added up by bucket.
+    /// The first hour the dashboard's history keeps ([`store::Store::stats_first`]).
+    pub fn stats_first(&self) -> Result<Option<i64>, String> {
+        self.store()?.stats_first()
+    }
+
     pub fn stats_hours(&self, q: &store::HoursQuery) -> Result<Vec<(String, i64, trunk_app::stats::Bucket)>, String> {
         self.store()?.stats_hours(q)
     }
@@ -448,14 +461,28 @@ impl Db {
 
     /// Every system the store has, and how much of each it keeps ([`Store::data_systems`]).
     pub fn data_systems(&self) -> Result<Vec<(i64, String, trunk_app::protocol::DataCounts)>, String> {
-        self.store()?.data_systems()
+        self.store()?.data_systems(&self.config_ids())
+    }
+
+    /// The config's system ids, as [`Db::set_systems`] was last told.
+    fn config_ids(&self) -> Vec<i64> {
+        self.0.as_deref().map(|i| i.systems.read().unwrap().all.iter().map(|(id, _)| *id).collect()).unwrap_or_default()
     }
 
     /// Delete `kinds` of a system's data (none: every system's), once
-    /// every write sent before has been committed ([`Store::delete`]).
-    pub fn delete(&self, kinds: &[trunk_app::protocol::DataKind], system_id: Option<i64>, forget: bool, now_ms: i64) -> Result<trunk_app::protocol::DataCounts, String> {
+    /// every write sent before has been committed, and forget the systems
+    /// gone from the config left with nothing ([`Store::delete`]).
+    pub fn delete(&self, kinds: &[trunk_app::protocol::DataKind], system_id: Option<i64>, now_ms: i64) -> Result<trunk_app::protocol::DataCounts, String> {
         self.flush()?;
-        self.store()?.delete(kinds, system_id, forget, now_ms)
+        self.store()?.delete(kinds, system_id, &self.config_ids(), now_ms)
+    }
+
+    /// Forget the systems gone from the config that the store keeps
+    /// nothing of, once every write sent before has been committed
+    /// ([`Store::forget_removed`]): the ids forgotten.
+    pub fn forget_removed(&self) -> Result<Vec<i64>, String> {
+        self.flush()?;
+        self.store()?.forget_removed(&self.config_ids())
     }
 
     /// Give deleted rows' space back to the disk, once every write sent
@@ -467,7 +494,7 @@ impl Db {
 
     /// A page of a table to export ([`Store::export`]).
     pub fn export(&self, table: trunk_app::protocol::DataTable, system_id: Option<i64>, after: Option<&[sql::V]>, limit: usize) -> Result<store::ExportPage, String> {
-        self.store()?.export(table, system_id, after, limit)
+        self.store()?.export(table, system_id, &self.config_ids(), after, limit)
     }
 
     /// The bytes the store has written to disk since it opened: SQLite's
@@ -649,12 +676,18 @@ pub fn seed_unopenable(path: &Path) {
 mod tests {
     use super::*;
 
+    /// A radio joining a talkgroup, as the radio registry is told of it.
+    fn affiliation(unit: u32, talkgroup: u32) -> trunk_recorder_plugin::UnitEvent {
+        trunk_recorder_plugin::UnitEvent { unit, talkgroup: Some(talkgroup), what: trunk_recorder_plugin::UnitWhat::Affiliation, ..Default::default() }
+    }
+
     /// The dashboard's minutes come back from a time on; its hours, rewritten
     /// in place, add up by bucket for names and prefixes; retention cuts both.
     #[test]
     fn stats_minutes_and_hours_come_back() {
         use trunk_app::stats::{HourRow, Span};
         for db in Db::for_each_backend("stats", std::time::Duration::from_millis(10)) {
+            assert_eq!(db.stats_first().unwrap(), None, "no hours yet: {}", db.kind());
             for t in [60, 120, 7200] {
                 db.send(Change::StatsMinute { t, json: format!("{{\"t\":{t}}}") });
             }
@@ -678,6 +711,8 @@ mod tests {
             db.flush().unwrap();
             assert_eq!(db.stats_minutes(0).unwrap().len(), 1);
             assert_eq!(db.count("select count(*) from stats_hours"), 2, "{}", db.kind());
+            // How far back it goes: the first hour left, of any series.
+            assert_eq!(db.stats_first().unwrap(), Some(3600), "{}", db.kind());
         }
     }
 
@@ -767,7 +802,6 @@ mod tests {
     #[test]
     fn kept_documents_and_the_registry_come_back() {
         use trunk_app::stats::radio::{Registry, SystemRadio, MAX_AFFILIATIONS};
-        use trunk_core::trunk::{Message, MessageType};
         for db in Db::for_each_backend("kept-docs", std::time::Duration::from_millis(10)) {
             db.send(Change::Kept { kind: "units".into(), key: "a".into(), value: Some("1,Engine 1".into()) });
             db.send(Change::Kept { kind: "units".into(), key: "a".into(), value: Some("1,Engine 2".into()) });
@@ -787,7 +821,7 @@ mod tests {
             };
             let affiliate = |r: &mut Registry, from: usize, n: usize| {
                 for i in from..from + n {
-                    r.message(x, &Message { kind: MessageType::Affiliation, source: 1 + i as i64 % 50, talkgroup: 300 + i as u32 % 7, ..Default::default() }, 1000 + i as i64);
+                    r.unit(x, &affiliation(1 + i as u32 % 50, 300 + i as u32 % 7), None, 1000 + i as i64);
                 }
             };
             affiliate(&mut r, 0, MAX_AFFILIATIONS - 5);
@@ -888,7 +922,7 @@ mod tests {
             assert_eq!(hist.len(), 3, "{hist:?} ({})", db.kind());
             assert_eq!(all(DataTable::DashboardHistory, None, 2).len(), 8);
 
-            let n = db.delete(DataKind::ALL, Some(a), false, 5_000_000).unwrap();
+            let n = db.delete(DataKind::ALL, Some(a), 5_000_000).unwrap();
             assert_eq!((n.calls, n.talkgroups, n.talker_aliases, n.history_series), (5, 2, 1, 2), "{}", db.kind());
             assert_eq!(db.count(&format!("select count(*) from calls where system_id = {b}")), 5, "the other system's stay");
             assert_eq!(db.count(&format!("select count(*) from call_transmissions where system_id = {a}")), 0, "with their calls");
@@ -900,14 +934,55 @@ mod tests {
             assert_eq!(db.count(&format!("select count(*) from systems where id = {a}")), 1, "still the config's");
 
             // Gone from the config, all of it deleted: forgotten too.
-            db.delete(DataKind::ALL, Some(b), true, 5_000_000).unwrap();
+            db.set_systems(&trunk_app::Config::from_json(&format!(r#"{{"systems":[{{"shortName":"a","id":{a}}}]}}"#)).unwrap());
+            db.delete(DataKind::ALL, Some(b), 5_000_000).unwrap();
             assert_eq!(db.count(&format!("select count(*) from systems where id = {b}")), 0, "{}", db.kind());
-            let n = db.delete(&[DataKind::DashboardHistory], None, false, 0).unwrap();
+            let n = db.delete(&[DataKind::DashboardHistory], None, 0).unwrap();
             assert_eq!((n.history_series, db.count("select count(*) from stats_minutes")), (2, 0));
             // Compacted, the space deleted rows left goes back (the tables stay).
             let (before, after) = db.compact().unwrap();
             assert!(after > 0 && after <= before, "{before} → {after} ({})", db.kind());
             assert_eq!(db.count("select count(*) from calls"), 0);
+        }
+    }
+
+    /// #438: a config with no ids, read again, leaves copies of its
+    /// systems in the store (same short names, removed). The dashboard's
+    /// series are kept by name, so they're the config's system's, not a
+    /// copy's: never counted, exported or deleted as a copy's. A copy with
+    /// nothing left is forgotten whichever kinds were deleted, the rest of
+    /// them with it, and at the start ([`Db::forget_removed`]).
+    #[test]
+    fn removed_copies_of_a_system_are_forgotten() {
+        use trunk_app::protocol::{DataKind, DataTable};
+        use trunk_app::stats::HourRow;
+        for db in Db::for_each_backend("removed-copies", Duration::from_millis(10)) {
+            db.send(Change::Systems(vec![(1, "west".into(), "p25".into()), (2, "west".into(), "p25".into()), (3, "gone".into(), "p25".into())]));
+            db.set_systems(&trunk_app::Config::from_json(r#"{"systems":[{"shortName":"west","id":5}]}"#).unwrap());
+            db.send(Change::Talkgroups { system_id: 1, rows: trunk_core::trunk::parse_rows("Decimal,Alpha Tag\n1,One\n") });
+            db.send(Change::Units { system_id: 1, aliases: vec![(7, trunk_core::trunk::UnitAlias { alias: "E7".into(), time: 1000, ..Default::default() })] });
+            let hour = |series: &str| HourRow { series: series.into(), t: 0, avg: 1.0, lo: 0.0, hi: 2.0, n: 60 };
+            db.send(Change::StatsHours(vec![hour("sys/west/calls"), hour("sys/west"), hour("sys/gone/calls")]));
+            db.flush().unwrap();
+
+            let history = |db: &Db| db.data_systems().unwrap().into_iter().map(|(id, _, c)| (id, c.history_series)).collect::<Vec<_>>();
+            assert_eq!(history(&db), [(3, 1), (1, 0), (2, 0), (5, 2)], "the live west's, not a copy's ({})", db.kind());
+            assert!(db.export(DataTable::DashboardHistory, Some(1), None, 10).unwrap().rows.is_empty());
+            assert_eq!(db.export(DataTable::DashboardHistory, Some(5), None, 10).unwrap().rows.len(), 2);
+            assert_eq!(db.delete(&[DataKind::DashboardHistory], Some(1), 0).unwrap().history_series, 0);
+            assert_eq!(db.count("select count(*) from series"), 3, "the live west's charts stay");
+
+            // (Not every kind ticked: what's left decides.)
+            let n = db.delete(&[DataKind::Talkgroups, DataKind::TalkerAliases], Some(1), 0).unwrap();
+            assert_eq!((n.talkgroups, n.talker_aliases), (1, 1));
+            assert_eq!(db.system_names().unwrap(), [(3, "gone".to_string()), (5, "west".to_string())], "both copies forgotten, gone's charts keep it ({})", db.kind());
+            db.delete(&[DataKind::DashboardHistory], Some(3), 0).unwrap();
+            assert_eq!(db.system_names().unwrap(), [(5, "west".to_string())]);
+
+            // At the start: one left with nothing, forgotten.
+            db.send(Change::Systems(vec![(4, "west".into(), "p25".into())]));
+            assert_eq!(db.forget_removed().unwrap(), [4]);
+            assert_eq!(db.forget_removed().unwrap(), Vec::<i64>::new());
         }
     }
 
@@ -1009,6 +1084,21 @@ mod tests {
             assert!(i.index && i.table == "calls" && i.bytes > 0);
             assert!(s.file_bytes > 0);
         }
+    }
+
+    /// The store's problems: off (and why) when it couldn't open; none while it runs; its writer gone, stopped.
+    #[test]
+    fn the_stores_problems() {
+        let off = Db::failed("database is locked").facts();
+        assert_eq!((off.off.as_deref(), off.writer_stopped), (Some("database is locked"), false));
+        let (db, _) = Db::for_test("facts");
+        let f = db.facts();
+        assert!(f.off.is_none() && !f.writer_stopped && f.batch.is_none() && f.backup.is_none() && f.retention.is_none(), "{f:?}");
+        let mut db = db;
+        if let Some(inner) = db.0.as_mut().and_then(Arc::get_mut) {
+            inner.writer = None;
+        }
+        assert!(db.facts().writer_stopped);
     }
 
     /// Without the radio or talkgroup index (`storage.radioIndex`,
@@ -1176,7 +1266,7 @@ mod tests {
     fn day_write_budget() {
         use trunk_app::stats::radio::Registry;
         use trunk_app::stats::{HourRow, Rollup};
-        use trunk_core::trunk::{Call, CallSource, Message, MessageType};
+        use trunk_core::trunk::{Call, CallSource};
         let written = || -> u64 {
             writer::io_written("/proc/self/io").unwrap_or(0)
         };
@@ -1215,7 +1305,7 @@ mod tests {
                 let sources = rec.src_list.iter().map(|x| CallSource { src: x.src as u32, time_s: x.pos, ..Default::default() }).collect();
                 r.call_end(oh, &Call { talkgroup: rec.talkgroup, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
                 r.concluded(oh, &rec, t);
-                r.message(oh, &Message { kind: MessageType::Affiliation, source: i64::from(1_000_000 + next(10_000)), talkgroup: 10_000 + next(2500), ..Default::default() }, t);
+                r.unit(oh, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), None, t);
                 db.send(Change::Call { row: row::call_row(&format!("ohmarcs/{second}"), &rec, true, true, None, 0), live: true });
                 if (second + 1) % 60 == 0 && !low_write {
                     for roll in ["engine", "plat"].map(|p| Rollup { t, values: (0..68).map(|i| (format!("{p}/series{i}"), [1.234 * i as f32, 0.5, 9.87])).collect() }) {
@@ -1254,7 +1344,7 @@ mod tests {
     #[ignore]
     fn registry_write_budget() {
         use trunk_app::stats::radio::Registry;
-        use trunk_core::trunk::{Call, CallSource, Message, MessageType};
+        use trunk_core::trunk::{Call, CallSource};
         let written = || -> u64 {
             writer::io_written("/proc/self/io").unwrap_or(0)
         };
@@ -1273,7 +1363,7 @@ mod tests {
             let sources = vec![CallSource { src: a, time_s: 0.0, ..Default::default() }, CallSource { src: b, time_s: 2.0, ..Default::default() }];
             r.call_end(big, &Call { talkgroup: tg, start_s: 0.0, last_update_s: 4.0, sources, ..Default::default() }, t);
             r.concluded(big, &trunk_recorder_plugin::CallRecord { freq: 851_000_000 + u64::from(next(20)) * 25_000, talkgroup: tg.into(), ..Default::default() }, t);
-            r.message(big, &Message { kind: MessageType::Affiliation, source: i64::from(1_000_000 + next(10_000)), talkgroup: 10_000 + next(2500), ..Default::default() }, t);
+            r.unit(big, &affiliation(1_000_000 + next(10_000), 10_000 + next(2500)), None, t);
         };
         let mut r = Registry::default();
         for t in 0..6 * 3600 {

@@ -18,16 +18,73 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use rtlsdr_nusb::{Device, GainConfig, RawIq, RxStream};
 use trunk_app::survey::{Request, SurveySession};
-use trunk_app::stats::{History, Topics};
+use trunk_app::stats::{History, Shared, Topics};
 use trunk_app::{Config, Output, Session};
 use trunk_core::survey::Command;
 use wasm_bindgen::prelude::*;
 
 pub mod rules;
+
+thread_local! {
+    /// What outlives a recording or a scan here, as the desktop app's: the page's one of each feeds it.
+    static SHARED: Arc<Shared> = Shared::new();
+}
+
+fn shared() -> Arc<Shared> {
+    SHARED.with(Arc::clone)
+}
+
+/// The config is now `config`: whether signals are found while recording, and which frequencies are set up ([`Shared::set_finding`]).
+#[wasm_bindgen]
+pub fn follow_config(config: &str) {
+    if let Ok(c) = serde_json::from_str(config) {
+        shared().set_finding(&c);
+    }
+}
+
+/// The heard codes and the signals found kept by earlier visits (what [`unsaved_lists`] gave). Once, before anything runs.
+#[wasm_bindgen]
+pub fn load_lists(heard: &str, found: &str) {
+    shared().load_lists(heard, found);
+}
+
+/// Their messages, whole: JSON `[message]`. `changed`: only those with news since last asked.
+#[wasm_bindgen]
+pub fn lists(changed: bool) -> String {
+    let s = shared();
+    let all: Vec<serde_json::Value> = if changed { s.changed_lists().map(|m| m.to_value()).collect() } else { s.lists().iter().map(|m| m.to_value()).collect() };
+    serde_json::Value::Array(all).to_string()
+}
+
+/// Those with news to keep since last asked, as [`WebSession::due`] gives them.
+#[wasm_bindgen]
+pub fn unsaved_lists() -> String {
+    let items = shared().unsaved_lists().into_iter().filter_map(|saved| {
+        let kind = saved.kind().as_str();
+        match saved {
+            trunk_app::saving::Saved::Heard(t) | trunk_app::saving::Saved::Found(t) => Some(serde_json::json!({ "kind": kind, "name": "", "text": t })),
+            _ => None,
+        }
+    });
+    serde_json::Value::Array(items.collect()).to_string()
+}
+
+/// How often they're kept while a scan goes on, ms ([`trunk_app::saving::SCAN_MS`]).
+#[wasm_bindgen]
+pub fn scan_saved_every_ms() -> f64 {
+    trunk_app::saving::SCAN_MS
+}
+
+/// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back. False: none there.
+#[wasm_bindgen]
+pub fn found_ignore(freq_hz: f64, ignore: bool) -> bool {
+    shared().found.lock().unwrap().ignore(freq_hz, ignore)
+}
 
 fn local_offset(t: i64) -> i32 {
     let d = js_sys::Date::new(&JsValue::from_f64(t as f64 * 1000.0));
@@ -90,10 +147,9 @@ fn to_js(out: &mut Vec<Output>, history: &mut History) -> Array {
                 set(&obj, "t", "text");
                 set(&obj, "json", m.to_json());
             }
-            Output::Audio { short_name, audio, .. } => {
+            Output::Audio { system, audio, .. } => {
                 set(&obj, "t", "audio");
-                set(&obj, "system", audio.system);
-                set(&obj, "shortName", short_name);
+                set(&obj, "systemId", system.0);
                 set(&obj, "tg", audio.talkgroup);
                 set(&obj, "frame", Uint8Array::from(trunk_app::session::audio_frame(&audio).as_slice()));
             }
@@ -119,6 +175,18 @@ pub struct WebSession {
     history: History,
 }
 
+impl WebSession {
+    /// The outputs for the page. (A call's file is stored by the page as it's given: saved, as the session counts it.)
+    fn hand_over(&mut self) -> Array {
+        for o in &self.out {
+            if let Output::File { call, wav, rel, record, .. } = o {
+                self.s.saved(call, record.call_num, rel, wav.len() as u64);
+            }
+        }
+        to_js(&mut self.out, &mut self.history)
+    }
+}
+
 #[wasm_bindgen]
 impl WebSession {
     /// `config_json`: the interface's Config. `names_json`: each system's names, `{shortName: {talkgroups, unitNames}}`.
@@ -132,7 +200,7 @@ impl WebSession {
         let names: trunk_app::config::NameLists = by_name.into_iter().filter_map(|(n, v)| Some((cfg.id_of(&n)?, v))).collect();
         let plans: serde_json::Map<String, serde_json::Value> = bandplans_json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         let plan = |name: &str| plans.get(name).and_then(|v| v.as_str()).map(str::to_string);
-        let s = Session::new(cfg, &names, epoch_ms, &plan, local_offset).map_err(|e| JsError::new(&e))?;
+        let s = Session::on(shared(), cfg, &names, epoch_ms, &plan, local_offset).map_err(|e| JsError::new(&e))?;
         Ok(WebSession { s, out: Vec::new(), history: History::default() })
     }
     /// What the page watches: JSON `["spectrum:0", "log", …]`.
@@ -143,7 +211,7 @@ impl WebSession {
     /// A `statsQuery` (JSON) → its `statsResult` (JSON), from this session's minutes.
     pub fn stats_query(&self, query_json: &str) -> String {
         let q: trunk_app::protocol::StatsQuery = serde_json::from_str(query_json).unwrap_or_default();
-        q.answer(&self.history, (js_sys::Date::now() / 1000.0) as i64, false).to_json()
+        q.answer(&self.history, (js_sys::Date::now() / 1000.0) as i64, false, self.history.first()).to_json()
     }
     /// A `radioQuery` (JSON) → its `radioResult` (JSON).
     pub fn radio_query(&self, query_json: &str) -> String {
@@ -174,6 +242,10 @@ impl WebSession {
             self.s.set_share(&sys);
         }
     }
+    /// The user asked for system `system`'s share (its id), which failed, to be tried again now.
+    pub fn share_now(&mut self, system: u32) {
+        self.s.share_now(trunk_core::trunk::SystemId(system));
+    }
     /// How system `short_name`'s share went: `error` when it didn't.
     /// `id` and `rev`: the directory's record and version for it (none: taken, not linked); `error`: why not.
     pub fn share_done(&mut self, short_name: &str, now_ms: f64, id: Option<String>, rev: f64, error: Option<String>) {
@@ -197,13 +269,13 @@ impl WebSession {
     }
     /// `at_ms`: when the samples arrived, on `poll`'s clock.
     pub fn push(&mut self, source: usize, bytes: &[u8], dropped: f64, at_ms: f64) {
-        self.s.push(source, bytes, dropped as u64, at_ms);
+        self.s.push_iq(source, trunk_core::dsp::iq_slice::IqSlice::U8(bytes), dropped as u64, at_ms);
     }
     pub fn add_busy_ms(&mut self, ms: f64) {
         self.s.add_busy_ms(ms);
     }
     pub fn source_error(&mut self, source: usize, error: &str) {
-        self.s.source_error(source, error);
+        self.s.source_error(source, error, None);
     }
     /// True when every source has ended.
     pub fn source_ended(&mut self, source: usize) -> bool {
@@ -215,11 +287,11 @@ impl WebSession {
     /// Outputs since the last poll: [{t:"text",json}|{t:"audio",system,tg,frame}|{t:"file",rel,wav,json,entry}].
     pub fn poll(&mut self, now_ms: f64) -> Array {
         self.s.poll(now_ms, &mut self.out);
-        to_js(&mut self.out, &mut self.history)
+        self.hand_over()
     }
     pub fn finish(&mut self) -> Array {
         self.s.finish(&mut self.out);
-        to_js(&mut self.out, &mut self.history)
+        self.hand_over()
     }
     /// Preload talker aliases: JSON `{shortName: csv}` saved from a previous
     /// run ([`WebSession::due`]).
@@ -228,18 +300,13 @@ impl WebSession {
         let cfg = self.s.config().clone();
         self.s.load_units(&|id| cfg.system_ids().find(|(i, _)| *i == id).and_then(|(_, name)| units.get(name)?.as_str()).map(str::to_string));
     }
-    /// Preload the codes conventional frequencies carried (what
-    /// [`WebSession::due`] gave on an earlier run).
-    pub fn load_heard(&mut self, json: &str) {
-        self.s.load_heard(json);
-    }
     /// Start AutoTune sources from the scores [`WebSession::due`] gave on an earlier run.
     pub fn load_tune(&mut self, json: &str) {
         self.s.load_tune(json);
     }
     /// What's due to be kept between runs ([`trunk_app::saving`] says when),
     /// as JSON `[{kind, name, text}]`: `kind` units (`name`: the system),
-    /// sharing, bandplan (`name`: the site's key), heard, tune or registry
+    /// sharing, bandplan (`name`: the site's key), heard, found, tune or registry
     /// (`name`: the system). `all`: everything that changed (the recording's end).
     pub fn due(&mut self, now_ms: f64, all: bool) -> String {
         use trunk_app::saving::Saved;
@@ -254,7 +321,7 @@ impl WebSession {
                 let name = |id: trunk_core::trunk::SystemId| self.s.short_name(id).to_string();
                 let (key, text) = match saved {
                     Saved::Units { csv: t, system } => (name(system), t),
-                    Saved::Sharing(t) | Saved::Heard(t) | Saved::Tune(t) => (String::new(), t),
+                    Saved::Sharing(t) | Saved::Heard(t) | Saved::Found(t) | Saved::Tune(t) => (String::new(), t),
                     Saved::Bandplan { plan: t, key } => (key, t),
                     // (The browser keeps each system's registry whole: the systems that changed are written.)
                     Saved::Registry { system, .. } => (name(system), serde_json::to_string(&radio.systems.get(&system)?.whole()).ok()?),
@@ -313,6 +380,12 @@ pub fn calls_page(calls: &str, query: &str) -> String {
     serde_json::to_string(&page_of(&calls, &q, &names)).unwrap_or_default()
 }
 
+/// The interface API version this recorder's `hello` says ([`trunk_app::protocol::INTERFACE_API`]).
+#[wasm_bindgen]
+pub fn interface_api() -> u32 {
+    trunk_app::protocol::INTERFACE_API
+}
+
 #[wasm_bindgen]
 pub fn survey_bands() -> String {
     trunk_app::survey::bands_json().to_string()
@@ -331,7 +404,7 @@ impl WebSurvey {
     pub fn new(config_json: &str, request_json: &str) -> Result<WebSurvey, JsError> {
         let cfg = Config::from_json(config_json).map_err(|e| JsError::new(&format!("config: {e}")))?;
         let req: serde_json::Value = serde_json::from_str(request_json).map_err(|e| JsError::new(&e.to_string()))?;
-        let s = SurveySession::new(&cfg, &Request::from_json(&req)).map_err(|e| JsError::new(&e))?;
+        let s = SurveySession::on(shared(), &cfg, &Request::from_json(&req)).map_err(|e| JsError::new(&e))?;
         Ok(WebSurvey { s, out: Vec::new() })
     }
     /// What the radio should do next: {tune: Hz} | {gain: dB} | undefined.
@@ -353,13 +426,18 @@ impl WebSurvey {
         self.s.survey().tuned(center_hz);
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.s.survey().push_u8(bytes);
+        self.s.survey().push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn listen(&mut self, freq_hz: f64) {
         self.s.survey().listen(freq_hz);
     }
     pub fn rescan(&mut self) {
-        self.s.survey().rescan();
+        self.s.rescan();
+    }
+    /// It's over: the last messages, as [`WebSurvey::poll`]'s; what it found is kept ([`unsaved_lists`]).
+    pub fn end(&mut self, now_ms: f64) -> Array {
+        self.s.end(now_ms, &mut self.out);
+        to_js(&mut self.out, &mut History::new(2))
     }
     /// The input ended (a capture file).
     pub fn finish(&mut self) {
@@ -368,7 +446,7 @@ impl WebSurvey {
     pub fn source_error(&mut self, error: &str) {
         self.s.source_error(error);
     }
-    /// Messages since the last poll: [{t:"text", json}].
+    /// Messages since the last poll: [{t:"text", json}]. `now_ms`: Unix ms.
     pub fn poll(&mut self, now_ms: f64) -> Array {
         self.s.poll(now_ms, &mut self.out);
         to_js(&mut self.out, &mut History::new(2))
@@ -390,7 +468,7 @@ impl WebProfiler {
         WebProfiler { p: trunk_core::dsp::rolloff::Profiler::new(rate_hz, trunk_app::profile::SECONDS), source, center_hz }
     }
     pub fn push(&mut self, bytes: &[u8]) {
-        self.p.push_u8(bytes);
+        self.p.push_iq(trunk_core::dsp::iq_slice::IqSlice::U8(bytes));
     }
     pub fn done(&self) -> bool {
         self.p.done()
@@ -429,31 +507,36 @@ fn err(e: impl std::fmt::Display) -> JsValue {
 
 #[wasm_bindgen]
 impl WebRtl {
-    /// Dongles this page has been granted: [{index, serial, product}].
-    pub async fn devices() -> Result<Array, JsValue> {
+    /// Dongles this page has been granted, in the driver's order: JSON, the `radios` message's list
+    /// ([`trunk_app::protocol::FoundRadio::rtl`]).
+    pub async fn devices() -> Result<String, JsValue> {
         let list = Device::list().await.map_err(err)?;
-        let a = Array::new();
-        for d in list {
-            let o = Object::new();
-            set(&o, "index", d.index as u32);
-            set(&o, "serial", d.serial.clone().unwrap_or_default());
-            set(&o, "product", d.product.clone().unwrap_or_else(|| "RTL-SDR".into()));
-            a.push(&o);
-        }
-        Ok(a)
+        serde_json::to_string(&list.into_iter().map(|d| trunk_app::protocol::FoundRadio::rtl(d.serial, d.product)).collect::<Vec<_>>()).map_err(err)
     }
 
-    /// Open (serial "" = first granted dongle), tune and start streaming.
-    pub async fn open(serial: String, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
-        let mut b = Device::builder().raw_iq().frequency_hz(center_hz as u64).sample_rate_hz(rate_hz).correction_ppm(ppm);
-        b = b.gain(gain_db.map_or(GainConfig::Auto, GainConfig::Manual));
-        if !serial.is_empty() {
-            b = b.serial(serial);
+    /// Open the dongle source `source` of `config` takes among those granted
+    /// ([`trunk_app::config::Takes`]: the first of them that opens), tune and start streaming.
+    pub async fn open(config: String, source: u32, center_hz: f64, rate_hz: u32, gain_db: Option<f32>, ppm: i32) -> Result<WebRtl, JsValue> {
+        let cfg = rules::read(&config).map_err(err)?;
+        let src = cfg.sources.get(source as usize).ok_or_else(|| err("No such source."))?;
+        let takes = cfg.takes(Some(source as usize), src);
+        let found = Device::list().await.map_err(err)?;
+        let ids: Vec<&str> = found.iter().map(|d| d.serial.as_deref().unwrap_or("")).collect();
+        let mut last = err(format!("{}: {}", src.title(source as usize), takes.none_left(found.len())));
+        let mut opened = None;
+        for place in takes.order(&ids) {
+            let b = Device::builder().raw_iq().index(place).frequency_hz(center_hz as u64).sample_rate_hz(rate_hz).correction_ppm(ppm);
+            match b.gain(gain_db.map_or(GainConfig::Auto, GainConfig::Manual)).open().await {
+                Ok(dev) => {
+                    opened = Some(dev);
+                    break;
+                }
+                Err(e) if e.kind() == rtlsdr_nusb::ErrorKind::Busy => last = err(e),
+                Err(rtlsdr_nusb::Error::UnsupportedTuner) => return Err(err("this dongle's tuner isn't supported in the browser (only R820T / R828D / E4000; not FC0012, FC0013 or FC2580) — the desktop app can use it as a SoapySDR source with driver=rtlsdr")),
+                Err(e) => return Err(err(e)),
+            }
         }
-        let dev = b.open().await.map_err(|e| match e {
-            rtlsdr_nusb::Error::UnsupportedTuner => err("this dongle's tuner isn't supported in the browser (only R820T / R828D / E4000; not FC0012, FC0013 or FC2580) — the desktop app can use it as a SoapySDR source with driver=rtlsdr"),
-            e => err(e),
-        })?;
+        let dev = opened.ok_or(last)?;
         let mut rx = dev.rx_stream().map_err(err)?;
         rx.start().await.map_err(err)?;
         Ok(WebRtl { inner: Rc::new(RefCell::new(Some(Rtl { dev, rx, stale: 0 }))), closing: Rc::new(Cell::new(false)) })

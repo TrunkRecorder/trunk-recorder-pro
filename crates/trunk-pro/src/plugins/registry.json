@@ -8,26 +8,26 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-acars",
       "license": "GPL-2.0-or-later",
       "tier": "official",
-      "version": "0.1.0",
-      "api": 1,
-      "tag": "v0.1.0",
-      "commit": "d38447f6db340ddb576178e987f88e5f1bd609f0",
+      "version": "0.1.3",
+      "api": 2,
+      "tag": "v0.1.3",
+      "commit": "8c6bd1d3cae4febc8918ad284bcfd353fba5503e",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.0/acars-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "d96ce1a9900b0ef5d136eedda42bc738c98526ef4f981ce4e10dc59dc5f9f327"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.3/acars-0.1.3-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "9eaff84bd03bc9a8130f4f6473c7fdd894e9142d802e068e84d031c5e47a5d98"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.0/acars-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "bc3f12a0692c4fc77aca7add2d20ca9cf652f87a8a811f5162ffadb35388502b"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.3/acars-0.1.3-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "3402b574a83579bc2a2ac261591c3c898e3d82e63334583922a876ef85d54203"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.0/acars-0.1.0-universal-apple-darwin.tar.gz",
-          "sha256": "0137d1e12493df887b11caa92de5cc83eb29991e5d196e494829b82a614247da"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.3/acars-0.1.3-universal-apple-darwin.tar.gz",
+          "sha256": "6041abd3875912fb94239cad241a4464390dd149dc7779ee9d40f3abb38e4467"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.0/acars-0.1.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "abb3177e0fc531cc5a6a51f0a872e55c77b5d08c8ea8bb55a49bb843d02312b1"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-acars/releases/download/v0.1.3/acars-0.1.3-x86_64-pc-windows-msvc.zip",
+          "sha256": "de31fcf607c48964b757c532482ee23d33540c9db04f27597bf7b8650cefc150"
         }
       }
     },
@@ -39,26 +39,56 @@
       "homepage": "https://www.broadcastify.com/calls/",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.2.2",
-      "api": 1,
-      "tag": "v0.2.2",
-      "commit": "bda816510d814bc4c3e64da12b80e26bb9decbc1",
+      "version": "0.4.0",
+      "api": 2,
+      "tag": "v0.4.0",
+      "commit": "19d73dbf1a5def759504329150d8e0ea46918e4c",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.2.2/broadcastify-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "0a56c821729991a9f7d7fa8b66db0413bdf8a9c9857124cd98bd1b65a42c140d"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.4.0/broadcastify-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "f27c503e2b3fed479f9e45be938a58ea569cd1ec6681c5c2be79745f14b801a6"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.2.2/broadcastify-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "64cec61e6db7c26fe6232de44aa62c352f2183e2e8eeace070b11d523140ccc9"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.4.0/broadcastify-0.4.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "35ece9a95a7b7f4cdebd2cc1b1531bd30099f202a76f87d593be7d5e24218905"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.2.2/broadcastify-0.2.2-universal-apple-darwin.tar.gz",
-          "sha256": "0c1f1120fbc190b2e386f9d9dac05a0af7efe556eb7c6c63ed4486e017a69ebb"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.4.0/broadcastify-0.4.0-universal-apple-darwin.tar.gz",
+          "sha256": "6b77daa45317565e7797a73235c7bccd6a675dc361e72060129195461ecfd1ea"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.2.2/broadcastify-0.2.2-x86_64-pc-windows-msvc.zip",
-          "sha256": "aebf7c47fca81dd9e23c0e811b59a832113a7722fe1e2c48778b1de60905757e"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-broadcastify/releases/download/v0.4.0/broadcastify-0.4.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "72b89770aa74ad381ec3bdf912602f105290698cb1b58d056807d56125ec2624"
+        }
+      }
+    },
+    {
+      "id": "client-transcripts",
+      "name": "Client transcripts",
+      "description": "Keeps the transcripts that apps connected to the recorder make with their calls, for recorders that run no transcriber.",
+      "repository": "https://github.com/jlutz33/trunk-plugin-client-transcripts",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.1.0",
+      "api": 1,
+      "tag": "v0.1.0",
+      "commit": "60def1782a7523d0749cc3e23e98a10c621e9df1",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/jlutz33/trunk-plugin-client-transcripts/releases/download/v0.1.0/client-transcripts-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "85f478974520bb7cfdea0f7d7c93e4e0059f065699c53bcf0dfd58f509a95714"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/jlutz33/trunk-plugin-client-transcripts/releases/download/v0.1.0/client-transcripts-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "2085aaf5705f26f16cc4a9c235f473a0f95f61d3b1fc37391f383cc6b183c31c"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/jlutz33/trunk-plugin-client-transcripts/releases/download/v0.1.0/client-transcripts-0.1.0-universal-apple-darwin.tar.gz",
+          "sha256": "dffbd5756eab36ef0183a21e6c6ea98f65969b4f64b1de80030d84385239827c"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/jlutz33/trunk-plugin-client-transcripts/releases/download/v0.1.0/client-transcripts-0.1.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "037ed14629b6b8ee044ec485778aab89fa6ecd91aa44cb03a740a147ce4e83a0"
         }
       }
     },
@@ -69,26 +99,86 @@
       "repository": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts",
       "license": "MIT",
       "tier": "community",
-      "version": "0.1.0",
+      "version": "0.2.1",
       "api": 1,
-      "tag": "v0.1.0",
-      "commit": "bef9c1c452b1f15afa047f88c9c054c839791965",
+      "tag": "v0.2.1",
+      "commit": "d8925cff953a615019a3ed76c1a50c5f1164e963",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.1.0/decode-rate-notifications-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "ba12fb586988f60b7eba64fa0794fb5d11be26af07b9b60f6227f44fd3eac822"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "ffcc56a022b445e7708e1f965cd1a34dfdf99d9bc8640c91f7e163c5b0846fbb"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.1.0/decode-rate-notifications-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "5087fff65af1fd28312de8cae557baa264eacdb1ced821153d1fd66819cee0ca"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "3ca776100e1ec3caf5da1c6dca1d44939c1378b811f1a14084297ab793d59980"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.1.0/decode-rate-notifications-0.1.0-universal-apple-darwin.tar.gz",
-          "sha256": "8621519ec995ac99067355a86c0f5dee79c9513f473ddbd118ae99e6e2b0d274"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-universal-apple-darwin.tar.gz",
+          "sha256": "ed0a8ee6cd6623d30e96ec11a39c9d342eabde60774a8762c50b0c829e8ddf28"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.1.0/decode-rate-notifications-0.1.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "7120fb45af9e98a58bdb65d084217f2d40836eb5756f677b5dbb65e18448684a"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "8adf2ac3379c9863b6d86175d12e92e366708bdcadff9d4025c2033b008765d6"
+        }
+      }
+    },
+    {
+      "id": "discord-voice",
+      "name": "Discord Voice",
+      "description": "Plays radio calls into a Discord voice channel, with a bot of your own.",
+      "repository": "https://github.com/cofire719/trunk-plugin-discord-voice",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.1.1",
+      "api": 1,
+      "tag": "v0.1.1",
+      "commit": "a29c8fa0003f18378c783b54c98c09748a0e9609",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "fa9494e9153f758e5deccfa7f26f324a11685b1033c053a5699eebb04c4f32fb"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "87d0de96a98ee304db872807e029f4d0816e4a2f2f7edb943d6c56eef91e2d3e"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-universal-apple-darwin.tar.gz",
+          "sha256": "f92ef02aa2c7bc742d0d1c70c57a4f60595fedf1c497437a27ffc8940268de72"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "5d3b068c0650b7325655e1c63730f24af2b121a5a54c9c92b66f4d6e46ca1e1c"
+        }
+      }
+    },
+    {
+      "id": "iarliveaudio",
+      "name": "IamResponding Live Audio",
+      "description": "Sends Trunk Recorder Pro call audio directly to IamResponding Live Audio channels.",
+      "repository": "https://github.com/IamResponding/trunk-plugin-iarliveaudio",
+      "license": "GPL-3.0-or-later",
+      "tier": "community",
+      "version": "0.2.2",
+      "api": 1,
+      "tag": "v0.2.2",
+      "commit": "9bc10349f842a435b95f9b9dc9eb2a6698e08368",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "2845b8ebab845c4923366574f0a3d7f821943e426e5ac3bd66e216d242dd74b8"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "354a96dcd4b330463363483368fa2eee62a9d959e7150c46e8f343f159acfeb5"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-universal-apple-darwin.tar.gz",
+          "sha256": "9b3420939457f14dc25975fc4986c47d3326069dce06cf638e6c34b95f089891"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "ed68256bdfa509d73fe1fe16d3fa9931f80a0110c6ee1f1954937e7612f56381"
         }
       }
     },
@@ -99,26 +189,26 @@
       "repository": "https://github.com/jschmall/icecast-endpoint",
       "license": "MIT",
       "tier": "community",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "api": 1,
-      "tag": "v0.6.0",
-      "commit": "10bf3698192fabac22921877d93f4d162f73b92d",
+      "tag": "v0.7.0",
+      "commit": "1178dcc8abd7865bc6dc4ce8f75ef82031ebceef",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.6.0/icecast-endpoint-0.6.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "893973865ccbd6d973008e90a42c56da6eecde467107c33dc3a385a4bccd425c"
+          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.7.0/icecast-endpoint-0.7.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "d87cb4d22d3e21b710831f646133add10bd788960de4a86b64874692b1cf2aee"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.6.0/icecast-endpoint-0.6.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "1f512e59a7cd354b1bdfc20331a95eae09684cfb0fbf83143ac0dae4d831c606"
+          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.7.0/icecast-endpoint-0.7.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "30a2de5a7cf7c853bd3ab9f8eda0491b900bb7c5a589614c4d8bde2d690e2f2d"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.6.0/icecast-endpoint-0.6.0-universal-apple-darwin.tar.gz",
-          "sha256": "40398c2a3f82b0d5a40e47f76d6e097735e947e4391dbbfcaa83c12108f475a6"
+          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.7.0/icecast-endpoint-0.7.0-universal-apple-darwin.tar.gz",
+          "sha256": "aa7224734f68205e3759945d46742f25ac595d4d9f612729ad5f6bd8021f6049"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.6.0/icecast-endpoint-0.6.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "3ab0c22f36712ac07b3bbc60ad997bad62cf18d4347ae9bf49cd5b9295bd6a7c"
+          "url": "https://github.com/jschmall/icecast-endpoint/releases/download/v0.7.0/icecast-endpoint-0.7.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "366f25864a2efc904b3cd6969d2808e5df040b4cc115e4fcd3eac0b153390476"
         }
       }
     },
@@ -129,26 +219,26 @@
       "repository": "https://github.com/connorjfarrell/trunk-plugin-mcp",
       "license": "MIT",
       "tier": "community",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "api": 1,
-      "tag": "v0.2.0",
-      "commit": "a55a5183e84fdea6b050a0bc0b27f485f85944e2",
+      "tag": "v0.2.1",
+      "commit": "8b8f32aea427a12f4dac4a5ffcbcd6d02a5500d0",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "646b8875105515d7e69082ef875f90b1ce14d3d06514cb29b49496e1b5392ffc"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.1/mcp-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "c3982b51cd07a0fc86d27f60b10689c40c99c415bef159bd78f818a83416bf68"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "e12274009a1d1ad25619ad50a9dcc744247722821aec9b40628aa7fc85eab784"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.1/mcp-0.2.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "eb38ce74d072bc6c7c501fe13eef086d7966bbc3fde4e7405e98bed6af7674e1"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-universal-apple-darwin.tar.gz",
-          "sha256": "e76f52c41a5324bfbb318cda7a04e1ba2489a1c2fe72a2a92b76073f4acae515"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.1/mcp-0.2.1-universal-apple-darwin.tar.gz",
+          "sha256": "0e4eb88f786d9aaf6cc1b19458b1246586c1bb2152bc28af94a378de8caa8a8e"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "f06fc8621e4bb08fb9dea7d50f838e3f846172a5bf13574d45d631fc658f2ec0"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-mcp/releases/download/v0.2.1/mcp-0.2.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "4c336c0a141c8d6d239a7561ea7618d26653a18822dbd2e7c083f3bcc6d78c81"
         }
       }
     },
@@ -159,26 +249,26 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-mqtt",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.1.9",
-      "api": 1,
-      "tag": "v0.1.9",
-      "commit": "ba48d8f9cd3c194a143efd5fd258e11b454d1894",
+      "version": "0.3.0",
+      "api": 2,
+      "tag": "v0.3.0",
+      "commit": "1b8e74b071d012b4265a748156d13ae069c1d4bf",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.1.9/mqtt-0.1.9-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "53c75ca060097d75b76157cd82743586713447918ba74c8876b0677f6f0067fe"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.3.0/mqtt-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "514daba4744286e32b83d150087375767044ec714f295ba55dcaceda1537182b"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.1.9/mqtt-0.1.9-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "4f382818663a1a26fc8f3cd627cd285cda4771e030047fd60d6d6b61ede5bf3b"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.3.0/mqtt-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "2faa86e0b86a660b2707273f5146e9dd586dad0a3c71d49a80696cec01763a76"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.1.9/mqtt-0.1.9-universal-apple-darwin.tar.gz",
-          "sha256": "eba908ee105c3b0520fb19940d9b4302f0cf1c84b79b20ed78ac48b354528263"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.3.0/mqtt-0.3.0-universal-apple-darwin.tar.gz",
+          "sha256": "5742edd3acc262a8b361edc67587a311a10c7f42907b1dd3e6fc420227cb2f59"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.1.9/mqtt-0.1.9-x86_64-pc-windows-msvc.zip",
-          "sha256": "8b4a3f7d856552a7e53ede049324c6b695e158e7d9f00bea7afc7431b17510b6"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-mqtt/releases/download/v0.3.0/mqtt-0.3.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "6d4b2862846741731eb56134114161155f04c6dd35132cfbee157de92a408167"
         }
       }
     },
@@ -189,26 +279,26 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-notify",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.2.2",
-      "api": 1,
-      "tag": "v0.2.2",
-      "commit": "8aef3a77e442f130f0788de9a80f62256f5cfb9b",
+      "version": "0.4.2",
+      "api": 2,
+      "tag": "v0.4.2",
+      "commit": "aeaf56d11242e3b98000397be9668b59f6b3e0b4",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.2.2/notify-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "bfe14a0ed055a853744493a653fb24d2ed0a83ce6fd46089a34419314910c240"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.2/notify-0.4.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "1975190e1207870355b3fb2b974048b17ac385b0ef9f36860311d5c9c5c2478d"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.2.2/notify-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "8f0c1c79d42977463147325cb687bf1e32ccc29c2ad63427f84a4f79ce88fb90"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.2/notify-0.4.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "27d54dde1e1ef65393649539b021aef67c7abc526b22fbf1a4754d2cb25f086a"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.2.2/notify-0.2.2-universal-apple-darwin.tar.gz",
-          "sha256": "28ae052b9504b35c8309819062e8148c4049e171e46040e582d655edf34e5539"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.2/notify-0.4.2-universal-apple-darwin.tar.gz",
+          "sha256": "d55e6bbea2d1ed7ce6c58347c030936eb8c2cc517c7b945bed09af3547dbcbd1"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.2.2/notify-0.2.2-x86_64-pc-windows-msvc.zip",
-          "sha256": "b946f01a80e314c5324d61a1a597c082082968d50efcc0cc96ece4f6b78fc24f"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-notify/releases/download/v0.4.2/notify-0.4.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "cd1e2a07aad9f69b5166090ca33399d36b6b4fff1861b221b7669239aa596e6d"
         }
       }
     },
@@ -220,26 +310,26 @@
       "homepage": "https://openmhz.com",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.1.12",
-      "api": 1,
-      "tag": "v0.1.12",
-      "commit": "8f1c4fd9ce554e6d5ae01b3b8661445619b15ad6",
+      "version": "0.4.0",
+      "api": 2,
+      "tag": "v0.4.0",
+      "commit": "813671605c6c4b6835c69dada05b49113654fda8",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.1.12/openmhz-0.1.12-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "577b7a08572b02461a1f192251e962cf3670d794669e7036051730c946ee4ff8"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.4.0/openmhz-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "1faad73d950447377ec52f6b53ad524a658f30a9c8b6d6f3622d905d8fca0b97"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.1.12/openmhz-0.1.12-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "71ba9ef56e708968ed9c1f64c28478b25d67bcfbb7b970216757ddf3fb9a4986"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.4.0/openmhz-0.4.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "703ccf5e98014e16b1d0464c05ff4f3cf2f88a10b203c3262aea480ec86a6e59"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.1.12/openmhz-0.1.12-universal-apple-darwin.tar.gz",
-          "sha256": "439803b60c4ab4a9680f2a3a1550ff9560df9b73c209697567e0d2d2de878f4c"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.4.0/openmhz-0.4.0-universal-apple-darwin.tar.gz",
+          "sha256": "5ec657de5e57032e1587384d90fceb53316306e370b02350c06fe9157d3ee27b"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.1.12/openmhz-0.1.12-x86_64-pc-windows-msvc.zip",
-          "sha256": "ec125d81686f475325eb55779d8e71136e5d13a14ef0da649454bb7f59015a53"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-openmhz/releases/download/v0.4.0/openmhz-0.4.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "75b0f6fc14e62f3cbe691fda04e63ca7643cffbd3d3ed958b754a4e44a8c9176"
         }
       }
     },
@@ -250,26 +340,56 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-pager",
       "license": "GPL-2.0-or-later",
       "tier": "official",
-      "version": "0.1.0",
-      "api": 1,
-      "tag": "v0.1.0",
-      "commit": "e146f708691e40f27a4004b1db09dae163ddc626",
+      "version": "0.1.3",
+      "api": 2,
+      "tag": "v0.1.3",
+      "commit": "5c88d3385148fc27c28beeaf60e4e9ccfe337876",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.0/pager-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "3b3be0459f301084fe1ecd51673e28c117ada69d62fffe305b702c2bd8d1b080"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.3/pager-0.1.3-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "f48903e5cdf3b40a2679e97fb90d79f03be673b40d563644da201a7d71893330"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.0/pager-0.1.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "39943801cd824f284ff61e69b1bd50715ef3d098d085b640605a188822ad4a2c"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.3/pager-0.1.3-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "e6b230ee645ee587d98d923db670020b3879578f57b3dfabf9a4cf36b5e6f653"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.0/pager-0.1.0-universal-apple-darwin.tar.gz",
-          "sha256": "4e967bf6a9c4d0f4c7377096e3c4c36d5fc21b0a12b8eaaa311153d3a6835f41"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.3/pager-0.1.3-universal-apple-darwin.tar.gz",
+          "sha256": "d9302295a2007ba45230291bb34f858947a944939b4fddfe13b6ae30059d8483"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.0/pager-0.1.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "7dc67712e0d55393a308d35a16f7561bfbda6b0f38a3a7279b7b05469e528aa9"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-pager/releases/download/v0.1.3/pager-0.1.3-x86_64-pc-windows-msvc.zip",
+          "sha256": "280a6975f3112ba79520b8bf22266ffc1969ae278ea356a9f7ea2aedbe634d56"
+        }
+      }
+    },
+    {
+      "id": "prometheus",
+      "name": "Prometheus",
+      "description": "Serves Trunk Recorder Pro's call, site and decode statistics at /metrics for Prometheus and Grafana.",
+      "repository": "https://github.com/cofire719/trunk-plugin-prometheus",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.3.0",
+      "api": 2,
+      "tag": "v0.3.0",
+      "commit": "5ce32a521f3cd54a8f647f267747bdb9173f5700",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-prometheus/releases/download/v0.3.0/prometheus-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "81092f45873df4d83e0422ab732b7ef8a0508c0741b6728ab4609b886ff7d916"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-prometheus/releases/download/v0.3.0/prometheus-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "b2892fcfaeda1c90bd79bfee1d474fe7b7e78efcd5cd12121ae60a4578107f20"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/cofire719/trunk-plugin-prometheus/releases/download/v0.3.0/prometheus-0.3.0-universal-apple-darwin.tar.gz",
+          "sha256": "6665e5c66d4cad8f4ca29990f4adf31111a656f7d741b5a8046024e3754f416d"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/cofire719/trunk-plugin-prometheus/releases/download/v0.3.0/prometheus-0.3.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "02ec123d5a5cbeec7624557df39c404fa871e721de0088692200b76154d9a2f8"
         }
       }
     },
@@ -281,26 +401,26 @@
       "homepage": "https://github.com/chuot/rdio-scanner",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.1.10",
-      "api": 1,
-      "tag": "v0.1.10",
-      "commit": "88f3a49a09033788664f6d70e628edb574250ba6",
+      "version": "0.2.0",
+      "api": 2,
+      "tag": "v0.2.0",
+      "commit": "10e7c7cc220cb38e2220ba2418692b5f3f8592fd",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.1.10/rdioscanner-0.1.10-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "45e430d2a8f30998d01aa743081b93ab31d5a04458a1ea1338631b9a3db365d3"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.2.0/rdioscanner-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "ddf445df9e27b9d128e033d2829d5f601ef0c6e10d85893512d27eebdb114b24"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.1.10/rdioscanner-0.1.10-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "01251cfb42c68035d6b5665e3611ee1958ff5560c932c761d758310f17d61028"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.2.0/rdioscanner-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "95364af43cc276392271dfd70ecfb91dbd191e3ad059f59052acf3b9a37c692b"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.1.10/rdioscanner-0.1.10-universal-apple-darwin.tar.gz",
-          "sha256": "c105a8efcc3cf46c3e8c759ab648c8c695f20e3b6cdc3f5f3f007cb37d0b0754"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.2.0/rdioscanner-0.2.0-universal-apple-darwin.tar.gz",
+          "sha256": "caa7d8e99b7632b5e750feeba98f85732ce03e41395235d9fc2357390d61e1b1"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.1.10/rdioscanner-0.1.10-x86_64-pc-windows-msvc.zip",
-          "sha256": "87b4eaad26dc0946ac43f8b13582ed6e017317dcf7765c21a4dae757b4565bb5"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-rdioscanner/releases/download/v0.2.0/rdioscanner-0.2.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "b84613fed3ce7dc06158aa2a68e268ad49cd32eea9fc16ea53e9c319264e0531"
         }
       }
     },
@@ -311,26 +431,26 @@
       "repository": "https://github.com/connorjfarrell/trunk-plugin-retention",
       "license": "MIT",
       "tier": "community",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "api": 1,
-      "tag": "v0.1.1",
-      "commit": "a705c7c16b60ab3c1dc33d2cc6f14d2af738d97e",
+      "tag": "v0.1.2",
+      "commit": "c4d034915760c34476cf8688547468fec876781d",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.1/retention-0.1.1-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "7d50b9e1c6c9f762321e2da1ddd69c3fe4339a6a93c47aca0111871aea920c37"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.2/retention-0.1.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "6231d897571a6e3bd9e09d24ee63f485e0c1527653b20e0059478720c08cfd1c"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.1/retention-0.1.1-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "5a3e79a836e4f999652499e4022ef3c0a399253da9d7d515822affdafbd516d8"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.2/retention-0.1.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "2a3a18646c10d3ec5d51497789dc7fc326215936843eb46cf7b379866f93a70f"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.1/retention-0.1.1-universal-apple-darwin.tar.gz",
-          "sha256": "4bf31f9be4327bc3bff6403e33b53334852a5f522f9c617750d543e978e49504"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.2/retention-0.1.2-universal-apple-darwin.tar.gz",
+          "sha256": "200979e543b2cf78c518ac465f7bfb054c1e5c67609824a400a66615d73acf6f"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.1/retention-0.1.1-x86_64-pc-windows-msvc.zip",
-          "sha256": "1a7f393234d754a980aca8e294b7ed85544f39967e8edd4430fea3d9428935bb"
+          "url": "https://github.com/connorjfarrell/trunk-plugin-retention/releases/download/v0.1.2/retention-0.1.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "b91e7fe229e5a84f0609c8695b91b31d6e213b4666419ee82d756d7e78cf02d6"
         }
       }
     },
@@ -341,26 +461,116 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-simplestream",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.1.7",
-      "api": 1,
-      "tag": "v0.1.7",
-      "commit": "7f9896e3d179804c10b55ad6b98f9f2a44dea252",
+      "version": "0.2.0",
+      "api": 2,
+      "tag": "v0.2.0",
+      "commit": "67f19eaf639b80842da4b14d3cdecae906f472e1",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.1.7/simplestream-0.1.7-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "1351a3110a064368d4ec6e0169e8620617b41d6cb9d5d836fc9b72e1801800c0"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.2.0/simplestream-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "5b3a15bc441ba2494da6ff2972309276efdff0392bfc21bc1936fea69c1c4b7d"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.1.7/simplestream-0.1.7-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "0bb84818ff9e9d41ab6770e1e70a67825a2644ae980542363a71bf05e460ec85"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.2.0/simplestream-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "996d68107f15eba3c3752f3e92eab0fe01462b2d57bfdcea96b00682d5d91358"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.1.7/simplestream-0.1.7-universal-apple-darwin.tar.gz",
-          "sha256": "3202ef4e4699c67bfac70a6e3277511935bc8e762ca718d9fdb3df660f2d6d53"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.2.0/simplestream-0.2.0-universal-apple-darwin.tar.gz",
+          "sha256": "c6b24f8c6e263fca8068ea9ebe942583a23311faa595dcb32ae439b964510d54"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.1.7/simplestream-0.1.7-x86_64-pc-windows-msvc.zip",
-          "sha256": "809b07db5368cdb808a22d9a6ba671010e2f5cfa939714b237bc63422a643948"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-simplestream/releases/download/v0.2.0/simplestream-0.2.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "4e4a5dee4fb760149aaa98b092fc257456152b16da57cdf63505b6c5743e7867"
+        }
+      }
+    },
+    {
+      "id": "transcribe",
+      "name": "Transcribe",
+      "description": "Transcribes recorded calls with a hosted speech-to-text service (Deepgram, OpenAI, Groq, AssemblyAI, ElevenLabs), within limits you set.",
+      "repository": "https://github.com/TrunkRecorder/trunk-plugin-transcribe",
+      "license": "GPL-3.0-or-later",
+      "tier": "official",
+      "version": "0.2.1",
+      "api": 2,
+      "tag": "v0.2.1",
+      "commit": "bc49070c2620905a956ddbdd75587564ff9bfc57",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-transcribe/releases/download/v0.2.1/transcribe-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "c1bb34a840079d692cb5aee9858aa79a301e443c61dbdc54454e05aecd875564"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-transcribe/releases/download/v0.2.1/transcribe-0.2.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "d2a63437d46c655519825b180502374b41ff008d4061c07105260d407be4427a"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-transcribe/releases/download/v0.2.1/transcribe-0.2.1-universal-apple-darwin.tar.gz",
+          "sha256": "123fb8c2c3820dbf414ed8fefe126ac0d7a1e531d4058016362a7080b5a1890e"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-transcribe/releases/download/v0.2.1/transcribe-0.2.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "940ef6ae9a262fd18a20b19808ec7db9f44905c5f677639d3e2d12c5de3d64a6"
+        }
+      }
+    },
+    {
+      "id": "transcript-alerts",
+      "name": "Transcript alerts",
+      "description": "Sends a push message (ntfy, Discord, Slack or a webhook) when chosen words are said in a transcript.",
+      "repository": "https://github.com/cofire719/trunk-plugin-transcript-alerts",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.2.0",
+      "api": 1,
+      "tag": "v0.2.0",
+      "commit": "07a83c24976268892e153229e39482079cb4e436",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-transcript-alerts/releases/download/v0.2.0/transcript-alerts-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "822da45ee4d2cd021d45c249831ab80cbab0a0aa13ca513fa58213d850f59746"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/cofire719/trunk-plugin-transcript-alerts/releases/download/v0.2.0/transcript-alerts-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "ea44b64d05307dffa48897f97e7adbc0feb1e2b732c8944bd18eb40fe7577ee5"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/cofire719/trunk-plugin-transcript-alerts/releases/download/v0.2.0/transcript-alerts-0.2.0-universal-apple-darwin.tar.gz",
+          "sha256": "deda42b7bb8f8b46475f09b5ee8306bd0566855f36366762a1b32f4bc6b66d02"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/cofire719/trunk-plugin-transcript-alerts/releases/download/v0.2.0/transcript-alerts-0.2.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "9d09697caf31fa3f03c8a63a7a61717ae6fbf2ab2ac764238437b2368c814595"
+        }
+      }
+    },
+    {
+      "id": "trunk-plugin-ais",
+      "name": "AIS",
+      "description": "Decodes AIS ship reports from the two marine AIS channels: a vessel map, sharing with MarineTraffic and other AIS networks, and rescue-beacon alerts.",
+      "repository": "https://github.com/cinsu/trunk-plugin-ais",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.2.0",
+      "api": 1,
+      "tag": "v0.2.0",
+      "commit": "069f227d6c11843735178e0b467d5c86fda4586c",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.2.0/trunk-plugin-ais-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "431234a024d24bebc45665c599c1911d8b180759487a77c2f223ce9bdad6cc0e"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.2.0/trunk-plugin-ais-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "4249709b2142675adc126944199af636878c90f3c2dce6daca30799858789841"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.2.0/trunk-plugin-ais-0.2.0-universal-apple-darwin.tar.gz",
+          "sha256": "db3a7bab922602ba5bdbee532d383fca83563ce7f3e79cc20526f59dd913ea61"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/cinsu/trunk-plugin-ais/releases/download/v0.2.0/trunk-plugin-ais-0.2.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "d91b912a33d4f8b75f3d62c32b05e284f67ef54d6b30361ebded37982c2d7ea8"
         }
       }
     },
@@ -371,26 +581,26 @@
       "repository": "https://github.com/cinsu/trunk-plugin-zello",
       "license": "MIT",
       "tier": "community",
-      "version": "0.2.0",
+      "version": "0.3.2",
       "api": 1,
-      "tag": "v0.2.0",
-      "commit": "393f349e46f1dce7f851bd1307350c4c0f112ec8",
+      "tag": "v0.3.2",
+      "commit": "13bc89cd03b60b7fe8f193223ced4cba72e5e405",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.2.0/trunk-plugin-zello-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "b05262d5207bef9b65ed25f7b13230883a549a84349b2bb229965e99c50753d1"
+          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.3.2/trunk-plugin-zello-0.3.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "4ed8521ca01b0cb46ff7faaa3a391c505f48fadf96799ab77a4b4ca6b908acb4"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.2.0/trunk-plugin-zello-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "2b087535081539834a1f352999211472549ce436f2ba5c2c5a4f26c95d7735d2"
+          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.3.2/trunk-plugin-zello-0.3.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "0f7de7436e694f4182e9fac719f74443b2d8cea8bf6be4a50ecfc113d7e17522"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.2.0/trunk-plugin-zello-0.2.0-universal-apple-darwin.tar.gz",
-          "sha256": "4d75f67d061bb1ec44d6c9d4c8ab8d5ed236d59bac34c16b9e2d92ee8cb64944"
+          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.3.2/trunk-plugin-zello-0.3.2-universal-apple-darwin.tar.gz",
+          "sha256": "b8610ae89a81ac797f1d3f58b6b2e6a4e8b55fe9dd4efa42d117522c01172f9c"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.2.0/trunk-plugin-zello-0.2.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "f6061fbe4c416f855d8a28a632dfacf179f9eafd5b0a23ccfa0dace001671bbb"
+          "url": "https://github.com/cinsu/trunk-plugin-zello/releases/download/v0.3.2/trunk-plugin-zello-0.3.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "2acaebaaafaaf3696483f91248883dc7755b068c03346bef53fad1d5fbb38a19"
         }
       }
     },
@@ -401,26 +611,26 @@
       "repository": "https://github.com/kb2ear/trunk-plugin-unit-script",
       "license": "MIT",
       "tier": "community",
-      "version": "0.2.0",
+      "version": "0.3.1",
       "api": 1,
-      "tag": "v0.2.0",
-      "commit": "75bc6688744583a5184c3e1f618231b8fd0f1d34",
+      "tag": "v0.3.1",
+      "commit": "d57df51073c202d9753672118571b0d04532cbc8",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.2.0/unit-script-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "00667a4d7006251135d7a17195c17af5d495475660f1bec7eae9959ea1ac7bfa"
+          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.3.1/unit-script-0.3.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "b8fbcb8f3b12d99d1b7e031630b4ab6aea373aa3341ab8955d44cab46936ed45"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.2.0/unit-script-0.2.0-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "3ddef914f2f6cc20dd0ce46ad607e3e7a2ae050f1b83eef44167c4c75267491c"
+          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.3.1/unit-script-0.3.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "2876596d0925bdacd02da5931765a94c836c3ec3ceab7f96a784d46b120a0af0"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.2.0/unit-script-0.2.0-universal-apple-darwin.tar.gz",
-          "sha256": "fb0e5793635268aa6e413b5e355da03db50692e118ff3def03fe157593fa6c43"
+          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.3.1/unit-script-0.3.1-universal-apple-darwin.tar.gz",
+          "sha256": "5f6925503ac985afb716e03d40ff7da8c9db0cde4bd7b66187405c41ecd74332"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.2.0/unit-script-0.2.0-x86_64-pc-windows-msvc.zip",
-          "sha256": "e8a95c01c4d030c4ffb7fff28b8673106e0c28e2c5be48f8eb36e877bd726dcd"
+          "url": "https://github.com/kb2ear/trunk-plugin-unit-script/releases/download/v0.3.1/unit-script-0.3.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "5ad42329dc9fcc8687d733d0db3ec6dfdf13ec872c2cf3b9fc74ad39c8603bd0"
         }
       }
     },
@@ -431,26 +641,26 @@
       "repository": "https://github.com/TrunkRecorder/trunk-plugin-upload-script",
       "license": "GPL-3.0-or-later",
       "tier": "official",
-      "version": "0.1.5",
-      "api": 1,
-      "tag": "v0.1.5",
-      "commit": "f433dd8cf9b38fd0a7c722f3351a15cf78001692",
+      "version": "0.1.8",
+      "api": 2,
+      "tag": "v0.1.8",
+      "commit": "9d9c98093bcac9eb58f144774f971071f7b62f28",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.5/upload-script-0.1.5-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "5f2c3c59b26689ad0aeddd9b76f6b49c666b58395879227abb969b40299ded11"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.8/upload-script-0.1.8-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "9f5be5f5b6497cdc17b39e7bf18dc93032fd9dfea3410f97d4bc994ebd866d65"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.5/upload-script-0.1.5-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "2bdb38ac54d7e3e365e48fdebbc72d2f5d7bf44611f2e089c58a5001fbe21ea3"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.8/upload-script-0.1.8-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "8744a833815c277d3535ed7ee2f539cd7fe188526c273027625fba5777c331de"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.5/upload-script-0.1.5-universal-apple-darwin.tar.gz",
-          "sha256": "f04ad35ddb81dec14059747d08b524e9338283d45641180ba0c454bf54ec0989"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.8/upload-script-0.1.8-universal-apple-darwin.tar.gz",
+          "sha256": "4a10fda569c0df959e1e7d5c7625d9afd11f59f9fc752177ac958565549737e0"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.5/upload-script-0.1.5-x86_64-pc-windows-msvc.zip",
-          "sha256": "d9fd083729c7a11cd560af2b38ae4908075484fd9a501421c2a84a8fd8296f4e"
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-upload-script/releases/download/v0.1.8/upload-script-0.1.8-x86_64-pc-windows-msvc.zip",
+          "sha256": "0a2349e0580f029b1ebc319b81a6b5b219bbede5c72e309169ff4c7e49eb1881"
         }
       }
     },

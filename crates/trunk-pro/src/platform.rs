@@ -11,7 +11,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -21,6 +21,21 @@ use trunk_core::metrics::Sink;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Disks and temperatures change slowly: this often.
 const SLOW_EVERY: Duration = Duration::from_secs(30);
+
+/// When this recorder's process started, Unix s: the OS's record of it (when it can't say, the first time this is asked:
+/// `serve` asks at once). Stop and Start don't change it; quitting the app does. Its own lookup, not the monitor's
+/// [`Platform`]: the greeting may come before the monitor's thread has made one, and not every mode starts it.
+pub fn started_at() -> u64 {
+    static AT: OnceLock<u64> = OnceLock::new();
+    *AT.get_or_init(|| {
+        let pid = sysinfo::get_current_pid().ok();
+        let mut sys = System::new();
+        if let Some(pid) = pid {
+            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, ProcessRefreshKind::nothing());
+        }
+        pid.and_then(|p| sys.process(p)).map(|p| p.start_time()).filter(|&t| t > 0).unwrap_or_else(|| crate::clock::unix_s() as u64)
+    })
+}
 
 /// What kind of container we're in, if any.
 pub fn container() -> Option<&'static str> {
@@ -44,6 +59,30 @@ fn container_from_cgroup(cg: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// This computer's name as its owner sees it: macOS's Computer Name ("Luke's Mac mini"), Linux's
+/// pretty host name (`hostnamectl --pretty`), else the host name's first label. Asked once a run
+/// (every connection's `hello` has it; asking macOS is a process each time).
+pub fn computer_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(ask_computer_name).clone()
+}
+
+fn ask_computer_name() -> String {
+    let named = if cfg!(target_os = "macos") {
+        std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        std::fs::read_to_string("/etc/machine-info").ok().and_then(|s| pretty_hostname(&s))
+    };
+    let named = named.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    named.unwrap_or_else(|| System::host_name().unwrap_or_default().split('.').next().unwrap_or("").to_string())
+}
+
+/// `PRETTY_HOSTNAME` in /etc/machine-info (shell quoting: `PRETTY_HOSTNAME="Shack Pi"`).
+fn pretty_hostname(info: &str) -> Option<String> {
+    let v = info.lines().find_map(|l| l.trim().strip_prefix("PRETTY_HOSTNAME="))?;
+    Some(v.trim().trim_matches(['"', '\'']).replace("\\\"", "\""))
 }
 
 /// cgroup v2 `cpu.max` ("max 100000" or "150000 100000") as cores; v1's quota and period.
@@ -120,23 +159,21 @@ pub struct Answers {
 }
 
 impl Answers {
-    /// It answered (`ok`, in `rtt_ms`) or not at `now` (Unix s): the change,
-    /// if it's one — (up, how long it was down, s).
-    pub fn note(&mut self, ok: bool, rtt_ms: Option<f64>, now: f64) -> Option<(bool, f64)> {
+    /// It answered (`ok`, in `rtt_ms`) or not at `now` (Unix s). (Whether hosts are down is the
+    /// computer's problem, `hostsDown`, judged from the rows: its events are that list's.)
+    pub fn note(&mut self, ok: bool, rtt_ms: Option<f64>, now: f64) {
         self.tries += 1;
         let was = self.ok.replace(ok);
         self.rtt_ms = rtt_ms;
         if ok {
             self.last_ok = Some(now);
-            let down = self.down_since.take().map_or(0.0, |s| now - s);
-            (was == Some(false)).then_some((true, down))
+            self.down_since = None;
         } else {
             self.fails += 1;
             self.last_fail = Some(now);
             if was != Some(false) {
                 self.down_since = Some(now);
             }
-            (was == Some(true)).then_some((false, 0.0))
         }
     }
 
@@ -157,14 +194,11 @@ pub struct Probes {
     dns_ms: Mutex<Option<f64>>,
 }
 
-pub type Transition = (String, bool, f64);
-
 impl Probes {
     /// Probe the targets `plan()` names now (`host:port`), as often as it
-    /// says, on a thread of their own; `changed(target, up, down_for_s)`
-    /// hears each up/down change. A target taken off the list (all of them,
-    /// with the checks off) is forgotten; one added is tried at once.
-    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static, changed: impl Fn(Transition) + Send + 'static) -> Arc<Probes> {
+    /// says, on a thread of their own. A target taken off the list (all of
+    /// them, with the checks off) is forgotten; one added is tried at once.
+    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static) -> Arc<Probes> {
         let p = Arc::new(Probes::default());
         let p2 = p.clone();
         let _ = std::thread::Builder::new().name("net-probe".into()).spawn(move || {
@@ -180,9 +214,8 @@ impl Probes {
                         if let Some(d) = dns {
                             *p2.dns_ms.lock().unwrap() = Some(d);
                         }
-                        let change = p2.probes.lock().unwrap().iter_mut().find(|(x, _)| x == t).and_then(|(_, a)| a.note(ok, rtt, crate::clock::unix_s()));
-                        if let Some((up, down)) = change {
-                            changed((t.clone(), up, down));
+                        if let Some((_, a)) = p2.probes.lock().unwrap().iter_mut().find(|(x, _)| x == t) {
+                            a.note(ok, rtt, crate::clock::unix_s());
                         }
                     }
                     next = Instant::now() + every;
@@ -461,14 +494,15 @@ fn hottest<'a>(readings: impl IntoIterator<Item = (&'a str, f32)>) -> Option<f64
 mod tests {
     use super::*;
 
-    /// Up and down as they change, not every answer.
+    /// Its row says when it went down (the first failure in a row), and when it came back.
     #[test]
     fn answers_say_when_it_goes_down_and_comes_back() {
         let mut a = Answers::default();
-        assert_eq!(a.note(true, Some(20.0), 100.0), None, "the first answer is no change");
-        assert_eq!(a.note(false, None, 115.0), Some((false, 0.0)));
-        assert_eq!(a.note(false, None, 130.0), None);
-        assert_eq!(a.note(true, Some(25.0), 160.0), Some((true, 45.0)), "back, down 45 s");
+        a.note(true, Some(20.0), 100.0);
+        a.note(false, None, 115.0);
+        a.note(false, None, 130.0);
+        assert_eq!((a.ok, a.down_since), (Some(false), Some(115.0)), "down since its first failure");
+        a.note(true, Some(25.0), 160.0);
         assert_eq!((a.tries, a.fails, a.last_ok, a.last_fail, a.down_since), (4, 2, Some(160.0), Some(130.0), None));
         assert_eq!(a.row("pool.ntp.org")["rttMs"], 25.0);
     }
@@ -511,6 +545,13 @@ mod tests {
         assert_eq!(container_from_cgroup("0::/system.slice/docker-abc.scope\n"), Some("docker"));
         assert_eq!(container_from_cgroup("0::/kubepods/burstable/pod1\n"), Some("kubernetes"));
         assert_eq!(container_from_cgroup("0::/init.scope\n"), None);
+    }
+
+    #[test]
+    fn machine_info() {
+        assert_eq!(pretty_hostname("CHASSIS=desktop\nPRETTY_HOSTNAME=\"Shack Pi\"\n").as_deref(), Some("Shack Pi"));
+        assert_eq!(pretty_hostname("PRETTY_HOSTNAME=radiobox\n").as_deref(), Some("radiobox"));
+        assert_eq!(pretty_hostname("CHASSIS=server\n"), None);
     }
 
     #[derive(Default)]

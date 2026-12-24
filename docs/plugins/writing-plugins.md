@@ -91,7 +91,7 @@ It takes about fifteen minutes, most of it compiling.
    `shutdown()`. Read [How a plugin runs](#how-a-plugin-runs) before you do anything slow, such as
    network calls, in one of those methods. Keep `cargo test` passing, and run `cargo fmt`: the
    template's `rustfmt.toml` sets the recorder's style, and its CI checks it.
-6. Run it inside your recorder: **Add from a file…** on the Plugins page
+6. Run it inside your recorder: **Add from a file…** on Setup > Plugins > Install
    ([Running a build of your own](README.md#running-a-build-of-your-own)). Press **Set up** to see
    your settings form on its card in Setup → Plugins, as users will; turn it on and its
    `SystemConfig` form shows on each system's card. Start recording, and its card on the Plugins
@@ -157,7 +157,7 @@ close stdin                                exits
 
 1. **Describe.** When a plugin is installed, added, or about to start, the recorder runs it with
    `--describe` and reads its [manifest](#the-manifest). It refuses a manifest with no `api`, or
-   an `api` newer than its own (`API_VERSION` is 1).
+   an `api` newer than its own (`API_VERSION` is 2).
 2. **Start.** When recording starts, the recorder runs the executable with no arguments, in its
    data folder (`plugin-data/<id>/`), and sends `hello`: the plugin's settings, every system it's
    on for (each with its permanent id, its sites and the plugin's settings for it), the
@@ -185,7 +185,7 @@ what's yours:
 fn manifest() -> Manifest {
     Manifest {
         name: "Pager".into(),
-        subscribe: vec![topic::CALL_START.into()],
+        subscribe: vec![Topic::CallStart],
         ..trunk_recorder_plugin::manifest!()
     }
 }
@@ -205,7 +205,10 @@ field is in [Plugin protocol](../developer/plugins/protocol.md#--describe).
 ### Topics
 
 A plugin subscribes to the topics it uses, and is sent nothing else. The recorder doesn't even
-build events nobody subscribed to, so subscribe only to what you use.
+build events nobody subscribed to, so subscribe only to what you use. In the SDK a topic is a
+`Topic` (`Topic::CallConcluded`, `Topic::Tap(Tap::VoiceAir)`, `Topic::Product(Some("page".into()))`), and
+in the manifest's JSON its name (`call.concluded`, `tap.voice.air`, `product.page`); a topic the
+recorder doesn't have is ignored.
 
 | To | Subscribe to |
 |---|---|
@@ -217,6 +220,7 @@ build events nobody subscribed to, so subscribe only to what you use.
 | Watch radios register, affiliate, call for help | [`unit`](../developer/plugins/events.md#unit) |
 | Act on pages, alert tones, DTMF and Morse IDs | [`tone_pattern`](../developer/plugins/events.md#tone_pattern) |
 | Show how each site is doing | [`status`](../developer/plugins/events.md#status), every 5 s |
+| Tell of what's wrong with the recorder (a control channel lost, a radio dropping samples, a disk filling) | [`status`](../developer/plugins/events.md#status)'s `problems`, the dashboard's list |
 | Measure, or send node health reports | [`totals`](../developer/plugins/events.md#totals), every 10 s |
 | Pass the recorder's log on | [`log`](../developer/plugins/events.md#log) |
 
@@ -251,8 +255,9 @@ works from any thread.
 | `host.info(…)`, `warn`, `error`, `debug` | `log` | In the plugin's log in the interface and in the recorder's log, prefixed with its id. `debug` lines are dropped |
 | `host.status(State::Warning, "OpenMHz is down; 12 calls queued")` | `status` | On its card, until the next status: `Ok`, `Warning` or `Error` |
 | `host.notice("token", State::Warning, "The API key was refused")`, `host.clear_notice("token")` | `notice` | What stays true while it runs (a setting to fix), under the status: a later `status` doesn't hide it. One per key (since SDK 0.16.0) |
+| `host.alert(Alert { title: "Emergency".into(), text, short_name, talkgroup: Some(tg), ..Default::default() })` | `alert` | On the recorder's event feed, for everyone watching it (View too) and for apps: something to know now, like an emergency or a rule matched. Name the system, talkgroup and call it's about, so a click opens it ([protocol](../developer/plugins/protocol.md#alert)) |
 | `host.call_result(path, Outcome::Ok, "", url)` | `call.result` | What became of a recorded call: `Ok`, `Skipped` (deliberately not handled) or `Failed`, a message and optionally a URL. `call_result_took` also says how long your work on it took ([below](#what-becomes-of-a-call)) |
-| `host.metrics(&Metrics { … })` | `metrics` | On the Health tab: queue depth, retries, in flight, bytes sent, latency, the services it talks to (up, degraded, down), and any figures of its own. `CallQueue` sends these for you |
+| `host.metrics(&Metrics { … })` | `metrics` | On the Plugins page: queue depth, retries, in flight, bytes sent, latency, the services it talks to (up, degraded, down), and any figures of its own. `CallQueue` sends these for you |
 | `host.calls(CallsQuery { … })` | `calls.query` | Recorded calls, asked of the recorder ([below](#recorded-calls)) |
 | `host.save_settings(&value)` | `settings.save` | Some of its own settings, saved ([below](#saving-its-own-settings)) |
 | `reply.ok("Sent")`, `reply.fail(why)` | `action.result` | The answer to one of its buttons ([below](#more-room-buttons-and-live-settings)) |
@@ -265,12 +270,25 @@ recorder something that isn't a message (it logs such a line rather than choke o
 
 **If you subscribe to `call.concluded`, send a `call.result` for every call.** The recorder keeps
 each call's files until every plugin taking recorded calls has reported on it, then deletes what
-the user's **Archive** settings don't keep. `ok` and `skipped` count the same there: the plugin is
+the user's **Archive** settings don't keep. `ok`, `skipped` and `declined` count the same there: the plugin is
 finished with the call. Only `failed` matters, and keeps the files when the user has **Keep when a
-plugin fails** on. A call your plugin never reports on counts as failed after an hour.
+plugin fails** on.
+
+In the Rust SDK, `call_concluded` returns a `Report`, so a call can't be left without one by accident:
+
+| Return | Sent for you |
+|---|---|
+| `Report::ok()` | Done with it; `.at(url)` adds where it went |
+| `Report::skipped(reason)`, `Report::declined(reason)`, `Report::failed(reason)` | That outcome, the reason its message |
+| `Report::Later` | Nothing: you send it yourself with `host.call_result` when your work is done. `CallQueue::push` returns it, as the queue reports on each call |
+
+A call your plugin never reports on is settled as failed after an hour (of recording), its files
+kept as for any failure. Your card on the Plugins page counts it as **unreported**, apart from what
+you said (your failures and their reasons stay yours), the Plugins page warns, and your log says how
+many there have been. A report that comes after that isn't counted again.
 
 The recorder times every call it gives you, from the call's end to your `ok`, and shows that age
-on your card in the Health tab with its parts: how long the user's delay rules held it, and how
+on your card on the Plugins page with its parts: how long the user's delay rules held it, and how
 long it waited. Send `took_ms` with `ok` (`Host::call_result_took`; `CallQueue` does it for you)
 and the card can tell your upload from the waiting. Without it, the card shows the age alone. You
 don't measure anything else: the recorder does, the same for every plugin.
@@ -303,9 +321,13 @@ back to the plugin as new settings. The answer then arrives at `Plugin::settings
 ok, message)`.
 
 A save is refused when it would restart the plugin: it has to take its settings as it runs
-(`live_settings`), run as one copy, have no per-system settings, and keep every setting it needs
-set; the `message` says which. Each save that changes something is logged. Mark the fields it
-fills in `readOnly` so the form shows them rather than letting them be typed over. This is for
+(`live_settings`), no system may have settings of its own for it, and every setting it needs has to
+stay set; the `message` says which. With several copies, each saves its own. Each save that changes something is logged. Mark the fields it
+fills in `readOnly` so the form shows them rather than letting them be typed over; a list whose items
+it fills in, for the user to set up but not add to, is `x-fixed`
+([Settings schemas](../developer/plugins/protocol.md#settings-schemas)); when it looks such a list up
+again, it carries each item's user-edited fields over (matched by an id of its own) into what it
+saves, since a save replaces the list whole. This is for
 settings, which the user sees and edits; a plugin's own state goes in its data folder. (Since SDK
 0.10.0.)
 
@@ -337,18 +359,19 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.18.0"
+trunk-recorder-plugin = "0.25.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.18.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.25.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
-the recorder's, and says what a plugin must change. Both sides ignore what they don't know, so a
-plugin built on an older SDK keeps running on a newer recorder while `API_VERSION` stays 1; rebuild
-for the newer topics and fields. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
+the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
+plugin built on an older SDK keeps running on a newer recorder (one built for `API_VERSION` 1 too); rebuild
+for the newer topics and fields. From 0.20.0 that holds for names as well: a kind, reason or mode a
+newer recorder adds reads as `Other` (or none), and the message it came in is still delivered. A plugin built on an SDK older than 0.5.0 must be rebuilt (systems
 are numbered from 0, conventional ones too, and the call record names every field instead of
 keeping some in `extra`), and so must one older than 0.7.0 that takes tone patterns (the topic is
 `tone_pattern` now, with `text`, and KNOX digits are `knox: true`).
@@ -356,7 +379,7 @@ keeping some in `extra`), and so must one older than 0.7.0 that takes tone patte
 A plugin implements the `Plugin` trait and calls `run` from `main`:
 
 ```rust
-use trunk_recorder_plugin::{topic, ConcludedCall, Host, Manifest, NoConfig, Outcome, Plugin, Setup};
+use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Report, Setup, Topic};
 
 struct Hello { host: Host }
 
@@ -364,14 +387,14 @@ impl Plugin for Hello {
     type Config = NoConfig;
     type SystemConfig = NoConfig;
     fn manifest() -> Manifest {
-        Manifest { name: "Hello".into(), subscribe: vec![topic::CALL_CONCLUDED.into()], ..trunk_recorder_plugin::manifest!() }
+        Manifest { name: "Hello".into(), subscribe: vec![Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
     }
     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
         Ok(Hello { host })
     }
-    fn call_concluded(&mut self, call: ConcludedCall) {
+    fn call_concluded(&mut self, call: ConcludedCall) -> Report {
         self.host.info(format!("TG {} for {} ms", call.call.talkgroup, call.call.audio_ms()));
-        self.host.call_result(&call.path, Outcome::Ok, "", "");
+        Report::ok()
     }
 }
 
@@ -384,7 +407,7 @@ The main pieces:
 
 | Item | What it does |
 |---|---|
-| `Plugin` | The trait. `Config` and `SystemConfig` are your settings types (`NoConfig` for none). `manifest()`, `start()`, one method per topic (`call_start`, `call_update`, `call_end`, `call_concluded`, `unit`, `audio`, `voice`, `tap`, `status`, `tone_pattern`, `log_line`, `totals`), `action(a, reply)`, `settings(setup)`, `calls(request, page)`, `settings_saved(request, ok, message)` and `shutdown(grace)`. Every method runs on the one thread reading the recorder's messages |
+| `Plugin` | The trait. `Config` and `SystemConfig` are your settings types (`NoConfig` for none). `manifest()`, `start()`, one method per topic (`call_start`, `call_update`, `call_end`, `call_concluded` (it returns a `Report`: [below](#what-becomes-of-a-call)), `unit`, `audio`, `voice`, `tap`, `status`, `tone_pattern`, `log_line`, `totals`), `action(a, reply)`, `settings(setup)`, `calls(request, page)`, `settings_saved(request, ok, message)` and `shutdown(grace)`. Every method runs on the one thread reading the recorder's messages |
 | `manifest!()` | A `Manifest` with the id, version, description, homepage, repository, authors and license from `Cargo.toml` |
 | `run::<P>()` | Answers `--describe` (and `--version`), parses `hello` and your settings, calls your methods, and exits with 78 when `start` returns `Err` |
 | `Setup` | What `start` gets: `config`, `systems` (each a `System`: `index`, `id`, `short_name`, `kind`, `name`, its FCC licenses (`fcc`, `fcc_call_sign`, `fcc_name`), `sites`, `config` (your `SystemConfig` or `None`) and `settings` (your `Config` as it is for the system)), `host` (the recorder's `name` and `version`), `capture_dir`, `data_dir`, `audio_formats`; `system_named()` and `has_format()`. The name and FCC licenses are optional, so often empty |
@@ -452,7 +475,13 @@ impl Default for Config {
 
 Doc comments become the form's text: the first paragraph is the field's **label**, the rest the
 **help** shown under it (line breaks inside a paragraph are joined up). Keep labels short, and
-write help for someone who isn't a programmer. The doc comment on the struct itself isn't shown.
+write help for someone who isn't a programmer. A label that ends with a unit (", s", ", ms", ", min",
+", MB", ", Hz", ", dB", ", %" and the like) shows the unit inside the number's box, not in the label. Help
+longer than 64 characters is cut at its first pause (" · ", ". ", ": ", "; " or " (") and all of it goes
+behind an ⓘ beside the label, so put the part that matters first and keep the first clause short.
+Beside a field, Setup says where its value is from: on a system, an empty field the copy sets says
+"from <copy name>" and one set there has a dot; in a copy's settings, a field changed from its
+`default` has a dot. The doc comment on the struct itself isn't shown.
 Fields appear in the order you declare them.
 
 | Rust | Form |
@@ -462,7 +491,9 @@ Fields appear in the order you declare them.
 | `String` with `#[schemars(url)]` | A text box that checks for a URL |
 | `String` with `#[schemars(extend("x-multiline" = true))]` | A text area |
 | `bool` | A switch |
-| `u32`, `i64`, `f64`, … with `#[schemars(range(min = …, max = …))]` | A number box |
+| `u32`, `i64`, `f64`, … | A number box |
+| A number with `#[schemars(range(min = 0.0, max = 60.0))]` | A slider with its box to type in |
+| A field with `#[schemars(extend("x-advanced" = true))]` | Folded under **More**, below your other settings, for what few change. **More** opens by itself once one of them is set. A required field is never folded |
 | An enum of unit variants | A menu; a variant's doc comment is its label |
 | `Vec<String>`, `Vec<u32>`, … | A list |
 | `Option<T>` | The same as `T`; empty means `None` |
@@ -502,9 +533,10 @@ Mark a field the plugin can't do without with `x-required`:
 api_key: String,
 ```
 
-Until it's filled in, a required field in `Config` marks the plugin **Needs setting up**, and one
-in `SystemConfig` marks that system **Not set up** for your plugin, on the system's card and in
-the row of systems on your plugin's card. Use it for what makes a system count as set up, such as
+Until it's filled in, a required field in `Config` marks the plugin **Needs setup**, and one
+in `SystemConfig` marks that system **Needs setup** for your plugin, on the system's card and in
+the row of systems on your plugin's card. A system needs setup only when a field marked
+`x-required` in `SystemConfig` is empty. Use it for what makes a system count as set up, such as
 an upload key, even when an empty key just means "don't upload this system".
 `#[schemars(required)]` does nothing on a `#[serde(default)]` struct, which is why it's marked this
 way; the SDK turns these marks into the schema's `required` list. Marking a field doesn't stop the
@@ -513,7 +545,7 @@ user saving without it, so still check in `start`.
 ### Settings for each system
 
 In `start`, `setup.systems` lists every system your plugin is on for, each with its `id`, short
-name, `kind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional`), its `sites`, and your
+name, `kind` (`p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr`, `tetra` or `conventional`), its `sites`, and your
 `SystemConfig` (`None` when the user left that system's settings empty). A system's `name` and FCC
 licenses are there when known, which often they aren't.
 
@@ -540,25 +572,36 @@ decides what an empty system field means; the upload-script plugin uses its main
 
 ### Settings a system overrides
 
-You can let a system set some of your recorder-wide settings (`Config`) again for itself, for
-example to send its calls to another server. Name those settings (their keys, as the form has them)
-in the manifest's `system_overrides`:
+You can let a system set some of your recorder-wide settings (`Config`) again for itself: a model or
+a language, say, or how short a call it uploads. Name those settings (their keys, as the form has
+them) in the manifest's `system_overrides`:
 
 ```rust
 fn manifest() -> Manifest {
-    Manifest { system_overrides: vec!["server".into()], ..trunk_recorder_plugin::manifest!() }
+    Manifest { system_overrides: vec!["minUploadS".into()], ..trunk_recorder_plugin::manifest!() }
 }
 ```
 
-A system's card in Setup then offers those settings, and no others. None is the default: every
-system has your settings as they are. Name only the ones you read per system; the recorder ignores
-any other a system has saved (with a warning in your log, and **Remove** on your card in Setup).
+The system's section of your card in Setup then offers those settings, and no others. None is the
+default: every system has your settings as they are. Name only the ones you read per system; the
+recorder ignores any other a system has saved (with a warning in your log, and **Remove** on your
+card in Setup).
+
+**Never offer your server**, or anything that goes with it (an account, an API key for the whole
+service): the user sends some systems to another server with another **copy** of your plugin
+([Copies](#copies)), each with its own `Config`. So a process has one server, and one client for it.
 
 Read those for a system from `System::settings`, which is your `Config` with what that system set
-again, and the rest from `Setup::config`. An uploader that builds one client per server and starts
-its `CallQueue` with `start_by`, keyed by server, handles it all
-([One queue for each server](../developer/plugins/uploading.md#one-queue-for-each-server)). (Since
-SDK 0.13.0.)
+again, and the rest from `Setup::config`. (Since SDK 0.13.0.)
+
+### Copies
+
+The user can set your plugin up more than once (**Add a copy** on its card in Setup): to upload to two
+servers, say. Each copy is a process of its own, with its own `Config`, its own systems (each with
+its own `SystemConfig` for that copy) and its own data folder, so there's nothing to do in the
+plugin. `setup.copy` (`CopyInfo`: `number`, `name`, `label`) says which copy a process is, for the
+rare plugin whose copies meet outside the recorder: an MQTT client id, say, which two copies mustn't
+share (use the `number` or `label`). (Since SDK 0.24.0.)
 
 ### Settings for each site
 
@@ -604,7 +647,7 @@ struct SystemConfig {
 
 In `start`, `c.talkgroups.filter_for(&s.short_name)?` checks every entry and gives a
 `TalkgroupFilter`; `filter.passes(call.call.talkgroup)` then says whether a call is one of them. An
-entry that isn't a talkgroup, or **Only some** with none listed, is an error that names the system.
+entry that isn't a talkgroup, or **Only these** with none listed, is an error that names the system.
 (Since SDK 0.8.0.)
 
 ### Systems and sites it's off for
@@ -631,8 +674,8 @@ recording next starts.
 
 ### Where settings live, and changing them later
 
-The settings are in the recorder's `config.json`: the plugin's switch and `Config` under `plugins`,
-its `SystemConfig` inside each system. The keys are in the
+The settings are in the recorder's `config.json`: each copy's switch and `Config` under `plugins`,
+its `SystemConfig` inside each system, by copy number. The keys are in the
 [plugins configuration reference](../configuration/plugins.md). Empty fields aren't saved, so your
 defaults apply. A system's settings go with it when it's renamed or removed; uninstalling a plugin
 removes its settings everywhere.
@@ -674,7 +717,7 @@ both do. List it in the manifest:
 
 ```rust
 Manifest {
-    subscribe: vec![topic::CALL_CONCLUDED.into()],
+    subscribe: vec![Topic::CallConcluded],
     audio_formats: vec![format::M4A.into()],
     ..trunk_recorder_plugin::manifest!()
 }
@@ -762,11 +805,11 @@ mod tests {
 |---|---|
 | `testing::temp_dir(name)` | A fresh, empty folder |
 | `testing::hello(dir, config)` | A `hello` with your settings as JSON, and one P25 system, `sys1` (index 0, id 0, no sites). Its settings for that system are `hello.systems[0].config`; push another `SystemInfo` to `hello.systems` for more. The data folder is `dir/data`. Calls come as WAV and M4A; set `hello.audio_formats = vec!["wav".into()]` for a recorder with no M4A encoder |
-| `testing::call(dir, short_name, tg)` | A 3-second call (`audio_ms()` 3000) on system 0, with its files written under `dir`: the JSON, a silent WAV, and a placeholder M4A in `files.m4a` (not real audio). Set `files.m4a = None` for a call that couldn't be encoded; `system` and `call.system_id` for another system; `call.sites` for the sites that heard it |
+| `testing::call(dir, short_name, tg)` | A 3-second call (`audio_ms()` 3000) on system 0, with its files written under `dir`: the JSON, a silent WAV, and a placeholder M4A in `files.m4a` (not real audio). Set `files.m4a = None` for a call that couldn't be encoded; `system` and `call.system_id` for another system; `call.copies` for the sites that heard it |
 | `testing::run::<P>(messages)` | Runs the plugin on the messages, then ends its input, so `shutdown` runs, and returns an `Output` |
 | `out.ready()` | It started: its settings were good |
 | `out.exit_code` | `EXIT_CONFIG` (78) if `start` refused the settings |
-| `out.results()`, `out.logs()`, `out.status()`, `out.metrics()`, `out.notices()` | What it reported (`notices()`: those still standing, by key). `out.messages` has every message it sent |
+| `out.results()`, `out.logs()`, `out.status()`, `out.metrics()`, `out.notices()`, `out.alerts()` | What it reported (`notices()`: those still standing, by key). `out.messages` has every message it sent |
 | `testing::capture()` | A `Host` that keeps what it's sent, for testing a part of your plugin (like a `CallQueue`) on its own. `captured.output()` reads it back |
 | `testing::MockServer` | A web server on 127.0.0.1 ([below](#testing-against-a-server)) |
 
@@ -886,7 +929,7 @@ Actions built it from your repository at the tagged commit. It's what lets the r
 a release came from your source. Anyone can check a file with
 `gh attestation verify <file> --repo <you>/<repo>`.
 
-Once that release exists, anyone can install it with **Install from GitHub…** on the Plugins page
+Once that release exists, anyone can install it with **Install from GitHub…** on Setup > Plugins > Install
 or `trunk-pro plugin install https://github.com/you/trunk-plugin-pager`, checked against its
 `SHA256SUMS` and marked **Not reviewed**. The recorder refuses a release without `SHA256SUMS` or the
 manifest file, and one whose id is already a different plugin's in the registry.
@@ -901,7 +944,7 @@ The release builds cross-compile. Pure Rust dependencies make that easy; C libra
 ## Publishing to the registry
 
 Releasing on GitHub doesn't put your plugin in front of users; the registry does. The plugin store
-(the Plugins page, and `trunk-pro plugin search | install | update`) lists the plugins in
+(Setup > Plugins > Install, and `trunk-pro plugin search | install | update`) lists the plugins in
 [github.com/TrunkRecorder/plugins](https://github.com/TrunkRecorder/plugins). Each plugin has an
 entry, `plugins/<id>.json`, that pins one release by checksum, so what users get is what was
 reviewed:
@@ -916,7 +959,7 @@ reviewed:
   "license": "GPL-3.0-or-later",
   "tier": "official",
   "version": "0.1.1",
-  "api": 1,
+  "api": 2,
   "tag": "v0.1.1",
   "commit": "669ea2d10b193728b82276ec9ed77c81118f164f",
   "assets": {
@@ -966,7 +1009,7 @@ entry. A maintainer then reviews the rest:
 - **The id is fitting**, and not taken.
 
 An update is the same steps with the new tag, and keeps its tier. Users see **Update to vX** on the
-Plugins page, or run `trunk-pro plugin update`, when they choose; their settings carry over.
+plugin's card in Setup > Plugins, or run `trunk-pro plugin update`, when they choose; their settings carry over.
 
 How the recorder installs a plugin: it downloads the archive for its platform from the entry's
 `url`, checks its SHA-256 against the entry (and stops if they differ), unpacks it into
@@ -974,8 +1017,8 @@ How the recorder installs a plugin: it downloads the archive for its platform fr
 the entry and that it supports the plugin's `api`. The user then sets it up and turns it on.
 
 The recorder fetches the registry's list when the store first needs it, and uses that copy for 15
-minutes before fetching it again (60 seconds after a fetch that failed). **Check again** on the
-Plugins page fetches it at once, as does each `trunk-pro plugin search | install | update`, so a
+minutes before fetching it again (60 seconds after a fetch that failed). **Check again** on
+Setup > Plugins > Install fetches it at once, as does each `trunk-pro plugin search | install | update`, so a
 new entry, once merged, shows in a running recorder within about 15 minutes (GitHub caches the file
 for a few minutes too). When the registry can't be reached, the recorder uses the list it fetched
 last, and failing that the copy built into the app at release time, so the store works offline.

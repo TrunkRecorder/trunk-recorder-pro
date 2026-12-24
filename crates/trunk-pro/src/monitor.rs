@@ -1,11 +1,14 @@
 //! The host's own watch, recording or not: every [`EVERY`] the computer
 //! ([`crate::platform`]) and the plugins report into one aggregator; each
 //! minute's rollup goes to the history, and each tick a `host` message to
-//! the browsers: `{type:"host", t, values, platform}`.
+//! the browsers: `{type:"host", t, values, platform, problems}`, the problems
+//! the computer, its disks, folders and clock and the plugins have
+//! ([`trunk_app::problems::host`], [`trunk_app::problems::plugin`]), whose
+//! edges are their events (made here, and nowhere else).
 //!
-//! The RAM spool is watched here too (a disk row, `plat/disk/spool/*`, events
-//! as it fills), and what's left in it too long moved out; and on macOS,
-//! whether Spotlight indexes the recordings folder (`platform.spotlight`).
+//! The RAM spool is watched here too (a disk row, `plat/disk/spool/*`), and
+//! what's left in it too long moved out; and on macOS, whether Spotlight
+//! indexes the recordings folder (`platform.spotlight`).
 
 use trunk_app::protocol::{body, ToClient};
 use std::path::Path;
@@ -13,8 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use trunk_app::stats::{Aggregator, MonitorEvent};
+use trunk_app::backoff::{Backoff, Every};
+use trunk_app::problems::{self, DiskFacts, HostFacts, Problem, SpoolFacts};
+use trunk_app::stats::ring::Ring;
+use trunk_app::stats::{Aggregator, MonitorEvent, Named};
 use trunk_core::metrics::Sink;
+use trunk_core::trunk::SystemId;
+use trunk_recorder_plugin::About;
 
 use crate::platform::{Platform, Probes, Watched};
 use crate::runtime::{publish, Ctx};
@@ -25,25 +33,25 @@ use crate::runtime::{publish, Ctx};
 /// wasn't running (transport.ts's `FROZEN_MS`); one whose `host` statuses lag
 /// the `t` stamped on them more and more is taking in a backlog (`BEHIND_MS`).
 pub const EVERY: Duration = Duration::from_secs(2);
-/// A watched disk below this much free, %, is an event.
-const DISK_LOW_PCT: f64 = 5.0;
-/// The spool below this much free, %: uploads aren't keeping up; and nearly full.
-const SPOOL_LOW_PCT: f64 = 25.0;
-const SPOOL_CRITICAL_PCT: f64 = 10.0;
 /// How often the spool is swept of files nothing settled.
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// How often Spotlight is asked again (and when the recordings folder changes).
 const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`).
+/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`): sooner
+/// when it got no answer (offline as it started, rate-limited).
 const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
-const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+const UPDATES: Every = Every::new(Duration::from_secs(24 * 3600), Backoff::fixed(Duration::from_secs(3600)));
+/// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
+const ENCODER_EVERY: Duration = Duration::from_secs(60);
+/// How often TETRA's codec tables are looked for again, with a TETRA system set up.
+const CODEC_EVERY: Duration = Duration::from_secs(30);
 /// How often the store's tables and indexes are measured (SQLite reads
 /// each page's header to, so not every tick).
 const SIZES_EVERY: Duration = Duration::from_secs(15 * 60);
 
-/// The `host` message: the series' values this tick, and the platform's own figures.
-pub fn message(t: f64, agg: &Aggregator, platform: serde_json::Value) -> ToClient {
-    ToClient::Host(body(json!({ "t": (t * 10.0).round() / 10.0, "values": agg.values_json(), "platform": platform })))
+/// The `host` message: the series' values this tick, the platform's own figures, and the problems.
+pub fn message(t: f64, agg: &Aggregator, platform: serde_json::Value, problems: &[Problem]) -> ToClient {
+    ToClient::Host(body(json!({ "t": (t * 10.0).round() / 10.0, "values": agg.values_json(), "platform": platform, "problems": problems })))
 }
 
 pub fn start(ctx: Arc<Ctx>) {
@@ -55,10 +63,8 @@ fn run(ctx: Arc<Ctx>) {
     // Both read the settings as they are now: an edit applies at once.
     let c = ctx.clone();
     ctx.clock.start(move || c.config.lock().unwrap().monitor.time_server());
-    let (c, c2) = (ctx.clone(), ctx.clone());
-    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks(), move |(target, up, down_s)| {
-        c2.event(if up { MonitorEvent::LinkUp { target, down_s: down_s.round() } } else { MonitorEvent::LinkDown { target } });
-    });
+    let c = ctx.clone();
+    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks());
     let watched = vec![Watched { name: "recordings", path: capture.into() }, Watched { name: "data", path: crate::paths::data_dir() }];
     let clock = ctx.clock.clone();
     run_with(ctx, Platform::new(watched, probes, clock));
@@ -66,12 +72,16 @@ fn run(ctx: Arc<Ctx>) {
 
 fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut agg = Aggregator::default();
-    let mut low: std::collections::HashMap<String, bool> = Default::default();
+    let mut problems = problems::List::default();
+    let mut encoder: Option<(Instant, Option<bool>)> = None;
+    // The CPU's share and the heat, their last [`problems::STEADY_S`].
+    let steady = || Ring::new((problems::STEADY_S / EVERY.as_secs_f64()) as usize);
+    let (mut cpu, mut temp) = (steady(), steady());
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
     let mut spotlight_for: Option<(String, Instant)> = None;
-    let update: Arc<Mutex<Option<Value>>> = Default::default();
-    let mut update_checked: Option<Instant> = None;
+    let update: Arc<Mutex<UpdateCheck>> = Default::default();
+    let mut codec: (Option<Instant>, Value) = (None, Value::Null);
     let sizes: Arc<Mutex<Option<crate::db::store::StoreSizes>>> = Default::default();
     // (PostgreSQL's server's write-ahead log, read with the sizes.)
     let server_wal: Arc<Mutex<Option<i64>>> = Default::default();
@@ -82,10 +92,10 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut looked: Option<Instant> = None;
     loop {
         let t = crate::clock::unix_s();
-        // The clock judged once a tick: the dashboard, the events and the calls go by it.
+        // The clock judged once a tick: the dashboard, its problem and the calls go by it.
         let warn_ms = ctx.config.lock().unwrap().monitor.clock_warn_ms;
-        for e in ctx.clock.look(warn_ms) {
-            ctx.event(e);
+        if let Some(step) = ctx.clock.look(warn_ms) {
+            ctx.event(step);
         }
         if let Some(r) = agg.begin(t) {
             ctx.store.add(r);
@@ -93,9 +103,14 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         let detail = ctx.topics.lock().unwrap().contains_key("platform");
         let mut p = platform.sample(&mut agg, detail);
         ctx.plugins.report(&mut agg);
-        let capture = ctx.config.lock().unwrap().recording.capture_dir.clone();
-        // (Where the config has the folder now: checked when that's new, and its disk watched.)
-        ctx.folders.tick(Path::new(&capture));
+        // (A call no plugin reported on within the hour is given up on now, not at the next call.)
+        ctx.plugins.archive.give_up();
+        let capture = {
+            let cfg = ctx.config.lock().unwrap();
+            // (Where the config has the folder now, and the folders calls go to in it: checked when that's new, and its disk watched.)
+            ctx.folders.follow(&cfg);
+            cfg.recording.capture_dir.clone()
+        };
         platform.watch("recordings", Path::new(&capture));
         p["folders"] = ctx.folders.report();
         if let Some(s) = ctx.spool.lock().unwrap().clone() {
@@ -107,22 +122,28 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             let _ = std::thread::Builder::new().name("spotlight".into()).spawn(move || *out.lock().unwrap() = crate::spotlight::check(Path::new(&capture)));
         }
         if ctx.config.lock().unwrap().monitor.check_updates {
-            if update_checked.is_none_or(|at| at.elapsed() >= UPDATE_EVERY) {
-                update_checked = Some(Instant::now());
+            if update.lock().unwrap().due(Instant::now()) {
                 let out = update.clone();
                 let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-                    // Not answered (offline, rate-limited): what was known stays, asked again tomorrow.
-                    if let Ok(latest) = crate::store::latest_release(APP_REPO) {
-                        *out.lock().unwrap() = newer_app(latest, env!("CARGO_PKG_VERSION"));
-                    }
+                    let latest = crate::store::latest_release(APP_REPO);
+                    out.lock().unwrap().answered(latest, env!("CARGO_PKG_VERSION"), Instant::now());
                 });
             }
         } else {
             // Turned off: nothing claimed, and asked at once when it's turned on again.
-            update_checked = None;
-            *update.lock().unwrap() = None;
+            *update.lock().unwrap() = UpdateCheck::default();
         }
-        p["update"] = update.lock().unwrap().clone().unwrap_or(Value::Null);
+        p["update"] = update.lock().unwrap().newer.clone().unwrap_or(Value::Null);
+        // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
+        // system's problem while they aren't; Setup says where). (Looking again is what puts tables
+        // that appear in the recording's hands.)
+        let tetra: Vec<SystemId> = ctx.config.lock().unwrap().active_systems().filter(|s| s.is_tetra()).map(|s| s.id).collect();
+        if tetra.is_empty() {
+            codec = (None, Value::Null);
+        } else if codec.0.is_none_or(|at| at.elapsed() >= CODEC_EVERY) {
+            codec = (Some(Instant::now()), json!(ctx.tetra_codec.look()));
+        }
+        p["tetraCodec"] = codec.1.clone();
         p["spotlight"] = spotlight.lock().unwrap().clone().unwrap_or(Value::Null);
         // Where the built-in interface can be reached (Setup → Access).
         let addrs = platform.addresses();
@@ -138,8 +159,10 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
                 busy.store(false, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        let reach = crate::reach::reach(&ctx.config.lock().unwrap().server, ctx.bind, port, ctx.bind_flag, &addrs, &found.lock().unwrap(), p["container"].is_string());
-        p["reach"] = serde_json::to_value(reach).unwrap_or(Value::Null);
+        let mut reach = crate::reach::reach(&ctx.config.lock().unwrap().server, ctx.bind, port, ctx.bind_flag, &addrs, &found.lock().unwrap(), p["container"].is_string());
+        reach.advertised = ctx.advertiser.name();
+        // (Addresses: told to control access alone, as a message of its own.)
+        let reach = ToClient::Reach(body(serde_json::to_value(reach).unwrap_or(Value::Null)));
         // The store's tables and indexes, measured on a thread of their own:
         // in the platform message (Platform → Storage) and its history (`store/<name>`).
         if !ctx.db.is_disabled() && sized.is_none_or(|at| at.elapsed() >= SIZES_EVERY) {
@@ -173,20 +196,32 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             };
             p["store"] = json!({ "backend": ctx.db.backend(), "radioIndex": ctx.db.indexes_radios(), "talkgroupIndex": ctx.db.indexes_talkgroups(), "registry": ctx.shared.names.lock().unwrap().lookups(|names| ctx.shared.radio.lock().unwrap().fill(names)), "sizes": s, "written": written });
         }
-        for d in p["disks"].as_array().into_iter().flatten() {
-            let (Some(name), Some(total), Some(free)) = (d["name"].as_str(), d["totalBytes"].as_f64(), d["freeBytes"].as_f64()) else { continue };
-            if name == "spool" {
-                continue;
-            }
-            let pct = 100.0 * free / total.max(1.0);
-            let is_low = pct < DISK_LOW_PCT;
-            if low.insert(name.to_string(), is_low) != Some(is_low) && is_low {
-                ctx.event(MonitorEvent::DiskLow { path: name.to_string(), free_pct: (pct * 10.0).round() / 10.0 });
-            }
+        // What's wrong: the computer's, the store's and the plugins'; the events its edges are.
+        if encoder.is_none_or(|(at, _)| at.elapsed() >= ENCODER_EVERY) {
+            let cfg = ctx.config.lock().unwrap().clone();
+            let wanted = cfg.recordings().iter().any(|r| r.archive_m4a) || ctx.plugins.wants_m4a(&cfg);
+            let none = wanted && crate::plugins::Encoder::find(cfg.recording.m4a.encoder).is_none();
+            encoder = Some((Instant::now(), none.then_some(cfg.recording.m4a.encoder == crate::config::M4aEncoder::None)));
         }
-        let msg = message(t, &agg, p);
+        let mut facts = host_facts(&p, &agg, spool.removed_at.map(|at| at.elapsed().as_secs_f64()), ctx.clock.verdict());
+        (facts.no_encoder, facts.store) = (encoder.and_then(|(_, e)| e), ctx.db.facts());
+        (facts.needs_codec, facts.codec_found) = (tetra, codec.1["found"] == true);
+        (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
+        let mut list = problems::host(&facts);
+        let cfg = ctx.config.lock().unwrap().clone();
+        list.extend(ctx.plugins.problems(&cfg));
+        list.extend(ctx.radioreference.problems(&cfg));
+        for e in problems.set(list, t) {
+            // (A system's is told with its name, as the recording's are.)
+            let system = cfg.system_ids().find(|(id, _)| About::System(id.0) == e.problem().about).map(|(_, n)| n.to_string());
+            ctx.event(MonitorEvent::edge(e, Named { system, ..Default::default() }));
+        }
+        ctx.problems.lock().unwrap().host = problems.problems().to_vec();
+        let msg = message(t, &agg, p, problems.problems());
         *ctx.host_last.lock().unwrap() = Some(msg.clone());
         publish(&ctx.hub, msg);
+        *ctx.reach_last.lock().unwrap() = Some(reach.clone());
+        publish(&ctx.hub, reach);
         std::thread::sleep(EVERY);
     }
 }
@@ -194,15 +229,16 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
 /// The spool, from one tick to the next.
 #[derive(Default)]
 struct SpoolWatch {
-    /// 0 fine, 1 low, 2 nearly full: as last told.
-    level: u8,
     overflowed: u64,
     removed: u64,
+    /// When it was last found deleted.
+    removed_at: Option<Instant>,
     swept: Option<Instant>,
 }
 
 impl SpoolWatch {
-    /// Its disk row (into the platform's `disks`) and figures; events as it fills and empties.
+    /// Its disk row (into the platform's `disks`) and figures (its problems: [`host_facts`]); an
+    /// event as it overflows.
     fn watch(&mut self, ctx: &Ctx, s: &crate::spool::Spool, sink: &mut dyn Sink, p: &mut Value) {
         if self.swept.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
             self.swept = Some(Instant::now());
@@ -213,12 +249,11 @@ impl SpoolWatch {
                 log::warn!("{n} file(s) left in the RAM spool by calls no plugin finished: moved to {}", to.path().display());
             }
         }
-        // Gone (deleted, unmounted): made again, and said, with how to stop it.
+        // Gone (deleted, unmounted): made again (its problem for a day: `spoolRemoved`, with how to stop it).
         let here = s.revive();
         let removed = s.removed();
         if removed > self.removed {
-            ctx.event(MonitorEvent::SpoolRemoved { spool: s.kind.to_string(), remade: here });
-            self.removed = removed;
+            (self.removed, self.removed_at) = (removed, Some(Instant::now()));
         }
         let n = s.overflowed();
         if n > self.overflowed {
@@ -235,17 +270,71 @@ impl SpoolWatch {
         if usage.is_none() {
             return;
         }
-        let pct = 100.0 * free as f64 / total as f64;
         sink.gauge("plat/disk/spool/free", free as f64);
-        sink.gauge("plat/disk/spool/freePct", pct);
-        let level = if pct < SPOOL_CRITICAL_PCT { 2 } else if pct < SPOOL_LOW_PCT { 1 } else { 0 };
-        let free_pct = (pct * 10.0).round() / 10.0;
-        if level > self.level {
-            ctx.event(MonitorEvent::SpoolLow { free_pct, critical: level == 2 });
-        } else if level == 0 && self.level > 0 {
-            ctx.event(MonitorEvent::SpoolRecovered { free_pct });
+        sink.gauge("plat/disk/spool/freePct", 100.0 * free as f64 / total as f64);
+    }
+}
+
+/// A figure's average over a ring of its last ticks, this tick's `v` added (none: not measured).
+fn averaged(ring: &mut Ring<f64>, v: Option<f64>) -> Option<f64> {
+    ring.push(v?);
+    Some(ring.iter().sum::<f64>() / ring.len() as f64)
+}
+
+/// What's known of the computer this tick, for its problems: the platform message `p` (its disks,
+/// the spool's among them, and folders), the series in `agg`, when the spool was last deleted (s
+/// ago) and the clock's verdict (the encoder's and the store's are the caller's).
+fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock: Option<crate::clock::Problem>) -> HostFacts {
+    let rows = |k: &str| p[k].as_array().cloned().unwrap_or_default();
+    let disk = |d: &Value| DiskFacts { name: d["name"].as_str().unwrap_or_default().to_string(), total: d["totalBytes"].as_f64().unwrap_or(0.0), free: d["freeBytes"].as_f64().unwrap_or(0.0) };
+    let (spool, disks): (Vec<Value>, Vec<Value>) = rows("disks").into_iter().filter(|d| d["totalBytes"].as_f64().is_some()).partition(|d| d["name"] == "spool");
+    let get = |k: &str| agg.get(k).map(f64::from);
+    HostFacts {
+        disks: disks.iter().map(disk).collect(),
+        spool: spool.first().map(|d| SpoolFacts { missing: d["missing"] == true, disk: disk(d), removed: d["removed"].as_u64().unwrap_or(0), removed_ago: spool_removed_ago }),
+        unwritable: rows("folders").iter().filter(|f| f["ok"] == false).map(|f| (f["name"].as_str().unwrap_or_default().to_string(), f["why"].as_str().unwrap_or_default().to_string(), f["lost"].as_u64().unwrap_or(0))).collect(),
+        mem_pct: get("plat/mem"),
+        mem_level: get("plat/memLevel"),
+        mem_psi: get("plat/memPsi"),
+        cpu_pct: get("plat/cpu"),
+        temp_c: get("plat/temp"),
+        throttled: get("plat/piThrottled").is_some_and(|v| v > 0.0),
+        hosts_up: get("net/up"),
+        hosts_down: rows("probes").iter().filter(|r| r["ok"] == false).filter_map(|r| r["target"].as_str().map(str::to_string)).collect(),
+        clock: clock.map(|c| (c.bad, c.why)),
+        ..Default::default()
+    }
+}
+
+/// The look for a newer release: when to ask next (none: now), and what was found.
+struct UpdateCheck {
+    asks: Every,
+    next: Option<Instant>,
+    newer: Option<Value>,
+}
+
+impl Default for UpdateCheck {
+    fn default() -> UpdateCheck {
+        UpdateCheck { asks: UPDATES, next: None, newer: None }
+    }
+}
+
+impl UpdateCheck {
+    /// Whether to ask at `now`: if so, taken as not answered until it is ([`UpdateCheck::answered`]).
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.next.is_none_or(|t| now >= t);
+        if due {
+            self.next = Some(now + self.asks.asked(false));
         }
-        self.level = level;
+        due
+    }
+
+    /// GitHub's answer at `now`, for the version `running`. No answer: what was known stays, and it's
+    /// asked again when `due` said.
+    fn answered(&mut self, latest: Result<(String, String), String>, running: &str, now: Instant) {
+        if let Ok(latest) = latest {
+            (self.next, self.newer) = (Some(now + self.asks.asked(true)), newer_app(latest, running));
+        }
     }
 }
 
@@ -267,6 +356,22 @@ mod tests {
         assert_eq!(newer_app(rel("v0.3.7"), "0.3.8"), None, "older");
         assert!(newer_app(rel("v0.4.0"), "0.4.0-rc1").is_some(), "a release after its prerelease");
         assert_eq!(newer_app(rel("nightly"), "0.3.8"), None, "not a version");
+    }
+
+    /// Asked at once, then a day after an answer; an hour after none, what was known staying.
+    #[test]
+    fn a_look_that_gets_no_answer_is_made_again_within_the_hour() {
+        let (mut u, t) = (UpdateCheck::default(), Instant::now());
+        let (hour, day) = (Duration::from_secs(3600), Duration::from_secs(24 * 3600));
+        let none = || Err("offline".to_string());
+        assert!(u.due(t) && !u.due(t), "at the start, once");
+        u.answered(none(), "0.3.8", t);
+        assert!(!u.due(t + hour / 2) && u.due(t + hour));
+        let t = t + hour;
+        u.answered(Ok(("v0.4.0".into(), "page".into())), "0.3.8", t);
+        assert!(!u.due(t + hour) && u.due(t + day));
+        u.answered(none(), "0.3.8", t + day);
+        assert_eq!(u.newer.as_ref().map(|n| &n["version"]), Some(&json!("0.4.0")), "still known");
     }
 
     /// Asks the real GitHub API (needs the network): `cargo test -p trunk-pro -- --ignored live`.

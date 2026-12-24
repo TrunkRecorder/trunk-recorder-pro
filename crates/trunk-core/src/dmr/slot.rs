@@ -23,6 +23,7 @@ pub const DT_MBC_HEADER: u8 = 4;
 pub const DT_MBC_CONTINUATION: u8 = 5;
 pub const DT_DATA_HEADER: u8 = 6;
 pub const DT_IDLE: u8 = 9;
+pub const DT_USBD: u8 = 11;
 
 pub fn data_type_name(dt: u8) -> &'static str {
     match dt {
@@ -182,7 +183,7 @@ pub struct SlotDecoder {
     data_acc: Option<(u8, Vec<f32>, u32)>,
     /// Colour code of the last good slot type / EMB.
     pub color_code: Option<u8>,
-    /// Voice codewords / BPTC blocks decoded / with a bad CRC, over the slot's life.
+    /// Voice codewords, and blocks (BPTC and embedded link control) decoded / failing their check, over the slot's life.
     pub voice_frames: u64,
     pub good_blocks: u64,
     pub bad_blocks: u64,
@@ -291,9 +292,11 @@ impl SlotDecoder {
                     self.emb_acc = Some((acc, n));
                     lc
                 });
+                // A block either way, as a BPTC block is: good when its checksum passes.
                 match lc {
                     Some(lc) => {
                         self.emb_acc = None;
+                        self.good_blocks += 1;
                         out.push(SlotEvent::Lc { lc, from: LcFrom::Embedded });
                     }
                     None => self.bad_blocks += 1,
@@ -323,6 +326,8 @@ impl SlotDecoder {
             DT_CSBK => (Some(fec::crc16_ok(&blk.bits, fec::MASK_CSBK)), Lc([0; 9])),
             DT_MBC_HEADER => (Some(fec::crc16_ok(&blk.bits, fec::MASK_MBC_HEADER)), Lc([0; 9])),
             DT_PI_HEADER => (Some(fec::crc16_ok(&blk.bits, fec::MASK_PI)), Lc([0; 9])),
+            // Unified Single Block Data: CRC-CCITT under its own mask (ETSI TS 102 361-1 Table B.21).
+            DT_USBD => (Some(fec::crc16_ok(&blk.bits, fec::MASK_USBD)), Lc([0; 9])),
             _ => (None, Lc([0; 9])),
         };
         // A CRC that passes on a block the BPTC couldn't make whole is chance.
@@ -344,7 +349,8 @@ impl SlotDecoder {
         }
         let soft = b.info196_soft();
         let (blk, mut checked, mut lc) = Self::check(dt, &soft);
-        if let Some(c) = checked.filter(|_| dt != DT_DATA_HEADER) {
+        // (Not packet headers' or USBD's: a system's own use of either doesn't say its CRCs are keyed.)
+        if let Some(c) = checked.filter(|_| !matches!(dt, DT_DATA_HEADER | DT_USBD)) {
             if c {
                 self.keyed_votes = if self.keyed { self.keyed_votes - 1 } else { 0 };
                 if self.keyed_votes <= -UNKEYED_AFTER {
@@ -387,8 +393,8 @@ impl SlotDecoder {
                 }
             }
         }
-        // Packet headers never use the keyed-CRC exception.
-        if dt == DT_DATA_HEADER { ok = checked == Some(true); }
+        // Packet headers and USBD never use the keyed-CRC exception.
+        if matches!(dt, DT_DATA_HEADER | DT_USBD) { ok = checked == Some(true); }
         let bytes: [u8; 12] = pack(&blk.bits).try_into().unwrap();
         if ok && checked == Some(false) && matches!(dt, DT_VOICE_LC_HEADER | DT_TERMINATOR_LC) {
             // Keyed: the RS check bytes are no use; take the LC as it came.

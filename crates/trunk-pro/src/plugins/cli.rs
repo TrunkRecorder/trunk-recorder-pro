@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use trunk_recorder_plugin::{Level, Outcome, State, SystemInfo};
+use trunk_core::trunk::SystemId;
+use trunk_recorder_plugin::{Outcome, State, SystemInfo, Topic};
 
 use super::store::{self, Listing};
 use super::{describe, executable, plugins_dir, AudioSettings, Note, PluginHost, Spec};
-use crate::config::{Config, PluginSetup};
+use crate::config::{Config, CopyId, PluginSetup};
 use crate::{die, Args};
 
 pub fn run(a: &Args) {
@@ -57,6 +58,7 @@ trunk-pro plugin run <executable | id> [<call.json | folder>…] [options]
     what it says; then stop it. A folder means the calls in it (the newest
     --limit, default 10). An id runs an installed plugin with its settings
     from the config (its `plugins` entry and each system's).
+    --copy 2               which copy of it, by number (default: the first)
     --settings file.json   its settings: {\"config\": {…}, \"systems\": {\"<shortName>\": {…}}}
     --capture-dir dir      the calls' capture folder (default: the config's)
     --encoder auto|ffmpeg|afconvert|fdkaac|none   for M4A (default auto)
@@ -99,10 +101,15 @@ fn list(a: &Args) {
     for (id, e) in &all {
         let exe = executable(id, e);
         let what = match describe(&exe) {
-            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.join(", ")),
+            Ok(m) => format!("{} {} — subscribes to {}", m.name, m.version, m.subscribe.iter().map(Topic::name).collect::<Vec<_>>().join(", ")),
             Err(e) => format!("can't run: {e}"),
         };
-        println!("  {id} [{}] {}\n    {what}", if e.enabled { "on" } else { "off" }, exe.display());
+        println!("  {id} [{}] {}\n    {what}", if e.enabled() { "on" } else { "off" }, exe.display());
+        if e.copies.len() > 1 {
+            for c in &e.copies {
+                println!("    copy {} {} [{}]", c.id.0, c.name, if c.enabled { "on" } else { "off" });
+            }
+        }
     }
     let enc = super::Encoder::find(cfg.recording.m4a.encoder);
     println!("M4A encoder ({}): {}", cfg.recording.m4a.encoder.name(), enc.as_ref().map_or("none found (install ffmpeg)", |e| e.name()));
@@ -218,7 +225,7 @@ fn uninstall(a: &Args) {
     if !custom && dir.is_dir() {
         trunk_app::files::remove_dir_all(&dir).unwrap_or_else(|p| die(&format!("Couldn't delete {}. {p}", dir.display())));
     }
-    super::forget(&mut cfg, id);
+    cfg.forget_plugin(id);
     cfg.save(&path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
     println!("{id} {}. Its data folder, {}, is kept.", if custom { "removed (your build isn't touched)" } else { "uninstalled" }, super::data_dir(id).display());
 }
@@ -232,8 +239,12 @@ fn run_calls(a: &Args) {
         let m = describe(Path::new(target)).unwrap_or_else(|e| die(&e));
         (m.id, PathBuf::from(target), Value::Null, BTreeMap::new(), false)
     } else {
+        let copy = CopyId(a.get("copy").map_or(1, |n| n.parse().unwrap_or_else(|_| die(&format!("--copy {n}: a copy's number")))));
         match all_plugins(&cfg).get(target) {
-            Some(e) => (target.clone(), executable(target, e), e.settings.clone(), super::system_settings(&cfg, target, 0), e.share_decrypted),
+            Some(e) => {
+                let c = e.copy(copy).unwrap_or_else(|| die(&format!("{target} has no copy {}", copy.0)));
+                (target.clone(), executable(target, e), c.settings.clone(), super::system_settings(&cfg, target, copy), c.share_decrypted)
+            }
             None => die(&format!("{target}: no such file, and no plugin by that id")),
         }
     };
@@ -243,12 +254,9 @@ fn run_calls(a: &Args) {
         None => std::env::temp_dir().join(format!("trunk-pro-plugin-run-{id}")),
     };
     eprintln!("Data folder: {}", data_dir.display());
-    let mut spec = Spec { id, copy: 0, exe, config, systems, data_dir: Some(data_dir), share_decrypted, off: Default::default(), sites_off: Default::default() };
-    if let Some(s) = a.get("settings") {
-        let v: Value = std::fs::read_to_string(s).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| die(&format!("{s}: not JSON")));
-        spec.config = v.get("config").cloned().unwrap_or(Value::Null);
-        spec.systems = v.get("systems").and_then(|s| serde_json::from_value(s.clone()).ok()).unwrap_or_default();
-    }
+    let mut spec = Spec { id, copy: CopyId::FIRST, name: String::new(), exe, config, systems, data_dir: Some(data_dir), share_decrypted, off: Default::default(), sites_off: Default::default() };
+    let from_file: Option<Value> =
+        a.get("settings").map(|s| std::fs::read_to_string(s).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| die(&format!("{s}: not JSON"))));
     let capture_dir = PathBuf::from(a.get("capture-dir").map(String::from).unwrap_or(cfg.recording.capture_dir.clone()));
     let limit: usize = a.get("limit").and_then(|s| s.parse().ok()).unwrap_or(10);
     let mut calls: Vec<PathBuf> = Vec::new();
@@ -269,82 +277,100 @@ fn run_calls(a: &Args) {
         let name = v["short_name"].as_str().unwrap_or("").to_string();
         if !systems.iter().any(|s| s.info.short_name == name) {
             // (An id no system of the config has.)
-            let id = trunk_core::trunk::SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
-            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, short_name: name, kind: "p25".into(), ..Default::default() } });
+            let id = SystemId(cfg.next_system_id.max(1) + systems.len() as u32);
+            systems.push(super::RunSystem { id, info: SystemInfo { index: systems.len() as u16, id: id.0, short_name: name, kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } });
+        }
+    }
+    if let Some(v) = from_file {
+        spec.config = v.get("config").cloned().unwrap_or(Value::Null);
+        let (known, unknown) = settings_by_name(v.get("systems").unwrap_or(&Value::Null), &systems).unwrap_or_else(|e| die(&e));
+        spec.systems = known;
+        for name in unknown {
+            eprintln!("--settings: no system \"{name}\" in the calls or the config; its settings aren't used");
         }
     }
     let notes: super::host::Notes = Arc::new(print_note);
     let encoder = a.get("encoder").map_or(Ok(Default::default()), |e| serde_json::from_value(serde_json::json!(e))).unwrap_or_else(|_| die("--encoder: auto, ffmpeg, afconvert, fdkaac or none"));
     let audio = AudioSettings { encoder, ..Default::default() };
-    let mut host = PluginHost::start(vec![spec], &audio, &systems, &capture_dir, notes);
+    let mut host = PluginHost::start(vec![spec], &audio, &systems, &super::sources_of(&cfg), &capture_dir, notes);
     if host.is_empty() {
         std::process::exit(1);
     }
     eprintln!("M4A: {}", host.encoder().unwrap_or("none"));
     for (p, json) in &loaded {
         let record = serde_json::from_str::<trunk_recorder_plugin::CallRecord>(json);
-        let system = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name)).map_or(0, |s| s.info.index);
+        // (A file names its system as the run it came from did: the one here of that name stands for it.)
+        let found = record.as_ref().ok().and_then(|r| systems.iter().find(|s| s.info.short_name == r.short_name));
+        let (system, id) = found.map_or((0, 0), |s| (s.info.index, s.id.0));
         // Its key: relative to the capture folder (absolute when it isn't in there).
         let base = p.with_extension("");
         let rel = base.strip_prefix(&capture_dir).map(Path::to_path_buf).unwrap_or(base.clone());
         // (A call JSON that can't be read is taken for a decrypted one.)
-        let decrypted = record.as_ref().map_or(true, |r| r.decrypted);
-        let record = record.unwrap_or_default();
+        let record = trunk_recorder_plugin::CallRecord { system_id: id, ..record.unwrap_or(trunk_recorder_plugin::CallRecord { decrypted: true, ..Default::default() }) };
+        let taking = host.plugin_audio(&record);
         // (An .m4a made here for a plugin that wants one, as the recorder's finish thread would.)
         let mut files = super::host::files_on_disk(&base);
-        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && host.plugin_audio(system, &record, decrypted).m4a) {
+        if let Some((e, kbps)) = host.encoder_settings().filter(|_| files.m4a.is_none() && taking.m4a) {
             let to = PathBuf::from(format!("{}.m4a", base.display()));
             if e.m4a(&std::fs::read(&files.wav).unwrap_or_default(), &to, *kbps, &trunk_app::tags::Tags::of(&record, crate::runtime::local_offset(record.start_time))).is_ok() {
                 files.m4a = Some(to);
             }
         }
-        host.concluded(system, &rel.to_string_lossy().replace('\\', "/"), record, files, decrypted);
+        host.concluded(system, &rel.to_string_lossy().replace('\\', "/"), record, files, &taking.takers);
     }
     let grace: f64 = a.get("grace").and_then(|s| s.parse().ok()).unwrap_or(30.0);
     host.shutdown(Duration::from_secs_f64(grace));
+}
+
+/// A settings file's `systems` (by short name, as its author knows them) by the id each has in this
+/// run of `systems`; and the names that are none of them.
+fn settings_by_name(by_name: &Value, systems: &[super::RunSystem]) -> Result<(BTreeMap<SystemId, Value>, Vec<String>), String> {
+    let entries = match by_name {
+        Value::Null => return Ok(Default::default()),
+        Value::Object(o) => o,
+        _ => return Err("--settings: \"systems\" should be {\"<shortName>\": {…}}".into()),
+    };
+    let (mut known, mut unknown) = (BTreeMap::new(), Vec::new());
+    for (name, v) in entries {
+        match systems.iter().find(|s| s.info.short_name == *name) {
+            Some(s) => _ = known.insert(s.id, v.clone()),
+            None => unknown.push(name.clone()),
+        }
+    }
+    Ok((known, unknown))
 }
 
 fn print_note(n: Note) {
     match n {
         Note::Log { plugin, level, text } => {
             let who = if plugin.is_empty() { "host".to_string() } else { plugin };
-            let lv = match level {
-                Level::Error => "error",
-                Level::Warn => "warn",
-                Level::Info => "info",
-                Level::Debug => "debug",
-            };
-            eprintln!("[{who}] {lv}: {text}");
+            eprintln!("[{who}] {}: {text}", level.name());
         }
         Note::State { plugin, state, message } => {
-            let s = match state {
-                State::Ok => "ok",
-                State::Warning => "warning",
-                State::Error => "error",
-            };
-            eprintln!("[{plugin}] status {s}: {message}");
+            eprintln!("[{plugin}] status {}: {message}", state.key());
         }
-        Note::Notice { plugin, key: Some(key), state, message } => {
-            let s = match state {
-                Some(State::Ok) => "ok",
-                Some(State::Warning) => "warning",
-                Some(State::Error) => "error",
-                None => "cleared",
-            };
+        Note::Notice { plugin, key, state, message } => {
+            let s = state.map_or("cleared", State::key);
             eprintln!("[{plugin}] notice {key} {s}: {message}");
         }
-        Note::Notice { .. } => {}
+        Note::Ended { .. } => {}
         Note::Result { plugin, path, outcome, message, url, .. } => {
             let mark = match outcome {
                 Outcome::Ok => "✓",
-                Outcome::Skipped => "–",
+                Outcome::Skipped | Outcome::Declined => "–",
                 Outcome::Failed => "✗",
             };
             let extra = [message, url].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
             println!("[{plugin}] {mark} {path} {extra}");
         }
+        Note::NoResult { plugin, path } => {
+            eprintln!("[{plugin}] no result within an hour: {path}");
+        }
         Note::Metrics { plugin, metrics } => {
             eprintln!("[{plugin}] metrics: {}", serde_json::to_string(&metrics).unwrap_or_default());
+        }
+        Note::Alert { plugin, alert, .. } => {
+            eprintln!("[{plugin}] alert: {}", serde_json::to_string(&alert).unwrap_or_default());
         }
     }
 }
@@ -370,4 +396,21 @@ fn newest_calls(dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = found.into_values().rev().flatten().take(limit).collect();
     v.reverse();
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_settings_file_names_systems_by_short_name() {
+        let system = |id: u32, name: &str| super::super::RunSystem { id: SystemId(id), info: SystemInfo { short_name: name.into(), ..Default::default() } };
+        let systems = [system(4, "county"), system(9, "city")];
+        let (known, unknown) = settings_by_name(&json!({ "4": {}, "city": { "apiKey": "k" }, "elsewhere": {} }), &systems).unwrap();
+        assert_eq!(known, BTreeMap::from([(SystemId(9), json!({ "apiKey": "k" }))]));
+        assert_eq!(unknown, ["4", "elsewhere"], "a name, not an id; said, not dropped");
+        assert_eq!(settings_by_name(&Value::Null, &systems).unwrap(), Default::default());
+        assert!(settings_by_name(&json!([{}]), &systems).is_err());
+    }
 }

@@ -745,7 +745,7 @@ fn decode_ambe2450_parms(d: &[u8; 49], cur: &mut Parms, prev: &mut Parms) -> Amb
 /// What the vocoder made of a frame (the plugin SDK's: a frame carries it).
 pub use trunk_recorder_plugin::FrameKind as Kind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Profile {
     /// mbelib's behaviour exactly.
     Mbelib,
@@ -756,6 +756,7 @@ pub enum Profile {
     /// Recorder's `softVocoder: false`), with the same concealment rules and
     /// thresholds as `Enhanced`; AMBE as `Enhanced`. Listeners on WMATA found
     /// it the most natural-sounding (tools/vocoder-shootout).
+    #[default]
     Fixed,
 }
 
@@ -840,6 +841,13 @@ const SOFT_REPEAT: Repeat = Repeat { e0: 4, et: 16.0, both: true };
 /// TIA-102.BABA-A §7.7's rule, for hard-decision counts: E0 ≥ 2 and
 /// ET ≥ 10 + 40·ER (eqs. 97, 98). op25 and Trunk Recorder repeat on either.
 const HARD_REPEAT: Repeat = Repeat { e0: 2, et: 10.0, both: true };
+
+/// Whether Phase 1 frame `u` may be no voice at all: lost, a pitch no encoder sends, or as many
+/// errors as TIA's rule repeats a frame for (the soft rule plays some of those). Alone it says
+/// nothing for sure: a fade does the same to voice.
+pub fn imbe_doubtful(u: &[u32; 8], e0: u32, et: u32, erased: bool) -> bool {
+    erased || !crate::p25::crypt::imbe_voice(u) || HARD_REPEAT.hit(e0 >= HARD_REPEAT.e0, et as f64 >= HARD_REPEAT.et)
+}
 
 impl Decoder {
     pub fn new(rand: Rng, profile: Profile) -> Self {

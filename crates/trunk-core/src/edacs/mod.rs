@@ -64,6 +64,11 @@ pub struct ProVoice {
 }
 
 impl ProVoice {
+    /// The channel's rate, samples/s.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
     pub fn new(rate: f64, seed: u32, profile: mbe::Profile) -> Self {
         let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), profile);
         vocoder.hard_fec();
@@ -231,6 +236,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// A ProVoice transmission is over when its frames stop, as an analog one's is when its squelch shuts: its
+    /// channel says so once ([`TrackerOut::Ended`]), after its voice, so a call can end on it.
+    #[test]
+    fn provoice_frames_stopping_end_the_transmission() {
+        use crate::trunk::voice::{build, Decoding, VoiceKind, VoiceSpec};
+        let rate = 37_500.0;
+        let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
+        for c in speech_frames(40).chunks(4) {
+            bits.extend(provoice::frame_bits(&[c[0], c[1], c[2], c[3]]));
+        }
+        let mut iq = modulate(&bits, rate, 2600.0, 400.0);
+        iq.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), rate as usize));
+        let mut v = build(&VoiceSpec::for_channel(VoiceKind::ProVoice, rate, 0.0, 851e6, 0.0, &Decoding::default()));
+        let mut out = Vec::new();
+        for block in iq.chunks(1024) {
+            v.push(block, &mut out);
+        }
+        let ended: Vec<usize> = out.iter().enumerate().filter(|(_, o)| matches!(o.out, TrackerOut::Ended)).map(|(i, _)| i).collect();
+        let last_audio = out.iter().rposition(|o| matches!(o.out, TrackerOut::Audio(..))).expect("its voice");
+        assert_eq!(ended.len(), 1, "once");
+        assert!(ended[0] > last_audio, "after its voice");
+    }
+
     /// Wideband IQ: an EDACS control channel granting a call on LCN 3, and
     /// the call's voice there — ProVoice, or analog FM (a 1 kHz tone) — makes
     /// a recorded call of that kind. `seed`: the noise's.
@@ -275,7 +303,7 @@ pub(crate) mod tests {
         noise(&mut iq, 0.02, seed);
         let ecfg = EngineConfig {
             systems: vec![SystemConfig::trunked("nycomco", vec![SiteConfig { control_channels: vec![cc_hz], protocol: crate::trunk::Protocol::Edacs(cfg), ..Default::default() }])],
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();

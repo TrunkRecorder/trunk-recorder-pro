@@ -19,6 +19,8 @@ use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use trunk_app::backoff::{Backoff, Every};
+
 /// The time now, Unix seconds.
 pub fn unix_s() -> f64 {
     unix_s_of(SystemTime::now())
@@ -49,10 +51,9 @@ const RADIO_SANE_MS: f64 = 600_000.0;
 /// A wall clock jump of this much or more between two looks is a step.
 const STEP_MS: f64 = 500.0;
 /// How often the time server is asked (a public pool asks for no more than
-/// every minute or so), how soon again after it didn't answer, and how often
-/// the OS's time service is asked what it follows.
-const TIME_EVERY: Duration = Duration::from_secs(15 * 60);
-const TIME_RETRY: Duration = Duration::from_secs(2 * 60);
+/// every minute or so), and how often the OS's time service is asked what it
+/// follows.
+const TIME: Every = Every::new(Duration::from_secs(15 * 60), Backoff::fixed(Duration::from_secs(2 * 60)));
 const SERVICE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// A radio system's clock against the recording's, as the session hears it.
@@ -235,6 +236,7 @@ impl Clock {
         let _ = std::thread::Builder::new().name("clock".into()).spawn(move || {
             let (mut next_time, mut next_service) = (Instant::now(), Instant::now());
             let mut asked: Option<String> = None;
+            let mut time = TIME;
             loop {
                 let server = server();
                 if server != asked {
@@ -244,7 +246,7 @@ impl Clock {
                 }
                 if let Some(s) = server.as_deref().filter(|_| Instant::now() >= next_time) {
                     let ok = me.measure(s);
-                    next_time = Instant::now() + if ok { TIME_EVERY } else { TIME_RETRY };
+                    next_time = Instant::now() + time.asked(ok);
                 }
                 if Instant::now() >= next_service {
                     let service = service();
@@ -299,35 +301,28 @@ impl Clock {
     }
 
     /// Once a tick: read what the OS says, watch for a step, and judge with
-    /// warning threshold `warn_ms`. The events it's worth (a step, the clock
-    /// going off or right).
-    pub fn look(&self, warn_ms: f64) -> Vec<trunk_app::stats::MonitorEvent> {
-        use trunk_app::stats::MonitorEvent;
+    /// warning threshold `warn_ms` (the verdict, [`Clock::verdict`], is the
+    /// computer's `clockOff` problem). A step, if it stepped: the event it is.
+    pub fn look(&self, warn_ms: f64) -> Option<trunk_app::stats::MonitorEvent> {
         let os = os_clock();
         let now = unix_s();
         let mut x = self.inner.lock().unwrap();
-        let mut events = Vec::new();
-        if let Some(by_ms) = x.steps.check() {
-            events.push(MonitorEvent::ClockStep { by_ms: by_ms.round() });
-        }
+        let step = x.steps.check().map(|by_ms| trunk_app::stats::MonitorEvent::ClockStep { by_ms: by_ms.round() });
         x.health.os = os;
         x.health.warn_ms = Some(warn_ms);
         x.health.drift_ms = x.recording.map(|(epoch, at)| unix_ms() as f64 - (epoch + at.elapsed().as_secs_f64() * 1000.0));
-        let problem = x.health.problem(now);
-        let level = |p: &Option<Problem>| p.as_ref().map_or(0, |p| 1 + p.bad as u8);
-        let (was, is) = (level(&x.problem), level(&problem));
-        if is > was {
-            events.extend(problem.as_ref().map(|p| MonitorEvent::ClockOff { why: p.why.clone(), bad: p.bad }));
-        } else if is == 0 && was > 0 {
-            events.push(MonitorEvent::ClockOk {});
-        }
-        x.problem = problem;
-        events
+        x.problem = x.health.problem(now);
+        step
     }
 
     /// Whether the clock calls are stamped by is off, as of the last look (a call's `clock_off`).
     pub fn off(&self) -> bool {
         self.inner.lock().unwrap().problem.is_some()
+    }
+
+    /// What's wrong with it as of the last look, if anything ([`Health::problem`]).
+    pub fn verdict(&self) -> Option<Problem> {
+        self.inner.lock().unwrap().problem.clone()
     }
 
     /// The clock into `sink` (`clock/…`) and the `platform` message's `clock`
@@ -738,22 +733,21 @@ mod tests {
         assert_eq!(parse_timesyncd("ServerName=\nServerAddress=\nNTPMessage={}\n", None), None, "not synchronizing to anything");
     }
 
-    /// One look judges once: the events say when it changes, and every
+    /// One look judges once: its verdict (the computer's problem) changes with it, and every
     /// finished call reads the same verdict.
     #[test]
     fn a_look_judges_once_for_everything() {
-        use trunk_app::stats::MonitorEvent;
         let clock = Clock::default();
         let measure = |offset_ms: f64| clock.inner.lock().unwrap().health.measured = Some((Measured { offset_ms, delay_ms: 20.0, stratum: 2 }, unix_s()));
-        let kinds = |v: Vec<MonitorEvent>| v.into_iter().filter(|e| !matches!(e, MonitorEvent::ClockStep { .. })).collect::<Vec<_>>();
         measure(12.0);
-        assert!(kinds(clock.look(250.0)).is_empty());
-        assert!(!clock.off());
+        clock.look(250.0);
+        assert!(clock.verdict().is_none() && !clock.off());
         measure(-900.0);
-        assert!(matches!(kinds(clock.look(250.0)).as_slice(), [MonitorEvent::ClockOff { bad: false, .. }]));
+        clock.look(250.0);
+        assert!(clock.verdict().is_some_and(|p| !p.bad));
         assert!(clock.off(), "a finished call is marked");
-        assert!(kinds(clock.look(250.0)).is_empty(), "said once");
-        assert!(matches!(kinds(clock.look(1000.0)).as_slice(), [MonitorEvent::ClockOk {}]), "the user's threshold, at once");
+        clock.look(1000.0);
+        assert!(clock.verdict().is_none(), "the user's threshold, at once");
         assert!(!clock.off());
         struct Gauges(Vec<String>);
         impl trunk_core::metrics::Sink for Gauges {

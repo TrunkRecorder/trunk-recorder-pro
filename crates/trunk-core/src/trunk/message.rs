@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::calls::Voice;
+use super::identity::{IdField, Identity};
 use crate::p25::osp::{Answer, Channel, HarrisMember, Identifier, Msg, Osp, ServiceOptions, MFID_MOTOROLA};
 
 /// A channel table learned from the air (DMR, NXDN, EDACS) as `channel=hz`
@@ -147,6 +148,33 @@ impl ChannelTable {
     }
 }
 
+/// What the air says something is, now and then and sometimes wrongly (an EDACS LCN's frequency, an LTR
+/// repeater's LCN): votes for each answer, weighted; one is taken once it has `min` and twice any other's.
+#[derive(Clone, Debug)]
+pub struct Votes<K, V> {
+    votes: BTreeMap<(K, V), f32>,
+    min: f32,
+}
+
+impl<K: Ord + Copy, V: Ord + Copy> Votes<K, V> {
+    pub fn new(min: f32) -> Self {
+        Votes { votes: BTreeMap::new(), min }
+    }
+
+    /// `weight` votes that `k` is `v`.
+    pub fn add(&mut self, k: K, v: V, weight: f32) {
+        *self.votes.entry((k, v)).or_default() += weight;
+    }
+
+    /// What `k` is, once one answer has enough votes and twice any other's.
+    pub fn winner(&self, k: K) -> Option<V> {
+        let mut v: Vec<(f32, V)> = self.votes.iter().filter(|&(&(x, _), _)| x == k).map(|(&(_, v), &n)| (n, v)).collect();
+        v.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let &(best, answer) = v.first()?;
+        (best >= self.min && best >= 2.0 * v.get(1).map_or(0.0, |x| x.0)).then_some(answer)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MessageType {
     Grant,
@@ -182,6 +210,8 @@ pub enum MessageType {
     Queued,
     /// A radio's emergency button (`source`, on `talkgroup`).
     EmergencyAlarm,
+    /// A call ended (`talkgroup` its group, or the radio it's to).
+    Release,
     /// The site's base station ID (`callsign`).
     BaseStationId,
     #[default]
@@ -230,9 +260,34 @@ impl MessageType {
             Deny => "deny",
             Queued => "queued",
             EmergencyAlarm => "emergency_alarm",
+            Release => "release",
             BaseStationId => "base_station_id",
             Unknown => "unknown",
         }
+    }
+}
+
+impl Message {
+    /// The radio and what this message says it did, when it says one did: the one rule for which
+    /// control channel messages are unit events (the `unit` topic, the radio registry). A grant for
+    /// a talkgroup is a call's, and isn't one.
+    pub fn unit_what(&self) -> Option<(u32, trunk_recorder_plugin::UnitWhat)> {
+        use trunk_recorder_plugin::UnitWhat;
+        let what = match self.kind {
+            MessageType::Registration => UnitWhat::Registration,
+            MessageType::Deregistration => UnitWhat::Deregistration,
+            MessageType::Affiliation => UnitWhat::Affiliation,
+            MessageType::Acknowledge => UnitWhat::Acknowledge,
+            MessageType::Location => UnitWhat::Location,
+            MessageType::DataGrant => UnitWhat::DataGrant,
+            MessageType::UuAnsReq => UnitWhat::AnswerRequest,
+            MessageType::UuVGrant | MessageType::PhoneGrant => UnitWhat::PrivateCall,
+            MessageType::CallAlert => UnitWhat::CallAlert,
+            MessageType::EmergencyAlarm => UnitWhat::EmergencyAlarm,
+            _ => return None,
+        };
+        // (A message that names no radio, or radio 0, says nothing of one.)
+        u32::try_from(self.source).ok().filter(|&u| u != 0).map(|unit| (unit, what))
     }
 }
 
@@ -274,41 +329,40 @@ pub struct Message {
     pub system_time_ms: Option<(i64, bool)>,
     /// Standalone packet-data GPS: attributed by the packet header, without a voice call.
     pub position: Option<crate::position::Position>,
+    /// [`MessageType::Adjacent`]: the neighbouring site's address, in the fields its kind's sites state
+    /// ([`super::identity::site_fields`]).
+    pub neighbour: Identity,
     /// Human-readable summary, as Trunk Recorder logs it.
     pub meta: String,
 }
 
-/// A neighbouring site a control channel announces, by its address: P25's
-/// WACN, System ID, RFSS and site (another system's, for a neighbouring
-/// system); NXDN's system and site (WACN and RFSS 0).
+/// A neighbouring site a control channel announces: its address, as a site's own identity is written
+/// (P25 its WACN, System ID, RFSS and site, another system's for a neighbouring system; NXDN its system
+/// and site; LTR-Net its site; TETRA its MCC, network and location area), and its control channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjacentSite {
-    pub wacn: u32,
-    pub sys_id: u32,
-    pub rfss: u32,
-    pub site: u32,
+    pub identity: trunk_recorder_plugin::SiteIdentity,
     pub freq_hz: u64,
 }
 
 /// The neighbouring sites a control channel has announced
 /// ([`MessageType::Adjacent`] with a channel), each once by its address.
 #[derive(Clone, Debug, Default)]
-pub struct Neighbours(BTreeMap<(u32, u32, u32, u32), AdjacentSite>);
+pub struct Neighbours(BTreeMap<Identity, u64>);
 
 impl Neighbours {
     /// Takes `m`'s neighbour, if it announces one whose channel resolved.
     pub fn hear(&mut self, m: &Message) {
-        if m.kind == MessageType::Adjacent && m.freq_hz != 0 {
-            let a = AdjacentSite { wacn: m.wacn, sys_id: m.sys_id, rfss: m.rfss, site: m.site, freq_hz: m.freq_hz };
-            self.0.insert((a.wacn, a.sys_id, a.rfss, a.site), a);
+        if m.kind == MessageType::Adjacent && m.freq_hz != 0 && !m.neighbour.is_empty() {
+            self.0.insert(m.neighbour.clone(), m.freq_hz);
         }
     }
     pub fn clear(&mut self) {
         self.0.clear();
     }
     pub fn list(&self) -> Vec<AdjacentSite> {
-        self.0.values().copied().collect()
+        self.0.iter().map(|(id, &freq_hz)| AdjacentSite { identity: id.to_site(), freq_hz }).collect()
     }
 }
 
@@ -316,7 +370,7 @@ impl Neighbours {
 /// A date and time to the micro-slot (7.5 ms; 8000 a minute) as Unix ms,
 /// None when a field is out of range. P25's system time is UTC (its local
 /// offset is sent apart).
-fn unix_ms(y: u16, mo: u8, d: u8, h: u8, mi: u8, us: u16) -> Option<i64> {
+pub(crate) fn unix_ms(y: u16, mo: u8, d: u8, h: u8, mi: u8, us: u16) -> Option<i64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || us >= 8000 {
         return None;
     }
@@ -443,12 +497,9 @@ fn algid_name(algid: u8) -> String {
     }
 }
 
-fn mhz(hz: u64) -> String {
-    if hz == 0 {
-        "?".into()
-    } else {
-        format!("{:.5}", hz as f64 / 1e6)
-    }
+/// A frequency a message names ([`crate::mhz`]); "? MHz" when it couldn't be worked out.
+pub(crate) fn freq(hz: u64) -> String {
+    if hz == 0 { "? MHz".into() } else { crate::mhz(hz as f64) }
 }
 
 /// One per system: what its control channel says ([`Osp`]), as
@@ -551,7 +602,7 @@ impl P25Parser {
                 opts(&mut m, *so);
                 self.on(&mut m, *ch);
                 (m.kind, m.talkgroup, m.source) = (MessageType::Grant, *group as u32, *source as i64);
-                m.meta = format!("Grant TG {} {} MHz src {}{}{}", m.talkgroup, mhz(m.freq_hz), m.source, slot(&m), enc(&m));
+                m.meta = format!("Grant TG {} {} src {}{}{}", m.talkgroup, freq(m.freq_hz), m.source, slot(&m), enc(&m));
             }
             Msg::GroupVoiceUpdate { calls } | Msg::MotPatchUpdate { calls } => {
                 let what = if matches!(o.msg, Msg::MotPatchUpdate { .. }) { "Patch update SG" } else { "Update TG" };
@@ -559,7 +610,7 @@ impl P25Parser {
                     let mut u = m.clone();
                     self.on(&mut u, ch);
                     (u.kind, u.talkgroup) = (MessageType::Update, group as u32);
-                    u.meta = format!("{what} {group} {} MHz{}", mhz(u.freq_hz), slot(&u));
+                    u.meta = format!("{what} {group} {}{}", freq(u.freq_hz), slot(&u));
                     out.push(u);
                 }
                 return out;
@@ -568,7 +619,7 @@ impl P25Parser {
                 opts(&mut m, *so);
                 self.on(&mut m, *ch);
                 (m.kind, m.talkgroup) = (MessageType::Update, *group as u32);
-                m.meta = format!("Explicit update TG {} {} MHz{}{}", m.talkgroup, mhz(m.freq_hz), slot(&m), enc(&m));
+                m.meta = format!("Explicit update TG {} {}{}{}", m.talkgroup, freq(m.freq_hz), slot(&m), enc(&m));
             }
             Msg::UnitVoiceGrant { opts: so, ch, target, source, .. } | Msg::UnitVoiceUpdate { opts: so, ch, target, source, .. } => {
                 if let Some(so) = so {
@@ -578,7 +629,7 @@ impl P25Parser {
                 let grant = matches!(o.msg, Msg::UnitVoiceGrant { .. });
                 m.kind = if grant { MessageType::UuVGrant } else { MessageType::UuVUpdate };
                 (m.talkgroup, m.source) = (*target, *source as i64);
-                m.meta = format!("Unit-to-unit {} {source} → {target} {} MHz{}{}", if grant { "grant" } else { "update" }, mhz(m.freq_hz), slot(&m), enc(&m));
+                m.meta = format!("Unit-to-unit {} {source} → {target} {}{}{}", if grant { "grant" } else { "update" }, freq(m.freq_hz), slot(&m), enc(&m));
             }
             Msg::UnitAnswerRequest { opts: so, target, source } => {
                 opts(&mut m, *so);
@@ -592,7 +643,7 @@ impl P25Parser {
                 m.kind = if grant { MessageType::PhoneGrant } else { MessageType::PhoneUpdate };
                 (m.talkgroup, m.source) = (*unit, *unit as i64);
                 let timer = if *timer_ds > 0 { format!(" for {:.1} s", *timer_ds as f64 / 10.0) } else { String::new() };
-                m.meta = format!("Telephone {} unit {unit} {} MHz{}{timer}{}", if grant { "grant" } else { "update" }, mhz(m.freq_hz), slot(&m), enc(&m));
+                m.meta = format!("Telephone {} unit {unit} {}{}{timer}{}", if grant { "grant" } else { "update" }, freq(m.freq_hz), slot(&m), enc(&m));
             }
             Msg::PhoneAnswerRequest { digits, target } => {
                 m.source = *target as i64;
@@ -602,7 +653,7 @@ impl P25Parser {
                 opts(&mut m, *so);
                 self.on(&mut m, *ch);
                 (m.kind, m.source) = (MessageType::DataGrant, *target as i64);
-                m.meta = format!("Data grant unit {target} {} MHz", mhz(m.freq_hz));
+                m.meta = format!("Data grant unit {target} {}", freq(m.freq_hz));
             }
             Msg::Acknowledge { service, source, target } => {
                 (m.kind, m.source) = (MessageType::Acknowledge, *target as i64);
@@ -670,7 +721,7 @@ impl P25Parser {
             }
             Msg::Identifier(i) => {
                 let kind = if i.slots > 1 { format!(", {} slots", i.slots) } else { String::new() };
-                m.meta = format!("IDEN {}: base {} MHz, step {} Hz{kind}", i.iden, mhz(i.base_hz), i.spacing_hz);
+                m.meta = format!("IDEN {}: base {}, step {} Hz{kind}", i.iden, freq(i.base_hz), i.spacing_hz);
                 if i.system.is_none() || i.system == self.system {
                     self.tables.insert(i.iden, Identifier { system: None, ..*i });
                 } else {
@@ -682,7 +733,7 @@ impl P25Parser {
             Msg::RfssStatus { site: s, networked } => {
                 self.on(&mut m, s.ch);
                 (m.kind, m.sys_id, m.rfss, m.site) = (MessageType::SysId, s.sys_id as u32, s.rfss as u32, s.site as u32);
-                m.meta = format!("RFSS status sysid {:x} rfss {} site {} CC {} MHz{}", s.sys_id, s.rfss, s.site, mhz(m.freq_hz), if *networked { "" } else { " (site trunking)" });
+                m.meta = format!("RFSS status sysid {:x} rfss {} site {} CC {}{}", s.sys_id, s.rfss, s.site, freq(m.freq_hz), if *networked { "" } else { " (site trunking)" });
             }
             Msg::NetworkStatus(s) => {
                 // Whether or not the channel resolves: the WACN is what lets
@@ -695,14 +746,16 @@ impl P25Parser {
                 }
                 self.on(&mut m, s.ch);
                 (m.kind, m.wacn, m.sys_id) = (MessageType::Status, wacn, s.sys_id as u32);
-                m.meta = format!("Network status wacn {wacn:x} sysid {:x} CC {} MHz", s.sys_id, mhz(m.freq_hz));
+                m.meta = format!("Network status wacn {wacn:x} sysid {:x} CC {}", s.sys_id, freq(m.freq_hz));
             }
             Msg::AdjacentStatus { site: s, own_plan, conventional, failed, valid, .. } => {
                 // Its WACN: the extended forms say it; the short ADJ_STS_BCST
                 // is this site's, which its network status says.
                 let own = self.system.map(|(w, _)| w);
                 let wacn = s.wacn.or(own);
-                (m.wacn, m.sys_id, m.rfss, m.site) = (wacn.unwrap_or(0), s.sys_id as u32, s.rfss as u32, s.site as u32);
+                let mut at = Identity::default().with(IdField::SysId, s.sys_id as u32).with(IdField::Rfss, s.rfss as u32).with(IdField::Site, s.site as u32);
+                at.set_opt(IdField::Wacn, wacn);
+                m.neighbour = at;
                 // Its channel: on this system's band plan, or (ADJ_STS_BCST_UNC)
                 // on its own system's, when the site has sent that.
                 if *own_plan {
@@ -723,13 +776,13 @@ impl P25Parser {
                     m.kind = MessageType::Adjacent;
                 }
                 let of = wacn.filter(|&w| Some(w) != own).map_or(String::new(), |w| format!(" of WACN {w:x}"));
-                m.meta = format!("Adjacent site {:x}.{} {}{of} CC {} MHz{flags}", s.sys_id, s.rfss, s.site, mhz(m.freq_hz));
+                m.meta = format!("Adjacent site {:x}.{} {}{of} CC {}{flags}", s.sys_id, s.rfss, s.site, freq(m.freq_hz));
             }
             Msg::SecondaryControl { rfss, site, channels } => {
                 for c in channels {
                     let mut u = m.clone();
                     self.on(&mut u, c.ch);
-                    u.meta = format!("Secondary CC rfss {rfss} site {site}: {} MHz", mhz(u.freq_hz));
+                    u.meta = format!("Secondary CC rfss {rfss} site {site}: {}", freq(u.freq_hz));
                     if u.freq_hz != 0 {
                         u.kind = MessageType::ControlChannel;
                     }
@@ -752,7 +805,7 @@ impl P25Parser {
             Msg::MotPatchGrant { protected, ch, sg, source, .. } => {
                 self.on(&mut m, *ch);
                 (m.kind, m.encrypted, m.talkgroup, m.source) = (MessageType::Grant, *protected, *sg as u32, *source as i64);
-                m.meta = format!("Patch grant SG {sg} {} MHz src {source}{}{}", mhz(m.freq_hz), slot(&m), enc(&m));
+                m.meta = format!("Patch grant SG {sg} {} src {source}{}{}", freq(m.freq_hz), slot(&m), enc(&m));
             }
             Msg::MotEmergencyAlarm { group, source } => {
                 (m.kind, m.emergency, m.talkgroup, m.source) = (MessageType::EmergencyAlarm, true, *group as u32, *source as i64);
@@ -762,7 +815,7 @@ impl P25Parser {
                 self.on(&mut m, *ch);
                 m.kind = MessageType::BaseStationId;
                 // (None: the station is identified another way, as by Morse code on that channel.)
-                m.meta = if callsign.is_empty() { format!("Base station ID {} MHz, no call sign", mhz(m.freq_hz)) } else { format!("Base station ID {callsign} {} MHz", mhz(m.freq_hz)) };
+                m.meta = if callsign.is_empty() { format!("Base station ID {}, no call sign", freq(m.freq_hz)) } else { format!("Base station ID {callsign} {}", freq(m.freq_hz)) };
                 m.callsign = Some(callsign.clone()).filter(|c| !c.is_empty());
             }
             Msg::HarrisRegroup { simulselect, sg, member, activate, key_id } => {
@@ -957,7 +1010,8 @@ mod tests {
         };
         let unc = mbt(0x3e, [0x12, 0x29, 0x54], [1, 1], vec![0x10, 0x00, 0x10, 0x00, 0x70, 0xbe, 0xe0, 0x00, 0, 0, 0, 0]);
         let m = p.parse(&unc, 0x443, 0.0).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x954, 1, 1, 0), "its band plan not heard yet");
+        let p25 = |wacn, sys_id, rfss, site| Identity::default().with(IdField::Wacn, wacn).with(IdField::SysId, sys_id).with(IdField::Rfss, rfss).with(IdField::Site, site);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &p25(0xbee00, 0x954, 1, 1), 0), "its band plan not heard yet");
         p.parse(&mbt(0x33, [0x11, 0xbe, 0xe0], [0x09, 0x54], vec![0x09, 0x15, 0x75, 0x62, 0xcb, 0x00, 0x32, 0]), 0x443, 0.0);
         assert!(p.tables.is_empty(), "not this system's");
         assert_eq!(p.parse(&unc, 0x443, 0.0).pop().unwrap().freq_hz, 762_006_250);
@@ -988,7 +1042,8 @@ mod tests {
         assert_ne!(parse(&mut p, 0x3c, 0, adj).pop().unwrap().kind, MessageType::Adjacent, "its WACN not heard yet");
         parse(&mut p, 0x3b, 0, [0x12, 0xbe, 0xe0, 0x03, 0xa9, 0x10, 0x01, 0x70]);
         let m = parse(&mut p, 0x3c, 0, adj).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x3a9, 1, 7, 851_012_500));
+        let at = Identity::default().with(IdField::Wacn, 0xbee00).with(IdField::SysId, 0x3a9).with(IdField::Rfss, 1).with(IdField::Site, 7);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &at, 851_012_500));
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0x73, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0xb3, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
     }

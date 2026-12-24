@@ -3,8 +3,8 @@
 //! Cloudflare Tunnel, or `server.hostname`. A direct way (an address of this
 //! computer's) depends on the address the recorder listens on (`--bind`,
 //! else `server.bind`); a tunnel or proxy running here reaches it on
-//! localhost whatever that is. Sent with the platform figures
-//! (`platform.reach`): Setup → Access and the Interfaces page show it.
+//! localhost whatever that is. Sent as the `reach` message, to control
+//! access alone: Setup → Access and the Interfaces page show it.
 //!
 //! What's found, not what's configured: the computer's addresses (as the
 //! platform sampler reads them), `tailscale status` and `tailscale serve
@@ -100,6 +100,9 @@ pub struct Reach {
     /// This run's address is `--bind`'s, on the command line.
     pub flag: bool,
     pub routes: Vec<Route>,
+    /// The name apps on the local network list it by, while it's announced there ([`crate::advertise`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised: Option<String>,
 }
 
 /// What Tailscale and cloudflared said, of the ways that lead to this port.
@@ -131,8 +134,10 @@ pub fn tailnet(ip: IpAddr) -> bool {
     }
 }
 
-/// An address another device could use: not loopback, unspecified, link-local or multicast.
-fn usable(ip: IpAddr) -> bool {
+/// An address another device could use: not loopback, unspecified, link-local or multicast. The
+/// one rule for it: the routes to this recorder and a SoapyRemote server's address
+/// ([`crate::radio::soapyremote`]) both go by it, and by [`on_virtual`].
+pub fn usable(ip: IpAddr) -> bool {
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_multicast()
@@ -140,6 +145,16 @@ fn usable(ip: IpAddr) -> bool {
             IpAddr::V4(v4) => !v4.is_link_local(),
             IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
         }
+}
+
+/// Network interfaces of containers and virtual machines on this computer (Docker's bridges and their
+/// veths, libvirt's, VirtualBox's, LXD's, Podman's).
+const VIRTUAL: &[&str] = &["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxcbr", "lxdbr", "cni", "podman"];
+
+/// Whether network interface `iface` is a container's or a virtual machine's on this computer
+/// ([`VIRTUAL`]): an address on it is reached from this computer alone.
+pub fn on_virtual(iface: &str) -> bool {
+    VIRTUAL.iter().any(|v| iface.starts_with(v))
 }
 
 /// Whether listening on `bind` takes connections to `ip` (`::` takes IPv4's too, dual-stack).
@@ -169,7 +184,7 @@ pub fn reach(server: &Server, now: IpAddr, port: u16, flag: bool, addrs: &[(Stri
     if now.is_loopback() || now.is_unspecified() {
         routes.push(Route { via: Via::Local, url: format!("{scheme}://localhost:{port}"), iface: None, public: false, direct: false });
     }
-    let reached: Vec<&(String, IpAddr)> = addrs.iter().filter(|(_, ip)| usable(*ip) && covers(now, *ip)).collect();
+    let reached: Vec<&(String, IpAddr)> = addrs.iter().filter(|(iface, ip)| usable(*ip) && !on_virtual(iface) && covers(now, *ip)).collect();
     // A network's: each interface's IPv4 addresses, else (none) its first IPv6 one; and one for the tailnet.
     let mut tailnet_done = false;
     for (iface, ip) in &reached {
@@ -200,7 +215,7 @@ pub fn reach(server: &Server, now: IpAddr, port: u16, flag: bool, addrs: &[(Stri
             routes.push(Route { via: Via::Hostname, url, iface: None, public: false, direct: false });
         }
     }
-    Reach { now: Bind::of(&now.to_string()), saved: Bind::of(&server.bind), flag, routes }
+    Reach { now: Bind::of(&now.to_string()), saved: Bind::of(&server.bind), flag, routes, advertised: None }
 }
 
 /// A URL's host, lowercase.
@@ -293,7 +308,7 @@ pub fn look(port: u16, on_tailnet: bool) -> Found {
         }
     }
     for m in CLOUDFLARED_METRICS {
-        let get = |path: &str| crate::store::get(&format!("http://127.0.0.1:{m}{path}"), 1 << 20, Duration::from_secs(2)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let get = |path: &str| crate::http::get(&format!("http://127.0.0.1:{m}{path}"), 1 << 20, Duration::from_secs(2)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         // (Something else on the port answers /config with no ingress: nothing.)
         if let Some(config) = get("/config") {
             let quick = get("/quicktunnel");
@@ -363,6 +378,9 @@ mod tests {
         assert_eq!(vias(&one), [(Via::Network, "http://192.168.1.100:8080")], "one address: not localhost");
         let docker = reach(&s, ip("0.0.0.0"), 8080, true, &[("eth0".into(), ip("172.17.0.2"))], &Found::default(), true);
         assert_eq!(vias(&docker), [(Via::Local, "http://localhost:8080")], "a container's own address: no other device uses it");
+        let bridges = [("docker0".into(), ip("172.17.0.1")), ("br-69cc77e947b5".into(), ip("172.18.0.1")), ("veth1a2b".into(), ip("fd00::9")), ("eth0".into(), ip("192.168.1.104"))];
+        let host = reach(&s, ip("0.0.0.0"), 8080, false, &bridges, &Found::default(), false);
+        assert_eq!(vias(&host), [(Via::Local, "http://localhost:8080"), (Via::Network, "http://192.168.1.104:8080")], "running Docker: its bridges' addresses are this computer's alone");
     }
 
     /// Tunnels and the host name, whatever's listened on; `server.hostname` once.

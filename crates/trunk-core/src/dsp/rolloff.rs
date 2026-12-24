@@ -18,6 +18,8 @@ use std::sync::Arc;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
+use super::iq_slice::IqSlice;
+
 /// Display width of the spectrum, floor and waterfall, bins.
 pub const DISPLAY_BINS: usize = 1024;
 /// Waterfall rows over the capture.
@@ -115,16 +117,15 @@ impl Profiler {
         (self.frames as f64 / self.want_frames as f64).min(1.0)
     }
 
-    /// Unsigned 8-bit IQ (rtl_sdr).
-    pub fn push_u8(&mut self, bytes: &[u8]) {
-        for p in bytes.chunks_exact(2) {
-            self.push_one(Complex32::new((p[0] as f32 - 127.5) / 127.5, (p[1] as f32 - 127.5) / 127.5));
+    /// A radio's samples in any format ([`IqSlice`]; real samples are made I/Q before they come here).
+    pub fn push_iq<'a>(&mut self, s: impl Into<IqSlice<'a>>) {
+        let s = s.into();
+        if let IqSlice::Iq(iq) = s {
+            return iq.iter().for_each(|&c| self.push_one(c));
         }
-    }
-
-    pub fn push_iq(&mut self, iq: &[Complex32]) {
-        for &s in iq {
-            self.push_one(s);
+        let mut iq = vec![Complex32::default(); s.len()];
+        if s.to_iq(&mut iq) {
+            iq.into_iter().for_each(|c| self.push_one(c));
         }
     }
 

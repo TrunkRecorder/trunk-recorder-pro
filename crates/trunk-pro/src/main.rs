@@ -25,6 +25,7 @@
 //!     --keys keys.json|keys.ekc [--keys-password-file F] (P25 encryption keys for every system: see trunk-app's keys.rs)
 //!     --taps fm.discriminator,voice.air,voice.frames (signal taps saved beside the calls)
 //!     --messages (print every control channel message)
+//!     --find (find signals on other frequencies too, as findSignals does, and list them)
 //!     --summary FILE (each site's control channel blocks as JSON, over all of
 //!     it and, for one of our captures, over the part its live figures cover)
 //!     --min-call s  --max-call s  --min-transmission s (drop short calls, split long
@@ -43,6 +44,7 @@
 //!     DMR: --dmr-trunk (the --cc frequencies are a Capacity Plus / Capacity
 //!     Max / Tier III site's) [--dmr-channels Hz,…] (more voice frequencies to
 //!     watch) [--lcn n=Hz,…] (its channel table) [--color-code N]
+//!     TETRA: --tetra [--tetra-codec folder] (without the codec's tables, calls are followed, not recorded)
 //!     NXDN: --nxdn-trunk typeC|typeD [--nxdn-rate 48|96] [--nxdn-channels Hz,…]
 //!     [--lcn n=Hz,…] [--ran N]
 //!     Conventional channels (with or without --cc): --fm Hz[,Hz…]  --am Hz[,Hz…]  --p25 Hz[,Hz…]
@@ -54,10 +56,10 @@
 //!     List RTL-SDRs, Airspys and SoapySDR devices, whether the USRP (UHD)
 //!     and SoapySDR drivers are installed, and SoapySDR's modules;
 //!     --usrp also searches for USRPs.
-//! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S] [--seconds 10]
+//! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
 //!     Record raw u8 IQ, like rtl_sdr.
 //!
-//! trunk-pro survey [--serial S] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
 //! trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 //! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
 //!     either: [--identify lat,lon[,km]] [--api URL] (FCC licenses near there, from trunkrecorder.pro)
@@ -69,7 +71,7 @@
 //!     voice channels, ppm). --no-gain: keep the default gain rather than
 //!     search for the best.
 //!
-//! trunk-pro rolloff [--serial S] --center Hz [--rate Hz] [--gain dB] [--full]
+//! trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
 //! trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
 //!     How far in from each edge the band's noise floor sags, and the guard
 //!     band to use (as Setup's "Profile roll-off"); JSON (--full: with the
@@ -86,8 +88,10 @@
 //!     Vocode saved frames (the voice.frames signal tap) again.
 //! trunk-pro tool sdr <frames.sdr> [--frames]
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
-//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+//! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
+//! trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+//!     A saved call with its steady noise reduced, as a denoiseDb has its .m4a.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
 //!     Plugins (set up in the config's `plugins`, and each system's): find them in the registry,
@@ -103,6 +107,7 @@
 //! ```
 
 mod access;
+mod advertise;
 mod api_v1;
 mod clock;
 mod corpus;
@@ -113,15 +118,21 @@ mod iq_rules;
 mod iq_send;
 mod directory;
 mod folder;
+mod http;
 mod dmrtool;
 mod interfaces;
 mod kept;
 mod licenses;
+mod radioreference;
 mod logging;
+mod macos;
+mod mdns;
 mod monitor;
 mod nxdntool;
+mod opus_live;
 mod p25synth;
 mod paths;
+mod pause;
 mod perftool;
 mod platform;
 mod snrtool;
@@ -147,6 +158,7 @@ mod toolkit;
 #[cfg(test)]
 mod protocol_tests;
 mod survey;
+mod tetratool;
 mod tool;
 mod tune;
 mod unlock;
@@ -160,6 +172,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use trunk_app::{Output, Session};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::trunk::{ConvConfig, ConvMode, Engine, Voice, Event, DEFAULT_GUARD_HZ};
 
 /// `--key value` / `--flag` arguments after the positionals.
@@ -172,8 +185,8 @@ pub struct Args {
 /// value (`--quiet capture.cu8` is a flag and a positional). `--k=v` sets
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
-    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "threads", "transmissions",
+    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
+    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
 ];
 
 impl Args {
@@ -246,7 +259,7 @@ usage:
       devices (and USRPs with --usrp); shows whether the optional USRP (UHD),
       bladeRF (libbladeRF) and SoapySDR drivers are installed, and which
       SoapySDR modules.
-  trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S] [--seconds 10]
+  trunk-pro capture <out.cu8> --freq Hz [--rate 2400000] [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
       Record raw IQ, like rtl_sdr.
   trunk-pro replay <capture.cu8> --center Hz --rate Hz --cc Hz[,Hz…] [--out calls] …
   trunk-pro replay --source cap.cu8,center,rate [--source …] --cc Hz …
@@ -255,6 +268,7 @@ usage:
   trunk-pro replay <capture> --center Hz --rate Hz --dmr Hz,… --nxdn48 Hz,… --nxdn96 Hz,…
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --dmr-trunk [--dmr-channels Hz,…] [--lcn n=Hz,…] [--color-code N]
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --nxdn-trunk typeC|typeD [--nxdn-rate 48|96] [--nxdn-channels Hz,…] [--lcn n=Hz,…] [--ran N]
+  trunk-pro replay <capture> --center Hz --rate Hz --cc Hz,… --tetra [--tetra-codec folder]
   trunk-pro replay <capture> --center Hz --rate Hz --cc Hz --smartnet 800_standard|800_reband|800_splinter|900|400_custom
   trunk-pro replay <capture> --center Hz --rate Hz --channels channels.csv
   trunk-pro replay <capture folder> --tapes dir
@@ -263,9 +277,10 @@ usage:
       channels, or both). --format cu8|cs16|cf32 (else from the extension),
       --guard Hz (each band edge left unused; 75000), --auto-tune (correct
       the frequency error measured on the control channel), --messages
-      (print every control channel message), --summary file (each site's
+      (print every control channel message), --find (find signals on other
+      frequencies too, and list them), --summary file (each site's
       control channel blocks as JSON), --quiet.
-  trunk-pro survey [--serial S] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
   trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
                    (just these frequencies, MHz: which of a system's sites are heard here)
@@ -274,7 +289,9 @@ usage:
       control channels, then listen to the best one and report its IDs,
       alternates, neighbours, voice channels and the dongle's frequency
       correction (ppm). --no-gain: don't search for the best gain.
-  trunk-pro rolloff [--serial S] --center Hz [--rate Hz] [--gain dB] [--full]
+      --repeat: go on scanning, for channels only on the air now and then, till
+      --seconds or Ctrl-C; each signal is printed as it is found.
+  trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
   trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
       How far in from each edge of the band the noise floor sags, and the
       guard band to leave there (--full: with the spectra and waterfall).
@@ -312,10 +329,13 @@ usage:
       Vocode a call's saved frames (recording setting \"Save vocoder frames\") again.
   trunk-pro tool sdr <frames.sdr> [--frames]
       A saved .sdr file's metadata as MimoSDR reads it, or (--frames) its frames as JSON lines.
-  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns]
+  trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
       The in-band tones (DTMF, KNOX, call progress, single tones) in saved calls, found as a
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
-      call JSON's tone_patterns (JSON lines).
+      call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
+  trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+      A saved call with its steady noise reduced by up to --db (12), as recording.denoiseDb does
+      for its .m4a, and how long that took.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
       list them, show one's manifest, or run one against calls already on
@@ -334,6 +354,14 @@ Docs: https://github.com/TrunkRecorder/trunk-recorder-pro
 ";
 
 fn main() {
+    // A panic is logged with its thread and where it was (the recorder resets what panicked and
+    // goes on: trunk_core::panics), and said on stderr as always.
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = trunk_core::panics::note(info);
+        log::error!("Panic on thread {}: {text}", std::thread::current().name().unwrap_or("?"));
+        said(info);
+    }));
     // Finder may pass a process serial number (-psn_…) to an app bundle.
     let argv: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect();
     match argv.first().map(|s| s.as_str()) {
@@ -356,28 +384,26 @@ fn main() {
 }
 
 fn devices(a: &Args) {
+    let shown = |found: Vec<radio::FoundRadio>| found.iter().for_each(|d| println!("  {}{}", d.label, radio::rates_shown(d)));
     println!("RTL-SDR (built in):");
-    for d in radio::rtl::devices() {
-        println!("  {} · SN {}", d["product"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""));
+    for (index, d) in radio::rtl::found().iter().enumerate() {
+        println!("  index {index} · {}", d.label);
     }
     println!("HackRF (built in):");
-    for d in radio::hackrf::devices() {
-        println!("  {}", d["label"].as_str().unwrap_or(""));
-    }
+    shown(radio::hackrf::found());
     for lib in radio::airspy::Lib::ALL {
-        println!("{}: {}", lib.brand(), radio::airspy::info(lib).detail);
-        for d in radio::airspy::devices(lib) {
-            println!("  {}{}", d["label"].as_str().unwrap_or(""), radio::rates_shown(&d));
-        }
+        // (As the docs and the image's smoke test have it: "Airspy: built in".)
+        println!("{}: built in", lib.brand());
+        shown(radio::airspy::found(lib));
     }
     let bi = radio::bladerf::info();
     println!("bladeRF: {}", bi.detail);
-    for d in radio::bladerf::devices() {
-        println!("  {} · serial {}{}", d["label"].as_str().unwrap_or(""), d["serial"].as_str().unwrap_or(""), radio::rates_shown(&d));
+    for d in radio::bladerf::found() {
+        println!("  {} · serial {}{}", d.label, d.id, radio::rates_shown(&d));
     }
     let ui = radio::uhd::info();
     println!("USRP: {}", ui.detail);
-    if ui.loaded {
+    if ui.available {
         match a.get("usrp") {
             None => println!("  (search with: trunk-pro devices --usrp)"),
             Some(args) => {
@@ -392,7 +418,7 @@ fn devices(a: &Args) {
     }
     let si = radio::soapy::info();
     println!("SoapySDR: {}", si.detail);
-    if si.loaded {
+    if si.available {
         match radio::soapy::modules() {
             None => println!("  modules: (this SoapySDR can't list them)"),
             Some(m) if m.is_empty() => println!("  no modules installed (looked in {})", radio::soapy::search_paths().join(", ")),
@@ -405,7 +431,7 @@ fn devices(a: &Args) {
         }
         match radio::soapy::find() {
             Ok(v) if v.is_empty() => println!("  no devices found"),
-            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d["label"].as_str().unwrap_or(""), d["args"].as_str().unwrap_or(""))),
+            Ok(v) => v.iter().for_each(|d| println!("  {} · {}", d.label, d.id)),
             Err(e) => println!("  {e}"),
         }
     }
@@ -421,6 +447,7 @@ fn replay(a: &Args) {
     let mut sources = Vec::new();
     let format_of = |path: &str, given: Option<&str>| sample_format(path, given.or(a.get("format")));
     let file_source = |path: &str, format, center_hz, rate_hz, auto_tune, guard_hz| config::Source {
+        id: Default::default(),
         kind: config::SourceKind::File { path: path.into(), realtime: false, format: Some(format) },
         center_hz,
         rate_hz,
@@ -463,28 +490,26 @@ fn replay(a: &Args) {
             if c.sources.len() != sources.len() {
                 die(&format!("the capture was made with {} radios, and {} are given", c.sources.len(), sources.len()));
             }
-            // (Received on its radios, by label: the files' now.)
-            let relabel: Vec<(String, String)> = c.sources.iter().zip(&sources).map(|(old, new)| (old.label(), new.label())).collect();
-            for r in c.systems.iter_mut().map(|s| &mut s.receive_on).chain(c.conventional.iter_mut().flat_map(|v| v.channels.iter_mut().map(|ch| &mut ch.receive_on))) {
-                for l in r.iter_mut() {
-                    if let Some((_, new)) = relabel.iter().find(|(old, _)| old == l) {
-                        *l = new.clone();
-                    }
-                }
-            }
+            // (Received on its radios, by id: the files' now.)
             for (s, f) in c.sources.iter_mut().zip(&sources) {
-                *s = config::Source { name: s.name.clone(), ..f.clone() };
+                *s = config::Source { id: s.id, name: s.name.clone(), ..f.clone() };
             }
             (c, capture.as_ref().map(|c| c.names.clone()).unwrap_or_default())
         }
         None => replay_config(a, sources),
     };
+    // (Held to the ranges as a config that comes into the recorder is: --timeout 60 runs as 30.)
+    for line in cfg.hold_to_limits() {
+        eprintln!("{line}");
+    }
     // (A command line's folder is the shell's: the config's is a full path.)
     cfg.recording.capture_dir = std::path::absolute(&out_dir).map_or(out_dir.clone(), |p| p.display().to_string());
     // --taps fm.discriminator,voice.air: those signal taps saved, of every system.
     if let Some(ids) = a.get("taps") {
         cfg.recording.taps = ids.split(',').map(|id| config::TapRoute { tap: trunk_recorder_plugin::Tap::from_id(id.trim()).unwrap_or_else(|| die(&format!("--taps {id}: no such tap"))), systems: Vec::new() }).collect();
     }
+    // --find: signals on frequencies none of its systems use, as the config's findSignals.
+    cfg.find_signals |= a.flag("find");
     let tap_files = taps::TapFiles::default();
     let multi = cfg.active_systems().count() > 1;
     let plan_of = cfg.engine_config(0.0, &names);
@@ -511,6 +536,14 @@ fn replay(a: &Args) {
         for (id, _) in cfg.system_ids() {
             session.set_keys(id, Some(ring.clone()));
         }
+    }
+    // (Only when asked for: a replay records no TETRA call without them.)
+    if a.get("tetra-codec").is_some() {
+        let codec = paths::tetra_codec(a);
+        if let Some(e) = codec.look().problem {
+            die(&e);
+        }
+        session.share_codecs(codec.tables());
     }
     if a.get("tapes").is_some() {
         session.keep_tapes(true);
@@ -596,10 +629,7 @@ fn replay(a: &Args) {
                             buf.resize(end - pos, 0);
                             file.read_exact(&mut buf).unwrap_or_else(|e| die(&format!("{}: {e}", files[i])));
                             let t = epoch_ms + ((pos - starts[i]) / bps) as f64 / rates[i] * 1000.0;
-                            match formats[i] {
-                                config::SampleFormat::Cu8 => feeder.push(&buf, 0, t),
-                                f => feeder.push_iq(&trunk_app::samples::to_iq(f, &buf), 0, t),
-                            }
+                            feeder.push_bytes(formats[i], &buf, 0, t);
                             pos = end;
                             k += 1;
                             done[i].store(k, SeqCst);
@@ -649,15 +679,12 @@ fn replay(a: &Args) {
                 if pos[i] < end {
                     buf.resize(end - pos[i], 0);
                     file.read_exact(&mut buf).unwrap_or_else(|e| die(&format!("{}: {e}", files[i])));
-                    match formats[i] {
-                        config::SampleFormat::Cu8 => session.push(i, &buf, lost, at(now_s)),
-                        f => session.push_iq(i, &trunk_app::samples::to_iq(f, &buf), lost, at(now_s)),
-                    }
+                    session.push_bytes(i, formats[i], &buf, lost, at(now_s));
                     fed0 += if i == 0 { (buf.len() / bps) as u64 } else { 0 };
                     pos[i] = end;
                     any = true;
                 } else if lost > 0 {
-                    session.push_iq(i, &[], lost, at(now_s));
+                    session.push_iq(i, IqSlice::Iq(&[]), lost, at(now_s));
                 }
             }
             // (As often as a recording polls its session: every POLL_S of air.)
@@ -673,7 +700,7 @@ fn replay(a: &Args) {
         }
     }
     session.finish(&mut out);
-    written += write_calls(&mut out, &session, &out_dir, multi, quiet, &tap_files);
+    written += write_calls(&mut out, &mut session, &out_dir, multi, quiet, &tap_files);
     let (st, plans) = session.status_and_bandplans();
     if let Some(dir) = a.get("tapes") {
         write_tapes(&session, &st, &plans, std::path::Path::new(dir), capture.as_ref()).unwrap_or_else(|e| die(&e));
@@ -708,6 +735,14 @@ fn replay(a: &Args) {
     for (i, t) in st.sources.iter().enumerate() {
         if let Some(e) = t.error_ppm {
             println!("  source {}: frequency error {e:+.2} ppm, corrected by {:+.2} ppm", i + 1, t.applied_ppm);
+        }
+    }
+    if cfg.find_signals {
+        let found = session.shared().found.lock().unwrap().items();
+        println!("  {} signal(s) found", found.len());
+        for x in &found {
+            let r = &x.reading;
+            println!("    {:.5} MHz  {}  {:.0} dB, {:.0} Hz wide  {}  heard {}", r.freq_hz / 1e6, r.kind.label(), r.snr_db, r.width_hz, r.code().unwrap_or_default(), x.heard);
         }
     }
     // --summary FILE: the sites' counts as JSON (tool submission's check).
@@ -747,6 +782,7 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
         // more voice frequencies to watch; --lcn 101=452275000,… its channel table.
         // --nxdn-trunk [typeC|typeD]: an NXDN site's (--nxdn-rate 48|96,
         // --nxdn-channels, --lcn for its channel numbers, --ran).
+        // --tetra: a TETRA site's.
         // --smartnet <band plan>: a SmartNet site's (--bp-base, --bp-spacing, --bp-offset, --bp-high).
         if a.flag("dmr-trunk") {
             sys.kind = SystemKind::Dmr;
@@ -760,6 +796,8 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
             site.lcn_table_hz = lcns();
             site.nxdn_channels_hz = hz_list("nxdn-channels");
             site.ran = a.get("ran").and_then(|v| v.parse().ok());
+        } else if a.flag("tetra") {
+            sys.kind = SystemKind::Tetra;
         } else if let Some(plan) = a.get("smartnet") {
             sys.kind = SystemKind::Smartnet;
             sys.default_mode = if a.flag("analog-default") { SmartnetMode::Analog } else { Default::default() };
@@ -903,7 +941,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
             },
             if let Voice::P25Tdma { slot } = c.voice { format!(" slot {slot}") } else { String::new() },
             if c.patched_talkgroups.is_empty() { String::new() } else { format!(" patched {:?}", c.patched_talkgroups) },
-            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.as_str())) }
+            if c.recording { "recording".into() } else { format!("monitoring ({})", c.reason.map_or("", |r| r.key())) }
         ),
         Event::UnitAlias { system, unit, alias, talkgroup } if !quiet => println!("{}ALIAS unit {unit} = \"{alias}\" (TG {talkgroup})", system_tag(engine, *system)),
         Event::CopyEnd(c) if !quiet => {
@@ -919,7 +957,7 @@ fn print_event(ev: &Event, engine: &Engine, quiet: bool, messages: bool) {
 
 /// The calls among `out` (the rest let go), written to `out_dir` as the
 /// recorder names them (several systems: each in `<out>/<shortName>/`). How many.
-fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
+fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, multi: bool, quiet: bool, taps: &taps::TapFiles) -> usize {
     let mut written = 0;
     let dir_of = |short_name: &str| {
         let dir = if multi { Path::new(out_dir).join(short_name) } else { Path::new(out_dir).to_path_buf() };
@@ -941,8 +979,10 @@ fn write_calls(out: &mut Vec<Output>, session: &Session, out_dir: &str, multi: b
             }
             continue;
         }
-        let Output::File { rel, system, wav, record, .. } = o else { continue };
-        let dir = dir_of(session.config().short_name_of(system).unwrap_or("conv"));
+        let Output::File { rel, call, wav, record, .. } = o else { continue };
+        let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
+        // (Written: saved, as the recorder counts it.)
+        session.saved(&call, record.call_num, &rel, wav.len() as u64);
         // (Its name as the recorder gives it, without the date folders. Appended, not
         // with_extension: a TDMA base name ends in ".<slot>".)
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
@@ -962,7 +1002,7 @@ fn capture(a: &Args) {
     use std::sync::{atomic::AtomicBool, mpsc, Arc};
     let out = a.positional.first().unwrap_or_else(|| die("capture <out.cu8> --freq Hz …"));
     let cfg = radio::rtl::RtlConfig {
-        serial: a.get("serial").unwrap_or("").into(),
+        takes: trunk_app::config::Takes::named(&trunk_app::config::SourceInfo::RTLSDR, a.get("serial").unwrap_or(""), a.get("index").and_then(|n| n.parse().ok())),
         server: a.get("address").map(|a| trunk_app::config::endpoint(a, trunk_app::config::RTL_TCP_PORT)),
         bias_tee: a.flag("bias-tee"),
         center_hz: a.num("freq", 0.0) as u64,
@@ -977,7 +1017,8 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, c2, tx, s2, None));
+    let net = cfg.server.is_some();
+    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), net, c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -990,7 +1031,7 @@ fn capture(a: &Args) {
                 dropped += d;
             }
             Ok(sdr::SourceMsg::Error { error, .. }) => eprintln!("{error}"),
-            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. }) => {}
+            Ok(sdr::SourceMsg::Samples { .. } | sdr::SourceMsg::Tuned { .. } | sdr::SourceMsg::Gain { .. } | sdr::SourceMsg::Opened { .. } | sdr::SourceMsg::Released { .. } | sdr::SourceMsg::Reopened) => {}
             Ok(sdr::SourceMsg::End { .. }) | Err(_) => break,
         }
     }
@@ -1019,24 +1060,26 @@ fn fatal(msg: &str) -> ! {
 
 fn serve(a: &Args) {
     use std::sync::{Arc, Mutex};
+    // (Asked now: where the OS can't say when this process started, this moment stands in, not the first connection's.)
+    platform::started_at();
     let config_path = paths::config_path(a.get("config"));
     paths::init(&config_path);
     let mut cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
     let level = a.get("log-level").map(|l| trunk_app::log::Level::parse(l).unwrap_or_else(|| fatal(&format!("--log-level {l}: trace, debug, info, warning, error or fatal"))));
     let (hub, _) = tokio::sync::broadcast::channel(4096);
     logging::init(&cfg.log, config_path.parent().unwrap_or(Path::new(".")), level, hub.clone());
-    if let Some(why) = cfg.server.auth.problem() {
-        log::warn!("{}: signing in: {why} (trunk-pro access)", config_path.display());
-    }
     // (Asked for and not possible: not served over plain HTTP instead.)
     let tls = cfg.server.tls.as_ref().map(|t| tls::Tls::new(t, &config_path).unwrap_or_else(|e| fatal(&format!("{}: HTTPS (server.tls): {e}", config_path.display()))));
-    // The call store, and new systems numbered above every one it keeps anything for: a config
-    // restored from before a system was removed would give that system's id, which the store
-    // still keeps its calls, names and history under, to the next new one.
-    let db = db::Db::from_settings(&cfg.storage, &paths::data_dir());
-    if cfg.keep_ids_from(db.first_free_system_id()) {
-        log::info!("{}: new systems are numbered from {}, above those the call store keeps", config_path.display(), db.first_free_system_id());
-        cfg.numbered = true;
+    // The call store, and the config as it comes in like any other ([`server::accept`]: new systems
+    // numbered above every one the store keeps anything for, and what's wrong with it said). Its
+    // numbers are held to their ranges first, as accept holds them (which then finds nothing more
+    // to say): the store opens with its commit interval.
+    server::hold_to_limits(&mut cfg, &config_path);
+    // (Read once: what the store and the dashboard's history go by until the next start, Ctx::opened_storage.)
+    let opened_storage = cfg.storage.clone();
+    let db = db::Db::from_settings(&opened_storage, &paths::data_dir());
+    for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
+        log::warn!("{}: {why}", config_path.display());
     }
     // An older config, upgraded: saved so (the old one kept beside it), and told.
     if !cfg.notes.is_empty() {
@@ -1101,13 +1144,24 @@ fn serve(a: &Args) {
     let shared = trunk_app::stats::Shared::new();
     // (The systems first: everything kept is kept by their ids.)
     db.set_systems(&cfg);
+    // (Systems gone from the config that nothing is kept of: no longer listed in Setup → Data.)
+    if !db.is_disabled() {
+        match db.forget_removed() {
+            Ok(gone) if !gone.is_empty() => log::info!("Call store: forgot {} removed system(s) with nothing kept", gone.len()),
+            Ok(_) => {}
+            Err(e) => log::warn!("Call store: forgetting removed systems: {e}"),
+        }
+    }
     kept::load_registry(&db, &shared);
+    kept::load_lists(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
-    let store = statstore::Store::start(series.clone(), db.clone(), cfg.storage.stats_days, cfg.storage.low_write);
+    let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);
+    // (Each control channel's usual rate starts from it.)
+    let _ = shared.history.set(series.clone());
     {
         // (A change people made that couldn't be saved is told to them.)
         let hub = hub.clone();
-        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::error(why)));
+        db.on_failure(move |why| runtime::publish(&hub, trunk_app::protocol::ToClient::save_error(why)));
     }
     // TEMPORARY (trunk_app::migrate::files_into_store): talkgroup files and
     // unit names an older version kept beside or in the config, into the
@@ -1131,6 +1185,7 @@ fn serve(a: &Args) {
     }
     let names = kept::load_names(&db, &cfg);
     runtime::load_names(&shared, &cfg, &names, &db);
+    let radioreference = radioreference::Updates::load(&db, &cfg);
     let ctx = Arc::new(runtime::Ctx {
         config_path: config_path.clone(),
         config: Mutex::new(cfg),
@@ -1143,6 +1198,7 @@ fn serve(a: &Args) {
         recent: Mutex::new(std::collections::VecDeque::new()),
         dropped: Mutex::new(std::collections::VecDeque::new()),
         db,
+        opened_storage,
         quit: tokio::sync::Notify::new(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
@@ -1156,10 +1212,13 @@ fn serve(a: &Args) {
         shared,
         series,
         store,
-        heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
+        opus: Default::default(),
         engine: Mutex::new(None),
         host_last: Mutex::new(None),
+        problems: Default::default(),
+        calls_now: Default::default(),
+        reach_last: Mutex::new(None),
         spool: Mutex::new(None),
         folders: Default::default(),
         taps: Default::default(),
@@ -1170,14 +1229,10 @@ fn serve(a: &Args) {
         passkeys: Default::default(),
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
+        advertiser: Default::default(),
+        radioreference,
+        tetra_codec: paths::tetra_codec(a),
     });
-    // A folder failing, and taking files again, is an event too ([`folder`]).
-    let weak = Arc::downgrade(&ctx);
-    ctx.folders.on_event(Box::new(move |e| {
-        if let Some(ctx) = weak.upgrade() {
-            ctx.event(e);
-        }
-    }));
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());
     iq_send::resume(&ctx, &iq_capture::root(&ctx.config.lock().unwrap()));
     // What each call kept once its plugins are done, for the history list.
@@ -1207,7 +1262,7 @@ fn serve(a: &Args) {
         let _ = ctx.folders.recordings.check();
         log::info!("Call store: {}", ctx.db.describe().unwrap_or_else(|| "off (the call files and recent calls only)".into()));
         let dir = if l.dir.is_empty() { config_path.parent().unwrap_or(Path::new(".")).join("logs") } else { config_path.parent().unwrap_or(Path::new(".")).join(&l.dir) };
-        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).as_str(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
+        log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
     }
     monitor::start(ctx.clone());
     let auto = a.flag("start") || ctx.config.lock().unwrap().server.auto_start;
@@ -1219,18 +1274,29 @@ fn serve(a: &Args) {
     if let Some(u) = &ui_url {
         log::info!("--ui: your interface is at {u}");
     }
+    let shown = ui_url.unwrap_or(url);
     if !a.flag("no-open") {
-        open_browser(ui_url.as_deref().unwrap_or(&url));
+        open_browser(&shown);
     }
-    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
-    if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
-        fatal(&format!("web server on {addr}: {e}"));
-    }
-    ctx.db.checkpoint();
-    if let Err(e) = ctx.db.flush() {
-        log::warn!("Call store: {e}");
-    }
-    log::info!("Cleaning up & Exiting...");
+    ctx.announce();
+    // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
+    let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
+    let (hub, also) = (ctx.hub.clone(), sources.clone());
+    radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
+    // (As the Mac app, beside its menu bar or Dock icon.)
+    macos::run(&ctx.clone(), shown, move || {
+        let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
+        if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
+            fatal(&format!("web server on {addr}: {e}"));
+        }
+        ctx.advertiser.stop();
+        mdns::shutdown();
+        ctx.db.checkpoint();
+        if let Err(e) = ctx.db.flush() {
+            log::warn!("Call store: {e}");
+        }
+        log::info!("Cleaning up & Exiting...");
+    });
 }
 
 /// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.

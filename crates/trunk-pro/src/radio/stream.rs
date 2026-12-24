@@ -7,7 +7,8 @@
 
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -22,11 +23,9 @@ use trunk_core::dsp::fm::{AudioResampler, AUDIO_RATE};
 
 use crate::sdr::{Control, Gain, Radio, Silence, Sink};
 
-/// Connecting, s; and how long a read may wait before the stop is looked at.
+/// How long connecting may take; and how often the stop is looked at while the server is waited for.
 const CONNECT: Duration = Duration::from_secs(15);
-const POLL: Duration = Duration::from_secs(1);
-/// Nothing from the server this long: it has gone, connect again.
-const SILENT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
 /// Channels kept: a stereo stream's two (a row records one or both mixed).
 const CHANNELS: usize = 2;
 
@@ -35,6 +34,7 @@ pub struct StreamConfig {
 }
 
 impl Radio for StreamConfig {
+    /// (Always on the network: [`trunk_app::backoff::Backoff::reopening`].)
     const BACKOFF: Duration = Duration::from_secs(2);
 
     fn rate_hz(&self) -> f64 {
@@ -43,24 +43,38 @@ impl Radio for StreamConfig {
     /// (Audio: nothing to tune, and no gain.)
     fn retune_to(&mut self, _hz: f64) {}
     fn gain_to(&mut self, _g: Gain) {}
-    fn gain(&self) -> Option<Gain> {
-        None
-    }
 
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, _ctl: Option<&Control>) -> Result<(), String> {
+        match self.play(sink, stop, Silence::SLOW) {
+            // (Stopped: what it was doing then failed on purpose.)
+            _ if stop.load(Ordering::Relaxed) => Ok(()),
+            // (A stream has no other end.)
+            Ok(()) => Err("the server closed the stream".into()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl StreamConfig {
+    /// Connect and play into `sink` until the stop, the stream's end or an error; `limit`: how long
+    /// the server may send nothing, its answer waited for or its audio.
+    fn play(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, limit: Duration) -> Result<(), String> {
         let (url, authorization) = request_url(self.url.trim())?;
+        // (Not [`crate::http::agent`]: that gives up a while after it asked, however it goes. A stream is
+        // one answer that lasts for days, so its limits are on connecting and on each silence.)
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT))
-            .timeout_per_read(Some(POLL))
+            .timeout_per_read(Some(limit))
             .user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION")))
             .http_status_as_error(false)
             .build()
             .into();
+        let _playing = shut_down_at(stop.clone(), agent.clone())?;
         let mut request = agent.get(&url).header("Icy-MetaData", "1");
         if let Some(a) = &authorization {
             request = request.header("Authorization", a);
         }
-        let response = request.call().map_err(|e| format!("couldn't connect: {e}"))?;
+        let response = request.call().map_err(|e| format!("couldn't connect: {}", reason(e, limit)))?;
         if !response.status().is_success() {
             return Err(format!("the server answered {}", response.status()));
         }
@@ -68,44 +82,59 @@ impl Radio for StreamConfig {
             None => None,
             Some(v) => Some(v.to_str().ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&v| v > 0).ok_or("it gave a bad ICY metadata interval")?),
         };
-        let body = Body { inner: Mutex::new(response.into_body().into_reader()), stop: stop.clone(), heard: Silence::new(SILENT) };
+        let failed = Arc::new(OnceLock::new());
+        let body = Body { inner: Mutex::new(response.into_body().into_reader()), limit, failed: failed.clone() };
         let input = Icy { inner: body, interval, audio_left: interval.unwrap_or(0), meta_left: None };
-        decode(input, extension(&url), stop, &mut |audio, channels| sink.audio(audio, channels, Instant::now()))
+        let played = decode(input, extension(&url), stop, &mut |audio, channels| sink.audio(audio, channels, Instant::now()));
+        failed.get().map_or(played, |why: &String| Err(why.clone()))
     }
 }
 
-/// The server's bytes as the decoder reads them: a read that times out waits again (the stop
-/// looked at), up to [`SILENT`]. (In a mutex: the decoder's input must be `Sync`, a body isn't.)
+/// At the stop, shut `agent` down: what waits for the server ends then, not at its limit. For as long as
+/// what this returns is kept.
+fn shut_down_at(stop: Arc<AtomicBool>, agent: ureq::Agent) -> Result<Sender<()>, String> {
+    let (playing, over) = channel();
+    // (Named: one without a name is taken for a driver's, [`crate::radio::priority`].)
+    std::thread::Builder::new()
+        .name("stream-stop".into())
+        .spawn(move || {
+            while over.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
+                if stop.load(Ordering::Relaxed) {
+                    return agent.shutdown();
+                }
+            }
+        })
+        .map_err(|e| format!("couldn't start a thread: {e}"))?;
+    Ok(playing)
+}
+
+/// Why asking the server or reading from it failed, `limit` being how long it may send nothing.
+fn reason(e: ureq::Error, limit: Duration) -> String {
+    match e {
+        ureq::Error::Timeout(ureq::Timeout::PerRead) => format!("nothing from the server for {} s", limit.as_secs()),
+        // (Without ureq's "io: " before it.)
+        ureq::Error::Io(e) => e.to_string(),
+        e => e.to_string(),
+    }
+}
+
+/// The server's bytes as the decoder reads them. (In a mutex: the decoder's input must be `Sync`, a
+/// body isn't.)
 struct Body<R> {
     inner: Mutex<R>,
-    stop: Arc<AtomicBool>,
-    heard: Silence,
+    limit: Duration,
+    /// Why a read failed: the decoder, still working out the format, would say it isn't audio.
+    failed: Arc<OnceLock<String>>,
 }
 
 impl<R: Read> Read for Body<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let inner = self.inner.get_mut().map_err(|_| io::Error::other("its reader failed"))?;
-        loop {
-            if self.stop.load(Ordering::Relaxed) {
-                return Ok(0);
-            }
-            match inner.read(out) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the server closed the stream")),
-                Ok(n) => {
-                    self.heard.heard(Instant::now());
-                    return Ok(n);
-                }
-                Err(e) if timed_out(&e) && !self.heard.over(Instant::now()) => continue,
-                Err(e) if timed_out(&e) => return Err(io::Error::new(io::ErrorKind::TimedOut, format!("nothing from the server for {} s", SILENT.as_secs()))),
-                Err(e) => return Err(e),
-            }
-        }
+        self.inner.get_mut().map_err(|_| io::Error::other("its reader failed"))?.read(out).map_err(|e| {
+            let why = reason(e.into(), self.limit);
+            let _ = self.failed.set(why.clone());
+            io::Error::other(why)
+        })
     }
-}
-
-fn timed_out(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
-        || e.get_ref().and_then(|s| s.downcast_ref::<ureq::Error>()).is_some_and(|e| matches!(e, ureq::Error::Timeout(_)))
 }
 
 /// A Shoutcast / Icecast stream's audio without the metadata it puts in every
@@ -191,7 +220,7 @@ fn decode(input: impl Read + Send + Sync + 'static, ext: Option<String>, stop: &
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => return Ok(()),
-            Err(SymphoniaError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && stop.load(Ordering::Relaxed) => return Ok(()),
+            Err(SymphoniaError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(SymphoniaError::IoError(e)) => return Err(e.to_string()),
             Err(SymphoniaError::ResetRequired) => return Err("its format changed".into()),
             Err(e) => return Err(format!("couldn't read it ({e})")),
@@ -238,6 +267,119 @@ fn decode(input: impl Read + Send + Sync + 'static, ext: Option<String>, stop: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdr::{Block, SourceMsg};
+    use std::io::Write;
+
+    /// A stream quiet long enough to be filled in with silence (the session's) is still read: its
+    /// reader connects again only after longer, so a pause is filled before the stream is given up.
+    #[test]
+    fn filled_in_before_read_again() {
+        assert!(Duration::from_secs_f64(trunk_app::session::BURSTY_QUIET_MS / 1000.0) < Silence::SLOW);
+    }
+
+    /// A server that answers each request it gets, in turn, with `answers`: a wait, then these bytes, then
+    /// a wait before it closes. Its address.
+    fn server(answers: Vec<(Duration, Vec<u8>, Duration)>) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/feed", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (before, bytes, after) in answers {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0; 4096]);
+                std::thread::sleep(before);
+                let _ = c.write_all(&bytes);
+                std::thread::sleep(after);
+            }
+        });
+        url
+    }
+
+    fn mp3_answer() -> Vec<u8> {
+        let mp3 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/audio_stream.mp3")).unwrap();
+        [b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n".to_vec(), mp3].concat()
+    }
+
+    /// Play `url` once, stopped after `stop_after` (none: not): what it ended with, how long it took, and the audio's samples.
+    fn played(url: String, limit: Duration, stop_after: Option<Duration>) -> (Result<(), String>, Duration, usize) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(d) = stop_after {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(d);
+                stop.store(true, Ordering::Relaxed);
+            });
+        }
+        let mut sink = Sink::new(0, tx, AUDIO_RATE, true);
+        let t = Instant::now();
+        let r = StreamConfig { url }.play(&mut sink, &stop, limit);
+        drop(sink);
+        let n = rx.try_iter().map(|m| if let SourceMsg::Samples { block: Block::Audio { samples, .. }, .. } = m { samples.len() } else { 0 }).sum();
+        (r, t.elapsed(), n)
+    }
+
+    /// A server slow to answer is waited for, then heard. (It once had a second.)
+    #[test]
+    fn a_slow_answer_is_waited_for() {
+        let url = server(vec![(Duration::from_millis(1500), mp3_answer(), Duration::ZERO)]);
+        let (r, _, samples) = played(url, Silence::SLOW, None);
+        assert!(r.is_ok() && samples > 4_000, "{r:?}, {samples} samples");
+    }
+
+    /// A server that takes the connection and says nothing is given up after the limit, whether it's
+    /// the answer or the audio that doesn't come; a stop doesn't wait for that.
+    #[test]
+    fn a_silent_server_is_given_up_and_a_stop_isnt_kept_waiting() {
+        let long = Duration::from_secs(20);
+        let limit = Duration::from_secs(2);
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n".to_vec();
+        std::thread::scope(|t| {
+            for bytes in [vec![], head] {
+                let silent = || server(vec![(Duration::ZERO, bytes.clone(), long)]);
+                let (given_up, stopped) = (silent(), silent());
+                t.spawn(move || {
+                    let (r, took, _) = played(given_up, limit, None);
+                    assert!(r.as_ref().is_err_and(|e| e.contains("nothing from the server for 2 s")), "{r:?}");
+                    assert!(took >= limit && took < limit * 5 / 2, "{took:?}");
+                });
+                t.spawn(move || {
+                    let (_, took, _) = played(stopped, long, Some(Duration::from_millis(200)));
+                    assert!(took < Duration::from_secs(1), "stopped, it took {took:?}");
+                });
+            }
+        });
+    }
+
+    /// A stream the server closes, or won't give, is an error each time and waited after, longer each
+    /// time (it's on the network), saying how long: an MP3 stream's end was no error, and it was asked
+    /// again at once.
+    #[test]
+    fn a_dropped_stream_is_asked_for_again_later_each_time() {
+        let not_found = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let url = server(vec![(Duration::ZERO, mp3_answer(), Duration::ZERO), (Duration::ZERO, not_found, Duration::ZERO)]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let stop = stop.clone();
+            std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), true, StreamConfig { url }, None, tx, stop, None))
+        };
+        let error = || loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an error") {
+                SourceMsg::Error { error, retry, .. } => return ((error, retry), Instant::now()),
+                _ => {}
+            }
+        };
+        let (first, at) = error();
+        assert_eq!(first, ("the server closed the stream".to_string(), Some(Duration::from_secs(2))));
+        let (second, then) = error();
+        assert_eq!(second, ("the server answered 404 Not Found".to_string(), Some(Duration::from_secs(4))));
+        assert!(then - at >= Duration::from_millis(1900), "{:?}", then - at);
+        // Stopped while it waits: it ends at once.
+        stop.store(true, Ordering::Relaxed);
+        let t = Instant::now();
+        thread.join().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    }
 
     fn wav(rate: u32, channels: u16, frames: &[(i16, i16)]) -> Vec<u8> {
         let data: Vec<u8> = frames.iter().flat_map(|&(l, r)| if channels == 2 { [l.to_le_bytes(), r.to_le_bytes()].concat() } else { l.to_le_bytes().to_vec() }).collect();

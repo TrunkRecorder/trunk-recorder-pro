@@ -42,6 +42,9 @@ pub trait Framing {
     /// Every receiver must be this far (s) past a group's start before the
     /// group is released.
     const HOLD_S: f64;
+    /// With [`BankConfig::cqpsk_eq`], also a CQPSK receiver that follows only a
+    /// steady carrier angle ([`cqpsk::Options::steady_only`]).
+    const STEADY_CQPSK: bool;
     fn make(cfg: &BankConfig) -> Self;
     fn push(&mut self, s: &Symbol, out: &mut Vec<Self::Unit>);
     fn expect_nac(&mut self, nac: Option<u16>);
@@ -57,6 +60,8 @@ impl Framing for Framer {
     const GUARD_S: f64 = 36.0 / SYMBOL_RATE;
     /// The longest frame (LDU, 0.18 s) + the C4FM receiver's latency (~0.1 s) + slack.
     const HOLD_S: f64 = 0.35;
+    /// #342: weak simulcast needs one rule or the other, and only decoding tells which.
+    const STEADY_CQPSK: bool = true;
     fn make(cfg: &BankConfig) -> Self {
         Framer::new(cfg.framer)
     }
@@ -80,6 +85,9 @@ impl Framing for phase2::Framer {
     const GUARD_S: f64 = 0.5 * phase2::SLOT_DIBITS as f64 / phase2::SYMBOL_RATE;
     /// A receiver that missed a packet doesn't hold the others up longer.
     const HOLD_S: f64 = 0.25;
+    /// Not yet seen to help on Phase 2, whose third receiver was already
+    /// judged not worth its work ([`Bank::phase2`]).
+    const STEADY_CQPSK: bool = false;
     fn make(_: &BankConfig) -> Self {
         phase2::Framer::new()
     }
@@ -99,6 +107,8 @@ impl Framing for phase2::Framer {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BankConfig {
     pub cqpsk: bool,
+    /// The CQPSK receivers beside the plain one: equalised, and (Phase 1)
+    /// following only a steady angle ([`Framing::STEADY_CQPSK`]).
     pub cqpsk_eq: bool,
     pub c4fm: bool,
     pub eq_taps: usize,
@@ -124,6 +134,32 @@ impl Default for BankConfig {
 const KINDS: usize = 2;
 const CQPSK_KIND: usize = 0;
 const C4FM_KIND: usize = 1;
+
+/// Which kind of receiver a P25 Phase 1 channel needs: its modulation, as detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    Cqpsk,
+    C4fm,
+}
+
+impl Kind {
+    fn of(k: usize) -> Kind {
+        if k == CQPSK_KIND { Kind::Cqpsk } else { Kind::C4fm }
+    }
+    fn index(self) -> usize {
+        match self {
+            Kind::Cqpsk => CQPSK_KIND,
+            Kind::C4fm => C4FM_KIND,
+        }
+    }
+    /// "CQPSK" or "C4FM".
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Cqpsk => "CQPSK",
+            Kind::C4fm => "C4FM",
+        }
+    }
+}
 /// Frames found before [`Bank::modulation`] names the kind carrying them.
 const MODULATION_FRAMES: u64 = 8;
 
@@ -159,6 +195,8 @@ struct Detect {
     /// Channel samples pushed, and the last frame slot's sample.
     pos: f64,
     last_slot: f64,
+    /// The steady CQPSK receiver has started ([`Bank::runs`]).
+    steady: bool,
 }
 
 /// CQPSK receivers are kept as such so they can share a matched filter.
@@ -201,7 +239,7 @@ pub struct Bank<F: Framing = Framer> {
     /// To start the other kind's receivers afresh when detecting again.
     rate: f64,
     cfg: BankConfig,
-    /// The plain CQPSK receiver's options (the equalised one's: these with the equaliser, [`Bank::receivers`]).
+    /// The plain CQPSK receiver's options (the others': these with the equaliser, or following only a steady angle, [`Bank::receivers`]).
     cqpsk: cqpsk::Options,
     c4fm: C4fmOptions,
     nac: Option<u16>,
@@ -228,6 +266,9 @@ impl<F: Framing> Bank<F> {
         if cfg.cqpsk_eq {
             add(Demod::Cqpsk(Box::new(Cqpsk::new(rate, cqpsk::Options { eq_taps: cfg.eq_taps, eq_mu: cfg.eq_mu, df_beta: 0.0, ..cq }))));
         }
+        if cfg.cqpsk_eq && F::STEADY_CQPSK {
+            add(Demod::Cqpsk(Box::new(Cqpsk::new(rate, cqpsk::Options { steady_only: true, ..cq }))));
+        }
         if cfg.c4fm {
             add(Demod::Other(Box::new(C4fm::with_options(rate, c4fm))));
         }
@@ -243,12 +284,72 @@ impl<F: Framing> Bank<F> {
 
     /// Whether receiver `r` runs now.
     fn running(&self, r: &Rx<F>) -> bool {
-        self.detect.as_ref().is_none_or(|d| d.locked.is_none_or(|k| k == Self::kind(r)))
+        Self::runs(self.detect.as_ref(), self.cfg.detect, r)
     }
 
-    /// The kind detected, once one is: "CQPSK" or "C4FM".
-    pub fn detected(&self) -> Option<&'static str> {
-        self.detect.as_ref()?.locked.map(|k| if k == CQPSK_KIND { "CQPSK" } else { "C4FM" })
+    /// Whether `r` runs, `d` detecting or chosen (`detecting`: [`BankConfig::detect`]): the
+    /// chosen kind's; detecting, all but the steady CQPSK receiver until CQPSK leads
+    /// ([`Bank::detect_on`]). The other two tell CQPSK as well, and on C4FM, where CQPSK never
+    /// leads, it never runs; but a weak simulcast may take tens of seconds to be chosen, and
+    /// is what it's for.
+    fn runs(d: Option<&Detect>, detecting: bool, r: &Rx<F>) -> bool {
+        match d {
+            None => true,
+            Some(d) => match d.locked {
+                Some(k) => k == Self::kind(r),
+                None => !detecting || !Self::steady(r) || d.steady,
+            },
+        }
+    }
+
+    /// The CQPSK receiver that follows only a steady angle ([`Framing::STEADY_CQPSK`]).
+    fn steady(r: &Rx<F>) -> bool {
+        matches!(&r.demod, Demod::Cqpsk(c) if c.opt.steady_only)
+    }
+
+    /// Kind `k` chosen: only its receivers run, the steady CQPSK one from now if not yet.
+    fn lock(&mut self, k: usize) {
+        let Some(d) = self.detect.as_mut() else { return };
+        d.locked = Some(k);
+        if k == CQPSK_KIND {
+            self.start_steady();
+        }
+    }
+
+    /// The steady CQPSK receiver started, from now (once).
+    fn start_steady(&mut self) {
+        let Some(d) = self.detect.as_mut().filter(|d| !d.steady) else { return };
+        d.steady = true;
+        let pos = d.pos;
+        self.restart(Self::steady, pos);
+    }
+
+    /// Receivers `which` started afresh, from channel sample `pos`.
+    fn restart(&mut self, which: impl Fn(&Rx<F>) -> bool, pos: f64) {
+        let fresh = Self::receivers(self.rate, self.cfg, self.cqpsk, self.c4fm);
+        for (r, f) in self.rx.iter_mut().zip(fresh) {
+            if which(r) {
+                let frames = r.frames;
+                *r = f;
+                // (It counts its samples from 0: from now, on the channel's count.)
+                (r.frames, r.offset, r.progress) = (frames, pos, pos);
+                r.framer.expect_nac(self.nac);
+            }
+        }
+    }
+
+    /// The kind detected, once one is.
+    pub fn detected(&self) -> Option<Kind> {
+        self.detect.as_ref()?.locked.map(Kind::of)
+    }
+
+    /// Run only `kind`'s receivers from now, as if detected (detecting, with
+    /// both kinds): a voice channel takes its control channel's modulation, a
+    /// site's control and voice channels being modulated alike.
+    pub fn settle(&mut self, kind: Kind) {
+        if self.detect.as_ref().is_some_and(|d| d.locked.is_none() && self.cfg.detect) {
+            self.lock(kind.index());
+        }
     }
 
     /// Detect afresh: the kind not chosen started again, from now.
@@ -257,16 +358,7 @@ impl<F: Framing> Bank<F> {
         let Some(chosen) = d.locked.take() else { return };
         *d = Detect { pos: d.pos, last_slot: d.pos, ..Default::default() };
         let (k, pos) = (1 - chosen, d.pos);
-        let fresh = Self::receivers(self.rate, self.cfg, self.cqpsk, self.c4fm);
-        for (r, f) in self.rx.iter_mut().zip(fresh) {
-            if Self::kind(r) == k {
-                let frames = r.frames;
-                *r = f;
-                // (It counts its samples from 0: from now, on the channel's count.)
-                (r.frames, r.offset, r.progress) = (frames, pos, pos);
-                r.framer.expect_nac(self.nac);
-            }
-        }
+        self.restart(|r| Self::kind(r) == k, pos);
     }
 
     fn build(rate: f64, cfg: BankConfig, cq: cqpsk::Options, c4fm: C4fmOptions) -> Self {
@@ -298,15 +390,13 @@ impl<F: Framing> Bank<F> {
         if self.detect.as_ref().is_some_and(|d| d.locked.is_some() && d.pos - d.last_slot > DETECT_LOST_S * self.rate) {
             self.redetect();
         }
-        let resting = self.detect.as_ref().and_then(|d| d.locked).map(|k| 1 - k);
         // The first CQPSK receiver's matched filter output serves the others
         // that filter the same way (it is most of their work).
         let mut lead: Option<usize> = None;
         for i in 0..self.rx.len() {
             let (before, rest) = self.rx.split_at_mut(i);
             let r = &mut rest[0];
-            let kind = Self::kind(r);
-            if resting == Some(kind) {
+            if !Self::runs(self.detect.as_ref(), self.cfg.detect, r) {
                 continue;
             }
             self.syms.clear();
@@ -412,7 +502,7 @@ impl<F: Framing> Bank<F> {
         }
     }
 
-    /// Frames found per receiver (CQPSK, CQPSK + EQ, C4FM, as configured).
+    /// Frames found per receiver (CQPSK, CQPSK + EQ, CQPSK steady, C4FM, as configured).
     pub fn frames_per_rx(&self) -> Vec<u64> {
         self.rx.iter().map(|r| r.frames).collect()
     }
@@ -542,12 +632,16 @@ impl<F: Framing> Bank<F> {
         for k in 0..KINDS {
             d.errs[k] += best[k].map_or(11, |e| e.min(11)) as u32;
         }
+        if self.cfg.detect && d.errs[CQPSK_KIND] < d.errs[C4FM_KIND] {
+            self.start_steady();
+        }
+        let Some(d) = self.detect.as_mut() else { return };
         if d.slots < DETECT_SLOTS {
             return;
         }
         let (q, c) = (d.errs[CQPSK_KIND], d.errs[C4FM_KIND]);
         let clear = |w: u32, l: u32| w + DETECT_MARGIN <= l && w as f32 <= DETECT_SHARE * l as f32;
-        d.locked = if !self.cfg.detect {
+        let chosen = if !self.cfg.detect {
             None
         } else if clear(q, c) {
             Some(CQPSK_KIND)
@@ -558,6 +652,9 @@ impl<F: Framing> Bank<F> {
         } else {
             None
         };
+        if let Some(k) = chosen {
+            self.lock(k);
+        }
     }
 }
 
@@ -764,6 +861,20 @@ mod tests {
     use super::*;
     use crate::p25::phase2::{BURST_2V, BURST_4V};
 
+    /// Phase 1 runs a CQPSK receiver following only a steady angle beside the
+    /// others (#342), with the equalised one; Phase 2 doesn't.
+    #[test]
+    fn phase_1_has_the_steady_cqpsk_receiver_with_the_equalised_one() {
+        let steady = |rx: Vec<bool>| rx.iter().filter(|&&s| s).count();
+        let p1 = |cfg| Bank::new(37_500.0, cfg).rx.iter().map(|r| matches!(&r.demod, Demod::Cqpsk(c) if c.opt.steady_only)).collect::<Vec<_>>();
+        assert_eq!(p1(BankConfig::default()), [false, false, true, false], "CQPSK, CQPSK + EQ, steady, C4FM");
+        assert_eq!(steady(p1(BankConfig { cqpsk_eq: false, ..Default::default() })), 0);
+        assert_eq!(steady(p1(BankConfig { cqpsk: false, cqpsk_eq: false, ..Default::default() })), 0);
+        let p2 = Bank::phase2(37_500.0, BankConfig::default());
+        assert!(p2.rx.iter().all(|r| !matches!(&r.demod, Demod::Cqpsk(c) if c.opt.steady_only)));
+        assert_eq!(p2.rx.len(), 2);
+    }
+
     #[test]
     fn a_phase2_burst_type_is_the_copies_majority_is_the_copies_best_burst_kind() {
         assert_eq!(best_burst_kind(&[BURST_4V, BURST_4V]), Some(BURST_4V));
@@ -833,7 +944,8 @@ mod detect_tests {
     use crate::p25::synth::{dibits, imbe, modulate, Tx};
 
     /// On a C4FM signal the bank settles on C4FM, and finds every frame
-    /// the bank with both kinds always on finds.
+    /// the bank with both kinds always on finds; the steady CQPSK receiver,
+    /// CQPSK never leading, never runs.
     #[test]
     fn auto_locks_to_the_kind_that_decodes() {
         let rate = 37_500.0;
@@ -851,11 +963,36 @@ mod detect_tests {
                 b.push(c, &mut out);
             }
             b.flush(&mut out);
+            assert!(!detect || b.rx.iter().all(|r| !Bank::steady(r) || r.progress == 0.0), "the steady receiver ran");
             (out.len(), b.detected())
         };
         let (all, none) = run(false);
         let (detected, kind) = run(true);
-        assert_eq!((none, kind), (None, Some("C4FM")));
+        assert_eq!((none, kind), (None, Some(Kind::C4fm)));
         assert_eq!(detected, all, "the same frames");
+    }
+
+    /// Told the kind (its control channel's), a bank still detecting runs only
+    /// that kind's receivers; one not detecting, or detected already, is left be.
+    /// The steady CQPSK receiver waits out detecting, and runs once CQPSK is chosen.
+    #[test]
+    fn settles_on_the_kind_it_is_told() {
+        let rate = 37_500.0;
+        let running = |b: &Bank| b.rx.iter().filter(|r| b.running(r)).map(|r| (Kind::of(Bank::kind(r)), Bank::steady(r))).collect::<Vec<_>>();
+        let (cq, steady, c4) = ((Kind::Cqpsk, false), (Kind::Cqpsk, true), (Kind::C4fm, false));
+        let mut b = Bank::new(rate, BankConfig::default());
+        assert_eq!(running(&b), vec![cq, cq, c4], "detecting");
+        b.settle(Kind::C4fm);
+        assert_eq!((b.detected(), running(&b)), (Some(Kind::C4fm), vec![c4]));
+        b.settle(Kind::Cqpsk);
+        assert_eq!(b.detected(), Some(Kind::C4fm), "detected already");
+        let mut b = Bank::new(rate, BankConfig::default());
+        b.settle(Kind::Cqpsk);
+        assert_eq!(running(&b), vec![cq, cq, steady]);
+        let mut b = Bank::new(rate, BankConfig { detect: false, ..Default::default() });
+        b.settle(Kind::C4fm);
+        assert_eq!((b.detected(), running(&b)), (None, vec![cq, cq, steady, c4]), "not detecting: every receiver, always");
+        let b = Bank::new(rate, BankConfig { c4fm: false, ..Default::default() });
+        assert_eq!(running(&b), vec![cq, cq, steady], "qpsk: nothing to detect");
     }
 }

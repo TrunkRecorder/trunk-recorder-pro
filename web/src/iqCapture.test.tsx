@@ -8,7 +8,7 @@ import type { IqCapture, SystemStatus } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 const capture: IqCapture = { name: "20261108-140311", path: "/calls/iq-captures/20261108-140311", tier: "wideband", purpose: "healthy", seconds: 60, radios: 2, bytes: 576_000_000, note: "Clear day", lostSamples: 0, messagesGood: 990, messagesBad: 10, calls: 1 };
-const answer = { type: "iqCaptures" as const, id: 1, waiting: [], captures: [capture], root: "/calls/iq-captures", recording: true, canSend: true, presets: [{ id: "poor-voice", enabled: true, on: "call.end", capture: [{ tier: "voice" as const }] }] };
+const answer = { type: "iqCaptures" as const, id: 1, waiting: [], captures: [capture], root: "/calls/iq-captures", recording: true, canSend: true, perSecond: { channel: 300_000, radios: [{ source: 1, bytes: 4_800_000 }, { source: 2, bytes: 32_000_000 }] }, presets: [{ id: "poor-voice", enabled: true, on: "call.end", capture: [{ tier: "voice" as const }] }] };
 
 const site = (index: number, name: string) => ({ index, name }) as SystemStatus["sites"][number];
 const systems = [{ shortName: "capplus", sites: [site(0, "capplus")] }, { shortName: "dcfd", sites: [site(1, "North"), site(2, "South")] }] as SystemStatus[];
@@ -32,10 +32,10 @@ test("The button waits for the radios", () => {
 
 test("Captures waiting on the air say how they're going, and can be given up", () => {
   const waiting = [{ key: 1, text: "30 s of capplus's control channel", seconds: 30, elapsedS: 12.7 }, { key: 2, text: "The next call on dcfd, talkgroup 101", elapsedS: 3 }];
-  const html = text(renderToString(<IqCaptureCard initial={{ ...answer, waiting, active: { name: "x", seconds: 60, elapsedS: 5 } }} systems={systems} />));
+  const html = text(renderToString(<IqCaptureCard initial={{ ...answer, waiting, active: { name: "x", text: "Source 2 (north)", seconds: 60, elapsedS: 5 } }} systems={systems} />));
   assert.match(html, /30 s of capplus's control channel: 12 of 30 s/);
   assert.match(html, /The next call on dcfd, talkgroup 101: waiting for a call…/);
-  assert.match(html, /Every radio: 5 of 60 s/);
+  assert.match(html, /Source 2 \(north\): 5 of 60 s/, "which radio it is of");
   assert.match(html, /Cancel/);
 });
 

@@ -35,7 +35,7 @@ has its own:
 - short name, which is the folder its calls go to and the name plugins see,
 - squelch (for its channels that don't set their own),
 - channel list, or a linked channel file,
-- unit names, plugin settings and delays (**Plugins**), and recording rules (**Recording**),
+- unit names, plugin settings and delays (**Call path**), and recording rules (**Call rules**),
 - on/off switch for the whole group.
 
 A frequency can belong to only one conventional system.
@@ -52,11 +52,11 @@ can change when you add, remove or switch off a system, so plugins are also give
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../img/shots/setup-conventional-dark.png">
-  <img src="../img/shots/setup-conventional-light.png" alt="The Conventional tab of Setup">
+  <img src="../img/shots/setup-conventional-light.png" alt="A conventional system's card on the Systems tab of Setup">
 </picture>
 
-Open **Setup**, then the **Conventional** tab, and click **Add a conventional system**. In the
-panel that appears:
+Open **Setup**, then the **Systems** tab, click **Add a system** and choose **Conventional**. In the
+card that appears (it has a **Conventional** chip):
 
 1. Give it a **Short name** (letters, digits, `-`, `_` and `.`; it becomes a folder name) and,
    if you like, a **Name** such as "County Fire".
@@ -68,7 +68,7 @@ panel that appears:
    **Slot** and a digital row's **Match TG**, and the **Description**, **Tag** and **Category** its
    calls carry (offering the tags and categories the system uses already). A row's tag and category
    show under its name.
-4. Leave **Squelch, dB** at 8 to start with. See [Tuning the squelch](#tuning-the-squelch).
+4. Leave **Squelch** at 8 to start with. See [Tuning the squelch](#tuning-the-squelch).
 
 The **TG Number** column is the number calls are filed under: in file names, the call JSON and
 uploads. Left blank, an analog row files under the frequency in kHz (154.430 MHz becomes 154430)
@@ -204,9 +204,9 @@ Things that follow from this:
   or swapping the dongle moves the floor and the signal together, so the same squelch keeps working.
 - The 3 dB gap between opening and keeping the audio going (hysteresis) means a signal that opens
   the channel doesn't chatter on and off as it fades a little.
-- Pre-roll for conventional channels is fixed at 0.3 s. The **Pre-roll, s** setting on the
+- Pre-roll for conventional channels is fixed at 0.3 s. The **Pre-roll** setting on the
   Recording tab is for trunked calls (audio before each grant) and doesn't change it.
-- A call longer than **Longest call, s** is saved and a new one started. With no limit set, a
+- A call longer than **Longest call** is saved and a new one started. With no limit set, a
   stuck carrier is saved in 600 s parts.
 
 ## Auto
@@ -278,7 +278,7 @@ How AM differs from FM here:
   however steady it is; a weak continuous broadcast is learned like a birdie.
 
 A good first test is the airport's ATIS, which transmits all the time: it should record as one
-long call, cut into parts at **Longest call, s** if you have set one.
+long call, cut into parts at **Longest call** if you have set one.
 
 ## Bandwidth
 
@@ -299,7 +299,7 @@ share one bandwidth: changing it on one row in Setup changes them all.
 
 ## Demodulation settings
 
-Each conventional system's **Demodulation** group (in its card on the Conventional tab, shown
+Each conventional system's **Demodulation** group (in its card on the Systems tab, shown
 when it has analog or auto channels) applies to all of its FM and AM channels and its auto
 channels' analog receivers. Everything left at
 **Default** behaves as before. To use other settings for some channels, put them in a
@@ -309,13 +309,21 @@ conventional system of their own.
 |---|---|---|
 | **FM de-emphasis** | 750 µs | FM transmitters boost the treble (pre-emphasis) and receivers cut it back. Set **Off** for a channel sent without pre-emphasis: with de-emphasis on it sounds muffled |
 | **AM level** | Fast (50 ms) | How fast the volume follows a fading carrier. **Fast** keeps a moving aircraft steady. **Slow** (0.5 s) pumps less on a steady signal such as ATIS |
-| **AM low cut, Hz** | 200 | A high-pass under the voice, for carrier hum and the flutter of a fading signal. 0 turns it off; 300 helps a humming ground transmitter |
-| **Squelch open delay, ms** | 30 | How long the carrier must hold before audio passes, so a neighbour's splatter as it keys up doesn't open the channel. Lower catches the first syllable of very short transmissions |
-| **Squelch hang, ms** | 2 | How long audio keeps passing after the carrier drops. Raise it (100-300) for weak or fluttering signals, such as distant aircraft, whose audio is cut into pieces |
+| **AM low cut** | 200 | A high-pass under the voice, for carrier hum and the flutter of a fading signal. 0 turns it off; 300 helps a humming ground transmitter |
+| **Squelch open delay** | 30 | How long the carrier must hold before audio passes, so a neighbour's splatter as it keys up doesn't open the channel. Lower catches the first syllable of very short transmissions |
+| **Squelch hang** | 2 | How long audio keeps passing after the carrier drops. Raise it (100-300) for weak or fluttering signals, such as distant aircraft, whose audio is cut into pieces |
 
 The hang doesn't add noise to the end of a transmission: audio runs a little behind the air, and
 when the gate closes, everything since the carrier dropped is removed. A fade shorter than the
 hang keeps playing (as the noise it is), and live audio runs the hang later than the air.
+
+## Noise reduction
+
+Analog calls can have steady hiss taken out of their `.m4a` files: Recording's **Analog noise
+reduction**, or the system's own ([Noise reduction](recordings.md#noise-reduction)). An FM, AM or auto
+channel can differ from its system: its **Edit** has **Denoise** (not in the browser version), the most the
+noise is reduced by, dB; 0 is off on that channel, and empty follows the system. In the config it's the
+channel's `denoiseDb`, in a CSV its `Denoise dB`.
 
 ## Tuning the squelch
 
@@ -330,7 +338,7 @@ The default of 8 dB suits most channels. The interface accepts 3 to 40.
 
 ### Where to set it
 
-- **For a whole system:** **Squelch, dB** in the system's panel (`squelchDb` on the
+- **For a whole system:** **Squelch** in the system's card (`squelchDb` on the
   system in the config).
 - **For one channel:** the **Squelch** column in the table (`squelchDb` on the channel, or the
   `Squelch dB` CSV column). Leave it blank to use the system's.
@@ -362,9 +370,9 @@ Each saved call also records how strong it was: `signal`, `noise` and `snr` in i
 | Lots of very short calls with only noise | Leave **Auto squelch** on: hiss isn't saved, and the squelch rises over it once the channel has heard real traffic. Without it, raise the channel's squelch a few dB. |
 | Calls appear whenever a strong neighbouring channel is busy | Raise that channel's squelch. Check that your gain isn't so high the dongle is overloading. |
 | Weak units are missing, or calls start mid-word | Lower the squelch, a few dB at a time. Improve the antenna or gain; see [Radios](radios.md). |
-| One conversation is split into many calls | Raise **Call timeout, s** under the system's **Recording** override. |
-| Separate conversations are merged into one call | Lower **Call timeout, s**. |
-| Calls are cut into 10-minute pieces | A carrier is stuck on. Raise the squelch, or set **Longest call, s** if the channel really is that busy. |
+| One conversation is split into many calls | Raise **Call timeout** in the system's **Call rules**. |
+| Separate conversations are merged into one call | Lower **Call timeout**. |
+| Calls are cut into 10-minute pieces | A carrier is stuck on. Raise the squelch, or set **Longest call** if the channel really is that busy. |
 
 ## Auto squelch
 
@@ -384,16 +392,16 @@ fewest empty openings for the fewest real ones lost, losing a real one counting 
 one let in. A channel whose traffic varies (aircraft near and far) stays low enough for its weak
 traffic; one with a steady repeater and a lot of junk below it goes up. It waits for 3 real
 openings before moving, weighs the last hour (the last half hour most), and never goes under the
-system's **Squelch, dB**, nor more than 30 dB over it. Now and then (at most every 30 s) it lets an
+system's **Squelch**, nor more than 30 dB over it. Now and then (at most every 30 s) it lets an
 opening under it in anyway, to see whether it still holds: weak traffic it finds there brings it
 down.
 
 The **Decode** page's **Channels now** table shows each channel's squelch now, marked **auto**
 when learned. Turn it off for a system with **Auto squelch** in its panel (`autoSquelch: false`);
-then **Squelch, dB** is what it opens at.
+then **Squelch** is what it opens at.
 
 What still opens on hiss or a whistle isn't saved (`noise` among the calls not saved). Keep those
-calls with **Hiss and whistles** in the system's **Recording** override (`keepNoiseCalls`). A
+calls with **Hiss and whistles** in the system's **Call rules** (`keepNoiseCalls`). A
 **Data only** system keeps judging its calls by what's decoded from them instead.
 
 ## Debugging a channel
@@ -412,7 +420,7 @@ If a channel isn't recording as you expect, work through these:
 5. **Is a tone filtering it out?** If the row has a **Code**, transmissions with a different code
    (or none) aren't recorded. The **Heard** line under the channel counts them as "not recorded".
    See [Tones and access codes](tones.md).
-6. **Are calls dropped after recording?** **Shortest call, s**, **Shortest transmission, s** and
+6. **Are calls dropped after recording?** **Shortest call**, **Shortest transmission** and
    **Calls with no audio** decide which finished calls are kept. A dropped call logs `Call not
    saved - no audio, or shorter than the minimum`.
 

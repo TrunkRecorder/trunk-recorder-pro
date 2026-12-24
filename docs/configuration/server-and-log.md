@@ -30,9 +30,31 @@ below; the rest (HTTPS's files too) on the
 | `auth` | | off | object | Signing in: who may, with what role. See [Signing in](#signing-in) |
 | `tls` | | off | object | HTTPS on every interface's port: `cert` and `key`, PEM files. See [HTTPS](#https) |
 | `hostname` | | `""` | string | The name this computer is reached by over HTTPS, the one its certificate is for (`"radiobox.tail1234.ts.net"`). The log and the browser the app opens use it; [passkeys](../guides/remote-access.md#passkeys) work on it (besides `localhost`); bound to `127.0.0.1`, the recorder answers to it too (a proxy in front, `tailscale serve`, [Cloudflare Tunnel](../guides/remote-access.md#cloudflare-tunnel-and-access)). A port after it (`"radio.example.com:8443"`) says where the dashboard is reached when a proxy in front serves it on a port other than 443: passkeys work at that address alone |
+| `advertise` | | `true` | bool | Announce the recorder on the local network (Bonjour / mDNS, service type `_trunk-pro._tcp`), so apps there list it without an address typed in. Only while `bind` lets other devices connect, and not inside a container. **Setup → Access → Direct connections**. See [Found on the local network](#found-on-the-local-network) |
+| `name` | | `""` (this computer's name) | string | What this recorder is called: the browser tab's title (*name · Trunk Recorder Pro*), the top left of the page, and what apps on the local network list it as. Two recorders on one computer with one name: the second is listed as *name (2)* |
+| `macIcon` | | `"menuBar"` | string | Where the Mac app shows its icon while it runs: `"menuBar"`, `"dock"`, `"both"` or `"none"`. In Setup: **Mac app** on the **Recording** tab. Nothing on other systems, or for the program run from a terminal |
 | `trpApi` | | `""` (https://trunkrecorder.pro) | string | Where the trunkrecorder.pro API is, for **Identify** and [sharing with the directory](systems.md#sharing-with-the-directory). Only for testing another copy of it (`"http://localhost:8788"`). Config only |
 
 `bind`, `port` and `tls` are read when the app starts; the rest apply at once.
+
+### Found on the local network
+
+While the built-in interface listens on more than this computer (`bind` other than `"127.0.0.1"` or
+`"::1"`), the recorder announces it over mDNS / DNS-SD (Bonjour, Zeroconf) as a `_trunk-pro._tcp`
+service on its port, so apps on the same network list it. Who may connect is unchanged: signing in
+still applies.
+
+| | |
+|---|---|
+| Name | `name`, else this computer's (macOS: its Computer Name; Linux: its pretty host name, else its host name) |
+| Two recorders, one name | The one announced second is listed as *name (2)*, the log says so, and Setup → Access shows the name in use. Set `name` on each to choose |
+| Host name | `trunk-pro-<host>.local`, its own: the computer's `<host>.local` stays the system's (Avahi, mDNSResponder) |
+| TXT record | `txtvers` (`1`), `id` (this install's, kept in its data folder), `version`, `api` (as `GET /api/version`'s), `tls` (`1` over HTTPS) and, when set, `hostname` (without a port: the name an HTTPS certificate is for) |
+| Docker | Not announced: a container's network isn't the local one |
+| Firewall | Other devices' queries arrive on UDP port 5353: Windows asks to allow it, as it does for the interface's port |
+
+The log says *Announced on the local network as "…"*; turning it off or quitting withdraws it. To see
+it from a Mac, `dns-sd -B _trunk-pro._tcp`; from Linux, `avahi-browse -r _trunk-pro._tcp`.
 
 ### `interfaces`
 
@@ -107,12 +129,17 @@ show. Everything else comes as its default or is left out:
 | Radios (`sources`) | Plugin settings and `pluginDelays`, the recorder's and each system's |
 | Systems, sites, channels, signals, names | Key sources (`keys`), and which a system uses |
 | Recording rules, vocoder, file name format | Users, proxy and Cloudflare settings (`server.auth`) |
-| `server.port`, `hostname`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls` |
+| `server.port`, `hostname`, `name`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls`, `advertise`, `macIcon` |
 | [`storage`](storage.md) but its `url` | `storage.url` (it can hold a password) |
 | `log` but its `dir`, `monitor`, capture rules | Folders and files: `recording.captureDir`, `ramSpool.dir`, `log.dir`, `diagnostics.captureDir`, a conventional system's `channelFile` |
 | | Keys the recorder doesn't know (a typo, another program's) |
 
 A setting added to the recorder later is withheld until it's decided otherwise.
+
+Beyond the config, View isn't sent the radios found (`radios`: other machines' SoapyRemote servers,
+device arguments, where drivers are looked for), nor where on the computer things are kept: the
+disks' paths and mount points and the recordings folders' paths and what the system said of them,
+in the computer's figures and in the event feed alike.
 
 ### Proxy
 
@@ -190,7 +217,7 @@ How much is logged and where to. These are Trunk Recorder's log options. In Setu
 | `frequencyFormat` | | `"mhz"` | string | How frequencies read: `"mhz"` (857.987500 MHz), `"hz"` (857987500 Hz) or `"exp"` (8.579875e+08) |
 | `talkgroupDisplayFormat` | | `"id"` | string | How talkgroups read: `"id"` (3747), `"id_tag"` (3747 (DCFD Disp)) or `"tag_id"` ((DCFD Disp) 3747) |
 | `statusAsString` | | `true` | bool | States as words ("Monitoring"), not numbers |
-| `controlWarnRatePerS` | | `10` | number | Log an error when a control channel decodes fewer messages a second than this. `-1`: log the rate every time, as info |
+| `controlWarnRatePerS` | | `10` | number | Log an error when a control channel decodes fewer messages a second than this, a second on the air (a Capacity Plus, XPT or LTR site isn't judged while it's quiet). `-1`: log the rate every time, as info |
 
 The values of `level` (`"warn"` is `"warning"`), `frequencyFormat` and `talkgroupDisplayFormat` are
 read in any case, and `""` is the default; anything else makes the file unreadable.
@@ -208,7 +235,7 @@ What the dashboard's **Platform** page checks.
 | `networkChecks` | | `true` | boolean | `false` stops both `checkHosts` and the time server (`timeServer`) without forgetting them, for a computer whose connection something else already watches. The **Checks** switch on the Platform page's Network card. Applies at once |
 | `timeServer` | | `"pool.ntp.org"` | string | The time server asked how far off the computer's clock is: one SNTP query (a 48-byte UDP packet each way, port 123 unless given as `host:port`; an IPv6 address in brackets) every 15 minutes, every 2 after it doesn't answer. It only measures; the operating system's time service keeps the clock. A server on your network (your router, a GPS clock) works too. A server that doesn't answer isn't counted as the network down. `""` = not asked. **Time server** on the Network card. Applies at once |
 | `clockWarnMs` | | `250` | number | The clock off by this many milliseconds or more: the Platform light turns amber, an event says so, and calls are marked `clock_off`. Red at 5 s, or 4 times this if that's more. Raise it if your calls don't need to line up with other recorders'. Applies at once. Config only |
-| `checkUpdates` | | `true` | boolean | Ask GitHub (`api.github.com`) once a day, and at start, for the app's latest release: when it's newer than the one running, the sidebar shows **v… available** beside the version, linking to it. Nothing is downloaded or installed. `false` for a closed network or a metered link. Not paused by `networkChecks`, which is about watching the connection. **Check for updates** on the Network card. Applies at once |
+| `checkUpdates` | | `true` | boolean | Ask GitHub (`api.github.com`) once a day, and at start, for the app's latest release (an hour later when it gets no answer): when it's newer than the one running, the sidebar shows **v… available** beside the version, which opens how to update. Nothing is downloaded or installed. `false` for a closed network or a metered link. Not paused by `networkChecks`, which is about watching the connection. **Check for updates** on the Network card. Applies at once |
 
 ### What the recorder connects to
 
@@ -217,7 +244,7 @@ For a network administrator: everything the recorder contacts over the network, 
 | What | Where | When |
 |---|---|---|
 | The time server | `timeServer` (`pool.ntp.org`), UDP 123 | Every 15 minutes. `""` or the **Checks** switch off: never |
-| The app's latest release | `api.github.com`, HTTPS | At start and once a day. `checkUpdates` off: never |
+| The app's latest release | `api.github.com`, HTTPS | At start and once a day (hourly while it gets no answer). `checkUpdates` off: never |
 | Hosts to check | `checkHosts`, TCP | Every `checkEveryS`. None by default |
 | Plugins | The services you set them up for (Broadcastify Calls, OpenMHz, an MQTT broker…) | As they send calls. Each plugin reports how its services answer, and the Platform page's **Connections** list shows them without any traffic of its own |
 | The plugin and interface lists | `raw.githubusercontent.com`, and GitHub releases to install | When you open the store or install something |

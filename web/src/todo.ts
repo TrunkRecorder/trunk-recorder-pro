@@ -3,12 +3,15 @@
 // itself once its field is filled in), plugin changes held until Apply, and
 // changes that wait for a restart. Each says what it asks and where it is.
 
-import { formatMhz, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
-import { isRecording, systemAt, type AppState, type HeldForm } from "./controller.ts";
+import { formatMhz, radioInUse, radiosOf, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
+import { isRecording, pluginOn, systemAt, type AppState, type HeldForm } from "./controller.ts";
+import { copiesOf, copySystems, hasSystemSection, systemNeeds } from "./pluginSettings.ts";
+import { problemsOf } from "./dash/data.ts";
 
 export interface OpenTodo {
   item: ImportTodo;
-  /** The setup field it belongs to: its element is `need-<target>` (a site's: `<kind>-<system>-<site index>`); "plugins" and "plugin-<id>" are on Setup's Plugins tab. */
+  /** The setup field it belongs to: its element is `need-<target>` (a site's: `<kind>-<system>-<site index>`); "plugins", "plugin-<id>" and
+   * a copy's places under it ([`copyTarget`], [`systemTarget`]) are on Setup's Plugins tab. */
   target: string;
   title: string;
   text: string;
@@ -61,20 +64,20 @@ export function openTodos(s: AppState): OpenTodo[] {
       case "source": {
         const src = c.sources[item.index];
         if (!src || src.type !== "rtlsdr" || src.serial !== item.serial) break;
-        const dev = s.devices.find((d) => d.serial === item.serial);
-        if (dev && !dev.busy) break;
+        const dev = radiosOf(s.radios, "rtlsdr").find((d) => d.id === item.serial);
+        if (dev && !dev.taken) break;
         out.push({
           item,
           target: `src-${item.index}`,
           title: sourceTitle(c, item.index),
-          text: dev ? `Dongle ${item.serial} is ${dev.busy}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
+          text: dev ? `Dongle ${item.serial} was ${radioInUse(c, dev)}.` : `Dongle ${item.serial} isn't plugged in. Plug it in, or choose another dongle.`,
         });
         break;
       }
       case "driver": {
         const src = c.sources[item.index];
-        const d = s.radios?.[item.driver];
-        if (!src || src.type !== item.driver || !s.radios || d?.available) break;
+        const d = s.drivers?.[item.driver];
+        if (!src || src.type !== item.driver || !s.drivers || d?.available) break;
         out.push({ item, target: `src-${item.index}`, title: sourceTitle(c, item.index), text: `Needs ${SOURCE_KINDS[item.driver].driver?.name} installed on this computer, then a restart.` });
         break;
       }
@@ -88,16 +91,24 @@ export function openTodos(s: AppState): OpenTodo[] {
       case "plugin": {
         const p = s.plugins?.plugins.find((x) => x.id === item.id);
         // The web build has no plugins; the list arrives a moment after connecting.
-        if (!s.plugins || (p && !p.problem && s.config?.plugins?.[item.id]?.enabled)) break;
-        out.push({
-          item,
-          target: `plugin-${item.id}`,
-          title: item.name,
-          text:
-            p && !p.problem
-              ? "Its settings came over. Turn it on to start uploading."
-              : `Its settings came over. Install ${item.name} on the Plugins page, then turn it on here.`,
-        });
+        if (!s.plugins) break;
+        if (!p || p.problem || !pluginOn(c, item.id)) {
+          out.push({
+            item,
+            target: `plugin-${item.id}`,
+            title: item.name,
+            text: p && !p.problem ? "Its settings came over. Turn it on to start uploading." : `Its settings came over. Install ${item.name} on the Plugins page, then turn it on here.`,
+          });
+          break;
+        }
+        // On: a system some copy of it still needs something for (its section on the plugin's card).
+        const m = p.manifest;
+        const unset =
+          m &&
+          copiesOf(c, item.id)
+            .flatMap((k) => copySystems(c, item.id, k.id).map((x) => ({ k, x, needs: systemNeeds(p, k.id, x) })))
+            .find(({ x, needs }) => hasSystemSection(m, x) && needs.length > 0);
+        if (unset) out.push({ item, target: systemTarget(item.id, unset.k.id, unset.x.name), title: `${item.name} for ${unset.x.name}`, text: `Needs ${unset.needs.join(", ")}` });
         break;
       }
       case "coverage": {
@@ -119,6 +130,9 @@ export function openTodos(s: AppState): OpenTodo[] {
   return out;
 }
 
+/** A system's speech codec field in Setup (`need-<target>`): where its `noCodec` problem is fixed. */
+export const codecTarget = (system: string) => `codec-${system}`;
+
 /** One thing waiting on you ([`waiting`]): an import's to-do, a plugin change held until Apply, or a restart. */
 export interface Waiting {
   title: string;
@@ -132,22 +146,29 @@ export interface Waiting {
   restart?: true;
 }
 
+/** A copy's block on its plugin's card (Setup → Plugins): `need-<target>`. */
+export const copyTarget = (plugin: string, copy: number) => `plugin-${plugin}-${copy}`;
+
+/** A system's section under a copy on its plugin's card: `need-<target>`. */
+export const systemTarget = (plugin: string, copy: number, system: string) => `${copyTarget(plugin, copy)}-sys-${system}`;
+
 /** Where form `form`'s Apply bar is: a setup field id (`need-<target>`), or its plugin's own page. */
 export function heldPlace(s: AppState, form: HeldForm): { target?: string; page?: string } {
   if (form.kind === "settings") {
     const own = s.plugins?.plugins.find((p) => p.id === form.plugin)?.manifest?.page;
-    return own ? { page: form.plugin } : { target: `plugin-${form.plugin}-held` };
+    return own ? { page: form.plugin } : { target: `${copyTarget(form.plugin, form.copy)}-held` };
   }
   const sys = s.config && systemAt(s.config, form.system);
-  const at = `${typeof form.system === "number" ? "sysplug" : "convplug"}-${sys?.shortName ?? ""}-${form.plugin}-${form.copy}`;
-  return { target: `${at}-${form.kind === "site" ? `site${form.site}` : form.kind}-held` };
+  return { target: `${systemTarget(form.plugin, form.copy, sys?.shortName ?? "")}-${form.kind === "site" ? `site${form.site}` : form.kind}-held` };
 }
 
-/** Everything waiting on you, in one list: the import's to-dos, held plugin changes, then a restart. */
+/** Everything waiting on you, in one list: the import's to-dos, a system's speech codec to set up (the recorder's `noCodec` problem), held plugin changes, then a restart. */
 export function waiting(s: AppState): Waiting[] {
   const recording = isRecording(s.phase);
+  const codecs = (s.config?.systems ?? []).filter((x) => problemsOf(s, "system", x.id).some((p) => p.what.kind === "noCodec"));
   return [
     ...openTodos(s).map((t) => ({ title: t.title, text: t.text, target: t.target, todo: t.item })),
+    ...codecs.map((x) => ({ title: `Speech codec for ${x.shortName}`, text: "Its calls are followed, not recorded, until ETSI's tables are put in place", target: codecTarget(x.shortName) })),
     ...s.held.map((h) => ({ title: `${h.name}: not applied`, text: `Apply restarts ${h.name}${recording ? "" : " when recording starts"}`, held: h.form, ...heldPlace(s, h.form) })),
     ...(recording && s.restartNeeded ? [{ title: "Restart to apply", text: "Some changes take effect on the next Start", restart: true as const }] : []),
   ];

@@ -5,21 +5,21 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, networkRadio, onNetwork, desktopOnly } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, sameSignal, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
   can,
   applySurvey,
-  addDmrSite,
-  addNxdnSite,
+  addFound,
   dismissError,
   findRadios,
+  heardHz,
   identifySurvey,
   licenseeName,
   licensees,
   listDir,
   renameSystem,
   readTrConfig,
-  refreshDevices,
+  listRadios,
   setTalkgroups,
   setUnitNames,
   setTodo,
@@ -37,15 +37,18 @@ import {
 import { cleanShortName } from "./fieldText.ts";
 import { openImport, parseBundle, sitesFileBundle, type Bundle } from "./directoryImport.tsx";
 import { BiasT, CopyButton, FileInput, TextInput } from "./inputs.tsx";
-import { Fig, Figs, Info } from "./charts.tsx";
+import { Fig, Figs, Info, levelOf } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
-import { pluginCopies } from "./protocol.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
+import { addCopy, canListen, channelHz, newPluginSetup } from "./rules.ts";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
 import { savedWhere, takeWhere, WhereFields, WhyLocation, type Where } from "./Identify.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
+import { ZONES } from "./dash/data.ts";
+import { hex } from "./fmt.ts";
 
 // ── when to offer it ─────────────────────────────────────────────────────────
 
@@ -289,22 +292,19 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
   const { s } = props;
   // Each radio found, a source each; one that can't be told apart from one before it isn't (Config::radio_picks).
   const detected = useMemo(() => {
-    const picks = pickable({ ...props.c, sources: [] }, null, s.devices, s.radios);
-    return detectRadios(s.devices, s.radios).map((d) => {
-      const u = picks.at(d.at).unpickable;
-      return u && u.why !== "source" && u.twin != null ? { ...d, busy: `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` } : d;
-    });
-  }, [s.devices, s.radios, props.c]);
+    return detectRadios(s.radios, props.c, pickable({ ...props.c, sources: [] }, null, s.radios));
+  }, [s.radios, props.c]);
   const [picked, setPicked] = useState<Set<string> | null>(null);
   // Which radios power an LNA through their bias-T: as saved, until changed here.
   const [biasT, setBiasT] = useState<Set<string> | null>(null);
   const [helping, setHelping] = useState(false);
-  const free = detected.filter((d) => !d.busy);
+  // (One in use is offered too, said so: what's known of another program having it may be old.)
+  const free = detected.filter((d) => !d.cant);
   const chosen = picked ?? new Set(free.map((d) => d.key));
   const selected = free.filter((d) => chosen.has(d.key));
   const powered = biasT ?? new Set(props.c.sources.filter((o) => hasBiasT(o) && o.biasTee).map(sourceKey));
   const look = () => {
-    refreshDevices();
+    listRadios();
     if (can("drivers")) findRadios();
   };
   useEffect(look, []);
@@ -325,9 +325,11 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
     updateConfig((x) => {
       // A radio already set up keeps its settings (frequency correction, gain); its bias-T is as ticked here.
       x.sources = selected.map((d) => {
-        const o = x.sources.find((o) => sourceKey(o) === d.key) ?? d.source;
+        const o = x.sources.find((o) => sourceKey(o) === d.key) ?? { ...d.source };
         return hasBiasT(o) ? { ...o, biasTee: powered.has(d.key) } : o;
       });
+      // (One chosen new is numbered as the recorder numbers one; one already set up keeps its number.)
+      x.sources.filter((o) => o.id === undefined).forEach((o) => numberSource(x, o));
     });
     props.onNext();
   };
@@ -338,12 +340,12 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
     <section className="ob-step">
       <Head
         art={detected.length ? <ArtDongle /> : <ArtSearch />}
-        title={!detected.length ? "Let's connect your radio" : free.length ? "Which radios should record?" : "Your radios are busy"}
+        title={!detected.length ? "Let's connect your radio" : free.length ? "Which radios should record?" : "These radios can't be told apart"}
         lead={
           !detected.length
             ? "Plug in an SDR: RTL-SDR, Airspy, HackRF…"
             : !free.length
-              ? "Another program is using them."
+              ? "Each needs a serial of its own."
               : free.length > 1
                 ? "More radios, more of the system heard."
                 : undefined
@@ -351,12 +353,12 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
       />
       {detected.length > 0 && (
         <div className="ob-cards" role="group" aria-label="Radios">
-          {[...free, ...detected.filter((d) => d.busy)].map((d) => {
-            const on = !d.busy && chosen.has(d.key);
+          {[...free, ...detected.filter((d) => d.cant)].map((d) => {
+            const on = !d.cant && chosen.has(d.key);
             return (
               <div key={`${d.key}#${d.at}`} className="ob-pick">
-                <button className={`ob-card pick${on ? " on" : ""}${d.busy ? " busy" : ""}`} role="checkbox" aria-checked={on} disabled={!!d.busy} onClick={() => toggle(d.key)}>
-                  {!d.busy && (
+                <button className={`ob-card pick${on ? " on" : ""}${d.cant ? " busy" : ""}`} role="checkbox" aria-checked={on} disabled={!!d.cant} onClick={() => toggle(d.key)}>
+                  {!d.cant && (
                     <span className="ob-check" aria-hidden="true">
                       {on ? "✓" : ""}
                     </span>
@@ -364,7 +366,7 @@ export function RadiosStep(props: { s: AppState; c: Config; onNext: () => void; 
                   <span className="ob-card-art">{d.kind === "usrp" || d.kind === "soapy" ? <IconBox /> : <IconDongle />}</span>
                   <span className="ob-card-title">{d.name}</span>
                   <span className="ob-card-sub">{d.detail}</span>
-                  {d.busy && <span className="ob-busy">{d.busy.replace(/^./, (ch) => ch.toUpperCase())}</span>}
+                  {(d.cant ?? d.inUse) && <span className="ob-busy">{(d.cant ?? d.inUse ?? "").replace(/^./, (ch) => ch.toUpperCase())}</span>}
                 </button>
                 {on && <BiasT src={d.source} checked={powered.has(d.key)} onChange={(v) => power(d.key, v)} />}
               </div>
@@ -522,8 +524,8 @@ function tipsFor(os: Os, s: AppState): Tip[] {
       ),
     });
   }
-  if (can("drivers") && s.radios) {
-    const r = s.radios;
+  if (can("drivers") && s.drivers) {
+    const r = s.drivers;
     const state = (kind: DriverKind) => r[kind];
     const known = DRIVER_KINDS.filter((kind) => state(kind));
     const missing = known.filter((kind) => !state(kind)?.available);
@@ -685,9 +687,8 @@ function Command(props: { cmd: string; label?: string }) {
 
 // ── find a system ────────────────────────────────────────────────────────────
 
-const isControl = (x: SurveyCandidate) => x.kind === "control" || x.kind === "smartnet";
-const hex = (v: number | null | undefined) => (v == null ? "?" : v.toString(16).toUpperCase());
-const raster = (hz: number) => Math.round(hz / 6250) * 6250;
+/** The channel a scan's candidate is on, as the found list has it. */
+const onChannel = (x: SurveyCandidate) => channelHz(heardHz(x));
 
 export function ScanStep(props: { s: AppState; c: Config; found: Found | null; onFound: (f: Found) => void; onBack: () => void; onNext: () => void }) {
   const { s, c, found } = props;
@@ -725,8 +726,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   };
   const useDmr = (cand: SurveyCandidate) => {
     const system = c.systems.length;
-    if (cand.kind === "nxdnControl") addNxdnSite(raster(cand.correctedHz ?? cand.freqHz), cand.nxdn?.rate ?? "nxdn48", cand.nxdn?.ran ?? null);
-    else addDmrSite(raster(cand.correctedHz ?? cand.freqHz), cand.dmr?.colorCode ?? null);
+    addFound({ ...cand, freqHz: onChannel(cand) });
     stopSurvey();
     props.onFound({ system, source, sug: null, voice: [] });
   };
@@ -803,7 +803,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   }
 
   const m = sv.monitor;
-  const controls = sv.candidates.filter(isControl);
+  const controls = sv.candidates.filter(canListen);
   // Trunked DMR and NXDN sites: added as they are (nothing to listen for).
   const dmr = sv.candidates.filter((x) => x.kind === "dmrControl" || x.kind === "nxdnControl");
 
@@ -834,7 +834,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
     const total = m.good + m.bad;
     const pct = total ? Math.round((100 * m.good) / total) : 0;
     const id = m.identity;
-    const others = controls.filter((x) => Math.abs(x.freqHz - (m.freqHz ?? m.heardHz)) > 6000);
+    const others = controls.filter((x) => !sameSignal(x.freqHz, m.freqHz ?? m.heardHz));
     return (
       <section className="ob-step">
         <Head
@@ -852,7 +852,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
         </div>
         <ul className="ob-checks">
           <Check ok={m.good >= 10} title="Decoded">
-            {total ? <Fig v={pct} u="%" level={pct < 50 ? "bad" : pct < 80 ? "warn" : "ok"} /> : "Waiting…"}
+            {total ? <Fig v={pct} u="%" level={levelOf(pct, ZONES.decoded)} /> : "Waiting…"}
           </Check>
           <Check ok={id.sysId != null} title="Identity">
             {id.sysId != null ? (
@@ -898,7 +898,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
             <div className="ob-chips">
               {others.map((x) => (
                 <button key={x.freqHz} className="ob-chip" onClick={() => surveyListen(x.freqHz)}>
-                  <span className="ob-mono">{formatMhz(x.correctedHz ?? x.freqHz, 4)}</span>
+                  <span className="ob-mono">{formatMhz(heardHz(x), 4)}</span>
                   <span className="ob-chip-sub">{x.identity.sysId != null ? `System ID ${hex(x.identity.sysId)}` : x.kind === "smartnet" ? "SmartNet" : "P25"}</span>
                 </button>
               ))}
@@ -935,7 +935,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
               <span className="ob-card-art">
                 <IconTower />
               </span>
-              <span className="ob-card-title ob-mono">{formatMhz(raster(x.correctedHz ?? x.freqHz), 4)} MHz</span>
+              <span className="ob-card-title ob-mono">{formatMhz(onChannel(x), 4)} MHz</span>
               {x.kind === "nxdnControl" ? (
                 <span className="ob-card-sub">
                   {x.nxdn?.rate.toUpperCase() ?? "NXDN"} Type-C
@@ -949,7 +949,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
                 </span>
               )}
               {(() => {
-                const top = licensedOn([raster(x.correctedHz ?? x.freqHz)]);
+                const top = licensedOn([onChannel(x)]);
                 return top && <span className="ob-card-sub">{`${licenseeName(top.licensee)} · ${top.callSign}`}</span>;
               })()}
             </button>
@@ -1489,7 +1489,7 @@ function TalkgroupsStep(props: { sys: System; index: number; onNext: () => void;
             <div>
               <b>Find your system</b>
               <p>
-                <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+                <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
                   RadioReference database
                 </a>{" "}
                 → state → county → system
@@ -1790,21 +1790,25 @@ function ConfigPicker() {
 }
 
 /** How an imported source will fare here. */
-function sourceState(src: Source, s: AppState): { tone: "ok" | "warn" | "bad"; text: string } {
+function sourceState(c: Config, i: number, s: AppState): { tone: "ok" | "warn" | "bad"; text: string } {
+  const src = c.sources[i];
   // A radio on the network: as it last answered (asked when its address was entered, or a search).
   if (onNetwork(src)) {
-    if (!s.radios) return { tone: "bad", text: "Needs the desktop app" };
-    const n = networkRadio(s.radios, src);
-    return n?.error ? { tone: "warn", text: "Not answering" } : n?.model ? { tone: "ok", text: `${n.model}, answering` } : { tone: "ok", text: "On the network" };
+    if (!s.drivers) return { tone: "bad", text: "Needs the desktop app" };
+    const n = foundRadio(s.radios, src);
+    return n?.error ? { tone: "warn", text: "Not answering" } : n?.caps?.model ? { tone: "ok", text: `${n.caps.model}, answering` } : { tone: "ok", text: "On the network" };
   }
   if (src.type === "rtlsdr") {
-    if (!src.serial) return s.devices.some((d) => !d.busy) ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
-    const d = s.devices.find((x) => x.serial === src.serial);
-    return !d ? { tone: "warn", text: "Not plugged in" } : d.busy ? { tone: "warn", text: d.busy.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in and free" };
+    // The dongle it opens (Config::takes): on First available, the first no other source names.
+    const own = pickable(c, i, s.radios).own;
+    const d = own?.kind === "rtlsdr" ? own : undefined;
+    const use = radioInUse(c, d);
+    if (!deviceId(src)) return d ? { tone: "ok", text: "The first free dongle" } : { tone: "warn", text: "No free dongle plugged in" };
+    return !d ? { tone: "warn", text: "Not plugged in" } : use ? { tone: "warn", text: use.replace(/^./, (ch) => ch.toUpperCase()) } : { tone: "ok", text: "Plugged in" };
   }
   if (src.type === "file") return { tone: "ok", text: "Capture file" };
-  if (!s.radios) return { tone: "bad", text: "Needs the desktop app" };
-  const d = needsDriver(src) ? s.radios[src.type] : undefined;
+  if (!s.drivers) return { tone: "bad", text: "Needs the desktop app" };
+  const d = needsDriver(src) ? s.drivers[src.type] : undefined;
   return d?.available ? { tone: "ok", text: "Driver installed" } : { tone: "bad", text: `Needs ${SOURCE_KINDS[src.type].driver?.name} installed` };
 }
 
@@ -1863,18 +1867,30 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
       const plugins = { ...x.plugins };
       Object.assign(x, cfg);
       if (web) return;
-      // Uploaders and streamers: their settings, kept beside any already there; those installed are turned on.
+      // Uploaders and streamers, copy by copy: a plugin's first into its first copy, beside what's there already; each
+      // other a copy of its own (the next number), for its systems alone. Those installed are turned on.
+      if (result.plugins.some((p, i) => result.plugins.findIndex((q) => q.id === p.id) !== i)) numberSystems(x);
+      const merged = new Set<string>();
       for (const p of result.plugins) {
-        const had = plugins[p.id] ?? { enabled: false };
-        plugins[p.id] = { ...had, enabled: had.enabled || installed(p.id), ...(Object.keys(p.config).length ? { settings: { ...had.settings, ...p.config } } : {}) };
+        const had = plugins[p.id] ?? newPluginSetup();
+        let setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
+        let n: number;
+        if (!merged.has(p.id)) {
+          merged.add(p.id);
+          const first = setup.copies[0];
+          n = first.id;
+          first.enabled = first.enabled || installed(p.id);
+          if (Object.keys(p.config).length) first.settings = { ...first.settings, ...p.config };
+          if (p.copyName && !first.name?.trim()) first.name = p.copyName;
+        } else {
+          ({ setup, copy: n } = addCopy(setup, p.copyName ?? p.name));
+          const off = [...x.systems, ...x.conventional].filter((y) => !(y.shortName in p.systems)).flatMap((y) => (y.id === undefined ? [] : [y.id]));
+          Object.assign(setup.copies[setup.copies.length - 1], { enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
+        }
+        plugins[p.id] = setup;
         for (const [name, values] of Object.entries(p.systems)) {
           const sys = x.systems.find((y) => y.shortName === name) ?? x.conventional.find((y) => y.shortName === name);
-          if (sys) {
-            // Into the first copy, when it has several.
-            const [first, ...more] = pluginCopies(sys.plugins?.[p.id]);
-            const merged = { ...first, ...values };
-            sys.plugins = { ...sys.plugins, [p.id]: more.length ? [merged, ...more] : merged };
-          }
+          if (sys) sys.plugins = { ...sys.plugins, [p.id]: { ...sys.plugins?.[p.id], [String(n)]: { ...sys.plugins?.[p.id]?.[String(n)], ...values } } };
         }
       }
       x.plugins = plugins;
@@ -1885,11 +1901,11 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
     // Radios that aren't ready yet join what's left to do.
     const radios: ImportTodo[] = cfg.sources.flatMap((src, index): ImportTodo[] => {
       if (!bringsSource(index)) return [];
-      if (src.type === "rtlsdr" && src.serial && sourceState(src, s).tone !== "ok") return [{ kind: "source", index, serial: src.serial }];
-      if (needsDriver(src) && sourceState(src, s).tone === "bad") return [{ kind: "driver", index, driver: src.type }];
+      if (src.type === "rtlsdr" && src.serial && sourceState(cfg, index, s).tone !== "ok") return [{ kind: "source", index, serial: src.serial }];
+      if (needsDriver(src) && sourceState(cfg, index, s).tone === "bad") return [{ kind: "driver", index, driver: src.type }];
       return [];
     });
-    const plugins: ImportTodo[] = !can("plugins") ? [] : result.plugins.map((p) => ({ kind: "plugin", id: p.id, name: s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name }));
+    const plugins: ImportTodo[] = !can("plugins") ? [] : [...new Map(result.plugins.map((p) => [p.id, p])).values()].map((p) => ({ kind: "plugin", id: p.id, name: s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name }));
     const coverage: ImportTodo[] = cfg.systems.filter((x) => brings(x.shortName) && unheard(x)).map((x) => ({ kind: "coverage", system: x.shortName }));
     setTodo([...(merge ? s.todo : []), ...result.todo, ...radios, ...coverage, ...plugins]);
     props.onDone();
@@ -1906,9 +1922,10 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
         <ul className="ob-rows">
           {cfg.sources.map((src, i) => {
             if (!bringsSource(i)) return null;
-            const st = sourceState(src, s);
-            const picks = pickable(cfg, i, s.devices, s.radios).of("rtlsdr");
-            const free = s.devices.filter((d, n) => !d.busy && !picks[n]?.unpickable);
+            const st = sourceState(cfg, i, s);
+            const picks = pickable(cfg, i, s.radios).of("rtlsdr");
+            // (By serial: one that can only be told apart by its index is set in Setup.)
+            const free = radiosOf(s.radios, "rtlsdr").filter((d, n) => d.openBy == null && !picks[n]?.unpickable && picks[n]?.at == null);
             const orig = result.config.sources[i];
             return (
               <li key={i} className={st.tone}>
@@ -1933,8 +1950,9 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
                   >
                     <option value="">{orig.serial ? `Keep serial ${orig.serial}` : "Keep: first free"}</option>
                     {free.map((d) => (
-                      <option key={d.serial} value={d.serial}>
-                        Use serial {d.serial}
+                      <option key={d.id} value={d.id}>
+                        Use serial {d.id}
+                        {d.taken ? ` (${radioInUse(cfg, d)})` : ""}
                       </option>
                     ))}
                   </select>
@@ -2025,14 +2043,17 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
               <IconUpload /> Uploads and streaming
             </h3>
             <ul className="ob-rows">
-              {result.plugins.map((p) => {
+              {result.plugins.map((p, i) => {
                 const systems = Object.keys(p.systems);
                 const streams = Array.isArray(p.config.streams) ? p.config.streams.length : 0;
                 const ok = can("plugins") && installed(p.id);
                 return (
-                  <li key={p.id} className={ok ? "ok" : "warn"}>
+                  <li key={i} className={ok ? "ok" : "warn"}>
                     <span className="ob-row-main">
-                      <b>{s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name}</b>
+                      <b>
+                        {s.plugins?.plugins.find((x) => x.id === p.id)?.manifest?.name ?? p.name}
+                        {p.copyName && <span className="ob-quiet"> · {p.copyName}</span>}
+                      </b>
                       <span className="ob-quiet">
                         {streams ? `${streams} stream${streams === 1 ? "" : "s"}` : systems.length ? `For ${systems.join(", ")}` : "All systems"}
                       </span>

@@ -10,9 +10,14 @@
 //! | Keep call JSON (`callLog`) | kept | deleted |
 //! | Keep when a plugin fails (`archiveFilesOnFailure`) | any plugin's failure keeps every file written | failures change nothing |
 //!
-//! Every plugin that takes finished calls reports on each one: Ok and
-//! Skipped both mean it's done, Failed that it gave up. A plugin that
-//! doesn't report within [`GIVE_UP`] has failed. With no plugin taking
+//! Every plugin that takes a finished call reports on it: Ok,
+//! Skipped and Declined all mean it's done, Failed that it gave up. The archive knows who owes
+//! a report (the labels of the plugins the call goes to, decided once, when its files are
+//! planned) and a report from any other changes nothing. A plugin that doesn't report within
+//! [`GIVE_UP`] has failed: the recorder says so on its card ([`Archive::set_notes`]), and a
+//! report that comes after that isn't counted again. The hour stops while nothing is recording
+//! ([`Archive::pause`]). A plugin the host can't give the call to after all is reported for at
+//! once: skipped, or failed when it's too far behind to take it. With no plugin taking
 //! calls there's nothing to wait for: the two Keep settings alone decide
 //! ([`plan`] writes nothing that won't be kept). One kind of audio kept and
 //! not there (no .m4a could be made), the other is kept in its place: a
@@ -24,13 +29,17 @@
 //! A call held back from a plugin ([`super::hold`]) isn't given up on while
 //! it waits: that plugin's [`GIVE_UP`] counts from when it's given the call.
 //! The hold keeps what the archive needs of it ([`Ticket`]) with the call,
-//! so it's settled the same after a restart.
+//! so it's settled the same after a restart, one a plugin failed on meanwhile too ([`Archive::on_failed`]).
+//!
+//! The calls still waiting when recording stops are written down ([`Archive::keep_in`]), and
+//! taken up again by the next run: their plugins have the hour again from the next recording, and
+//! what isn't kept of them is deleted then, not left in the recordings folder for good.
 //!
 //! It follows every finished call to every plugin it goes to, so it's also
 //! where a call's delivery is timed ([`super::timing`]): from the call's end,
 //! less what the hold kept it, to each plugin's Ok.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Outcome;
 use trunk_core::metrics::Sink;
 
+use super::host::{Note, Notes};
 use super::timing::Totals;
 
 /// A call not settled after this counts as failed (a plugin lost it).
@@ -46,7 +56,7 @@ const GIVE_UP: Duration = Duration::from_secs(3600);
 
 /// A call's file rules (its system's recording settings).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", from = "SavedRules")]
+#[serde(rename_all = "camelCase")]
 pub struct FileRules {
     /// Keep the WAV.
     pub archive_wav: bool,
@@ -56,32 +66,6 @@ pub struct FileRules {
     pub call_log: bool,
     /// Keep every file when a plugin fails.
     pub archive_files_on_failure: bool,
-}
-
-/// [`FileRules`] as a held call's [`Ticket`] kept them: before v0.2.4 one
-/// setting kept the audio (`audioArchive`), and `compressWav` an .m4a too.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SavedRules {
-    archive_wav: Option<bool>,
-    archive_m4a: Option<bool>,
-    #[serde(default)]
-    audio_archive: bool,
-    #[serde(default)]
-    compress_wav: bool,
-    call_log: bool,
-    archive_files_on_failure: bool,
-}
-
-impl From<SavedRules> for FileRules {
-    fn from(s: SavedRules) -> FileRules {
-        FileRules {
-            archive_wav: s.archive_wav.unwrap_or(s.audio_archive),
-            archive_m4a: s.archive_m4a.unwrap_or(s.audio_archive && s.compress_wav),
-            call_log: s.call_log,
-            archive_files_on_failure: s.archive_files_on_failure,
-        }
-    }
 }
 
 /// Where a finished call's files go, decided before the plugins have it.
@@ -104,10 +88,10 @@ pub struct Plan {
 }
 
 /// What the plugins take of a finished call ([`super::PluginHost::plugin_audio`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginAudio {
-    /// The plugins it goes to.
-    pub takers: usize,
+    /// The plugins it goes to, by label: each will report on it, and it's given to these alone.
+    pub takers: BTreeSet<String>,
     /// One takes the WAV file.
     pub wav: bool,
     /// One wants an .m4a.
@@ -118,8 +102,8 @@ pub struct PluginAudio {
 /// written: by its system's `rules`, what its `plugins` take, and whether
 /// there's an `encoder` (for an .m4a). The finish thread writes them, and
 /// the plugins are handed them as they are.
-pub fn plan(rules: FileRules, plugins: PluginAudio, encoder: bool) -> Plan {
-    let to_plugins = plugins.takers > 0;
+pub fn plan(rules: FileRules, plugins: &PluginAudio, encoder: bool) -> Plan {
+    let to_plugins = !plugins.takers.is_empty();
     let (keep_wav, keep_m4a, keep_json) = (rules.archive_wav, rules.archive_m4a, rules.call_log);
     let keep_audio = keep_wav || keep_m4a;
     Plan {
@@ -146,23 +130,34 @@ impl FileRules {
 }
 
 struct Pending {
-    /// Plugins still to report.
-    left: usize,
+    /// The plugins (their labels) still to report.
+    owed: BTreeSet<String>,
     /// Of those, the ones it's held back from (not given up on meanwhile).
-    held: usize,
+    held: BTreeSet<String>,
     failed: bool,
     rules: FileRules,
     /// The files, without the extension.
     base: PathBuf,
     /// The same in the spool, where the ones only for the plugins are.
     spooled: Option<PathBuf>,
-    /// Whether a WAV was written (None: look, for a ticket from before this was kept).
-    wav: Option<bool>,
+    /// Whether a WAV was written.
+    wav: bool,
     since: Instant,
-    /// When the call ended, Unix ms (None: not known, a ticket from before this was kept).
+    /// When the call ended, Unix ms (None: not known).
     ended_ms: Option<u64>,
     /// How long it was held back from each plugin it was then given to, ms, by label.
     held_ms: Vec<(String, u64)>,
+}
+
+impl Pending {
+    /// The call of ticket `t`, no plugin owing it yet.
+    fn of(t: Ticket) -> Pending {
+        Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: t.failed, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() }
+    }
+    /// What the next run needs of it.
+    fn ticket(&self) -> Ticket {
+        Ticket { rules: self.rules, base: self.base.clone(), spooled: self.spooled.clone(), wav: self.wav, ended_ms: self.ended_ms, failed: self.failed }
+    }
 }
 
 /// What the archive is to do with a call's files once its plugins are done,
@@ -174,32 +169,157 @@ pub struct Ticket {
     pub base: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spooled: Option<PathBuf>,
-    /// A WAV was written (absent in tickets from before this was kept: looked for).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wav: Option<bool>,
+    /// A WAV was written.
+    pub wav: bool,
     /// When the call ended, Unix ms, so its delivery is timed after a restart too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// A plugin has failed on it, so its files are kept after a restart too (`archiveFilesOnFailure`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
+
+/// A call still waiting for its plugins as recording stopped, as it's written down for the
+/// next run ([`Archive::keep_in`]).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Waiting {
+    ticket: Ticket,
+    /// The plugins still to report (not those it's held back from: the hold keeps them).
+    owed: BTreeSet<String>,
 }
 
 /// Told what a call kept once its plugins are done: (its path, audio kept, JSON kept).
 pub type OnSettle = Box<dyn Fn(&str, bool, bool) + Send + Sync>;
 
+/// Told of a call (its path) a plugin failed on while it's still held back from another.
+pub type OnFailed = Box<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Default)]
 pub struct Archive {
     pending: Mutex<HashMap<String, Pending>>,
     on_settle: Mutex<Option<OnSettle>>,
+    on_failed: Mutex<Option<OnFailed>>,
     /// The recordings folder, which what's kept is moved into out of the
     /// spool (none: moved as it is, as in tests).
     folder: Mutex<Option<Arc<crate::folder::Folder>>>,
     /// Each plugin's delivery timing, by id (its copies together).
     timing: Mutex<BTreeMap<String, Totals>>,
+    /// Who to tell of the calls a plugin never reported on.
+    notes: Mutex<Option<Notes>>,
+    /// The calls given up on, by (path, plugin label), and when: a report that comes late is
+    /// known as one, until it's been [`GIVE_UP`] again.
+    given_up: Mutex<HashMap<(String, String), Instant>>,
+    /// Since when nothing has been recording (the plugins stopped).
+    paused: Mutex<Option<Instant>>,
+    /// The file the calls still waiting are written to while nothing records ([`Self::keep_in`]).
+    kept_in: Mutex<Option<PathBuf>>,
+    /// They're written down now ([`Self::closing`]): each report that comes meanwhile writes them again.
+    written: std::sync::atomic::AtomicBool,
 }
 
 impl Archive {
     /// Who to tell what each call kept (the history list).
     pub fn on_settle(&self, f: OnSettle) {
         *self.on_settle.lock().unwrap() = Some(f);
+    }
+
+    /// Who to tell of a call a plugin failed on while others are still to be given it (the hold,
+    /// which keeps its [`Ticket`] on disk).
+    pub fn on_failed(&self, f: OnFailed) {
+        *self.on_failed.lock().unwrap() = Some(f);
+    }
+
+    /// Who to tell of the calls a plugin never reported on ([`GIVE_UP`]): a `Note::NoResult`
+    /// for each plugin that owed it.
+    pub fn set_notes(&self, notes: Notes) {
+        *self.notes.lock().unwrap() = Some(notes);
+    }
+
+    /// Nothing is recording: the hour each plugin has to report on a call stops, as the plugins
+    /// have (one that saves its queue reports on them when it's started again). The calls still
+    /// waiting are written down, should the recorder be closed before the next recording.
+    pub fn pause(&self) {
+        self.paused.lock().unwrap().get_or_insert_with(Instant::now);
+        self.closing();
+    }
+
+    /// The plugins are being stopped: the calls still waiting are written down now, and again as
+    /// each report comes while they finish, so the next run has them even if this one is ended
+    /// before they have (Windows gives a closed console window about 5 s).
+    pub fn closing(&self) {
+        self.written.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.save();
+    }
+
+    /// Write the calls still waiting to `file` whenever recording stops, and take up those the
+    /// run before left there: nothing is recording yet, so their hour starts with the next
+    /// recording ([`Self::resume`]). Their plugins are owed as they were, by label; one that's
+    /// held back from a plugin is the hold's to bring back ([`Self::restore`]).
+    pub fn keep_in(&self, file: &Path) {
+        *self.kept_in.lock().unwrap() = Some(file.to_path_buf());
+        // (It stays until the next recording follows them, [`Self::resume`]: closed before that, they're read again.)
+        let Ok(text) = std::fs::read_to_string(file) else { return };
+        let left: BTreeMap<String, Waiting> = match serde_json::from_str(&text) {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = trunk_app::files::remove_file(file);
+                return log::warn!("The calls that waited for their plugins ({}) can't be read: {e}", file.display());
+            }
+        };
+        if left.is_empty() {
+            return;
+        }
+        log::info!("{} call(s) still waited for their plugins: followed again", left.len());
+        self.paused.lock().unwrap().get_or_insert_with(Instant::now);
+        let mut p = self.pending.lock().unwrap();
+        for (rel, w) in left {
+            Self::take_up(&mut p, rel, w.ticket).owed.extend(w.owed);
+        }
+    }
+
+    /// Call `rel` of the run before, as ticket `t` says it was: followed already or not (it may be
+    /// both written down and held, [`Self::keep_in`] and [`Self::restore`], and either come first).
+    fn take_up(p: &mut HashMap<String, Pending>, rel: String, t: Ticket) -> &mut Pending {
+        let failed = t.failed;
+        let x = p.entry(rel).or_insert_with(|| Pending::of(t));
+        x.failed |= failed;
+        x
+    }
+
+    /// Write down the calls still waiting ([`Self::keep_in`]): none, no file. One only waiting to be
+    /// given to a plugin is the hold's, its [`Ticket`] with it.
+    fn save(&self) {
+        let Some(file) = self.kept_in.lock().unwrap().clone() else { return };
+        let left: BTreeMap<String, Waiting> = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(rel, x)| (rel.clone(), Waiting { ticket: x.ticket(), owed: x.owed.difference(&x.held).cloned().collect() }))
+            .filter(|(_, w)| !w.owed.is_empty())
+            .collect();
+        let done = if left.is_empty() { trunk_app::files::remove_file(&file) } else { trunk_app::files::write_atomic(&file, serde_json::to_vec(&left).unwrap_or_default()) };
+        if let Err(e) = done {
+            log::warn!("The calls still waiting for their plugins couldn't be written down, so their files stay if the recorder is closed now. {e}");
+        }
+    }
+
+    /// Recording again: each call's hour goes on from where it stopped.
+    pub fn resume(&self) {
+        // (They're followed here again: what's written down would be old by the next start.)
+        self.written.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(file) = self.kept_in.lock().unwrap().as_ref() {
+            let _ = trunk_app::files::remove_file(file);
+        }
+        let Some(at) = self.paused.lock().unwrap().take() else { return };
+        let stopped = at.elapsed();
+        for x in self.pending.lock().unwrap().values_mut() {
+            x.since += stopped;
+        }
+        for t in self.given_up.lock().unwrap().values_mut() {
+            *t += stopped;
+        }
     }
 
     /// The recordings folder: files kept are moved into it through it ([`crate::folder`]).
@@ -218,42 +338,64 @@ impl Archive {
     }
 
     /// Call `rel` (at `base`, and `spooled`; `wav`: whether a WAV was
-    /// written; `ended_ms`: when it ended, Unix ms) goes to `plugins`
-    /// plugins, each of which will report on it. With none, it's settled now.
+    /// written; `ended_ms`: when it ended, Unix ms) goes to the plugins `owed`
+    /// (by label), each of which will report on it. With none, it's settled now.
     #[allow(clippy::too_many_arguments)]
-    pub fn expect(&self, rel: &str, plugins: usize, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
-        let x = Pending { left: plugins, held: 0, failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
-        let mut p = self.pending.lock().unwrap();
-        // Calls a plugin never reported on: failed.
-        let lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held == 0 && x.since.elapsed() >= GIVE_UP).collect();
+    pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: bool, ended_ms: Option<u64>) {
+        let x = Pending { owed: owed.clone(), ..Pending::of(Ticket { rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, ended_ms, failed: false }) };
+        self.give_up();
         // (Followed even when nothing waits on its files: its delivery is timed.)
-        let now = if plugins == 0 {
-            Some(x)
+        if owed.is_empty() {
+            // (Nothing waits on it, and its entry already says what it keeps.)
+            self.settle(&x);
         } else {
-            p.insert(rel.to_string(), x);
-            None
-        };
+            self.pending.lock().unwrap().insert(rel.to_string(), x);
+        }
+    }
+
+    /// The calls a plugin hasn't reported on in [`GIVE_UP`]: settled as failed, and each plugin
+    /// that owed one told ([`Self::set_notes`]). Run as each call is planned and on the monitor's
+    /// tick (a quiet system's calls aren't kept longer); not while nothing records ([`Self::pause`]).
+    pub fn give_up(&self) {
+        if self.paused.lock().unwrap().is_some() {
+            return;
+        }
+        let mut p = self.pending.lock().unwrap();
+        let mut lost: Vec<(String, Pending)> = p.extract_if(|_, x| x.held.is_empty() && x.since.elapsed() >= GIVE_UP).collect();
+        if lost.is_empty() {
+            return;
+        }
+        {
+            // (Before `pending` is let go: a report that comes meanwhile is known to be late.)
+            let mut given_up = self.given_up.lock().unwrap();
+            given_up.retain(|_, t| t.elapsed() < GIVE_UP);
+            // (Those still owing it: the others reported.)
+            given_up.extend(lost.iter().flat_map(|(k, x)| x.owed.iter().map(|l| ((k.clone(), l.clone()), Instant::now()))));
+        }
         drop(p);
+        let notes = self.notes.lock().unwrap().clone();
+        // (Oldest first, as they were given.)
+        lost.sort_by(|a, b| a.1.since.cmp(&b.1.since).then_with(|| a.0.cmp(&b.0)));
         for (k, mut x) in lost {
             x.failed = true;
             let (audio, json) = self.settle(&x);
             self.settled(&k, audio, json);
-        }
-        // (Nothing waits on it, and its entry already says what it keeps.)
-        if let Some(x) = now {
-            self.settle(&x);
+            if let Some(n) = &notes {
+                for label in x.owed {
+                    n(Note::NoResult { plugin: label, path: k.clone() });
+                }
+            }
         }
     }
-
     /// What's to be done with call `rel`'s files (None: nothing waits on its plugins).
     pub fn ticket(&self, rel: &str) -> Option<Ticket> {
-        self.pending.lock().unwrap().get(rel).map(|x| Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms })
+        self.pending.lock().unwrap().get(rel).map(Pending::ticket)
     }
 
-    /// Call `rel` is held back from one of its plugins.
-    pub fn hold(&self, rel: &str) {
+    /// Call `rel` is held back from its plugin `label`.
+    pub fn hold(&self, rel: &str, label: &str) {
         if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
-            x.held += 1;
+            x.held.insert(label.to_string());
         }
     }
 
@@ -261,42 +403,57 @@ impl Archive {
     /// (whose hour to report starts now).
     pub fn release(&self, rel: &str, label: &str, held_ms: u64) {
         if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
-            x.held = x.held.saturating_sub(1);
+            x.held.remove(label);
             x.since = Instant::now();
             x.held_ms.push((label.to_string(), held_ms));
         }
     }
 
-    /// After a restart: call `rel` is still held back from `plugins` plugins.
-    /// (Those that had it already are forgotten with the run before.)
-    pub fn restore(&self, rel: &str, plugins: usize, t: Ticket) {
-        let x = Pending { left: plugins, held: plugins, failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() };
-        self.pending.lock().unwrap().insert(rel.to_string(), x);
+    /// After a restart: call `rel` is still held back from the plugins `held` (by label), with
+    /// those that had it already, if they were written down ([`Self::keep_in`]: either may come first).
+    pub fn restore(&self, rel: &str, held: BTreeSet<String>, t: Ticket) {
+        let mut p = self.pending.lock().unwrap();
+        let x = Self::take_up(&mut p, rel.to_string(), t);
+        x.owed.extend(held.iter().cloned());
+        x.held.extend(held);
     }
 
     /// Plugin `label` (a copy's: `openmhz#2`) reported on call `rel`, its own
-    /// time on it `took_ms` when it said.
-    pub fn result(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>) {
-        self.result_at(rel, label, outcome, took_ms, crate::clock::unix_ms());
+    /// time on it `took_ms` when it said. A report from one that doesn't owe it (not a plugin the
+    /// call went to, or one that has reported already) changes nothing. True: it's late, the call
+    /// given up on already (and said to have no result).
+    pub fn result(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>) -> bool {
+        self.result_at(rel, label, outcome, took_ms, crate::clock::unix_ms())
     }
 
     /// The same, at `now_ms` (Unix ms).
-    fn result_at(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>, now_ms: u64) {
+    fn result_at(&self, rel: &str, label: &str, outcome: Outcome, took_ms: Option<u64>, now_ms: u64) -> bool {
         let mut p = self.pending.lock().unwrap();
-        let Some(x) = p.get_mut(rel) else { return };
+        let Some(x) = p.get_mut(rel).filter(|x| x.owed.contains(label)) else {
+            // (With `pending` still held, as [`Self::expect`] gives up: never neither.)
+            return self.given_up.lock().unwrap().remove(&(rel.to_string(), label.to_string())).is_some();
+        };
+        x.owed.remove(label);
         let held = x.held_ms.iter().position(|(l, _)| l == label).map_or(0, |i| x.held_ms.swap_remove(i).1);
         if let (Outcome::Ok, Some(ended)) = (outcome, x.ended_ms) {
-            let id = super::parse_label(label).0.to_string();
+            let id = trunk_app::config::CopyId::parse(label).0.to_string();
             self.timing.lock().unwrap().entry(id).or_default().delivered(now_ms.saturating_sub(ended), held, took_ms);
         }
         x.failed |= outcome == Outcome::Failed;
-        x.left = x.left.saturating_sub(1);
-        if x.left == 0 {
-            let x = p.remove(rel).unwrap();
-            drop(p);
+        let failed_held = outcome == Outcome::Failed && !x.held.is_empty();
+        let done = x.owed.is_empty().then(|| p.remove(rel).unwrap());
+        drop(p);
+        if failed_held && let Some(f) = self.on_failed.lock().unwrap().as_ref() {
+            f(rel);
+        }
+        if let Some(x) = done {
             let (audio, json) = self.settle(&x);
             self.settled(rel, audio, json);
         }
+        if self.written.load(std::sync::atomic::Ordering::Relaxed) {
+            self.save();
+        }
+        false
     }
 }
 
@@ -312,6 +469,20 @@ impl Archive {
     pub fn timing(&self, id: &str) -> Totals {
         self.timing.lock().unwrap().get(id).copied().unwrap_or_default()
     }
+
+    /// Call `rel` has waited [`GIVE_UP`] already.
+    #[cfg(test)]
+    pub fn overdue(&self, rel: &str) {
+        if let Some(x) = self.pending.lock().unwrap().get_mut(rel) {
+            x.since = Instant::now() - GIVE_UP;
+        }
+    }
+
+    /// Whether the hour is stopped ([`Self::pause`]).
+    #[cfg(test)]
+    pub fn paused(&self) -> bool {
+        self.paused.lock().unwrap().is_some()
+    }
 }
 
 /// Delete what isn't kept, and move what is out of the spool (into
@@ -321,17 +492,19 @@ fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     let keep_all = x.failed && r.archive_files_on_failure;
     let at = |base: &Path, ext: &str| PathBuf::from(format!("{}.{ext}", base.display()));
     let places = |ext: &str| [Some(at(&x.base, ext)), x.spooled.as_ref().map(|s| at(s, ext))].into_iter().flatten().collect::<Vec<_>>();
-    let wav = x.wav.unwrap_or_else(|| places("wav").iter().any(|p| p.exists()));
     let m4a = places("m4a").iter().any(|p| p.exists());
     // One kind of audio kept and not there: the other in its place.
-    let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !wav));
+    let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !x.wav));
     let audio = r.archive_wav || r.archive_m4a || keep_all;
     let json = r.call_log || keep_all;
     let keep = [("wav", keep_wav), ("m4a", keep_m4a), ("json", json)];
     for (ext, kept) in keep {
         if !kept {
             for p in places(ext) {
-                let _ = std::fs::remove_file(p);
+                // (Said: a file that can't be deleted, one a program has open on Windows, stays.)
+                if let Err(e) = trunk_app::files::remove_file(&p) {
+                    log::warn!("Couldn't delete a call's file it isn't to keep: {e}");
+                }
             }
         } else if let Some(s) = x.spooled.as_ref().map(|s| at(s, ext)).filter(|p| p.exists()) {
             match folder {
@@ -370,6 +543,14 @@ mod tests {
     fn left(base: &Path) -> Vec<&'static str> {
         ["wav", "m4a", "json"].into_iter().filter(|e| Path::new(&format!("{}.{e}", base.display())).exists()).collect()
     }
+    /// The plugins `labels`, owing a report.
+    fn owe(labels: &[&str]) -> BTreeSet<String> {
+        labels.iter().map(|l| l.to_string()).collect()
+    }
+    /// `n` plugins, `p0`, `p1`, ….
+    fn plugins(n: usize) -> BTreeSet<String> {
+        (0..n).map(|i| format!("p{i}")).collect()
+    }
     fn rules(wav: bool, m4a: bool, json: bool, on_failure: bool) -> FileRules {
         FileRules { archive_wav: wav, archive_m4a: m4a, call_log: json, archive_files_on_failure: on_failure }
     }
@@ -380,7 +561,7 @@ mod tests {
         let a = Archive::default();
         let keep = rules(true, true, true, false);
         let base = std::env::temp_dir().join("trunk-pro-archive-timed");
-        a.expect("dcfd/a", 3, keep, &base, None, Some(false), Some(10_000));
+        a.expect("dcfd/a", &owe(&["broadcastify", "openmhz#2", "rdioscanner"]), keep, &base, None, false, Some(10_000));
         a.result_at("dcfd/a", "broadcastify", Outcome::Ok, Some(400), 12_500);
         a.release("dcfd/a", "openmhz#2", 60_000);
         a.result_at("dcfd/a", "openmhz#2", Outcome::Ok, Some(300), 71_200);
@@ -392,11 +573,11 @@ mod tests {
         assert_eq!(a.timing("rdioscanner").delivered, 0, "only a delivery is timed");
         assert!(a.ticket("dcfd/a").is_none(), "every plugin has said: settled, though nothing waited on its files");
         // Held through a restart: the ticket keeps when it ended.
-        a.expect("dcfd/b", 1, keep, &base, None, Some(false), Some(20_000));
+        a.expect("dcfd/b", &owe(&["openmhz"]), keep, &base, None, false, Some(20_000));
         let t = a.ticket("dcfd/b").unwrap();
         assert_eq!(t.ended_ms, Some(20_000));
         let next = Archive::default();
-        next.restore("dcfd/b", 1, t);
+        next.restore("dcfd/b", owe(&["openmhz"]), t);
         next.release("dcfd/b", "openmhz", 5000);
         next.result_at("dcfd/b", "openmhz", Outcome::Ok, None, 26_000);
         assert_eq!((next.timing("openmhz").age_ms, next.timing("openmhz").held_ms, next.timing("openmhz").uploads), (6000, 5000, 0));
@@ -405,9 +586,10 @@ mod tests {
     const BOOLS: [bool; 2] = [false, true];
 
     /// What a plugin may answer, or (None) never answer.
-    const ANSWERS: [&[Option<Outcome>]; 9] = [
+    const ANSWERS: [&[Option<Outcome>]; 10] = [
         &[Some(Outcome::Ok)],
         &[Some(Outcome::Skipped)],
+        &[Some(Outcome::Declined)],
         &[Some(Outcome::Failed)],
         &[Some(Outcome::Ok), Some(Outcome::Skipped)],
         &[Some(Outcome::Ok), Some(Outcome::Failed)],
@@ -441,15 +623,17 @@ mod tests {
                 let told = std::sync::Arc::new(Mutex::new(None));
                 let t = told.clone();
                 a.on_settle(Box::new(move |_, audio, json| *t.lock().unwrap() = Some((audio, json))));
-                a.expect(&rel, answers.len(), r, &base, None, None, None);
-                for o in answers.iter().flatten() {
-                    a.result(&rel, "p", *o, None);
+                a.expect(&rel, &plugins(answers.len()), r, &base, None, true, None);
+                for (i, o) in answers.iter().enumerate() {
+                    if let Some(o) = o {
+                        a.result(&rel, &format!("p{i}"), *o, None);
+                    }
                 }
-                let failed = answers.iter().any(|o| *o != Some(Outcome::Ok) && *o != Some(Outcome::Skipped));
+                let failed = answers.iter().any(|o| !matches!(o, Some(Outcome::Ok | Outcome::Skipped | Outcome::Declined)));
                 if answers.contains(&None) {
                     // A plugin that never answers: an hour on, the next call settles it.
-                    a.pending.lock().unwrap().get_mut(&rel).unwrap().since = Instant::now() - GIVE_UP;
-                    a.expect("next", 0, rules(true, true, true, true), &dir.join("next"), None, None, None);
+                    a.overdue(&rel);
+                    a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, false, None);
                 }
                 let (keep_wav, keep_m4a, keep_json) = kept(r, failed);
                 let want: Vec<&str> = [("wav", keep_wav), ("m4a", keep_m4a), ("json", keep_json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
@@ -462,35 +646,140 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A held call's ticket from before v0.2.4 (one setting for the audio)
-    /// is settled as it would have been then.
+    /// #432: the recorder closed with calls still at their plugins. The next run follows them
+    /// again, so what isn't kept of them is deleted (a report, or the hour), not left for good;
+    /// with a call the hold brings back, whichever comes first.
     #[test]
-    fn an_older_ticket_keeps_what_it_kept() {
-        let r = |json: &str| serde_json::from_str::<FileRules>(json).unwrap();
-        let old = r#"{"compressWav":true,"audioArchive":true,"callLog":false,"archiveFilesOnFailure":true}"#;
-        assert_eq!(r(old), rules(true, true, false, true));
-        assert_eq!(r(r#"{"compressWav":true,"audioArchive":false,"callLog":true,"archiveFilesOnFailure":false}"#), rules(false, false, true, false));
-        let now = rules(false, true, true, false);
-        assert_eq!(r(&serde_json::to_string(&now).unwrap()), now);
+    fn calls_still_waiting_are_followed_by_the_next_run() {
+        let dir = folder("waiting");
+        let file = dir.join("plugin-waiting.json");
+        let only_m4a = rules(false, true, true, true);
+        let a = Archive::default();
+        a.keep_in(&file);
+        for call in ["reported", "lost", "done", "held"] {
+            write(&dir.join(call), &["wav", "m4a", "json"]);
+            a.expect(call, &owe(&["quick", "slow"]), only_m4a, &dir.join(call), None, true, None);
+            a.result(call, "quick", Outcome::Ok, None);
+        }
+        a.hold("held", "slow");
+        // The plugins are given their time to finish: written down before, and as each reports.
+        a.closing();
+        let down = || std::fs::read_to_string(&file).unwrap();
+        assert!(down().contains("\"done\""), "ended now, the next run has them all");
+        a.result("done", "slow", Outcome::Ok, None);
+        assert!(!down().contains("\"done\"") && down().contains("\"lost\""), "one reported on meanwhile isn't");
+        a.pause();
+        assert_eq!(left(&dir.join("done")), ["m4a", "json"]);
+        assert_eq!(left(&dir.join("lost")), ["wav", "m4a", "json"], "its plugin still has it");
+        // The next run, the hold's call brought back before or after.
+        for hold_first in BOOLS {
+            let b = Archive::default();
+            let held = || b.restore("held", owe(&["slow"]), a.ticket("held").unwrap());
+            if hold_first {
+                held();
+            }
+            b.keep_in(&file);
+            if !hold_first {
+                held();
+            }
+            assert!(b.paused(), "nothing records yet: their hour hasn't started");
+            let waiting: Vec<String> = b.pending.lock().unwrap().iter().map(|(k, x)| format!("{k}:{}", x.owed.iter().cloned().collect::<Vec<_>>().join("+"))).collect::<BTreeSet<_>>().into_iter().collect();
+            assert_eq!(waiting, ["held:slow", "lost:slow", "reported:slow"], "those owed still, and no others");
+            assert!(file.exists(), "closed again before recording: still written down");
+        }
+        let b = Archive::default();
+        b.keep_in(&file);
+        b.resume();
+        assert!(!file.exists(), "followed here now");
+        b.result("reported", "slow", Outcome::Ok, None);
+        assert_eq!(left(&dir.join("reported")), ["m4a", "json"], "a plugin that kept its queue reports: the WAV goes");
+        b.overdue("lost");
+        b.give_up();
+        assert_eq!(left(&dir.join("lost")), ["wav", "m4a", "json"], "never reported: failed, and Keep when a plugin fails is on");
+        // Nothing waiting as recording stops: nothing written down.
+        b.pause();
+        assert!(!file.exists());
+        // Recording stops and starts in one run: followed in memory, nothing read twice.
+        b.resume();
+        b.expect("again", &owe(&["slow"]), only_m4a, &dir.join("again"), None, true, None);
+        b.pause();
+        assert!(file.exists());
+        b.resume();
+        assert!(!file.exists());
+        assert_eq!(b.pending.lock().unwrap()["again"].owed, owe(&["slow"]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Skipped is the same as Ok, whatever the settings.
+    /// Skipped and Declined are the same as Ok, whatever the settings.
     #[test]
     fn skipped_counts_as_done() {
         let dir = folder("skipped");
         for (audio, json, on_failure) in BOOLS.iter().flat_map(|&a| BOOLS.iter().flat_map(move |&j| BOOLS.map(|f| (a, j, f)))) {
             let r = rules(audio, false, json, on_failure);
             let mut got = Vec::new();
-            for o in [Outcome::Ok, Outcome::Skipped] {
+            for o in [Outcome::Ok, Outcome::Skipped, Outcome::Declined] {
                 let base = dir.join(format!("{audio}{json}{on_failure}{o:?}"));
                 write(&base, &["wav", "json"]);
                 let a = Archive::default();
-                a.expect("x", 1, r, &base, None, None, None);
+                a.expect("x", &owe(&["p"]), r, &base, None, true, None);
                 a.result("x", "p", o, None);
                 got.push(left(&base));
             }
-            assert_eq!(got[0], got[1], "audio {audio} json {json} keep-on-failure {on_failure}");
+            assert_eq!((&got[0], &got[0]), (&got[1], &got[2]), "audio {audio} json {json} keep-on-failure {on_failure}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call given up on is said to have had no result from each plugin that never reported on
+    /// it, and from none of those that did; a report that comes after is known to be late.
+    #[test]
+    fn a_plugin_that_never_reports_is_said_to_have_failed() {
+        let dir = folder("never");
+        let base = dir.join("a");
+        write(&base, &["wav"]);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let a = Archive::default();
+        let s = said.clone();
+        a.set_notes(Arc::new(move |n| {
+            if let Note::NoResult { plugin, path } = n {
+                s.lock().unwrap().push((plugin, path));
+            }
+        }));
+        let r = rules(false, false, false, false);
+        a.expect("sys/a", &owe(&["openmhz", "mcp", "zello#2"]), r, &base, None, true, None);
+        assert!(!a.result("sys/a", "openmhz", Outcome::Ok, None), "on time");
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, false, None);
+        assert!(said.lock().unwrap().is_empty(), "not before the hour");
+        a.overdue("sys/a");
+        a.expect("sys/c", &owe(&[]), r, &dir.join("c"), None, false, None);
+        let none = |p: &str| (p.to_string(), "sys/a".to_string());
+        assert_eq!(*said.lock().unwrap(), [none("mcp"), none("zello#2")]);
+        assert!(left(&base).is_empty(), "settled as before");
+        assert!(a.result("sys/a", "mcp", Outcome::Failed, None), "late");
+        assert!(!a.result("sys/a", "mcp", Outcome::Failed, None), "late once: it owes nothing now");
+        assert!(!a.result("sys/a", "openmhz", Outcome::Ok, None), "it reported in time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While nothing records, a call's hour stops: it goes on from where it was.
+    #[test]
+    fn the_hour_stops_while_nothing_records() {
+        let dir = folder("paused");
+        let a = Archive::default();
+        let r = rules(false, false, false, false);
+        a.expect("sys/a", &owe(&["mcp"]), r, &dir.join("a"), None, false, None);
+        a.overdue("sys/a");
+        a.pause();
+        a.give_up();
+        assert!(a.ticket("sys/a").is_some(), "not on the monitor's tick while stopped");
+        // Stopped as long as it had already waited: it had the whole hour still, had it not.
+        *a.paused.lock().unwrap() = Some(Instant::now() - GIVE_UP);
+        a.resume();
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, false, None);
+        assert!(a.ticket("sys/a").is_some(), "not given up on: its hour stopped with the recording");
+        a.overdue("sys/a");
+        a.give_up();
+        assert!(a.ticket("sys/a").is_none(), "an hour of recording on, it is, on the tick: no call need come");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -501,14 +790,32 @@ mod tests {
         let base = dir.join("a");
         write(&base, &["wav", "json"]);
         let a = Archive::default();
-        a.expect("a", 3, rules(false, false, false, true), &base, None, None, None);
-        a.result("a", "p", Outcome::Ok, None);
-        a.result("a", "p", Outcome::Skipped, None);
+        a.expect("a", &plugins(3), rules(false, false, false, true), &base, None, true, None);
+        a.result("a", "p0", Outcome::Ok, None);
+        a.result("a", "p1", Outcome::Skipped, None);
         assert_eq!(left(&base), ["wav", "json"]);
-        a.result("a", "p", Outcome::Ok, None);
+        a.result("a", "p2", Outcome::Ok, None);
         assert!(left(&base).is_empty());
         // An answer about a call that isn't waiting changes nothing.
-        a.result("a", "p", Outcome::Failed, None);
+        a.result("a", "p0", Outcome::Failed, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Who owes a report is the set decided when the call was planned: one from any other plugin,
+    /// or a second from one that reported, changes nothing, nor does a report once it's settled.
+    #[test]
+    fn only_a_plugin_that_owes_a_report_counts() {
+        let dir = folder("owed");
+        let base = dir.join("a");
+        write(&base, &["wav", "json"]);
+        let a = Archive::default();
+        a.expect("a", &owe(&["openmhz", "rdioscanner"]), rules(false, false, false, true), &base, None, true, None);
+        a.result("a", "broadcastify", Outcome::Failed, None);
+        a.result("a", "openmhz", Outcome::Ok, None);
+        a.result("a", "openmhz", Outcome::Ok, None);
+        assert_eq!(left(&base), ["wav", "json"], "a stranger's failure, and openmhz twice, don't settle it or fail it");
+        a.result("a", "rdioscanner", Outcome::Skipped, None);
+        assert!(left(&base).is_empty() && a.ticket("a").is_none(), "settled by the two it waited on, as if all was well");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -522,12 +829,12 @@ mod tests {
             let base = dir.join(format!("{audio}{json}{on_failure}"));
             write(&base, &["wav", "json"]);
             let a = Archive::default();
-            a.expect("x", 0, r, &base, None, None, None);
+            a.expect("x", &owe(&[]), r, &base, None, true, None);
             let want: Vec<&str> = [("wav", audio), ("json", json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
             assert_eq!(left(&base), want, "audio {audio} json {json} keep-on-failure {on_failure}");
             assert!(a.pending.lock().unwrap().is_empty());
             for (wav, m4a, encoder) in [(false, false, false), (true, true, true), (false, true, true)] {
-                let p = plan(r, PluginAudio { takers: 0, wav, m4a }, encoder);
+                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a }, encoder);
                 assert_eq!((p.write_wav, p.write_json, p.make_m4a, p.spool), (audio, json, false, false));
             }
         }
@@ -544,7 +851,7 @@ mod tests {
             let r = rules(wav, m4a, json, on_failure);
             for takers in [0, 1, 2] {
                 for (takes_wav, wants_m4a, encoder) in BOOLS.iter().flat_map(|&w| BOOLS.iter().flat_map(move |&m| BOOLS.map(|e| (w, m, e)))) {
-                    let p = plan(r, PluginAudio { takers, wav: takes_wav, m4a: wants_m4a }, encoder);
+                    let p = plan(r, &PluginAudio { takers: plugins(takers), wav: takes_wav, m4a: wants_m4a }, encoder);
                     let plugins = takers > 0;
                     let case = format!("wav {wav} m4a {m4a} json {json} keep-on-failure {on_failure}, {takers} plugins taking WAV {takes_wav} M4A {wants_m4a}, encoder {encoder}: {p:?}");
                     assert_eq!((p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio), (wav, m4a, json, wav || m4a), "{case}");
@@ -574,35 +881,35 @@ mod tests {
         };
         // Done: nothing is left anywhere.
         let (b, s) = call("a", &[], &["json", "m4a"]);
-        a.expect("a", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("a", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.result("a", "p", Outcome::Ok, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // Failed: the M4A (the only audio) and the JSON move to the recordings folder.
         let (b, s) = call("b", &[], &["json", "m4a"]);
-        a.expect("b", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("b", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.result("b", "p", Outcome::Failed, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // Failed, but failures change nothing: gone.
         let (b, s) = call("c", &[], &["json", "m4a"]);
-        a.expect("c", 1, rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("c", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), false, None);
         a.result("c", "p", Outcome::Failed, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // The JSON kept, written to the recordings folder; the spooled M4A goes.
         let (b, s) = call("d", &["json"], &["m4a"]);
-        a.expect("d", 1, rules(false, false, true, true), &b, Some(&s), None, None);
+        a.expect("d", &owe(&["p"]), rules(false, false, true, true), &b, Some(&s), false, None);
         a.result("d", "p", Outcome::Skipped, None);
         assert_eq!((left(&b), left(&s)), (vec!["json"], vec![]));
         // Never answered: after an hour it has failed, so it moves to the recordings folder…
         let (b, s) = call("e", &[], &["json", "m4a"]);
-        a.expect("e", 1, plugins_only, &b, Some(&s), None, None);
+        a.expect("e", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.pending.lock().unwrap().get_mut("e").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", 0, plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, false, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // …or, with failures changing nothing, goes.
         let (b, s) = call("f", &[], &["json", "m4a"]);
-        a.expect("f", 1, rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("f", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), false, None);
         a.pending.lock().unwrap().get_mut("f").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", 0, plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, false, None);
         assert!(left(&b).is_empty() && left(&s).is_empty() && a.pending.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

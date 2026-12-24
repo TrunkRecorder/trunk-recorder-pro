@@ -102,7 +102,7 @@ The `Mode` column uses RadioReference's letters. Two things depend on it:
 `De` and `Te` (encrypted only sometimes) are recorded. Analog only makes sense on a SmartNet
 system with analog channels; see [SmartNet](smartnet.md#analog-and-digital-voice).
 
-A conventional system has a talkgroup file of its own too, shown in Setup → **Conventional** (as
+A conventional system has a talkgroup file of its own too, shown in Setup → **Systems**, on its card (as
 **Talkgroup names**) once the system has a P25, DMR or NXDN channel. Those channels name the
 talkgroups they hear by it; it isn't shared with a trunked system. See
 [Conventional channels](conventional.md#talkgroup-names-on-digital-channels).
@@ -145,11 +145,23 @@ would refuse the extra columns); **Setup** → **Data** exports it with the talk
   **Recording** on its card. This only has an effect once the system has a talkgroup file; with none,
   everything is recorded. A talkgroup that isn't in the file is still recorded while it's patched
   with one that is (a patch's supergroup usually isn't in anyone's file).
+- **Every talkgroup, only some, or all but some, by number, range or pattern.** On a system's card,
+  **Talkgroups recorded** picks them without a row for each: **All but these** `2????` skips every
+  five-digit talkgroup from 20000 to 29999 (dynamic talkgroups that change daily), and keeps
+  recording the rest, unlisted ones included. Type numbers (`101`), ranges (`1000-1099`) or patterns
+  (`?` is one digit, `*` any number of digits), or pick from the system's talkgroups by number or
+  name. Each entry shows its talkgroup's name, or how many of the file's talkgroups a range or
+  pattern takes, and the line under it says how many of the file's are recorded. It's the same
+  rule, and the same entries, as a plugin's **Talkgroups** setting, which picks what that plugin
+  uploads. A talkgroup left out isn't recorded (**Not picked**), unless it's patched with one that
+  is. The file's **Ignore** rows stay ignored, and **Unlisted talkgroups** still decides the
+  talkgroups that aren't in the file. Saved as `recordTalkgroups`
+  ([Systems](../configuration/systems.md#talkgroups-recorded-recordtalkgroups)), from the next start.
 - **Encrypted talkgroups** aren't recorded; see the protocol pages ([P25](p25.md#encrypted-calls)).
 
 The **Radio system** page's **Call outcomes** shows how each call went: **Recorded**,
-**Followed only**, **Ignored**, **Encrypted**, **Not in file**, **No recorder** or **Out of
-band**.
+**Followed only**, **Ignored**, **Not picked**, **Encrypted**, **Not in file**, **No recorder** or
+**Out of band**.
 
 ## Pasting from RadioReference
 
@@ -189,8 +201,23 @@ A system can have its own names for radio IDs ("Engine 12" for 1234). This is Tr
 each name remembers where it came from.
 
 To name one radio, open it on the **Radio system** page and click **Name it** (or **Edit names**).
-The name is its own line, put ahead of any patterns so it wins; clearing it takes the line out, so a
-pattern may name the radio again. It applies at once, even while recording.
+The name is its own line, and a radio's own line always wins over ranges and patterns; clearing it
+takes the line out, so a range or pattern may name the radio again. It applies at once, even while
+recording.
+
+To name many radios at once, where IDs come in blocks (a county's, an agency's), use **Radios by
+range** on the system card, under **Unit names**. Type the IDs and their name, and **Add**:
+
+| Radio IDs | Name | Radio 89152 is named |
+|---|---|---|
+| `89000-89999` | `DOT Truck` | DOT Truck |
+| `89*` | `DOT Truck $1` | DOT Truck 152 |
+| `89?*` | `DOT District $1 Truck $2` | DOT District 1 Truck 52 |
+
+A range is two IDs and a dash, both included. In a pattern, `?` is one digit and `*` any number of
+digits, as in a talkgroup list; the name can use what each run of them matched as `$1`, `$2` and so
+on. The line shows the name it gives an ID it takes, and each one added is listed with **×** to
+take it out. They're lines of the same file, so **Download** has them too.
 
 The file has no header. Each line is a unit ID and its name:
 
@@ -199,27 +226,37 @@ The file has no header. Each line is a unit ID and its name:
 1234,Engine 12
 1235,Truck 4
 0x1C13,Medic 13
+8000-8099,Brush
+55*,Cruiser $1
 /^7(\d{3})$/,Medic $1
 ```
 
 - A plain number names only that radio. It's decimal: `1013` is radio 1013.
 - A number after `0x` is hex, as MDC1200 IDs are programmed: `0x1C13` is radio 7187. It's kept as
   the decimal ID, so **Download** writes `7187,Medic 13`, as Trunk Recorder reads it.
+- A range (`8000-8099`) or a pattern of digits (`55*`) names every radio it takes, as **Radios by
+  range** adds them (above): `55*` names radio 55123 "Cruiser 123".
 - A pattern between slashes is a regular expression matched against the unit ID. The name can use
-  its groups as `$1` or `\1`: the line above names radio 7042 "Medic 042".
-- The first line that matches wins.
-- Lines starting with `#` are skipped, and so are lines whose pattern isn't a valid regular
-  expression or whose ID after `0x` isn't hex (the card counts them as **unreadable**).
+  its groups as `$1` or `\1`: the line above names radio 7042 "Medic 042". The name is the whole
+  name, groups filled in (`/^47/,Console` names 47153 "Console").
+- A radio's own line wins wherever it is in the file. Otherwise the first range or pattern that
+  takes it wins.
+- Lines starting with `#` are skipped, and so are lines whose unit is none of these (a pattern that
+  isn't a valid regular expression, an ID after `0x` that isn't hex): the card counts them as
+  **unreadable**.
 
-Next to **Load CSV…**, a menu chooses which names come first, between this file and the talker
+Trunk Recorder reads IDs and regular expressions; it skips ranges and `?`/`*` patterns. To share a
+file with it, write those as regular expressions (`55*` is `/^55(\d*)$/`).
+
+Beside it, **Show a radio as** chooses which name wins, between this file and the talker
 aliases radios send (below). It is Trunk Recorder's `unitTagsMode`:
 
 | Menu | `mode` | A radio is named by |
 |---|---|---|
-| **These first, then on-air aliases** | `user` (default) | this file; failing that, its talker alias |
-| **On-air aliases first** | `ota` | its talker alias; failing that, this file |
-| **Only these** | `user_only` | this file only |
-| **No names** | `none` | nothing |
+| **Your name, else its on-air alias** | `user` (default) | this file; failing that, its talker alias |
+| **Its on-air alias, else your name** | `ota` | its talker alias; failing that, this file |
+| **Your name only** | `user_only` | this file only |
+| **Its ID only** | `none` | nothing |
 
 With no unit names file, a radio is named by its talker alias.
 
@@ -234,8 +271,8 @@ Conventional systems take a unit names file too, on their own card.
 
 ## Talker aliases
 
-Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk:
-a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
+Many P25 radios send their programmed name ("E12 CAPT") along with their unit ID while they talk, or just
+after: a *talker alias*. Trunk Recorder Pro reads them on P25 voice channels, Phase 1 and Phase 2, in
 Motorola's and Harris's formats, on NXDN voice channels in Kenwood's format (see
 [NXDN](nxdn.md#talker-aliases)), and on DMR channels (see [DMR](dmr.md#over-the-air-radio-names)),
 and learns them as it goes. There is nothing to turn on.
@@ -266,5 +303,5 @@ is kept but not used.
 **Talkgroups recorded that you didn't want.** Turn off **Unlisted talkgroups**, or
 mark them ignored.
 
-**A unit name doesn't apply.** Check that the unit names menu isn't on **On-air aliases first** (an
-alias wins there) or **No names**, and that no earlier line in the file matches the same ID.
+**A unit name doesn't apply.** Check that **Show a radio as** isn't on **Its on-air alias, else your name** (an
+alias wins there) or **Its ID only**, and that no earlier line in the file matches the same ID.

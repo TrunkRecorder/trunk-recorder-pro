@@ -2,8 +2,10 @@
 //! `/api/v1/storage`, for interfaces and tools on other machines (and
 //! `/api/v1/export/{table}`, Setup → Data's CSV files: `crate::data`). They answer
 //! as `callsQuery` does ([`runtime::calls`]: the store, the latest calls
-//! included). Every door that serves the API serves these, with the access
-//! the WebSocket there has ([`Caller::access`]).
+//! included). `GET /api/v1/talkgroups/{system}/{talkgroup}/sites` is where a talkgroup is heard
+//! ([`trunk_app::stats::radio`]). `GET /api/v1/problems` is what's wrong now, the list the
+//! dashboard shows ([`trunk_app::problems`]). Every door that serves the API
+//! serves these, with the access the WebSocket there has ([`Caller::access`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +18,8 @@ use axum::{Json, Router};
 use serde_json::json;
 
 use crate::access::Caller;
-use trunk_app::protocol::CallsQuery;
+use crate::config::ApiAccess;
+use trunk_app::protocol::{CallsPage, CallsQuery};
 use crate::runtime::{self, Ctx};
 
 /// The routes, to be mounted ahead of the `/api/{*path}` docs catch-all.
@@ -27,6 +30,8 @@ pub fn router() -> Router<Arc<Ctx>> {
             .route("/calls", get(calls))
             .route("/calls/{*path}", get(call))
             .route("/storage", get(storage))
+            .route("/problems", get(problems))
+            .route("/talkgroups/{system}/{talkgroup}/sites", get(talkgroup_sites))
             .route("/export/{table}", get(crate::data::export)),
     )
 }
@@ -83,6 +88,7 @@ fn query(q: &HashMap<String, String>) -> Result<CallsQuery, Fail> {
         to: number(q, "to")?,
         cursor: param(q, "cursor").map(str::to_string),
         limit: number(q, "limit")?,
+        path: param(q, "path").map(str::to_string),
     })
 }
 
@@ -125,19 +131,16 @@ async fn call(
     if let Some(r) = hidden(&ctx, &caller) {
         return r;
     }
-    let path = path.replace('\\', "/");
-    // (A call finished lately may not be committed yet: the live list has it.)
-    let live = ctx.recent.lock().unwrap().iter().find(|c| c.path == path).cloned();
-    if let Some(c) = live {
-        return Json(c).into_response();
-    }
-    if !ctx.db.indexes_calls() {
-        return error(StatusCode::NOT_FOUND, "no such call among the recent calls (no call index)").into_response();
-    }
-    match read(&ctx, move |db| db.one(&path)).await {
-        Ok(Some(entry)) => Json(entry).into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, "no such call").into_response(),
-        Err(r) => r.into_response(),
+    // (The same query as callsQuery's `path`: the store, with calls not committed yet.)
+    let q = CallsQuery { path: Some(path.replace('\\', "/")), limit: Some(1), ..Default::default() };
+    let ctx2 = ctx.clone();
+    match tokio::task::spawn_blocking(move || runtime::calls(&ctx2, &q)).await {
+        Ok(CallsPage { mut entries, error: stored, .. }) => match entries.pop() {
+            Some(entry) => Json(entry).into_response(),
+            None if stored.is_some() => error(StatusCode::NOT_FOUND, "no such call among the recent calls (no call index)").into_response(),
+            None => error(StatusCode::NOT_FOUND, "no such call").into_response(),
+        },
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()).into_response(),
     }
 }
 
@@ -145,24 +148,61 @@ async fn storage(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Calle
     if let Some(r) = refused(&ctx, &caller) {
         return r;
     }
-    let (retention_days, commit_seconds) = {
-        let cfg = ctx.config.lock().unwrap();
-        (cfg.storage.retention_days, cfg.storage.commit_seconds)
-    };
+    // (What the store goes by: the settings it opened with, Ctx::opened_storage.)
+    let (retention_days, commit_seconds) = (ctx.opened_storage.retention_days, ctx.opened_storage.commit_seconds);
     match read(&ctx, |db| db.info()).await {
-        Ok(i) => Json(json!({
-            "backend": ctx.db.backend(),
-            "path": i.location,
-            "schemaVersion": i.schema_version,
-            "calls": i.calls,
-            "oldestMs": i.oldest_ms,
-            "newestMs": i.newest_ms,
-            "retentionDays": retention_days,
-            "commitSeconds": commit_seconds,
-        }))
-        .into_response(),
+        Ok(i) => {
+            let mut v = json!({
+                "backend": ctx.db.backend(),
+                "path": i.location,
+                "schemaVersion": i.schema_version,
+                "calls": i.calls,
+                "oldestMs": i.oldest_ms,
+                "newestMs": i.newest_ms,
+                "retentionDays": retention_days,
+                "commitSeconds": commit_seconds,
+            });
+            // (Where the store is on the computer, or its server and login: for control access alone.)
+            if caller.access(&ctx) != Some(ApiAccess::Control) {
+                v.as_object_mut().map(|m| m.remove("path"));
+            }
+            Json(v).into_response()
+        }
         Err(r) => r.into_response(),
     }
+}
+
+/// What's wrong now: the recording's problems and the computer's, the store's and the plugins'
+/// (not to listen access: the plugins are control access's), as the dashboard has them.
+async fn problems(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>) -> Response {
+    if let Some(r) = hidden(&ctx, &caller) {
+        return r;
+    }
+    let mut all: Vec<serde_json::Value> = ctx.problems.lock().unwrap().all().iter().filter_map(|p| serde_json::to_value(p).ok()).collect();
+    if caller.access(&ctx) != Some(ApiAccess::Control) {
+        crate::access::view::listen_problems(&mut all);
+    }
+    Json(json!({ "problems": all })).into_response()
+}
+
+/// `GET /api/v1/talkgroups/{system}/{talkgroup}/sites?hours=24`: the sites of system `system` (its short
+/// name) that talkgroup `talkgroup` was heard on in the last `hours` (1 to 168), most active first, with
+/// the radios affiliated at each now: the dashboard's table, as `radioQuery` answers it. Empty for
+/// a system of one site; 404 for a talkgroup the registry hasn't heard.
+async fn talkgroup_sites(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, Path((system, talkgroup)): Path<(String, u32)>, Query(q): Query<HashMap<String, String>>) -> Response {
+    if let Some(r) = hidden(&ctx, &caller) {
+        return r;
+    }
+    let hours = match number::<i64>(&q, "hours") {
+        Ok(h) => h.unwrap_or(24).clamp(1, 168),
+        Err(f) => return f.into_response(),
+    };
+    let ask = json!({ "what": "sites", "system": system, "key": talkgroup, "hours": hours });
+    let mut answer = ctx.shared.radio_query(&ask, crate::clock::unix_s() as i64).to_value();
+    if answer["sites"].is_null() {
+        return error(StatusCode::NOT_FOUND, "that talkgroup hasn't been heard on that system").into_response();
+    }
+    Json(json!({ "system": system, "talkgroup": talkgroup, "hours": hours, "sites": answer["sites"].take() })).into_response()
 }
 
 #[cfg(test)]
@@ -318,11 +358,69 @@ mod tests {
             let (code, body) = get_as(&ctx, door.clone(), p).await;
             assert_eq!(code, 200, "{p}: {body}");
         }
+        // Where the store is, for control access alone.
+        let (_, listen) = get_as(&ctx, door.clone(), "/api/v1/storage").await;
+        let (_, control) = get(&ctx, "/api/v1/storage").await;
+        assert!(json_of(&listen).get("path").is_none() && json_of(&listen)["backend"].is_string(), "{listen}");
+        assert!(json_of(&control)["path"].is_string(), "{control}");
         set(false);
         for p in ["/api/v1/calls", "/api/v1/calls/ohmarcs/a", "/api/v1/storage"] {
             let (code, body) = get_as(&ctx, door.clone(), p).await;
             assert_eq!((code, body.as_str()), (404, ""), "{p}");
         }
+    }
+
+    /// What's wrong now, the dashboard's list: the recording's and the computer's; the plugins' to control access alone.
+    #[tokio::test]
+    async fn problems_are_the_dashboards_list() {
+        use trunk_app::config::{ApiAccess, Interface};
+        use trunk_app::problems::{About, Level, Problem, What};
+        let dir = TestDir::new("api-v1-problems");
+        let ctx = runtime::test_ctx(&dir.join("api-v1-problems-cap"));
+        let (code, body) = get(&ctx, "/api/v1/problems").await;
+        assert_eq!((code, json_of(&body)), (200, json!({ "problems": [] })));
+        let at = |about, level, what| Problem { about, level, what, since: 1.0 };
+        *ctx.problems.lock().unwrap() = runtime::Judged {
+            session: vec![at(About::Source(1), Level::Warning, What::Clipping { pct: 2.5 })],
+            host: vec![at(About::Plugin("openmhz".into()), Level::Error, What::ServiceDown { name: "OpenMHz".into(), error: String::new() }), at(About::Store, Level::Warning, What::BackupFailed { error: "no room".into() })],
+        };
+        let v = json_of(&get(&ctx, "/api/v1/problems").await.1);
+        assert_eq!(v["problems"].as_array().map(Vec::len), Some(3));
+        assert_eq!(v["problems"][0], json!({ "about": { "of": "source", "id": 1 }, "level": "warning", "what": { "kind": "clipping", "pct": 2.5 }, "since": 1.0 }));
+        let (_tx, stop) = tokio::sync::watch::channel(false);
+        ctx.config.lock().unwrap().server.interfaces.insert("wall".into(), Interface { port: 8081, enabled: true, access: ApiAccess::Listen, ..Default::default() });
+        let listen = json_of(&get_as(&ctx, Door::Interface { id: "wall".into(), stop }, "/api/v1/problems").await.1);
+        let kinds: Vec<&str> = listen["problems"].as_array().unwrap().iter().filter_map(|p| p["what"]["kind"].as_str()).collect();
+        assert_eq!(kinds, ["clipping", "backupFailed"], "listen access: not the plugins'");
+    }
+
+    #[tokio::test]
+    async fn a_talkgroups_sites_are_the_registrys() {
+        let dir = TestDir::new("api-v1-sites");
+        let ctx = runtime::test_ctx(&dir.join("api-v1-sites-cap"));
+        use trunk_core::trunk::{SiteConfig, SiteId};
+        let site = |id, name: &str| SiteConfig { id: SiteId(id), name: name.into(), ..Default::default() };
+        let sys = trunk_core::trunk::SystemConfig::trunked("njt", vec![site(1, "Mainline"), site(2, "Pilesgrove")]);
+        ctx.shared.names.lock().unwrap().set_systems(std::slice::from_ref(&sys));
+        let now = crate::clock::unix_s() as i64;
+        let copy = |site| trunk_core::trunk::Call { talkgroup: 5, site: Some(site), start_s: 0.0, last_update_s: 30.0, ..Default::default() };
+        {
+            let mut r = ctx.shared.radio.lock().unwrap();
+            r.copy_end(sys.id, &copy(0), SiteId(1), now);
+            r.copy_end(sys.id, &copy(1), SiteId(2), now);
+            r.copy_end(sys.id, &copy(0), SiteId(1), now);
+        }
+        let (code, body) = get(&ctx, "/api/v1/talkgroups/njt/5/sites?hours=6").await;
+        assert_eq!(code, 200, "{body}");
+        let v = json_of(&body);
+        assert_eq!((v["system"].clone(), v["talkgroup"].clone(), v["hours"].clone()), (json!("njt"), json!(5), json!(6)));
+        assert_eq!((v["sites"][0]["site"].clone(), v["sites"][0]["calls"].clone(), v["sites"][0]["top"].clone()), (json!("Mainline"), json!(2), json!(true)));
+        assert_eq!(v["sites"][0]["siteId"], 1, "and its id, which a rename keeps");
+        assert_eq!(v["sites"][1]["site"], "Pilesgrove");
+        assert_eq!(get(&ctx, "/api/v1/talkgroups/njt/6/sites").await.0, 404);
+        assert_eq!(get(&ctx, "/api/v1/talkgroups/nowhere/5/sites").await.0, 404);
+        assert_eq!(get(&ctx, "/api/v1/talkgroups/njt/x/sites").await.0, 400);
+        assert_eq!(get(&ctx, "/api/v1/talkgroups/njt/5/sites?hours=x").await.0, 400);
     }
 
     /// With the store off: the calls are the recent calls, as callsQuery

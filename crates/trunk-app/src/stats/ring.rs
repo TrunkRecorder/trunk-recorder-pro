@@ -40,6 +40,11 @@ impl<T> Ring<T> {
     pub fn clear(&mut self) {
         self.items.clear();
     }
+
+    /// Keep only the items `f` keeps.
+    pub fn retain(&mut self, f: impl FnMut(&T) -> bool) {
+        self.items.retain(f);
+    }
 }
 
 #[cfg(test)]

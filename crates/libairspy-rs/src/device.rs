@@ -10,7 +10,7 @@ use nusb::MaybeFuture as _;
 
 use std::sync::Arc;
 
-use crate::commands::{Command, SampleType};
+use crate::commands::{Command, ReceiverMode, SampleType};
 use crate::error::{Error, Result};
 use crate::filters::{HB_KERNEL_FLOAT, HB_KERNEL_INT16};
 use crate::stream::StreamWorkers;
@@ -192,6 +192,10 @@ fn rates_for_sample_type(rates: &[u32], sample_type: SampleType) -> Vec<u32> {
 /// passes `count * sizeof(uint32_t)` through that cast, truncating).
 const MAX_SAMPLERATE_COUNT: u32 = (u16::MAX as u32) / 4;
 
+/// How long [`Device::ask_twice`] waits before asking again: a moment
+/// for a radio just plugged in, or just reopened, to answer.
+const QUERY_RETRY_PAUSE: core::time::Duration = core::time::Duration::from_millis(100);
+
 /// Decode little-endian `u32` sample rates from the bytes actually
 /// transferred, dropping any partial trailing word (C leaves the tail
 /// of its buffer uninitialized on a short read; we simply omit it).
@@ -338,6 +342,9 @@ pub struct Device {
     handle: Arc<dyn UsbTransport>,
     family: Family,
     supported_samplerates: Vec<u32>,
+    /// Whether the firmware listed `supported_samplerates` (false: its
+    /// family's fallback, assumed when the query failed).
+    samplerates_listed: bool,
     workers: Option<StreamWorkers>,
     sample_type: SampleType,
     /// `device->packing_enabled` — toggled by the packing setter (M4).
@@ -354,6 +361,7 @@ impl core::fmt::Debug for Device {
         // the output stable and address-free.
         f.debug_struct("Device")
             .field("supported_samplerates", &self.supported_samplerates)
+            .field("samplerates_listed", &self.samplerates_listed)
             .field(
                 "streaming",
                 &self.workers.as_ref().is_some_and(|w| w.shared.running()),
@@ -471,6 +479,26 @@ impl Device {
         rates_for_sample_type(&self.supported_samplerates, self.sample_type)
     }
 
+    /// Whether [`Device::samplerates`] are the ones the firmware listed.
+    /// False when the query failed at open and its family's fallback
+    /// stands in, as C does without saying: an Airspy's is the R2's
+    /// pair, whatever the radio is.
+    #[must_use]
+    pub fn samplerates_listed(&self) -> bool {
+        self.samplerates_listed
+    }
+
+    /// `ask` of the radio, asked again a moment later if it fails: a
+    /// radio just plugged in, or just reopened, can miss the first
+    /// request. For queries only (a request that sets something isn't
+    /// sent twice). Not in C libairspy.
+    pub fn ask_twice<T>(&self, ask: impl Fn(&Self) -> Result<T>) -> Result<T> {
+        ask(self).or_else(|_| {
+            std::thread::sleep(QUERY_RETRY_PAUSE);
+            ask(self)
+        })
+    }
+
     /// `airspy_read_samplerates_from_fw`: a 4-byte count query
     /// (wIndex = 0) followed by a count-word read (wIndex = count).
     fn read_samplerates_from_fw(&self) -> Result<Vec<u32>> {
@@ -511,6 +539,7 @@ impl Device {
             handle,
             family,
             supported_samplerates: Vec::new(),
+            samplerates_listed: false,
             workers: None,
             // airspy_open_init: sample_type = AIRSPY_SAMPLE_FLOAT32_IQ,
             // packing_enabled = false.
@@ -519,11 +548,22 @@ impl Device {
             kernel_float: HB_KERNEL_FLOAT.to_vec(),
             kernel_int16: HB_KERNEL_INT16.to_vec(),
         };
+        // Deviation: the receiver is switched off first, whatever it was
+        // left in: a program killed while streaming leaves it on, and a
+        // radio streaming into an endpoint nobody reads can miss the
+        // requests that follow. Ignored, as packing off is. (No stream of
+        // its own yet: just the mode, not stop_rx.)
+        let _ = device.set_receiver_mode(ReceiverMode::Off);
         // airspy_open_init caches the firmware rate table at open,
-        // falling back to a fixed pair when the query fails.
-        device.supported_samplerates = device
-            .read_samplerates_from_fw()
-            .unwrap_or_else(|_| family.fallback_samplerates().to_vec());
+        // falling back to a fixed pair when the query fails. Deviation:
+        // asked twice ([`Device::ask_twice`]).
+        match device.ask_twice(Self::read_samplerates_from_fw) {
+            Ok(rates) => {
+                device.supported_samplerates = rates;
+                device.samplerates_listed = true;
+            }
+            Err(_) => device.supported_samplerates = family.fallback_samplerates().to_vec(),
+        }
         // airspy_open_init then switches packing off, whatever the last
         // program left the firmware in, ignoring the result (firmware
         // before v1.0.0-rc7 has no such request).
@@ -610,7 +650,13 @@ impl Drop for Device {
         // interface 0. release_interface is a no-op for the nusb
         // transport — dropping the Arc'd Interface (with this Device)
         // releases the claim and closes the handle.
-        let _ = self.stop_rx();
+        // (Said: a receiver left on goes on streaming until the next
+        // open switches it off. Not for one that was unplugged.)
+        match self.stop_rx() {
+            Ok(()) => {}
+            Err(e) if e.is_disconnected() => {}
+            Err(e) => log::warn!("airspy: the receiver couldn't be switched off as it closed ({e})"),
+        }
         let _ = self.handle.release_interface(USB_INTERFACE);
     }
 }

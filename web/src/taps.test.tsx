@@ -15,7 +15,7 @@ const html = (n: React.ReactElement) => renderToString(n).replace(/<!-- -->/g, "
 const plugin = (id: string, subscribe: string[]): PluginInfo => ({
   id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
   manifest: { id, name: id, version: "1.0.0", description: "", api: 1, subscribe, audio_formats: [] },
-  runtime: { state: "off", message: "", ok: 0, skipped: 0, failed: 0, lastFailure: "", log: [] },
+  runtime: { state: "off", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [] },
 });
 
 test("Signal taps: the list is the recorder's", () => {
@@ -34,7 +34,7 @@ test("Signal taps: saved rows can be edited; a plugin's are automatic", () => {
   assert.ok(!page.includes("<table"), "nothing on: no table");
 
   c.recording.taps = [{ tap: "fm.discriminator", systems: [2] }, { tap: "voice.errors" }, { tap: "voice.frames" }];
-  c.plugins = { pager: { enabled: true, settings: {} }, idle: { enabled: false, settings: {} } };
+  c.plugins = { pager: { copies: [{ id: 1, enabled: true }] }, idle: { copies: [{ id: 1, enabled: false }] } };
   transport.onMessage({ type: "config", config: c, version: 2 });
   transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin("pager", ["call.concluded", "tap.voice.air"]), plugin("idle", ["tap.fm.discriminator"])] });
   page = html(<SignalTaps />);

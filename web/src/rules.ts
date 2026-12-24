@@ -12,7 +12,8 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { Channel, Config, FoundRadio, HzRange, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, Conventional, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, OriginKind, PluginManifest, PluginSetup, SignalDef, Site, System, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { LicenseSignal } from "./controller.ts";
 
 let ready = false;
 
@@ -37,10 +38,63 @@ function rules(): typeof wasm {
   return wasm;
 }
 
+/** What's wrong with a talkgroup list (numbers, ranges, patterns), as the recorder and plugins read one; null: nothing. */
+export function talkgroupListProblem(list: readonly unknown[]): string | null {
+  return rules().talkgroupListProblem(JSON.stringify(list.map(String))) || null;
+}
+
+/** Which of `numbers` `pick` takes, as the recorder matches them; `problem`: why it can't say (then none is told). */
+export function talkgroupsPicked(pick: TalkgroupPick | undefined, numbers: readonly number[]): { picked: boolean[]; problem: string | null } {
+  return JSON.parse(rules().talkgroupsPicked(JSON.stringify(pick ?? {}), Uint32Array.from(numbers))) as { picked: boolean[]; problem: string | null };
+}
+
 /** Every signal tap, in the order of the receive chain: the recorder's own list. */
 export function signalTaps(): TapInfo[] {
   return JSON.parse(rules().signalTaps()) as TapInfo[];
 }
+
+let fates: CallFates | undefined;
+
+/** Why a call wasn't recorded or kept, and how one ends, each with its label: the recorder's own table (SDK `fate.rs`). */
+export function callFates(): CallFates {
+  return (fates ??= JSON.parse(rules().callFates()) as CallFates);
+}
+
+/** A fate's label (its key where the recorder lists none). */
+export function fateLabel(kind: keyof CallFates, key: string): string {
+  return callFates()[kind].find((f) => f.key === key)?.label ?? key;
+}
+
+/** Whether a copy with fate `key` was kept (the recorder's `CopyFate::kept`). */
+export function copyKept(key: string): boolean {
+  return !!callFates().copy.find((f) => f.key === key)?.kept;
+}
+
+/** A filename format's pieces and what's wrong with it: the recorder's own reading (filename.rs). */
+export function filenameFormat(format: string): { pieces: FilenamePiece[]; problems: string[] } {
+  return JSON.parse(rules().filenameFormat(format)) as { pieces: FilenamePiece[]; problems: string[] };
+}
+
+/** What's wrong with one piece of a filename format on its own, or null. */
+export function filenamePieceProblem(p: FilenamePiece): string | null {
+  return rules().filenamePieceProblem(JSON.stringify(p)) || null;
+}
+
+let tokens: string[] | undefined;
+
+/** The tokens a filename format may use: the recorder's list. */
+export function filenameTokens(): string[] {
+  return (tokens ??= JSON.parse(rules().filenameTokens()) as string[]);
+}
+
+/** One piece of a filename format: a token, a start time, a folder, plain text. */
+export type FilenamePiece =
+  | { kind: "token"; name: string }
+  /** `{time:FMT}` (local) or `{ztime:FMT}` (UTC). */
+  | { kind: "time"; utc: boolean; fmt: string }
+  /** A folder: `/` or `\`. */
+  | { kind: "sep" }
+  | { kind: "text"; text: string };
 
 /** The talkgroup files an older config's JSON holds, as JSON by short name (migrate.ts). */
 export function configTalkgroups(json: string): string {
@@ -157,11 +211,99 @@ export const startProblem = perConfig((j) => rules().configProblem(j) ?? null);
 /** Two systems sharing a short name, or one without, or two sites of a system one name (Config::name_problem), or null. */
 export const nameProblem = perConfig((j) => rules().configNameProblem(j) ?? null);
 
-/** Each source's label (Source::label, "RTL-SDR SN 200"): the radio — what a system's or channel's receiveOn names it by, and its status by. A name doesn't change it. */
-export const sourceLabels = (c: Config): string[] => sourceNames(c).map((x) => x.label);
-
-/** Each source's label (as sourceLabels) and title ("Source 2 (Whip)", Source::title: what every message and page calls it). */
+/** Each source's label (Source::label, "RTL-SDR SN 200": the radio it opens) and title ("Source 2 (Whip)", Source::title: what every message and page calls it), for showing. A source is told from another by its `id`, not these. */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
+
+/** Whose a frequency is (Config::owner_of): its system's short name; `control`: one a site listens to all the time (a control channel, or one watched as one is). */
+export interface Owner {
+  shortName: string;
+  control: boolean;
+}
+const owners = perConfig((j) => new (rules().Owners)(j));
+
+/** Whose the signal at `hz` is already, by `c` as it is being edited (Config::owner_of, what the recorder leaves alone when it finds signals): undefined when it isn't set up. */
+export function ownerOf(c: Config, hz: number): Owner | undefined {
+  const o = owners(c).ownerOf(hz);
+  return o === undefined ? undefined : (JSON.parse(o) as Owner);
+}
+
+/** The trunked system a voice channel found on the air may be one of, by its code and band, as set or as the running systems (`live`) heard (Config::maybe_of): its short name. */
+export function maybeOf(c: Config, live: SystemStatus[], f: SignalReading): string | undefined {
+  const heard: [number, SiteIdentity[]][] = live.map((y) => [y.id, y.sites.map((x) => x.identity)]);
+  return owners(c).maybeOf(JSON.stringify(f), JSON.stringify(heard));
+}
+
+/** Whether some system that records names encryption keys, so a call may be decrypted (Config::has_keys). */
+export const hasKeys = perConfig((j) => rules().configHasKeys(j));
+
+/** Some talkgroups that wait alike (trunk-app delay.rs `OwnDelay`): as the rules' lists name them, a narrower entry over a wider one. */
+export interface OwnDelay {
+  talkgroups: string[];
+  delayS: number;
+}
+/** What the delay rules come to for a plugin on a system (`InEffect`): the talkgroups no rule names wait `restS`. */
+export interface InEffect {
+  restS: number;
+  own: OwnDelay[];
+}
+const delayRules = perConfig((j) => new (rules().DelayRules)(j));
+
+/** How long the plugin copy `label` waits for calls on `system` (its short name), by the rule the recorder holds them by (Delays::in_effect). */
+export function delaysInEffect(c: Config, label: string, system: string): InEffect {
+  const e = delayRules(c).inEffect(label, system);
+  return e === undefined ? { restS: 0, own: [] } : (JSON.parse(e) as InEffect);
+}
+
+/** `c` without what names a copy of a plugin it no longer has: a system's settings for it, and its label in delay rules (Config::drop_gone_copies, as the recorder takes any edit). */
+export function dropGoneCopies(c: Config): Config {
+  const kept = rules().configDropGoneCopies(JSON.stringify(c));
+  return kept === undefined ? c : (JSON.parse(kept) as Config);
+}
+
+/** What copy `copy` of plugin `id` goes by in delay rules, problems, notes and its data folder: `id` for the first, `id#N` for copy N (CopyId::label). */
+export function copyLabel(id: string, copy: number): string {
+  return rules().copyLabel(id, copy);
+}
+
+/** A label's plugin id and copy number (CopyId::parse). */
+export function parseLabel(label: string): { id: string; copy: number } {
+  return JSON.parse(rules().parseLabel(label)) as { id: string; copy: number };
+}
+
+/** A plugin as the config starts it: one copy, off. */
+export function newPluginSetup(): PluginSetup {
+  return JSON.parse(rules().newPluginSetup()) as PluginSetup;
+}
+
+/** `setup` with another copy named `name`, off: the next number, and a name no other copy has ("Home 2"; PluginSetup::add_copy). Its number is `copy`. */
+export function addCopy(setup: PluginSetup, name: string): { setup: PluginSetup; copy: number } {
+  return JSON.parse(rules().addCopy(JSON.stringify(setup), name)) as { setup: PluginSetup; copy: number };
+}
+
+/** What a plugin takes, by the topics it subscribes to (trunk-app plugins.rs `Takes`): some of it may be of decrypted calls, and some the config's delays hold back. */
+export function pluginTakes(m: Pick<PluginManifest, "subscribe">): { decrypted: boolean; delayed: boolean } {
+  return JSON.parse(rules().pluginTakes(JSON.stringify(m.subscribe))) as { decrypted: boolean; delayed: boolean };
+}
+
+/** Whether version `a` is newer than `b`, as the recorder tells an update (a prerelease is older than its release). */
+export function newer(a: string, b: string): boolean {
+  return rules().newerVersion(a, b);
+}
+
+/** Where each system's series go, recording or not (Config::series_keys): by its id, its own key (`sys/<short name>`), each site's by its id, and (conventional) each channel's it records. */
+export interface SeriesKeys {
+  id: number;
+  key: string;
+  sites: [number, string][];
+  channels: string[];
+}
+export const seriesKeys = perConfig((j) => JSON.parse(rules().configSeriesKeys(j)) as SeriesKeys[]);
+
+/** Whether the storage settings keep where talkgroups and radios are heard, by site (StorageSettings::keeps_sites). */
+export const keepsSites = perConfig((j) => rules().configKeepsSites(j));
+
+/** The id a source added to `c` now is given: above every one it has and its `nextSourceId` (Config::free_source_id), as the recorder numbers one. */
+export const freeSourceId = perConfig((j) => rules().configFreeSourceId(j));
 
 /** A source, by its place in the config and its title ("Source 2 (Whip)"). */
 export interface SourceRef {
@@ -173,18 +315,24 @@ export type Unpickable =
   /** `twin`: the first found before it that it can't be told from (none: it is the first). */
   | { why: "noSerial" | "sameSerial"; twin?: number | null }
   | ({ why: "source" } & SourceRef);
-/** A found radio, to one source: why it can't be its own, and another source on "the first found" that may take it. */
+/**
+ * A found radio, to one source: why it can't be its own, another source on "the first found" that takes it (a kind
+ * its driver picks: may take it), and `at`: its kind may be named by place (an RTL-SDR's `deviceIndex`) and it
+ * can't be told apart by its serial, or this source names it so: a source names it by this place among its kind's.
+ */
 export interface RadioPick {
   unpickable?: Unpickable;
   first?: SourceRef;
+  at?: number;
 }
 
 /**
- * The radios found (`{ kind, id }`, `id` the serial or device arguments a source names it by), as
- * source `i` (null: a new one, or one to scan with) may be set to them (Config::radio_picks); with,
- * when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom.
+ * The radios found (the `radios` message's: their kind, what names them and that name), as source `i` (null: a new
+ * one, or one to scan with) may be set to them (Config::radio_picks; one on the network isn't a driver's to pick, and
+ * says nothing); with, when an RTL-SDR can't be told apart, a serial none has (`freeSerial`), for rtl_eeprom; and
+ * `own`, the place in `found` of the one source `i` opens (Config::takes).
  */
-export function radioPicks(c: Config, i: number | null, found: { kind: string; id: string }[]): { radios: RadioPick[]; freeSerial?: string } {
+export function radioPicks(c: Config, i: number | null, found: Pick<FoundRadio, "kind" | "by" | "id">[]): { radios: RadioPick[]; freeSerial?: string; own?: number } {
   return JSON.parse(rules().configRadioPicks(JSON.stringify(c), i ?? -1, JSON.stringify(found)));
 }
 
@@ -264,15 +412,15 @@ export type Heard = Record<string, { hz: number; weight: number }[]>;
 
 /**
  * Better centres and rates for `c`'s sources than they have, or null
- * (Config::advice): `found` is each source's found radio, `heard` what each
+ * (Config::advice): `found` is what each source's radio said it is (sourceCaps), `heard` what each
  * system was heard on.
  */
-export function sourceAdvice(c: Config, found: (FoundRadio | undefined)[], heard: Heard = {}): Advice | null {
+export function sourceAdvice(c: Config, found: (RadioCaps | undefined)[], heard: Heard = {}): Advice | null {
   return JSON.parse(rules().configAdvice(JSON.stringify(c), JSON.stringify(found.map((f) => f ?? null)), JSON.stringify(heard)));
 }
 
-/** A found radio, by what it says it runs at (`rates` or `rateRange`), as the rules read it. */
-type Found = FoundRadio | undefined;
+/** What a radio said it is (its `rates` or `rateRange`, as the rules read them); undefined: it hasn't said. */
+type Found = RadioCaps | undefined;
 
 /** The rates a source of kind `kind` may run at (rates::offered): its radio's (`found`), else its kind's, the usual first. */
 export function sourceRates(kind: string, found?: Found): number[] {
@@ -377,6 +525,19 @@ export interface ModeFacts {
 }
 
 /** Every conventional mode, in the order Setup lists them (modes.ts adds how each is shown). */
+/** Where a source's samples can be lost (its status's `lost`): what each is called and most likely points at, as the log says it (lossKinds). */
+export interface LossKindInfo {
+  kind: LossKind;
+  label: string;
+  cause: string;
+}
+
+let kinds: LossKindInfo[] | null = null;
+/** The kinds of loss, in the order the recorder lists them. */
+export function lossKinds(): LossKindInfo[] {
+  return (kinds ??= JSON.parse(rules().lossKinds()) as LossKindInfo[]);
+}
+
 export function convModes(): ModeFacts[] {
   return JSON.parse(rules().convModes()) as ModeFacts[];
 }
@@ -435,12 +596,95 @@ export function sameChannel(a: Channel, b: Channel): boolean {
   return rules().channelsShare(JSON.stringify(a), JSON.stringify(b));
 }
 
+/** A talkgroup's mode from RadioReference's letter and its encryption (0 none, 1 some, 2 all): "T" all encrypted is "TE"; null: not a mode. talkgroups::radioreference_mode. */
+export function radioReferenceMode(letter: string, enc: 0 | 1 | 2): string | null {
+  return rules().radioReferenceMode(letter, enc) ?? null;
+}
+
 /** A frequency as written (a field, a list, an imported config): Hz, from MHz under 10 000, else as given; undefined when not above 0. channels::hz_of. */
 export function hzOf(v: number): number | undefined {
   return rules().hzOf(v) ?? undefined;
 }
 
+/** The channel a carrier heard at `hz` is on, whole Hz: its band's raster (found::channel_hz). */
+export function channelHz(hz: number): number {
+  return rules().channelHz(hz);
+}
+
+/** A frequency's key in FccLicenses (config::fcc_key): a license's, not the channel a signal is on (channelHz). */
+export function fccKey(hz: number): string {
+  return rules().fccKey(hz);
+}
+
+/** What to look licenses up for (licenses::of_signals): the monitored system's `controls` first, then the signals found, identified ones first, strongest first (not the weak unknown ones). */
+export function licenseSignals(controls: number[], found: FoundSignal[]): LicenseSignal[] {
+  return JSON.parse(rules().licenseSignals(Float64Array.from(controls), JSON.stringify(found))) as LicenseSignal[];
+}
+
+let monitored: SurveyKind[] | undefined;
+
+/** Whether the survey can listen to a signal, to learn its system (Kind::monitored). */
+export function canListen(x: SignalReading): boolean {
+  return (monitored ??= JSON.parse(rules().monitoredKinds()) as SurveyKind[]).includes(x.kind);
+}
+
 /** Ranges of frequencies as typed ("420-450, 851000000-852000000"), commas between, each end read as hzOf reads it: the ranges (in order, each once), and the parts that aren't one. channels::ranges_of. */
 export function rangesOf(text: string): { ranges: HzRange[]; bad: string[] } {
   return JSON.parse(rules().rangesOf(text)) as { ranges: HzRange[]; bad: string[] };
+}
+
+/** Whether a source of kind `from` may name what is `named` already, `was` saying by whom: only what has no name, or its own; never what the user typed. names::may_name. */
+export function mayName(named: boolean, was: Origin | undefined, from: OriginKind): boolean {
+  return rules().mayName(named, was ? JSON.stringify(was) : "", from);
+}
+
+/** A site's name from somewhere else as the config keeps one: on one line, without what a folder name can't hold. config::clean_site_name. */
+export function cleanSiteName(name: string): string {
+  return rules().cleanSiteName(name);
+}
+
+/** `want`, cleaned, as a name for a new site of `sys` (in `c`, or not yet) that Start takes: with `sep` and a number when another site of it, or another system, has it. "": nothing was left of it. Config::free_site_name. */
+export function freeSiteName(c: Config, sys: System, want: string, sep: " " | "-" = " "): string {
+  const names = (x: { shortName: string }[]) => x.map(({ shortName }) => ({ shortName }));
+  const own = { shortName: sys.shortName, sites: sys.sites.map((x) => ({ name: x.name ?? "" })) };
+  return rules().configFreeSiteName(JSON.stringify({ systems: names(c.systems), conventional: names(c.conventional) }), JSON.stringify(own), want, sep);
+}
+
+/** Whether `a` and `b` may be one site, for two known to be of one system: the same site number, and nothing of its address or NAC that both state and disagree on. Identity::same_site. */
+export function siteAgrees(a: SiteIdentity, b: SiteIdentity): boolean {
+  // (Asked of every neighbour and row as a page is drawn: most differ here.)
+  return a.site != null && a.site === b.site && rules().siteAgrees(JSON.stringify(a), JSON.stringify(b));
+}
+
+/** A site as somewhere else lists it: the control channels it marks (none, where it marks none), and its other frequencies. */
+export interface ListedSite {
+  directoryId?: string;
+  expect: SiteIdentity;
+  controlChannelsHz: number[];
+  unmarkedHz: number[];
+}
+
+/** Which of `sys`'s sites, by place, each of `listed` (a list of that system's sites) is; null: one it doesn't have. `heard`: what its running sites say of themselves, by site id. sites::sites_listed. */
+export function sitesListed(sys: System, heard: [number, SiteIdentity][], listed: ListedSite[]): (number | null)[] {
+  const own = {
+    type: sys.type,
+    sites: sys.sites.map(({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz }) => ({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz })),
+  };
+  return JSON.parse(rules().sitesListed(JSON.stringify(own), JSON.stringify(heard), JSON.stringify(listed))) as (number | null)[];
+}
+
+/** SmartNet's fixed band plan (as `bandplan` names it) for a site on these control channels, rebanded or a splinter one; undefined: its band's plans are each system's own. smartnet::plan::fixed_plan. */
+export function smartnetFixedPlan(controlChannelsHz: number[], rebanded: boolean, splinter: boolean): string | undefined {
+  return rules().smartnetFixedPlan(Float64Array.from(controlChannelsHz), rebanded, splinter) ?? undefined;
+}
+
+/** Give every system (trunked or conventional) without an id one, as the recorder does when it's saved. Changes `c`. Config::assign_system_ids. */
+export function numberSystems(c: Config): void {
+  const numbered = (x: (System | Conventional)[]) => x.map(({ id, shortName }) => ({ id: id ?? 0, shortName }));
+  const got = rules().configSystemIds(JSON.stringify({ systems: numbered(c.systems), conventional: numbered(c.conventional), nextSystemId: c.nextSystemId ?? 0 }));
+  if (!got) return;
+  const ids = JSON.parse(got) as { systems: number[]; conventional: number[]; next: number };
+  c.systems.forEach((x, i) => (x.id = ids.systems[i]));
+  c.conventional.forEach((x, i) => (x.id = ids.conventional[i]));
+  c.nextSystemId = ids.next;
 }

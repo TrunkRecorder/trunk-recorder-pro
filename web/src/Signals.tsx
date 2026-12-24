@@ -5,19 +5,24 @@
 // system's card. What's wrong with one, and what the recorder counts as it,
 // are the recorder's (rules.ts): Start refuses a config with one it can't use.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
-import { editList, systemAt, useApp, type SystemRef } from "./controller.ts";
+import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
+import { PATTERN_KINDS } from "./patternKinds.gen.ts";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
-import type { Config, SignalDef } from "./protocol.ts";
+import type { Config, SignalDef, TonePatternKind } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
+import { TableWrap } from "./scrollRow.tsx";
+
+/** A signal's pattern, as the recorder knows it: one it doesn't (a newer version's, kept as written) is "other". */
+export const patternOf = (d: SignalDef): TonePatternKind => (Object.hasOwn(PATTERN_KINDS, d.pattern) ? (d.pattern as TonePatternKind) : "other");
 
 /** What ▶ plays for a signal. */
-export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
+export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: patternOf(d), tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
 
 /** The kinds a signal can be typed in as: its pattern, with digit strings told apart by their keypad (`knox`). */
 type Kind = SignalDef["pattern"] | "dtmf" | "knox";
@@ -98,8 +103,11 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
       <NumberInput label={label} narrow value={d.tonesHz?.[i] || undefined} onChange={(v) => set((x) => void (x.tonesHz![i] = v ?? 0))} />
     </Field>
   );
-  const length = (i: number, label: string, usual: number) => (
-    <Field label={label} hint={`For ▶ (${usual} s if empty)`}>
+  // (What ▶ plays when it's left empty: the recorder's usual for the kind.)
+  const usualS: readonly number[] = PATTERN_KINDS[patternOf(d)].usualS;
+  const usual = (i: number) => usualS[i] ?? usualS.at(-1);
+  const length = (i: number, label: string) => (
+    <Field label={label} hint={usual(i) === undefined ? "For ▶" : `For ▶ (${usual(i)} s if empty)`}>
       <NumberInput label={label} narrow value={d.lengthsS?.[i] || undefined} onChange={(v) => set((x) => void (x.lengthsS![i] = v ?? 0))} />
     </Field>
   );
@@ -142,28 +150,28 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
           <>
             {tone(0, "Tone A, Hz")}
             {tone(1, "Tone B, Hz")}
-            {length(0, "A lasts, s", 1)}
-            {length(1, "B lasts, s", 3)}
+            {length(0, "A lasts, s")}
+            {length(1, "B lasts, s")}
           </>
         )}
         {(k === "long" || k === "beep") && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "Lasts, s", k === "long" ? 3 : 0.2)}
+            {length(0, "Lasts, s")}
           </>
         )}
         {k === "hi_low" && (
           <>
             {tone(0, "Low tone, Hz")}
             {tone(1, "High tone, Hz")}
-            {length(0, "Each lasts, s", 0.25)}
+            {length(0, "Each lasts, s")}
           </>
         )}
         {k === "pulsed" && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "On, s", 0.3)}
-            {length(1, "Off, s", 0.2)}
+            {length(0, "On, s")}
+            {length(1, "Off, s")}
           </>
         )}
         {k === "sequence" && (
@@ -202,10 +210,20 @@ const WHAT =
   "The tones this system sends that you want named: a page's two tones, an alert, a DTMF or KNOX string, a Morse ID. Calls carrying one list its id (the call JSON's signals), plugins hear it named, and the dashboard's Tones card marks it; Add there makes one from tones heard.";
 
 /** A system's signals (its card's Plugins group): a row each, opened to edit; a new one is added once it's complete. */
+/** The anchor of system `shortName`'s signals in Setup (at `at`: trunked or conventional), what [`showTodo`] goes to. */
+export const signalsAnchor = (at: SystemRef, shortName: string) => (typeof at === "number" ? `signals-${shortName}` : `convsignals-${shortName}`);
+
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
   const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState<SignalDef | null>(null);
+  // (A pattern the Tones card's Add sent here: the new signal, to look over before adding.)
+  const [draft, setDraft] = useState<SignalDef | null>(() => {
+    const d = heard && sameRef(heard.at, props.system) ? heard.d : null;
+    return d && { ...d, id: freeId((c && systemAt(c, props.system)?.signals) || [], d.id) };
+  });
+  useEffect(() => {
+    if (heard && sameRef(heard.at, props.system)) heard = null;
+  }, [props.system]);
   const sys = c && systemAt(c, props.system);
   if (!c || !sys?.shortName) return null;
   const defs = sys.signals ?? [];
@@ -221,7 +239,7 @@ export function SystemSignals(props: { system: SystemRef }) {
     edit((all) => [...all, draft]);
     setDraft(null);
   };
-  const anchor = typeof props.system === "number" ? `signals-${sys.shortName}` : `convsignals-${sys.shortName}`;
+  const anchor = signalsAnchor(props.system, sys.shortName);
   return (
     <details className="help override" id={`need-${anchor}`}>
       <summary>
@@ -231,7 +249,7 @@ export function SystemSignals(props: { system: SystemRef }) {
         Tones its calls and plugins name <Info>{WHAT}</Info>
       </p>
       {(defs.length > 0 || draft) && (
-        <div className="table-wrap channels-wrap">
+        <TableWrap className="channels-wrap">
           <table className="calls channels">
             <thead>
               <tr>
@@ -296,7 +314,7 @@ export function SystemSignals(props: { system: SystemRef }) {
               )}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       {!draft && (
         <div className="row">
@@ -309,14 +327,43 @@ export function SystemSignals(props: { system: SystemRef }) {
   );
 }
 
+/** A heard pattern waiting for its system's Signals to open it as a new signal: taken once they're drawn. */
+let heard: { at: SystemRef; d: SignalDef } | null = null;
+
+const sameRef = (a: SystemRef, b: SystemRef) => (typeof a === "number" ? a === b : typeof b !== "number" && a.conv === b.conv);
+
+/** `id`, or (taken among `all`) a second, third… one. */
+const freeId = (all: SignalDef[], id: string) => {
+  let free = id;
+  for (let n = 2; all.some((x) => x.id === free); n++) free = `${id}_${n}`;
+  return free;
+};
+
 /**
- * Add a signal to system `at` (the Tones card's Add: one heard, there): its
- * id made free among the system's, as a second, third… one.
+ * Have system `at`'s Signals open `d` (one heard: the Tones card's Add) as a
+ * new signal, to look over (its id made free) and add, when next drawn.
  */
-export function addSignal(at: SystemRef, d: SignalDef): void {
-  editList(at, "signals", (all) => {
-    let id = d.id;
-    for (let n = 2; all.some((x) => x.id === id); n++) id = `${d.id}_${n}`;
-    return [...all, { ...d, id }];
-  });
+export function draftSignal(at: SystemRef, d: SignalDef): void {
+  heard = { at, d };
+}
+
+/** System `system`'s signals `ids` (as the recorder named them on a call, or a tones row): each by its name, else its ID (and by its ID once the system no longer has it). */
+export function signalNames(config: Config | null | undefined, system: string, ids: string[]): { id: string; name: string }[] {
+  const defs = systemNamed(config, system)?.sys.signals ?? [];
+  return ids.map((id) => ({ id, name: defs.find((d) => d.id === id)?.name || id }));
+}
+
+/** Those signals as chips, in the order heard: `system:ID` on hover. */
+export function SignalChips({ system, ids }: { system: string; ids: string[] }) {
+  const config = useSelect((x) => x.config);
+  if (!ids.length) return null;
+  return (
+    <>
+      {signalNames(config, system, ids).map((x) => (
+        <span key={x.id} className="chip ok signal" title={`${system}:${x.id}`}>
+          {x.name}
+        </span>
+      ))}
+    </>
+  );
 }

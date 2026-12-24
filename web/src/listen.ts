@@ -8,9 +8,12 @@
 
 import { useRef, useSyncExternalStore } from "react";
 import { callsQuery, onRecorderMessage, setListen, shallowEqual, snapshot, subscribe, transport } from "./controller.ts";
+import { merge, nextPages, withPages, type Cursors } from "./callPages.ts";
 import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
+import { tell } from "./frame.ts";
 import { systemOf, type CallEntry } from "./protocol.ts";
+import { radioKey, type RadioRef } from "./units.ts";
 
 /** What to hear, kept in this browser. Talkgroups are `<system>:<talkgroup>`. */
 export interface Selection {
@@ -43,6 +46,13 @@ export interface ListenState {
   loadingOlder: boolean;
   moreOlder: boolean | null;
   olderCursor: string | null;
+  /** Calls of the radios the calls filter names, from the call store (loadRadios), newest first: apart from
+   *  `calls`, whose newest CALLS_MAX would push older ones out; where each radio's go on from (radioKey; null: no more). */
+  found: CallEntry[];
+  radioCursors: Cursors;
+  loadingRadios: boolean;
+  /** Why the store couldn't look a radio up (its radio index off: Setup → Data), as it said. */
+  radioError: string | null;
   sel: Selection;
 }
 
@@ -87,12 +97,20 @@ let state: ListenState = {
   loadingOlder: false,
   moreOlder: null,
   olderCursor: null,
+  found: [],
+  radioCursors: {},
+  loadingRadios: false,
+  radioError: null,
   sel: loadSelection(),
 };
 
 const listeners = new Set<() => void>();
 function set(patch: Partial<ListenState>): void {
   state = { ...state, ...patch };
+  tell(notifyListen);
+}
+
+function notifyListen(): void {
   for (const l of listeners) l();
 }
 
@@ -337,7 +355,7 @@ export function seek(s: number): void {
 function arrived(c: CallEntry): void {
   if (state.calls.some((x) => x.path === c.path)) return;
   // (In start order: a long call ends after shorter ones that began later.)
-  set({ calls: merge(state.calls, [c]) });
+  set({ calls: merge(state.calls, [c], CALLS_MAX) });
   if (!state.feed || !wanted(state.sel, c)) return;
   let queue = [...state.queue, c];
   let missed = state.missed;
@@ -349,38 +367,55 @@ function arrived(c: CallEntry): void {
   if (!state.playing && !state.paused) next();
 }
 
-/** Calls (newest first) merged in by start time, without doubles. */
-function merge(calls: CallEntry[], more: CallEntry[]): CallEntry[] {
-  const seen = new Set(calls.map((c) => c.path));
-  const add = more.filter((c) => !seen.has(c.path));
-  if (!add.length) return calls;
-  return [...calls, ...add].sort((a, b) => b.record.start_time_ms - a.record.start_time_ms).slice(0, CALLS_MAX);
-}
-
 /** Ask for older calls, from where the history (or the last page) left off: a page of `callsQuery`, as every list of calls asks. */
 export function loadOlder(): void {
   if (state.loadingOlder) return;
   set({ loadingOlder: true });
   void callsQuery({ ...(state.olderCursor ? { cursor: state.olderCursor } : {}), limit: OLDER_PAGE }).then((m) => {
-    set({ calls: merge(state.calls, m.entries ?? []), loadingOlder: false, moreOlder: !!m.next, olderCursor: m.next ?? null });
+    set({ calls: merge(state.calls, m.entries ?? [], CALLS_MAX), loadingOlder: false, moreOlder: !!m.next, olderCursor: m.next ?? null });
   });
+}
+
+/**
+ * Radios `radios`' calls from the call store (by unit, as a radio's page asks: [`nextPages`]), into `found`: the first
+ * page of each not asked yet, or (`older`) the next page of each with more. A radio the store can't look up (its
+ * radio index off) says why and asks no more: its answer, the recent calls, is loaded already.
+ */
+export function loadRadios(radios: RadioRef[], older = false): void {
+  if (state.loadingRadios) return;
+  const lists = Object.fromEntries(radios.map((r) => [radioKey(r), { ...(r.system ? { system: r.system } : {}), unit: r.unit }]));
+  const asked = nextPages(lists, state.radioCursors, { older, limit: OLDER_PAGE, recent: false });
+  if (!asked) return;
+  set({ loadingRadios: true });
+  void asked.then(
+    (got) => {
+      const p = withPages({ entries: state.found, cursors: state.radioCursors, error: state.radioError }, got, CALLS_MAX);
+      set({ found: p.entries, radioCursors: p.cursors, radioError: p.error, loadingRadios: false });
+    },
+    () => set({ loadingRadios: false }),
+  );
+}
+
+/** The filter names no radio now: what was found for it goes. */
+export function clearFound(): void {
+  if (state.found.length || Object.keys(state.radioCursors).length || state.radioError) set({ found: [], radioCursors: {}, radioError: null });
 }
 
 onRecorderMessage((m) => {
   switch (m.type) {
     case "history":
-      set({ calls: merge(state.calls, m.entries), olderCursor: m.next ?? null, ...(m.next ? {} : { moreOlder: false }) });
+      set({ calls: merge(state.calls, m.entries, CALLS_MAX), olderCursor: m.next ?? null, ...(m.next ? {} : { moreOlder: false }) });
       break;
     case "concluded":
       arrived(m.entry);
       break;
     case "callFiles": {
       const fix = (c: CallEntry) => (c.path === m.path ? { ...c, audio: m.audio, json: m.json } : c);
-      set({ calls: state.calls.map(fix), queue: state.queue.map(fix).filter(playable) });
+      set({ calls: state.calls.map(fix), found: state.found.map(fix), queue: state.queue.map(fix).filter(playable) });
       break;
     }
     case "product":
-      set({ calls: withProduct(state.calls, m) });
+      set({ calls: withProduct(state.calls, m), found: withProduct(state.found, m) });
       break;
   }
 });

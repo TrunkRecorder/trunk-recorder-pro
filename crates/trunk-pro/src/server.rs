@@ -33,13 +33,14 @@
 //! own that GET /api/apps lists and POST /api/app/revoke ends ([`crate::access::app`]);
 //! GET /api/session says who this request is, and may do.
 
-use trunk_app::protocol::{body, Body, Command, StatsQuery, StoreKind, ToClient};
+use trunk_app::protocol::{body, Body, Closing, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
+use trunk_core::trunk::SystemId;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Extension, Path as UrlPath, Request, State};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Extension, Path as UrlPath, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -50,7 +51,8 @@ use serde_json::{json, Value};
 
 use crate::access::{self, passkey, Caller, Door, Who};
 use crate::config::{ApiAccess, Config};
-use crate::runtime::{self, publish, Ctx, Out};
+use crate::radioreference::Link;
+use crate::runtime::{self, publish, Ctx, Out, Said};
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist/"]
@@ -104,6 +106,16 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
             ctx3.interfaces_due.notified().await;
         }
     });
+    // Systems kept updated from RadioReference, each when it's due ([`crate::radioreference::keep_updated`]):
+    // looked at every minute, the first a minute after starting.
+    let ctx4 = ctx.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let ctx5 = ctx4.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::radioreference::keep_updated(&ctx5)).await;
+        }
+    });
     #[cfg(unix)]
     tokio::spawn(reopen_log_on_hangup());
     let ctx2 = ctx.clone();
@@ -115,8 +127,8 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
         }
         let ctx3 = ctx2.clone();
         let _ = tokio::task::spawn_blocking(move || ctx3.quit()).await;
-        publish(&ctx2.hub, ToClient::Quit);
-        // Let the sessions deliver it before the connections close.
+        let _ = ctx2.hub.send(Arc::new(Out::Quit));
+        // Let the sessions close theirs, saying why, before the server stops.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         crate::interfaces::serve::stop_all(&ctx2);
     };
@@ -128,7 +140,7 @@ fn builtin_app(ctx: Arc<Ctx>, loopback: bool) -> Router {
     api(Router::new())
         .route("/store/screenshots/{sha256}", get(store_screenshot))
         .route("/interfaces/{id}/screenshots/{n}", get(interface_screenshot))
-        .fallback(|uri: Uri| async move { builtin(uri.path().trim_start_matches('/')) })
+        .fallback(|uri: Uri, asked: HeaderMap| async move { builtin::<Ui>(uri.path().trim_start_matches('/'), &asked).await })
         .layer(middleware::from_fn_with_state((ctx.clone(), loopback, Door::Builtin), guard))
         .with_state(ctx)
 }
@@ -310,11 +322,23 @@ async fn admitted(ctx: &Arc<Ctx>, loopback: bool, door: Door, mut req: Request, 
             let mut res = if cors && req.method() == Method::OPTIONS && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
                 let allow = [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "Authorization, Content-Type"), (header::ACCESS_CONTROL_MAX_AGE, "600")];
                 (StatusCode::NO_CONTENT, allow).into_response()
-            } else if auth.enabled && who.grants(&auth, &ctx.sessions).is_none() && !open(req.uri().path()) {
-                sign_in(&req)
             } else {
-                req.extensions_mut().insert(Caller { door, who });
-                next.run(req).await
+                match who {
+                    // (A token sent that's no one's, and no one else's say: refused, not anonymous. Pages open to anyone still answer.)
+                    Err(access::Unknown) if !open(req.uri().path()) => {
+                        log::debug!("{}", access::Logged::Refused { what: "an access token that isn't one of this recorder's" });
+                        unknown_token()
+                    }
+                    who => {
+                        let who = who.unwrap_or(Who::Anonymous);
+                        if auth.enabled && who.grants(&auth, &ctx.sessions).is_none() && !open(req.uri().path()) {
+                            sign_in(&req)
+                        } else {
+                            req.extensions_mut().insert(Caller { door, who });
+                            next.run(req).await
+                        }
+                    }
+                }
             };
             if let (true, Some(v)) = (cors, origin.and_then(|o| HeaderValue::from_str(&o).ok())) {
                 res.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
@@ -352,6 +376,13 @@ fn sign_in(req: &Request) -> Response {
         return sign_in_page(StatusCode::UNAUTHORIZED);
     }
     (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "Sign in first: an access token as Authorization: Bearer, ?token=, or POST /api/login.\n").into_response()
+}
+
+/// The answer to a request whose access token ([`access::identify`]) is
+/// none of this recorder's: a 401, whatever anonymous access allows, so a
+/// token removed or mistyped says so (a WebSocket is refused before it opens).
+fn unknown_token() -> Response {
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, r#"Bearer error="invalid_token""#)], "That access token isn't one of this recorder's.\n").into_response()
 }
 
 /// The sign-in page, as `status`: 401 in place of a page asked for, 200 at
@@ -582,7 +613,7 @@ fn app_asked(ctx: &Ctx, caller: &Caller, query: &str) -> Result<(access::app::As
 /// an app on the device the browser's on; "web": another site's page, at
 /// `host`; "paste": nowhere, the page shows it), and where the browser goes
 /// if the user says no. 400: no ask the recorder takes, and why.
-async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, axum::extract::RawQuery(query): axum::extract::RawQuery) -> Response {
+async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery) -> Response {
     let (ask, user, role) = match app_asked(&ctx, &caller, query.as_deref().unwrap_or("")) {
         Ok(a) => a,
         Err(r) => return r,
@@ -944,25 +975,111 @@ fn own_page(host: Option<&str>, origin: Option<&str>) -> bool {
 }
 
 /// The built-in interface's file `path` (its index.html for anything else:
-/// it routes with the URL's #). Only on its own port. Its page is never in
-/// another page's frame, as the sign-in page isn't ([`sign_in_page`]).
-fn builtin(path: &str) -> Response {
+/// it routes with the URL's #), sent as [`embedded`] sends it. Only on its
+/// own port. Its page is never in another page's frame, as the sign-in page
+/// isn't ([`sign_in_page`]).
+async fn builtin<E: RustEmbed>(path: &str, asked: &HeaderMap) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
-    match Ui::get(path).or_else(|| Ui::get("index.html")) {
-        Some(f) => {
-            let mime = mime_guess::from_path(if Ui::get(path).is_some() { path } else { "index.html" }).first_or_octet_stream();
-            let mut res = ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data).into_response();
-            if mime.essence_str() == "text/html" {
-                res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            }
-            res
-        }
-        None => (
+    let Some((name, f)) = E::get(path).map(|f| (path, f)).or_else(|| E::get("index.html").map(|f| ("index.html", f))) else {
+        return (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::X_FRAME_OPTIONS, "DENY".to_string())],
             "<h1>Trunk Recorder Pro</h1><p>The web interface wasn't built into this binary. Run <code>npm run build</code> in <code>web/</code>, then rebuild.</p>",
         )
-            .into_response(),
+            .into_response();
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let mut res = embedded(name, &mime, f.data, f.metadata.sha256_hash(), asked).await;
+    if mime.essence_str() == "text/html" {
+        res.headers_mut().insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     }
+    res
+}
+
+/// A file built into the binary, `name` with contents `data` (`sha256` theirs), as a browser
+/// can keep it and as small as it takes it:
+/// - Kept: a file under `assets/` for a year, never asked for again (`immutable`): vite names
+///   them by their contents, so a new build's are new names. Anything else (index.html, which
+///   names them) is asked for again each time (`no-cache`), and answered 304 Not Modified while
+///   the browser's copy's ETag still matches.
+/// - Gzipped, when the request's `Accept-Encoding` takes gzip and the file is text, a script or
+///   WebAssembly of 1 KiB or more ([`compressible`]): compressed once, when first asked for, and
+///   kept for later requests. The wasm the interface runs shrinks to about a third.
+async fn embedded(name: &str, mime: &mime_guess::Mime, data: std::borrow::Cow<'static, [u8]>, sha256: [u8; 32], asked: &HeaderMap) -> Response {
+    let negotiable = compressible(mime, data.len());
+    let gzip = negotiable && takes_gzip(asked);
+    let etag = format!("\"{}{}\"", crate::toolkit::hex(&sha256[..16]), if gzip { "-gzip" } else { "" });
+    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(header::ETAG, HeaderValue::from_str(&etag).expect("hex"));
+    if negotiable {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if none_match(asked, &etag) {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).expect("a MIME type"));
+    if !gzip {
+        return (headers, data).into_response();
+    }
+    match gzipped(sha256, data).await {
+        Some(body) => {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            (headers, body).into_response()
+        }
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Worth gzipping ([`embedded`]): text, JavaScript, JSON, SVG and WebAssembly, of 1 KiB or more.
+fn compressible(mime: &mime_guess::Mime, len: usize) -> bool {
+    len >= 1024 && (mime.type_() == mime_guess::mime::TEXT || matches!(mime.essence_str(), "application/javascript" | "application/json" | "application/wasm" | "image/svg+xml"))
+}
+
+/// Whether a request's `Accept-Encoding` takes gzip: named (or as x-gzip) with a q above 0, or
+/// not named and `*` is, with a q above 0. No header: no.
+fn takes_gzip(asked: &HeaderMap) -> bool {
+    let (mut named, mut any) = (None, None);
+    for coding in asked.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')) {
+        let mut parts = coding.split(';').map(str::trim);
+        let name = parts.next().unwrap_or("").to_ascii_lowercase();
+        let q = parts.find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="))).map_or(1.0, |q| q.parse::<f32>().unwrap_or(0.0));
+        match name.as_str() {
+            "gzip" | "x-gzip" => named = Some(named.map_or(q, |n: f32| n.max(q))),
+            "*" => any = Some(q),
+            _ => {}
+        }
+    }
+    named.or(any).is_some_and(|q| q > 0.0)
+}
+
+/// Whether a request's `If-None-Match` matches `etag` (or is `*`), as weakly as RFC 9110 has it.
+fn none_match(asked: &HeaderMap, etag: &str) -> bool {
+    asked.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(|t| t.trim()).any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
+}
+
+/// `data` gzipped, made once for its `sha256` (on a blocking thread: the wasm takes a moment)
+/// and kept, so the files a browser fetches are compressed once each.
+async fn gzipped(sha256: [u8; 32], data: std::borrow::Cow<'static, [u8]>) -> Option<axum::body::Bytes> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Kept = Mutex<HashMap<[u8; 32], Arc<OnceLock<axum::body::Bytes>>>>;
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    let one = KEPT.get_or_init(Default::default).lock().unwrap().entry(sha256).or_default().clone();
+    if let Some(body) = one.get() {
+        return Some(body.clone());
+    }
+    tokio::task::spawn_blocking(move || {
+        one.get_or_init(|| {
+            use std::io::Write;
+            let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::default());
+            gz.write_all(&data).expect("writing to memory");
+            gz.finish().expect("writing to memory").into()
+        })
+        .clone()
+    })
+    .await
+    .ok()
 }
 
 /// A screenshot of an interface in the store (the Interfaces page shows
@@ -1024,19 +1141,23 @@ async fn folder_file(root: &Path, rel: &str, uri: &Uri) -> Response {
     let Ok(root) = tokio::fs::canonicalize(root).await else {
         return not_found(&format!("The interface's folder {} isn't there.", root.display()));
     };
-    let mut path = root.join(rel);
-    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+    let found = |p: PathBuf| {
+        let root = root.clone();
+        async move { tokio::task::spawn_blocking(move || crate::paths::confined(&root, &p)).await.ok().flatten() }
+    };
+    let mut want = rel.to_path_buf();
+    let there = found(want.clone()).await;
+    if there.as_ref().is_some_and(|r| r.is_dir()) {
         // Its pages' relative links need the slash.
         if !uri.path().ends_with('/') {
             return Redirect::permanent(&format!("{}/", uri.path())).into_response();
         }
-        path = path.join("index.html");
-    } else if rel.extension().is_none() && tokio::fs::metadata(&path).await.is_err() {
-        path = root.join("index.html");
+        want = want.join("index.html");
+    } else if rel.extension().is_none() && there.is_none() {
+        want = PathBuf::from("index.html");
     }
-    let real = match tokio::fs::canonicalize(&path).await {
-        Ok(r) if r.starts_with(&root) => r,
-        _ => return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display())),
+    let Some(real) = found(want).await else {
+        return not_found(&format!("{} isn't in the interface's folder {}.", uri.path(), root.display()));
     };
     match tokio::fs::read(&real).await {
         Ok(bytes) => {
@@ -1104,7 +1225,9 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes=")).map(String::from);
     for r in &tries {
         for d in &dirs {
-            if let Ok(bytes) = tokio::fs::read(d.join(r)).await {
+            let (root, rel) = (d.clone(), r.clone());
+            let Some(real) = tokio::task::spawn_blocking(move || crate::paths::confined(&root, &rel)).await.ok().flatten() else { continue };
+            if let Ok(bytes) = tokio::fs::read(real).await {
                 let mime = mime_guess::from_path(r).first_or_octet_stream().as_ref().to_string();
                 let len = bytes.len();
                 let Some(spec) = range.as_deref() else {
@@ -1129,12 +1252,34 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, up: WebSocketUpgrade) -> Response {
-    up.on_upgrade(move |socket| session(ctx, socket, caller))
+async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery, up: WebSocketUpgrade) -> Response {
+    // Asked in the address, not by a command, so the greeting is compressed too (`Capability::DeflateText`).
+    let deflate = access::app::form(query.as_deref().unwrap_or("")).iter().any(|(k, v)| k == "deflate" && v == "1");
+    up.on_upgrade(move |socket| session(ctx, socket, caller, deflate))
 }
 
-pub(crate) fn devices() -> ToClient {
-    ToClient::Devices { devices: json!(crate::radio::rtl::devices()) }
+/// `s` as this connection is sent it: compressed ([`trunk_app::protocol::Frame::DeflatedText`]) when it asked
+/// (`deflate`) and it's long, else as text.
+fn wire(s: &Said, deflate: bool) -> Message {
+    match deflate.then(|| s.deflated()).flatten() {
+        Some(packed) => Message::Binary(packed.clone()),
+        None => Message::Text(s.to_string().into()),
+    }
+}
+
+/// `s` with what [`wire`] sends this connection made off the async threads: for a greeting's
+/// and a reply's text, which is this connection's alone (a long one takes a while to compress).
+/// What the hub carries is compressed once for every connection, as it's sent.
+async fn compressed(s: Said, deflate: bool) -> Said {
+    if !deflate || s.deflate_made() {
+        return s;
+    }
+    tokio::task::spawn_blocking(move || {
+        s.deflated();
+        s
+    })
+    .await
+    .expect("compressing in memory")
 }
 
 /// The `dir` message, for the interface's folder picker: a folder on this
@@ -1186,9 +1331,10 @@ pub(crate) fn dir(path: &str) -> ToClient {
 }
 
 /// The `trConfig` message: a Trunk Recorder config.json (the file, or a folder
-/// holding one) with the talkgroup and channel files it names, read here so
-/// the browser imports them in one go. A name resolves beside the config (as
-/// Trunk Recorder run from its folder does), else by its file name there.
+/// holding one) with every file its systems name (each `…File` key: talkgroups,
+/// unit tags, channels), read here so the browser imports them in one go. A
+/// name resolves beside the config (as Trunk Recorder run from its folder
+/// does), else by its file name there.
 pub(crate) fn tr_config(path: &str) -> ToClient {
     let p = PathBuf::from(path.trim());
     let file = if p.is_dir() { p.join("config.json") } else { p };
@@ -1208,8 +1354,8 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut files = serde_json::Map::new();
     for sys in j["systems"].as_array().into_iter().flatten() {
-        for key in ["talkgroupsFile", "channelFile"] {
-            let Some(name) = sys[key].as_str().filter(|n| !n.is_empty()) else { continue };
+        for (key, value) in sys.as_object().into_iter().flatten() {
+            let Some(name) = value.as_str().filter(|n| key.ends_with("File") && !n.is_empty()) else { continue };
             let named = Path::new(name);
             let tries = [if named.is_absolute() { named.to_path_buf() } else { dir.join(named) }, dir.join(named.file_name().unwrap_or_default())];
             // A talkgroup file is small; anything huge is not one.
@@ -1225,30 +1371,28 @@ pub(crate) fn tr_config(path: &str) -> ToClient {
 /// What a connection is told first, as ordinary messages: how the recorder
 /// is now, then `hello` (it's caught up), with its `access` and `user` (who
 /// it signed in as). Control access gets what only it does
-/// (devices, key containers, plugins, interfaces); a listen-only connection
+/// (the radios found, key containers, plugins, interfaces); a listen-only connection
 /// gets the config without secrets ([`Out::of`]).
 pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<String>) -> Vec<ToClient> {
     let control = access == ApiAccess::Control;
     let ctx2 = ctx.clone();
     let found = tokio::task::spawn_blocking(move || {
         let sources = ctx2.config.lock().unwrap().sources.clone();
-        (control.then(|| json!(crate::radio::rtl::devices())), crate::radio::radios_json(false, &sources, false), runtime::history(&ctx2), kept_now(&ctx2))
+        (control.then(|| crate::radio::radios(false, &sources, false)), runtime::history(&ctx2), kept_now(&ctx2), crate::platform::computer_name())
     })
     .await;
-    let (devices, radios, history, kept) = found.unwrap_or((None, Value::Null, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new()));
-    let mut m = greeting_now(ctx, devices, radios, history, kept);
+    let (radios, history, kept, computer) = found.unwrap_or((None, ToClient::History { entries: Vec::new(), next: None, dropped: Vec::new() }, Vec::new(), String::new()));
+    let mut m = greeting_now(ctx, radios, history, kept);
     if control {
         m.push(plugins_list(ctx).await);
         let cfg = ctx.config.lock().unwrap().clone();
         m.push(ctx.interfaces.list(&cfg, &ctx.config_path));
     }
-    // (A store that couldn't open: said to everyone who connects, until it's fixed.)
-    if let Some(why) = ctx.db.failure() {
-        m.push(ToClient::error(format!("The store couldn't be opened ({why}). Nothing is kept until it opens: talkgroups, aliases, the radio registry, the call index and the dashboard's history. Recording goes on.")));
-    }
     m.push(ToClient::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
+        computer,
+        started_at: Some(crate::platform::started_at()),
         api: crate::interfaces::API_VERSION,
         config_path: control.then(|| ctx.config_path.display().to_string()),
         survey_bands: trunk_app::survey::bands_json(),
@@ -1260,28 +1404,23 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
 }
 
 /// What `hello` says the recorder can do: everything, but `calls` and
-/// `history` only while the call store is open.
+/// `history` only while the call store is open, and `macIcon` only as the Mac app.
 fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
     use trunk_app::protocol::Capability;
     Capability::ALL.iter().copied().filter(|c| match c {
         Capability::Calls => ctx.db.indexes_calls(),
         Capability::History => !ctx.db.is_disabled(),
+        Capability::MacIcon => crate::macos::in_app(),
         _ => true,
     }).collect()
 }
 
 /// The greeting's messages from what's kept between runs (the store, or
-/// files: so it blocks): each system's talker aliases, and the codes
-/// conventional frequencies carried as saved (if not told since).
+/// files: so it blocks): each system's talker aliases.
 fn kept_now(ctx: &Ctx) -> Vec<ToClient> {
     use crate::kept;
     let config = ctx.config.lock().unwrap().clone();
-    let mut m: Vec<ToClient> = config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect();
-    if ctx.heard_last.lock().unwrap().is_none() {
-        let saved = kept::read(&ctx.db, trunk_app::saving::Kind::Heard, "").and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        m.push(ToClient::Heard { heard: saved.unwrap_or(json!({})) });
-    }
-    m
+    config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect()
 }
 
 /// A browser's whole list of the system named `system` ([`runtime::set_names`]).
@@ -1295,9 +1434,9 @@ fn set_list<R: runtime::NameList>(ctx: &Ctx, system: &str, rows: Vec<R>, from: O
     }
 }
 
-/// The greeting's messages that need nothing found or listed: `devices` for
-/// control access only; `kept` from [`kept_now`].
-pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
+/// The greeting's messages that need nothing found or listed: `radios` (the radios found) for
+/// control access only, and with it the key containers; `kept` from [`kept_now`].
+pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClient, kept: Vec<ToClient>) -> Vec<ToClient> {
     let config = ctx.config.lock().unwrap().clone();
     let mut m = vec![ctx.phase.lock().unwrap().message(), ToClient::Config { config: Box::new(config.clone()), version: ctx.config_version.load(Ordering::SeqCst) }];
     for (id, n) in ctx.names.lock().unwrap().iter() {
@@ -1306,9 +1445,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
         m.push(ToClient::Talkgroups { system: system.to_string(), talkgroups: n.talkgroups.clone() });
         m.push(ToClient::UnitNames { system: system.to_string(), unit_names: n.unit_names.clone() });
     }
-    // Each system's talker aliases; the codes conventional frequencies carried: as last told, else as saved.
-    let (heard, units): (Vec<ToClient>, Vec<ToClient>) = kept.into_iter().partition(|k| matches!(k, ToClient::Heard { .. }));
-    m.extend(units);
+    m.extend(kept);
     // Each system's MDC1200 radios, as the registry has them (their IDs shown in hex).
     {
         let radio = ctx.shared.radio.lock().unwrap();
@@ -1319,28 +1456,31 @@ pub(crate) fn greeting_now(ctx: &Ctx, devices: Option<Value>, radios: Value, his
             }
         }
     }
-    m.extend(ctx.heard_last.lock().unwrap().clone().or_else(|| heard.into_iter().next()));
+    // The codes conventional frequencies carried, and the signals found.
+    m.extend(ctx.shared.lists());
     m.push(history);
-    m.push(ToClient::Radios { radios });
+    let control = radios.is_some();
+    m.extend(radios);
     m.push(ctx.survey_last.lock().unwrap().clone().unwrap_or_else(crate::survey::idle));
     m.extend(ctx.tune.last());
     // The dashboard: recent notable events (oldest first), the computer as last sampled.
     m.extend(ctx.shared.recent_events().into_iter().map(|e| ToClient::MonitorEvent(body(e))));
     m.extend(ctx.host_last.lock().unwrap().clone());
-    if let Some(devices) = devices {
-        m.push(ToClient::Devices { devices });
-        // Key containers waiting for a password, and which are unlocked.
+    m.extend(ctx.reach_last.lock().unwrap().clone());
+    // Key containers waiting for a password, and which are unlocked.
+    if control {
         m.push(crate::unlock::status(ctx));
+        m.push(crate::radioreference::status(ctx));
     }
     m
 }
 
 /// A message as a connection with (or without) control access hears it, if it may.
-pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
+pub(crate) fn text_for(out: &Out, control: bool) -> Option<&Said> {
     match out {
-        Out::Text(s) => Some(s.clone()),
-        Out::Control(s) => control.then(|| s.clone()),
-        Out::Config { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Text(s) => Some(s),
+        Out::Control(s) => control.then_some(s),
+        Out::Split { full, listen } => Some(if control { full } else { listen }),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1385,10 +1525,16 @@ pub(crate) fn stats_query(ctx: &Ctx, q: &StatsQuery) -> ToClient {
     use trunk_app::stats::{Bucket, Buckets, Span};
     let now = crate::clock::unix_s() as i64;
     let (from, to) = q.span(now);
+    // How far back the history goes: the store's first hour, else memory's first minute.
+    let stored = if ctx.db.is_disabled() { None } else { ctx.db.stats_first().unwrap_or_else(|e| {
+        log::warn!("Call store: the dashboard's history not read ({e})");
+        None
+    }) };
     let h = ctx.series.lock().unwrap();
+    let since = stored.into_iter().chain(h.first()).min();
     let kept = h.cap_minutes() as i64 * 60;
     if ctx.db.is_disabled() || from >= now - kept + 60 {
-        return q.answer(&h, now, h.loading);
+        return q.answer(&h, now, h.loading, since);
     }
     let (patterns, loading) = (q.patterns(), h.loading);
     let span = Span::of(from, to, q.points, 60);
@@ -1408,7 +1554,7 @@ pub(crate) fn stats_query(ctx: &Ctx, q: &StatsQuery) -> ToClient {
         }
         Err(e) => log::warn!("Call store: the dashboard's history not read ({e})"),
     }
-    q.result(from, to, loading, span.answer(b))
+    q.result(from, to, loading, since, span.answer(b))
 }
 
 /// `radioQuery`: the registry, with talkgroup names from the config and radio names as saved.
@@ -1429,20 +1575,27 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(m)).await, Ok(Ok(())))
 }
 
+/// Close a connection, saying why: the close frame's code and reason ([`Closing`]).
+async fn close(socket: &mut WebSocket, why: Closing) {
+    send(socket, Message::Close(Some(CloseFrame { code: why.code(), reason: why.reason().into() }))).await;
+}
+
 /// One WebSocket, with the access `caller` had when it connected. Once that
 /// changes (the config's interfaces or users did), or what it signed in
 /// with expires (a session's cookie, Cloudflare's token: [`Who::until`]),
 /// it's closed: it reconnects, and is greeted afresh with what it has now.
-async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
+async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: bool) {
     let mut rx = ctx.hub.subscribe();
     let Some(access) = caller.access(&ctx) else {
-        send(&mut socket, Message::Close(None)).await;
+        close(&mut socket, Closing::Refused).await;
         return;
     };
     let control = access == ApiAccess::Control;
     for m in greeting(&ctx, access, caller.who.user().map(str::to_string)).await {
-        let Some(text) = text_for(&Out::of(&m), control) else { continue };
-        if !send(&mut socket, Message::Text(text.into())).await {
+        let out = Out::of(&m);
+        let Some(text) = text_for(&out, control) else { continue };
+        let text = compressed(Said::from(text.to_string()), deflate).await;
+        if !send(&mut socket, wire(&text, deflate)).await {
             return;
         }
     }
@@ -1461,46 +1614,47 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
             msg = rx.recv() => match msg {
                 Ok(out) => {
                     let m = match &*out {
-                        Out::Text(s) => Message::Text(s.clone().into()),
-                        Out::Control(s) if control => Message::Text(s.clone().into()),
-                        Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Config { full, listen } => {
-                            if caller.access(&ctx) != Some(access) {
-                                send(&mut socket, Message::Close(None)).await;
-                                return;
-                            }
-                            Message::Text(if control { full } else { listen }.clone().into())
+                        Out::Split { .. } if caller.access(&ctx) != Some(access) => {
+                            close(&mut socket, Closing::Access).await;
+                            return;
                         }
-                        Out::Topic { topic, text } if subs.topics.contains(topic) => Message::Text(text.clone().into()),
+                        Out::Topic { topic, text } if subs.topics.contains(topic) => wire(text, deflate),
                         Out::Topic { .. } => continue,
-                        Out::Audio { short_name, tg, frame, voice } => match &listen {
-                            Some(l) if l.wants(short_name, *tg) => {
+                        Out::Audio { system, tg, frame, opus, voice } => match &listen {
+                            Some(l) if l.wants(*system, *tg) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
-                                    && !send(&mut socket, Message::Text(v.clone().into())).await
+                                    && !send(&mut socket, wire(v, deflate)).await
                                 {
-                                    send(&mut socket, Message::Close(None)).await;
+                                    close(&mut socket, Closing::Behind).await;
                                     return;
                                 }
-                                if !l.audio {
-                                    continue;
+                                match l.audio_for(frame, opus.as_deref()) {
+                                    Some(bytes) => Message::Binary(bytes.to_vec().into()),
+                                    None => continue,
                                 }
-                                Message::Binary(frame.clone().into())
                             }
                             _ => continue,
                         },
-                        Out::Quit => Message::Text(ToClient::Quit.to_json().into()),
+                        // After whatever came before it: the close says why.
+                        Out::Quit => {
+                            close(&mut socket, Closing::Quit).await;
+                            return;
+                        }
+                        out => match text_for(out, control) {
+                            Some(text) => wire(text, deflate),
+                            None => continue,
+                        },
                     };
-                    let quit = matches!(&*out, Out::Quit);
-                    if !send(&mut socket, m).await || quit {
-                        send(&mut socket, Message::Close(None)).await;
+                    if !send(&mut socket, m).await {
+                        close(&mut socket, Closing::Behind).await;
                         return;
                     }
                 }
                 // It fell behind and missed messages: what it shows is no
                 // longer so. Closed, it reconnects and is greeted afresh.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Behind).await;
                     return;
                 }
                 Err(_) => return,
@@ -1511,16 +1665,16 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                     None => std::future::pending().await,
                 }
             } => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Unserved).await;
                 return;
             },
             _ = expiry(caller.who.until()) => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Access).await;
                 return;
             },
             Ok(()) = signed_out.changed() => {
                 if caller.access(&ctx) != Some(access) {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Access).await;
                     return;
                 }
             },
@@ -1528,7 +1682,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                 Some(Ok(Message::Text(t))) => {
                     // As it is now, not as the last config message this connection saw.
                     if caller.access(&ctx) != Some(access) {
-                        send(&mut socket, Message::Close(None)).await;
+                        close(&mut socket, Closing::Access).await;
                         return;
                     }
                     let reply = match Command::parse(&t) {
@@ -1560,7 +1714,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Err(e) => Some(ToClient::error(e)),
                     };
                     if let Some(reply) = reply {
-                        if !send(&mut socket, Message::Text(reply.to_json().into())).await {
+                        let reply = compressed(Said::from(reply.to_json()), deflate).await;
+                        if !send(&mut socket, wire(&reply, deflate)).await {
                             return;
                         }
                     }
@@ -1581,29 +1736,92 @@ async fn expiry(until: Option<u64>) {
 }
 
 /// Change the config on the recorder's side (a plugin added or removed, a
-/// call sign heard, a gain tuned): saved, sent to every browser, and applied
-/// as a browser's edit is ([`apply_config`]).
-pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut crate::config::Config)) -> Result<(), String> {
-    let mut cfg = ctx.config.lock().unwrap();
-    let old = cfg.clone();
-    f(&mut cfg);
-    if *cfg == old {
-        return Ok(());
+/// call sign heard, a gain tuned): committed as a browser's edit is
+/// ([`commit_config`]); one that can't be saved is told to every browser.
+/// Err: the change isn't accepted (nothing changed).
+pub(crate) fn edit_config(ctx: &Ctx, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    if let Some(why) = commit_config(ctx, None, f)?.unsaved {
+        publish(&ctx.hub, ToClient::save_error(why));
     }
-    if let Err(e) = cfg.save(&ctx.config_path) {
-        *cfg = old;
-        return Err(format!("Couldn't save the config: {e}"));
-    }
-    ctx.config_changed(&cfg);
-    let c = cfg.clone();
-    drop(cfg);
-    apply_config(ctx, &old, &c);
     Ok(())
+}
+
+/// What [`commit_config`] did: the config's version now, and why it isn't saved if it isn't
+/// (it is the one running all the same).
+pub(crate) struct Committed {
+    pub version: u64,
+    pub unsaved: Option<String>,
+}
+
+/// The one way a config changes while running, whoever changes it (a browser's `setConfig`, the
+/// recorder's own [`edit_config`]): `edit` made of the config as it is (a change of version
+/// `expect`, when said: another's since isn't lost), [`accept`]ed, saved, told to every browser
+/// ([`Ctx::config_changed`]) and applied ([`apply_config`]). A save that fails doesn't stop it: the new config is
+/// the one that runs, and `unsaved` says why it isn't kept. Err: the change isn't accepted.
+/// Blocks (plugins may restart, files are read and written): not from async code.
+pub(crate) fn commit_config(ctx: &Ctx, expect: Option<u64>, edit: impl FnOnce(&mut Config)) -> Result<Committed, String> {
+    let mut cur = ctx.config.lock().unwrap();
+    let at = ctx.config_version.load(Ordering::SeqCst);
+    if expect.is_some_and(|v| v != at) {
+        return Err("The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".into());
+    }
+    let mut new = cur.clone();
+    edit(&mut new);
+    if new == *cur {
+        return Ok(Committed { version: at, unsaved: None });
+    }
+    if let Some(why) = accept(&mut new, Some(&cur), &ctx.config_path, ctx.db.first_free_system_id()).into_iter().next() {
+        return Err(why);
+    }
+    let unsaved = new.save(&ctx.config_path).err().map(|e| format!("Couldn't save the config: {e}. It runs as edited, but is as it was when Trunk Recorder Pro next starts."));
+    let old = std::mem::replace(&mut *cur, new.clone());
+    let version = ctx.config_changed(&cur);
+    drop(cur);
+    apply_config(ctx, &old, &new);
+    Ok(Committed { version, unsaved })
+}
+
+/// The one way a config comes in, whichever way (read at startup, a browser's edit, the
+/// recorder's own): made right, then judged. It is made right for what it runs in: new
+/// systems numbered above every one the call store keeps anything for (one restored from before
+/// a system was removed would give that system's id, and its calls, again; `floor`), a conventional
+/// system's linked channel file read again (a spreadsheet may have changed it), interfaces without
+/// a port given one, each number held to its range. What's wrong with it then, that
+/// `cur` (the config it changes) hadn't (all of it: None, at startup, where it can only be said): its recording rules,
+/// how people sign in, its HTTPS files, its systems' names. Whoever changes it refuses what this says.
+pub(crate) fn accept(new: &mut Config, cur: Option<&Config>, config_path: &Path, floor: u32) -> Vec<String> {
+    if new.keep_ids_from(floor) {
+        log::info!("{}: new systems are numbered from {floor}, above those the call store keeps", config_path.display());
+        new.numbered = true;
+    }
+    new.load_channel_files(config_path);
+    new.server.assign_ports();
+    new.drop_gone_copies();
+    hold_to_limits(new, config_path);
+    let had = cur.map(|c| problems(c, config_path)).unwrap_or_default();
+    let mut found = problems(new, config_path);
+    found.retain(|p| !had.contains(p));
+    found
+}
+
+/// `cfg`'s numbers held to their ranges ([`Config::hold_to_limits`]), each one held said in the log. The
+/// config an edit changes was held when it came in, so an edit says only what it brings.
+pub(crate) fn hold_to_limits(cfg: &mut Config, config_path: &Path) {
+    for line in cfg.hold_to_limits() {
+        log::warn!("{}: {line}", config_path.display());
+    }
+}
+
+/// What's wrong with `cfg` that a recording can't make up for ([`accept`]), in the order it's said.
+fn problems(cfg: &Config, config_path: &Path) -> Vec<String> {
+    let rules = crate::iq_rules::check_all(&cfg.diagnostics).err();
+    let signing_in = cfg.server.auth.problem().map(|why| format!("Signing in: {why}"));
+    rules.into_iter().chain(signing_in).chain(crate::tls::problem(cfg, config_path)).chain(cfg.name_problem()).collect()
 }
 
 /// The config, saved and told ([`Ctx::config_changed`]), went from `old` to
 /// `new`: what takes it at once does. The one way a change is applied,
-/// whoever made it (a browser's `setConfig`, the recorder's own [`edit_config`]).
+/// whoever made it ([`commit_config`]).
 /// Blocks (plugins may restart): not from async code.
 pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::config::Config) {
     if old.log != new.log {
@@ -1612,17 +1830,17 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     if old.keys != new.keys || old.systems != new.systems || old.conventional != new.conventional {
         crate::unlock::config_changed(ctx, new);
     }
-    // A new recordings folder: checked at once (made, if it isn't there), and said if it can't take calls.
-    if old.recording.capture_dir != new.recording.capture_dir {
-        ctx.folders.recordings.follow(std::path::Path::new(&new.recording.capture_dir));
-    }
+    // A new recordings folder, or new folders in it calls go to: checked at once (made, if not there), and said if they can't take calls.
+    ctx.folders.follow(new);
     // A radio on the network named anew: asked what it is (its model, rates and gains), in the background, and the
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
-    let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| n.key).collect::<Vec<_>>();
+    let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
     if network(old) != network(new) {
         let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
-        std::thread::spawn(move || crate::runtime::publish(&hub, ToClient::Radios { radios: crate::radio::radios_json(false, &sources, true) }));
+        std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
     }
+    // What a system deleted had taken from RadioReference goes with it.
+    ctx.radioreference.forget_removed(&ctx.db, new);
     // Their delays apply at once, to what's waiting too (no restart).
     ctx.plugins.set_delays(new);
     // Sharing switched on or off (or what it uses changed, like licenses): at once too.
@@ -1635,14 +1853,23 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // rest at the next start, which the log says; the banner says whether a restart waits.
     for (i, g) in ctx.live_sources(old, new) {
         // A radio whose gain is being tuned: the edit wins.
-        ctx.tune.edited(&ctx.hub, &new.sources[i]);
+        ctx.tune.edited(ctx, &new.sources[i]);
         if let Some(g) = g {
             log::info!("{}: gain changed while recording, applied now: {g}", new.sources[i].title(i));
         } else {
             log::info!("{}: changed while recording; the change applies when recording starts next (Stop, then Start)", new.sources[i].title(i));
         }
     }
+    // A system switched on or off while recording: it stops or starts now, the others recording on.
+    ctx.live_systems(old, new);
     ctx.restart_check(new);
+    // Announced on the local network or not, by another name, with another host name: at once.
+    if (&old.server.advertise, &old.server.name, &old.server.hostname) != (&new.server.advertise, &new.server.name, &new.server.hostname) {
+        ctx.announce();
+    }
+    if old.server.mac_icon != new.server.mac_icon {
+        crate::macos::show(new.server.mac_icon);
+    }
     // Interfaces turned on or off, moved, added: served so at once.
     if old.server.interfaces != new.server.interfaces {
         ctx.interfaces_due.notify_one();
@@ -1654,6 +1881,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
 
 fn void<T>(_: T) {}
 
+/// System `system` (by short name, trunked or conventional) switched on or off, as Setup's switch
+/// does: saved, and while recording, stopped or started at once ([`apply_config`]).
 /// The `plugins` message (asking plugins who they are can take a moment).
 async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
     let ctx2 = ctx.clone();
@@ -1665,22 +1894,47 @@ async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
     .unwrap_or_else(|e| ToClient::error(e.to_string()))
 }
 
-/// What live audio a connection asked for: one system's (by short name;
-/// whichever of its sites a call plays from) and / or one talkgroup's, or
-/// everything.
+/// What live audio a connection asked for: calls matching any of its filters (a system's, by its
+/// id, whichever of its sites a call plays from, and / or a talkgroup's), or everything.
 struct Listen {
-    system: Option<String>,
-    talkgroup: Option<u32>,
-    /// The PCM (type 2).
+    filters: Vec<ListenFilter>,
+    /// The audio: PCM (type 2), or Opus (type 3) with `opus`.
     audio: bool,
     /// The vocoder frames (`voice` messages): watched as topic `voice`, so
     /// they're built while it lasts.
     voice: Option<Subs>,
+    /// The audio is wanted as Opus: known while it lasts, with its filters, so only the calls it wants are
+    /// encoded ([`crate::opus_live`]). A call that isn't encoded (too many at once) is sent as PCM.
+    opus: Option<crate::opus_live::Listener>,
 }
 
 impl Listen {
-    fn wants(&self, short_name: &str, tg: u32) -> bool {
-        self.system.as_deref().is_none_or(|s| s == short_name) && self.talkgroup.is_none_or(|t| t == tg)
+    fn wants(&self, system: SystemId, tg: u32) -> bool {
+        ListenFilter::wanted(&self.filters, system, tg)
+    }
+
+    /// What to send this connection of a chunk it wants: `frame` (PCM), or `opus` (as [`Out::Audio`] has it)
+    /// to one that asked for Opus and was made it; nothing when it doesn't want audio, or the chunk isn't
+    /// yet a whole packet. A chunk that wasn't encoded goes as PCM to all, so a client handles both for every call.
+    fn audio_for<'a>(&self, frame: &'a [u8], opus: Option<&'a [u8]>) -> Option<&'a [u8]> {
+        if !self.audio {
+            return None;
+        }
+        match (&self.opus, opus) {
+            (Some(_), Some([])) => None,
+            (Some(_), Some(o)) => Some(o),
+            _ => Some(frame),
+        }
+    }
+
+    /// `listen on` as asked: Opus only when the codec is the one named (`opus`; any other, PCM) and the audio is wanted.
+    fn of(ctx: &Arc<Ctx>, filters: Vec<ListenFilter>, audio: bool, voice: bool, codec: Option<&str>) -> Listen {
+        Listen {
+            opus: (audio && codec == Some("opus")).then(|| crate::opus_live::Listener::new(ctx, filters.clone())),
+            filters,
+            audio,
+            voice: voice.then(|| Subs::new(ctx, ["voice".to_string()].into())),
+        }
     }
 }
 
@@ -1719,41 +1973,19 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let ctx2 = ctx.clone();
             tokio::task::spawn_blocking(move || runtime::calls_query(&ctx2, id, &query)).await.ok()
         }
-        Command::SetConfig { config, version } => match Config::from_value(config) {
-            Ok(c) if crate::iq_rules::check_all(&c.diagnostics).is_err() => {
-                let error = crate::iq_rules::check_all(&c.diagnostics).err();
-                Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error })
-            }
-            Ok(c) if c.server.auth.problem().is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: c.server.auth.problem() }),
-            Ok(c) if crate::tls::problem(&c, &ctx.config_path).is_some() => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: crate::tls::problem(&c, &ctx.config_path) }),
-            Ok(mut c) => {
-                // New systems above every one the call store keeps anything for (one restored from
-                // before a system was removed would give that system's id, and its calls, again).
-                c.keep_ids_from(ctx.db.first_free_system_id());
-                // While linked, a conventional system's channels are its file's
-                // (re-read: a spreadsheet may have changed it). Files are linked
-                // with "channelFile".
-                c.load_channel_files(&ctx.config_path);
-                // Only an edit of the config as it is now: another browser's change since isn't lost.
-                let (old, saved, now) = {
-                    let mut cur = ctx.config.lock().unwrap();
-                    let at = ctx.config_version.load(Ordering::SeqCst);
-                    if version != at {
-                        let error = "The config was changed elsewhere meanwhile, so this edit wasn't saved: here it is as it is now.".to_string();
-                        return Some(ToClient::ConfigSaved { version: at, error: Some(error) });
-                    }
-                    // A source relabelled (its serial, address or args edited): what received on it still does.
-                    c.follow_source_labels(&cur);
-                    let saved = c.save(&ctx.config_path);
-                    let old = std::mem::replace(&mut *cur, c.clone());
-                    (old, saved, ctx.config_changed(&cur))
-                };
-                let ctx2 = ctx.clone();
-                let _ = tokio::task::spawn_blocking(move || apply_config(&ctx2, &old, &c)).await;
-                Some(ToClient::ConfigSaved { version: now, error: saved.err().map(|e| format!("Couldn't save the config: {e}")) })
-            }
-            Err(e) => Some(ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(format!("Bad config: {e}")) }),
-        },
+        Command::SetConfig { config, version } => {
+            let ctx2 = ctx.clone();
+            let done = tokio::task::spawn_blocking(move || match Config::from_value(config) {
+                Ok(c) => commit_config(&ctx2, Some(version), |cur| *cur = c),
+                Err(e) => Err(format!("Bad config: {e}")),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            Some(match done {
+                Ok(c) => ToClient::ConfigSaved { version: c.version, error: c.unsaved },
+                Err(error) => ToClient::ConfigSaved { version: ctx.config_version.load(Ordering::SeqCst), error: Some(error) },
+            })
+        }
         // (Written beside the config; a recording takes it at once.)
         // (Off the async workers: the store's queue can be full, and the edit holds the talkgroups' lock while it hands over.)
         Command::SetTalkgroups { system, talkgroups, from } => {
@@ -1862,7 +2094,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 }
             });
             if let Err(e) = saved {
-                return Some(ToClient::error(e));
+                return Some(ToClient::save_error(e));
             }
             failed(r)
         }
@@ -1870,8 +2102,8 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             // (The run's config taken first: `run` is never held while another lock is.)
             let Some(run) = ctx.run.lock().unwrap().clone() else { return Some(ToClient::error("Not recording: nothing waits for a restart.")) };
             let ctx2 = ctx.clone();
-            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.undo_restart(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
-            saved.err().map(ToClient::error)
+            let saved = tokio::task::spawn_blocking(move || edit_config(&ctx2, |c| *c = c.live_parts(&run))).await.unwrap_or_else(|e| Err(e.to_string()));
+            saved.err().map(ToClient::save_error)
         }
         Command::Start => {
             let ctx2 = ctx.clone();
@@ -1882,11 +2114,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let _ = tokio::task::spawn_blocking(move || ctx2.stop_recording()).await;
             None
         }
-        Command::Devices => tokio::task::spawn_blocking(devices).await.ok(),
-        Command::FindRadios => {
+        c @ (Command::ListRadios | Command::FindRadios) => {
             let sources = ctx.config.lock().unwrap().sources.clone();
-            let radios = tokio::task::spawn_blocking(move || crate::radio::radios_json(true, &sources, true)).await.unwrap_or(Value::Null);
-            Some(ToClient::Radios { radios })
+            let search = matches!(c, Command::FindRadios);
+            tokio::task::spawn_blocking(move || crate::radio::radios(search, &sources, search)).await.ok()
         }
         Command::Quit => {
             let ctx2 = ctx.clone();
@@ -1909,6 +2140,14 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         Command::SurveyRescan => {
             let ctx2 = ctx.clone();
             let _ = tokio::task::spawn_blocking(move || ctx2.survey_send(crate::survey::UserCmd::Rescan)).await;
+            None
+        }
+        Command::FoundIgnore { freq_hz, ignore } => {
+            if !ctx.shared.found.lock().unwrap().ignore(freq_hz, ignore) {
+                return Some(ToClient::error("That signal is no longer on the list."));
+            }
+            ctx.shared.changed_lists().for_each(|m| runtime::publish(&ctx.hub, m));
+            runtime::save_lists(ctx);
             None
         }
         // (The request takes up to 15 s: off the connection's task.)
@@ -1937,6 +2176,46 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Err(e) => ToClient::CallSignResult { id, results: vec![], error: Some(e) },
             })
         }
+        // RadioReference (radioreference.rs): its requests take seconds, off the connection's task.
+        // The password goes no further than the login file.
+        Command::RadioReferenceSignIn { id, username, password, app_key } => {
+            let (ctx2, password) = (ctx.clone(), zeroize::Zeroizing::new(password));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::sign_in(&ctx2, &username, &password, &app_key)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceSignOut { id } => Some(ToClient::RadioReferenceDone { id, error: crate::radioreference::sign_out(ctx).err() }),
+        Command::RadioReferenceFind { id, sys_id } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::find(sys_id)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(systems) => ToClient::RadioReferenceFound { id, systems, error: None },
+                Err(e) => ToClient::RadioReferenceFound { id, systems: vec![], error: Some(e) },
+            })
+        }
+        Command::RadioReferenceSystem { id, sid } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::to_add(sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(s) => ToClient::RadioReferenceSystem { id, system: Some(Box::new(s)), error: None },
+                Err(e) => ToClient::RadioReferenceSystem { id, system: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferencePreview { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::preview(&ctx2, system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(p) => ToClient::RadioReferencePreview { id, preview: Some(Box::new(p)), error: None },
+                Err(e) => ToClient::RadioReferencePreview { id, preview: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferenceUpdate { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::System(sid))).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceChannels { id, system, subcats } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::Subcats(subcats))).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
         // (The plan asks the engine for its sites: off the async workers.)
         Command::TuneGain(req) => {
             let ctx2 = ctx.clone();
@@ -1948,6 +2227,16 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         }
         Command::TuneStop => {
             ctx.tune.stop("asked to stop");
+            None
+        }
+        // A system's switch, from the dashboard or another interface: while recording it stops or
+        // starts at once, the others recording on ([`Ctx::live_systems`], by way of the config edit).
+        Command::SetSystemEnabled { system, enabled } => {
+            let ctx = ctx.clone();
+            failed(tokio::task::spawn_blocking(move || ctx.switch_system(system, enabled)).await.unwrap_or_else(|e| Err(e.to_string())))
+        }
+        Command::ShareNow { system } => {
+            ctx.tell_engine(crate::runtime::EngineCmd::ShareNow(system));
             None
         }
         Command::ReleaseRadio { source } => failed(ctx.release_radio(source, true)),
@@ -2015,7 +2304,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 })
                 .await;
                 if let Ok(Some(e)) = r {
-                    publish(&ctx2.hub, ToClient::error(e));
+                    publish(&ctx2.hub, ToClient::save_error(e));
                 }
                 crate::interfaces::serve::reconcile(ctx2).await;
             });
@@ -2027,7 +2316,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let (id, path, notice) = ctx2.plugins.add(&path, &cfg)?;
                 // A rebuilt copy of one that's on (the config doesn't change): it restarts with it.
-                if cfg.plugins.get(&id).is_some_and(|p| p.enabled && Path::new(&p.path) == path) {
+                if cfg.plugins.get(&id).is_some_and(|p| p.enabled() && Path::new(&p.path) == path) {
                     ctx2.plugins.reload(&cfg);
                 }
                 edit_config(&ctx2, |c| c.plugins.entry(id).or_default().path = path.display().to_string())?;
@@ -2044,7 +2333,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let r = tokio::task::spawn_blocking(move || {
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let id = ctx2.plugins.remove(&id, &cfg)?;
-                edit_config(&ctx2, |c| crate::plugins::forget(c, &id))
+                edit_config(&ctx2, |c| c.forget_plugin(&id))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -2096,8 +2385,9 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Err(e) => ToClient::TokenCreated { id, name, secret: None, error: Some(e) },
             })
         }
-        Command::Listen { on, system, talkgroup, voice, audio } => {
-            *listen = on.then(|| Listen { system, talkgroup, audio, voice: voice.then(|| Subs::new(ctx, ["voice".to_string()].into())) });
+        Command::Listen { on, filters, voice, audio, codec } => {
+            // (The old one is dropped, and its count with it, only once the new one has been made.)
+            *listen = on.then(|| Listen::of(ctx, filters, audio, voice, codec.as_deref()));
             None
         }
     }
@@ -2105,7 +2395,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, admit_as, folder_file, own_page, Listen};
+    use super::{admit, admit_as, folder_file, own_page, Listen, ListenFilter, SystemId};
     use crate::toolkit::percent_decode;
     use axum::http::{header, StatusCode, Uri};
     use std::path::Path;
@@ -2117,6 +2407,104 @@ mod tests {
         let (mime, location) = (h(header::CONTENT_TYPE), h(header::LOCATION));
         let body = String::from_utf8_lossy(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).to_string();
         (status, if location.is_empty() { mime } else { location }, body)
+    }
+
+    /// A built interface for the tests (fixtures/ui): an index.html, and a script named by its
+    /// contents as vite names them.
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "fixtures/ui/"]
+    struct TestUi;
+
+    const SCRIPT: &str = "assets/app-T3stHash.js";
+
+    fn asking(asked: &[(&str, &str)]) -> axum::http::HeaderMap {
+        asked.iter().map(|(k, v)| (axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap())).collect()
+    }
+
+    /// The built-in interface's `path`, asked for with headers `asked`: its status, headers and body.
+    async fn fetch(path: &str, asked: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let r = super::builtin::<TestUi>(path, &asking(asked)).await;
+        let (status, headers) = (r.status(), r.headers().clone());
+        (status, headers, axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec())
+    }
+
+    /// The interface's scripts are sent gzipped to a browser that takes gzip, and a file under
+    /// assets/ (named by its contents) is kept for a year without asking again.
+    #[tokio::test]
+    async fn the_interface_is_gzipped_for_a_browser_that_takes_it() {
+        use std::io::Read;
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip, deflate, br, zstd")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+        assert_eq!(plain, &script[..], "the same script, gunzipped");
+        assert!(body.len() < script.len() / 2, "{} B gzipped, from {} B", body.len(), script.len());
+        assert_eq!(fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.2, body, "asked again: the same");
+        for asked in ["*", "x-gzip", "GZIP;Q=0.5", "br;q=1, gzip;q=0.1"] {
+            assert!(super::takes_gzip(&asking(&[("accept-encoding", asked)])), "{asked}");
+        }
+        assert!(super::compressible(&"application/wasm".parse().unwrap(), 4_759_592), "the interface's wasm");
+    }
+
+    /// A browser that doesn't take gzip gets the file as it is: one that sends no
+    /// Accept-Encoding, names only others, or refuses gzip (q=0, also with `*` taken). So does a
+    /// file that gzip wouldn't help: under 1 KiB, or an image.
+    #[tokio::test]
+    async fn the_interface_isnt_gzipped_for_a_browser_that_doesnt_take_it() {
+        let script = <TestUi as rust_embed::RustEmbed>::get(SCRIPT).unwrap().data;
+        let refusals: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("accept-encoding", "identity")],
+            &[("accept-encoding", "br, zstd")],
+            &[("accept-encoding", "gzip;q=0")],
+            &[("accept-encoding", "gzip; q=0, *")],
+            &[("accept-encoding", "*;q=0")],
+        ];
+        for asked in refusals {
+            let (status, h, body) = fetch(SCRIPT, asked).await;
+            assert_eq!(status, StatusCode::OK, "{asked:?}");
+            assert!(h.get(header::CONTENT_ENCODING).is_none(), "{asked:?}");
+            assert_eq!(h[header::VARY], "accept-encoding", "{asked:?}: a cache keeps the two apart");
+            assert_eq!(body, &script[..], "{asked:?}");
+        }
+        let (_, h, _) = fetch("index.html", &[("accept-encoding", "gzip")]).await;
+        assert!(h.get(header::CONTENT_ENCODING).is_none() && h.get(header::VARY).is_none(), "index.html, under 1 KiB");
+        assert!(!super::compressible(&"image/png".parse().unwrap(), 1 << 20), "an image");
+    }
+
+    /// index.html, which is also what any other path gets (the interface routes with the URL's
+    /// #), is asked for again each time and confirmed with 304 Not Modified while the browser's
+    /// copy's ETag matches. Each encoding has its own ETag, so a gzipped copy is never
+    /// confirmed to a browser that doesn't take gzip.
+    #[tokio::test]
+    async fn the_interface_s_index_is_confirmed_by_its_etag() {
+        let index = <TestUi as rust_embed::RustEmbed>::get("index.html").unwrap().data;
+        for path in ["", "index.html", "settings/radios"] {
+            let (status, h, body) = fetch(path, &[]).await;
+            assert_eq!((status, &body[..]), (StatusCode::OK, &index[..]), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(h[header::CONTENT_TYPE], "text/html", "{path:?}");
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{path:?}");
+            let etag = h[header::ETAG].to_str().unwrap().to_string();
+            let (status, h, body) = fetch(path, &[("if-none-match", &etag)]).await;
+            assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{path:?}");
+            assert_eq!(h[header::ETAG], etag.as_str(), "{path:?}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path:?}");
+            assert_eq!(fetch(path, &[("if-none-match", &format!("\"other\", W/{etag}"))]).await.0, StatusCode::NOT_MODIFIED, "weakly, in a list");
+            assert_eq!(fetch(path, &[("if-none-match", "\"other\"")]).await.0, StatusCode::OK, "{path:?}");
+        }
+        let gzip_tag = fetch(SCRIPT, &[("accept-encoding", "gzip")]).await.1[header::ETAG].to_str().unwrap().to_string();
+        let plain_tag = fetch(SCRIPT, &[]).await.1[header::ETAG].to_str().unwrap().to_string();
+        assert_ne!(gzip_tag, plain_tag);
+        let (status, h, body) = fetch(SCRIPT, &[("accept-encoding", "gzip"), ("if-none-match", &gzip_tag)]).await;
+        assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+        assert_eq!(h[header::VARY], "accept-encoding");
+        assert_eq!(fetch(SCRIPT, &[("if-none-match", &gzip_tag)]).await.0, StatusCode::OK, "the gzipped copy's tag, from a browser that doesn't take gzip");
     }
 
     /// A chart further back than memory keeps (a day and a bit, with the
@@ -2140,12 +2528,14 @@ mod tests {
             }
         };
         let r = ask("90d");
+        assert_eq!(r["since"], old, "how far back it goes: the stored hour");
         let a = &r["series"]["a"];
         assert_eq!(a["stepS"], 24 * 3600, "90 days in about 90 points: a day each");
         let n: Vec<u64> = a["n"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
         assert_eq!((n.iter().sum::<u64>(), n.iter().filter(|v| **v > 0).count()), (61, 2), "the stored hour and the minute in memory");
         assert_eq!(a["hi"].as_array().unwrap().iter().filter_map(|v| v.as_f64()).fold(0.0, f64::max), 20.0);
         let day = ask("24h");
+        assert_eq!(day["since"], old, "from memory too, the store's first hour");
         assert_eq!(day["series"]["a"]["n"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).sum::<u64>(), 1, "a day: memory's");
         assert_eq!(day["series"]["a"]["stepS"], 17 * 60, "by the minute: memory's grid (a day in 90 points)");
         assert_eq!(ctx.series.lock().unwrap().cap_minutes(), crate::statstore::STORE_MEMORY_MINUTES, "a day and a bit in memory");
@@ -2167,13 +2557,15 @@ mod tests {
         }
         let dir = crate::db::TestDir::new("hello-calls");
         let open = crate::runtime::test_ctx(&dir.join("open"));
-        assert_eq!(capabilities(&open).await, Capability::ALL);
+        // (macIcon is the Mac app's, which a test isn't.)
+        let all: Vec<_> = Capability::ALL.iter().copied().filter(|&c| c != Capability::MacIcon).collect();
+        assert_eq!(capabilities(&open).await, all);
         let store = dir.join("trunk-pro.sqlite");
         crate::db::seed_unopenable(&store);
         let off = crate::runtime::test_ctx_with_store(&dir.join("off"), &store);
         let caps = capabilities(&off).await;
         assert!(!caps.contains(&Capability::Calls) && !caps.contains(&Capability::History), "{caps:?}");
-        assert_eq!(caps.len(), Capability::ALL.len() - 2);
+        assert_eq!(caps.len(), all.len() - 2);
     }
 
     /// A change the recorder makes itself is applied as a browser's is: a
@@ -2232,7 +2624,7 @@ mod tests {
         let was = ctx.config.lock().unwrap().recording.min_call_s;
         super::edit_config(&ctx, |c| {
             c.recording.min_call_s = was + 3.0;
-            c.conventional[0].plugins.insert("rdio".into(), serde_json::json!({ "key": "k" }));
+            c.conventional[0].plugins.insert("rdio".into(), [(crate::config::CopyId::FIRST, serde_json::json!({ "key": "k" }))].into());
         })
         .unwrap();
         assert!(ctx.phase.lock().unwrap().restart_needed);
@@ -2244,6 +2636,22 @@ mod tests {
         assert!(!ctx.phase.lock().unwrap().restart_needed, "no restart needed");
         assert_eq!(ctx.config_version.load(Ordering::SeqCst), version + 1, "told as an edit");
         assert_eq!(trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap().recording.min_call_s, was, "saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A storage setting the store reads only when the app starts, saved, is told as waiting
+    /// for that (recording or not), and no longer once it's put back as the store opened with it.
+    #[test]
+    fn a_store_setting_saved_waits_for_the_next_start_of_the_app() {
+        use trunk_app::config::StoreSetting;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-app-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        super::edit_config(&ctx, |c| (c.storage.low_write, c.storage.registry_days) = (true, 30)).unwrap();
+        let p = ctx.phase.lock().unwrap().clone();
+        assert_eq!((p.app_restart, p.restart_needed), (vec![StoreSetting::LowWrite], false), "the registry's limit applies at once");
+        super::edit_config(&ctx, |c| c.storage.low_write = false).unwrap();
+        assert!(ctx.phase.lock().unwrap().app_restart.is_empty(), "as the store opened");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2276,6 +2684,99 @@ mod tests {
         let id = |name: &str| c.conventional.iter().find(|s| s.short_name == name).map(|s| s.id.0);
         assert_eq!((id("conv"), id("new"), c.next_system_id), (Some(1), Some(3), 4));
         drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config that comes in with a number outside its range (a client of the API, a hand edit) is held
+    /// to it: what runs and what's saved is the nearest end of the range, and it isn't refused.
+    #[tokio::test]
+    async fn a_config_coming_in_is_held_to_its_ranges() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(crate::protocol_tests::conventional_config()).unwrap();
+        edited["recording"]["maxRecorders"] = 500.into();
+        edited["conventional"][0]["demod"] = serde_json::json!({ "squelchHangMs": 5000 });
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { error: None, .. }) => {}
+            r => panic!("not saved: {:?}", r.map(|m| m.to_value())),
+        }
+        let held = |c: &trunk_app::Config| (c.recording.max_recorders, c.conventional[0].demod.squelch_hang_ms);
+        assert_eq!(held(&ctx.config.lock().unwrap()), (256, Some(1000.0)), "runs held");
+        assert_eq!(held(&trunk_app::Config::from_json(&std::fs::read_to_string(&ctx.config_path).unwrap()).unwrap()), (256, Some(1000.0)), "saved held");
+        let mut cfg = trunk_app::Config::from_json(r#"{"storage":{"commitSeconds":1}}"#).unwrap();
+        assert!(super::accept(&mut cfg, None, &ctx.config_path, 1).is_empty(), "held, not refused");
+        assert_eq!(cfg.storage.commit_seconds, 10, "at startup too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config that can't be saved is the one that runs all the same, by either way it changes: the
+    /// failure is told to the one who set it (`configSaved`), or, of the recorder's own edit, to every browser.
+    #[tokio::test]
+    async fn a_config_that_cant_be_saved_runs_all_the_same() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("config.json")).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let mut edited = serde_json::to_value(crate::protocol_tests::conventional_config()).unwrap();
+        edited["recording"]["minCallS"] = 3.into();
+        match command(&ctx, Command::SetConfig { config: edited, version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 2, error: Some(e) }) => assert!(e.contains("Couldn't save the config"), "{e}"),
+            r => panic!("not told: {:?}", r.map(|m| m.to_value())),
+        }
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 3.0, "the new config runs");
+        let mut rx = ctx.hub.subscribe();
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 4.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 4.0, "so does the recorder's own edit");
+        let mut told = false;
+        while let Ok(m) = rx.try_recv() {
+            told |= matches!(&*m, crate::runtime::Out::Text(t) if t.contains(r#""type":"error""#) && t.contains(r#""save":true"#));
+        }
+        assert!(told, "told to every browser");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A config comes in one way: a change that brings a problem (two systems with a name) is refused
+    /// whoever makes it, one the config had already isn't a reason to refuse an edit that leaves it alone, and
+    /// the recorder's own edit numbers new systems above those the call store keeps, as a browser's does.
+    #[tokio::test]
+    async fn a_config_is_accepted_one_way() {
+        use super::{command, Subs};
+        use trunk_app::protocol::{Command, ToClient};
+        let dir = std::env::temp_dir().join(format!("trunk-pro-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let (mut listen, mut subs) = (None, Subs { ctx: ctx.clone(), topics: Default::default() });
+        let system = |name: &str| trunk_app::Config::from_json(&format!(r#"{{"conventional":[{{"shortName":"{name}","channels":[]}}]}}"#)).unwrap().conventional.remove(0);
+        let e = super::edit_config(&ctx, |c| c.conventional.push(system("conv"))).unwrap_err();
+        assert!(e.contains("Two systems are named \"conv\""), "{e}");
+        assert_eq!(ctx.config.lock().unwrap().conventional.len(), 1, "nothing changed");
+        let mut edited = ctx.config.lock().unwrap().clone();
+        edited.conventional.push(system("conv"));
+        match command(&ctx, Command::SetConfig { config: serde_json::to_value(&edited).unwrap(), version: 1 }, &mut listen, &mut subs).await {
+            Some(ToClient::ConfigSaved { version: 1, error: Some(e) }) => assert!(e.contains("Two systems are named"), "{e}"),
+            r => panic!("not refused: {:?}", r.map(|m| m.to_value())),
+        }
+        // Already so (a hand-edited file, read at startup): an edit that doesn't touch it goes through.
+        *ctx.config.lock().unwrap() = edited;
+        super::edit_config(&ctx, |c| c.recording.min_call_s = 5.0).unwrap();
+        assert_eq!(ctx.config.lock().unwrap().recording.min_call_s, 5.0);
+        super::edit_config(&ctx, |c| c.conventional[1].short_name = "other".into()).unwrap();
+        // A system new in the recorder's own edit, with the store keeping system 9 for one gone from the config.
+        let before = trunk_app::Config::from_json(r#"{"conventional":[{"shortName":"gone","id":9,"channels":[]}]}"#).unwrap();
+        ctx.db.set_systems(&before);
+        ctx.db.flush().unwrap();
+        let mut json = serde_json::to_value(&*ctx.config.lock().unwrap()).unwrap();
+        json["conventional"].as_array_mut().unwrap().push(serde_json::json!({ "shortName": "new", "channels": [] }));
+        let grown = trunk_app::Config::from_value(json).unwrap();
+        super::edit_config(&ctx, |c| *c = grown).unwrap();
+        let ids: Vec<(String, u32)> = ctx.config.lock().unwrap().conventional.iter().map(|v| (v.short_name.clone(), v.id.0)).collect();
+        assert!(ids[2].0 == "new" && ids[2].1 >= 10, "{ids:?}: above every one the store keeps");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2319,6 +2820,102 @@ mod tests {
         assert!(closed.is_ok(), "closed, not carried on");
         assert_eq!(stale, 0, "none of what it fell behind on");
         greeted().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the hub carries is compressed once for every connection that asked, and short text not at all.
+    #[test]
+    fn said_is_compressed_once() {
+        use std::io::Read;
+        let long = super::Said::from(format!("{{\"type\":\"status\",\"x\":\"{}\"}}", "a".repeat(4000)));
+        let first = super::wire(&long, true);
+        let again = super::wire(&long, true);
+        let (axum::extract::ws::Message::Binary(a), axum::extract::ws::Message::Binary(b)) = (&first, &again) else { panic!("{first:?}") };
+        assert_eq!(a.as_ptr(), b.as_ptr(), "made once, shared");
+        assert!(a.len() < 200, "{}", a.len());
+        let mut text = String::new();
+        flate2::read::DeflateDecoder::new(&a[1..]).read_to_string(&mut text).unwrap();
+        assert_eq!(text, &*long);
+        assert!(matches!(super::wire(&long, false), axum::extract::ws::Message::Text(_)), "not asked: text");
+        let short = super::Said::from(r#"{"type":"phase"}"#.to_string());
+        assert!(short.deflate_made() && matches!(super::wire(&short, true), axum::extract::ws::Message::Text(_)), "short: text");
+    }
+
+    /// `?deflate=1` compresses long text messages, the greeting's too; without it all is text.
+    #[tokio::test]
+    async fn text_is_compressed_only_when_asked() {
+        use futures_util::StreamExt;
+        use std::io::Read;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-deflate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        for (query, deflate) in [("", false), ("?deflate=1", true)] {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}{query}")).await.unwrap();
+            let mut compressed = 0;
+            let hello = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    let text = match m {
+                        Ws::Text(t) => t.to_string(),
+                        Ws::Binary(b) => {
+                            assert_eq!(b[0], trunk_app::protocol::Frame::DeflatedText as u8);
+                            let mut s = String::new();
+                            flate2::read::DeflateDecoder::new(&b[1..]).read_to_string(&mut s).unwrap();
+                            compressed += 1;
+                            s
+                        }
+                        _ => continue,
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "hello" {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(hello, Ok(true));
+            assert_eq!(compressed > 0, deflate);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recorder that quits says so in the close itself (`Closing::Quit`), and with nothing else.
+    #[tokio::test]
+    async fn a_quit_closes_saying_so() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-close-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut seen = vec![];
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Ws::Text(t) => {
+                        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == "hello" {
+                            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Quit));
+                        }
+                        seen.push(v["type"].as_str().unwrap_or_default().to_string());
+                    }
+                    Ws::Close(f) => {
+                        let f = f.unwrap();
+                        seen.push(format!("{} {}", u16::from(f.code), f.reason));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.last().map(String::as_str), Some("4000 quit"), "{seen:?}");
+        assert!(seen.contains(&"hello".to_string()) && !seen.contains(&"quit".to_string()), "no quit message: {seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2370,13 +2967,132 @@ mod tests {
                 break;
             }
         }
-        assert!(ctx.topics().has(trunk_app::session::UNIT), "the engine is told");
-        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), kind: "registration".into(), unit: 7, ..Default::default() };
+        assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
+        let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_app::session::UNIT.into(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json().into() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live audio goes to each connection as it asked: Opus to one that did, when it was made; PCM to one that didn't,
+    /// and to the one that did for a chunk that wasn't encoded; nothing to one whose filters don't match, nor, of an
+    /// Opus chunk, before it makes a whole packet. And the encoders are wanted only while a connection asks for Opus.
+    #[tokio::test]
+    async fn live_audio_goes_to_each_connection_as_it_asked() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-opus-listen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        let greeted = || async {
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            while let Some(Ok(m)) = ws.next().await {
+                if m.to_text().is_ok_and(|t| t.contains(r#""type":"hello""#)) {
+                    return ws;
+                }
+            }
+            panic!("no hello");
+        };
+        // Ask, and wait for `subscribed`: a connection takes what it's sent in order, so the `listen` is taken.
+        let ask = |mut ws: tokio_tungstenite::WebSocketStream<_>, listen: &'static str| async move {
+            ws.send(Ws::Text(listen.into())).await.unwrap();
+            ws.send(Ws::Text(r#"{"type":"subscribe","topics":[]}"#.into())).await.unwrap();
+            while let Some(Ok(m)) = ws.next().await {
+                if m.to_text().is_ok_and(|t| t.contains(r#""type":"subscribed""#)) {
+                    return ws;
+                }
+            }
+            panic!("not subscribed");
+        };
+        // The binary frames a connection gets, up to the notice `until`.
+        let frames_until = |mut ws: tokio_tungstenite::WebSocketStream<_>, until: &'static str| async move {
+            let mut frames: Vec<Vec<u8>> = Vec::new();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    match m {
+                        Ws::Binary(b) => frames.push(b.to_vec()),
+                        Ws::Text(t) => {
+                            let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                            if v["type"] == "notice" && v["message"] == until {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("the notice came");
+            (ws, frames)
+        };
+        const DCFD: SystemId = SystemId(3);
+        let samples = vec![0.1f32; 400];
+        let publish = |tg: u32, opus: Option<Vec<u8>>| {
+            let a = trunk_core::trunk::LiveAudio { call_id: 9, system: 1, talkgroup: tg, unit: 0, samples: samples.clone(), frames: Vec::new(), decrypted: false };
+            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Audio { system: DCFD, tg, frame: trunk_app::session::audio_frame(&a), opus, voice: None }));
+        };
+        let notice = |m: &str| crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice(m.to_string()));
+
+        let opus_one = r#"{"type":"listen","on":true,"filters":[{"system":3,"talkgroup":101}],"codec":"opus"}"#;
+        let a = ask(greeted().await, opus_one).await;
+        let b = ask(greeted().await, r#"{"type":"listen","on":true,"filters":[{"system":3}]}"#).await;
+        let c = ask(greeted().await, r#"{"type":"listen","on":true,"filters":[{"system":5}],"codec":"opus"}"#).await;
+        assert!(ctx.opus.wanted());
+
+        // Encoded: Opus (two whole packets of 400 samples) for the one that asked, PCM for the other, nothing for the third.
+        publish(101, ctx.opus.frame(1, DCFD, 9, 101, &samples));
+        notice("one");
+        let ((a, fa), (b, fb), (c, fc)) = (frames_until(a, "one").await, frames_until(b, "one").await, frames_until(c, "one").await);
+        assert_eq!(fa.len(), 1);
+        assert_eq!((fa[0][0], u16::from_le_bytes([fa[0][11], fa[0][12]])), (3, 2), "type 3, two packets");
+        assert_eq!(fb.len(), 1);
+        assert_eq!((fb[0][0], fb[0].len()), (2, 11 + 800), "the PCM");
+        assert!(fc.is_empty(), "its filters don't match");
+
+        // Not encoded (too many calls, or it failed): the PCM to both.
+        publish(101, None);
+        notice("two");
+        let ((a, fa), (b, fb)) = (frames_until(a, "two").await, frames_until(b, "two").await);
+        assert_eq!((fa.len(), fa[0][0], fa[0].len()), (1, 2, 11 + 800));
+        assert_eq!((fb.len(), fb[0][0]), (1, 2));
+
+        // Not yet a whole packet: nothing for the one that asked for Opus; the PCM is what the other is sent.
+        publish(101, Some(Vec::new()));
+        notice("three");
+        let ((a, fa), (b, fb)) = (frames_until(a, "three").await, frames_until(b, "three").await);
+        assert!(fa.is_empty());
+        assert_eq!((fb.len(), fb[0][0]), (1, 2));
+        // (A talkgroup its filters don't name, and no one wants as Opus: not encoded.)
+        let opus = ctx.opus.frame(1, DCFD, 9, 205, &samples);
+        assert!(opus.is_none());
+        publish(205, opus);
+        notice("four");
+        let (a, fa) = frames_until(a, "four").await;
+        assert!(fa.is_empty());
+        drop(b);
+
+        // Wanted while one connection asks: c stops, a still does; then a asks for PCM, and nothing does.
+        let c = ask(c, r#"{"type":"listen","on":false}"#).await;
+        assert!(ctx.opus.wanted(), "a still does");
+        let a = ask(a, r#"{"type":"listen","on":true,"filters":[{"system":3}],"codec":"opus"}"#).await;
+        assert!(ctx.opus.wanted(), "asking again isn't counting twice and then not at all");
+        let a = ask(a, r#"{"type":"listen","on":true,"filters":[{"system":3}]}"#).await;
+        assert!(!ctx.opus.wanted(), "PCM now: no encoder is wanted");
+        let a = ask(a, opus_one).await;
+        assert!(ctx.opus.wanted());
+        // Closing the connection is the end of it, too.
+        drop((a, c));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while ctx.opus.wanted() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a closed connection no longer wants it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2701,6 +3417,16 @@ mod tests {
         ctx.config.lock().unwrap().server.auth.anonymous = Some(crate::config::ApiAccess::Listen);
         assert_eq!(get("/api/v1/calls", vec![]).await.0, 200);
         assert_eq!(get("/api/v1/export/calls", vec![]).await.0, 403);
+        // A token sent that's no one's (removed, mistyped), nothing else saying who, is refused, not taken as anonymous; the WebSocket too.
+        let wrong = format!("trp_{}", "0".repeat(64));
+        for (p, h) in [("/api/v1/calls", bearer(&wrong)), ("/api/ws", bearer(&wrong)), ("/calls/x.wav", bearer(&wrong))] {
+            let (code, h, _) = get(p, h).await;
+            assert_eq!((code, h.get("www-authenticate").map(|v| v.to_str().unwrap())), (401, Some(r#"Bearer error="invalid_token""#)), "{p}");
+        }
+        assert_eq!(http(addr, "GET", &format!("/api/v1/calls?token={wrong}"), &[], None).await.0, 401, "?token=");
+        assert_eq!(get("/api/v1/calls", [bearer(&wrong), vec![("cookie", cookie.clone())]].concat()).await.0, 200, "a session still says who");
+        assert_eq!(get("/api/schema", bearer(&wrong)).await.0, 200, "what's open to anyone still answers");
+        assert_eq!(get("/api/v1/calls", vec![("authorization", "Bearer ".into())]).await.0, 200, "no secret in it: none sent");
         // Off: the port's access, as ever; signing in still says who (the user's role, not the port's).
         ctx.config.lock().unwrap().server.auth.enabled = false;
         assert_eq!(get("/api/v1/export/calls", vec![]).await.0, 200);
@@ -2998,7 +3724,14 @@ mod tests {
         };
         assert_eq!((&hello["access"], &hello["user"]), (&"control".into(), &"luke".into()));
         let ctx2 = ctx.clone();
-        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| drop(c.server.auth.users.remove("luke")))).await.unwrap().unwrap();
+        tokio::task::spawn_blocking(move || super::edit_config(&ctx2, |c| {
+            // (Another who can sign in stays: a config nobody could turn signing in off again isn't accepted.)
+            c.server.auth.users.remove("luke");
+            drop(crate::access::add_user(&mut c.server.auth, "admin", crate::config::ApiAccess::Control));
+        }))
+        .await
+        .unwrap()
+        .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match ws.next().await {
@@ -3171,21 +3904,24 @@ mod tests {
                 }
             }
         };
+        // Closed within `within` s, saying why: its close code (0: none).
         let closes = |mut ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, within: u64| async move {
             tokio::time::timeout(std::time::Duration::from_secs(within), async {
                 loop {
                     match ws.next().await {
-                        Some(Ok(Ws::Close(_))) | None | Some(Err(_)) => return,
+                        Some(Ok(Ws::Close(f))) => return f.map_or(0, |f| u16::from(f.code)),
+                        None | Some(Err(_)) => return 0,
                         _ => {}
                     }
                 }
             })
             .await
-            .is_ok()
+            .ok()
         };
+        let access = Some(trunk_app::protocol::Closing::Access.code());
         let t = std::time::Instant::now();
         let ws = socket(cookie("luke", crate::clock::unix_s() as u64 + 2)).await;
-        assert!(closes(ws, 6).await && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired");
+        assert!(closes(ws, 6).await == access && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired, saying so");
         // Signed out everywhere, by luke: this browser's cookie cleared, every session of theirs until now ended (an open socket too).
         let (_, h, _) = http(addr, "POST", "/api/login", &[], Some(&luke)).await;
         let signed = h["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
@@ -3201,7 +3937,7 @@ mod tests {
         assert_eq!(*ctx.config.lock().unwrap(), before, "beside the config: no config changed (nor its version: nobody's edit refused)");
         assert_eq!(user(vec![("cookie", signed.clone())]).await, serde_json::Value::Null, "signed out");
         assert_eq!(user(vec![("cookie", cookie("luke", now + 60))]).await, serde_json::Value::Null, "every session signed in before");
-        assert!(closes(ws, 5).await, "its socket closed");
+        assert_eq!(closes(ws, 5).await, access, "its socket closed, saying why");
         assert_eq!(user(vec![("cookie", cookie("luke", crate::clock::unix_s() as u64 + crate::access::SESSION_S + 2))]).await, "luke", "one signed in since");
         assert_eq!(user(vec![("authorization", format!("Bearer {luke}"))]).await, "luke", "the access token: made again, it wouldn't be");
         // Another user: by an Admin alone.
@@ -3358,7 +4094,7 @@ mod tests {
             (r#"{"type":"undoRestart"}"#, C),
             (r#"{"type":"start"}"#, C),
             (r#"{"type":"stop"}"#, C),
-            (r#"{"type":"devices"}"#, C),
+            (r#"{"type":"listRadios"}"#, C),
             (r#"{"type":"findRadios"}"#, C),
             (r#"{"type":"listDir"}"#, C),
             (r#"{"type":"readTrConfig","path":"/"}"#, C),
@@ -3370,10 +4106,13 @@ mod tests {
             (r#"{"type":"surveyListen","freqHz":1.0}"#, C),
             (r#"{"type":"surveyRescan"}"#, C),
             (r#"{"type":"surveyStop"}"#, C),
+            (r#"{"type":"foundIgnore","freqHz":1.0,"ignore":true}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
-            (r#"{"type":"releaseRadio","source":0}"#, C),
-            (r#"{"type":"resumeRadio","source":0}"#, C),
+            (r#"{"type":"releaseRadio","source":1}"#, C),
+            (r#"{"type":"resumeRadio","source":1}"#, C),
+            (r#"{"type":"setSystemEnabled","system":1,"enabled":false}"#, C),
+            (r#"{"type":"shareNow","system":1}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),
@@ -3402,6 +4141,13 @@ mod tests {
             (r#"{"type":"deleteData","id":1,"kinds":[]}"#, C),
             (r#"{"type":"compactData","id":1}"#, C),
             (r#"{"type":"createToken","id":1,"name":"intruder","access":"control"}"#, C),
+            (r#"{"type":"radioReferenceSignIn","id":1,"username":"u","password":"p"}"#, C),
+            (r#"{"type":"radioReferenceSignOut","id":1}"#, C),
+            (r#"{"type":"radioReferenceFind","id":1,"sysId":937}"#, C),
+            (r#"{"type":"radioReferenceUpdate","id":1,"system":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferenceChannels","id":1,"system":2,"subcats":[1234]}"#, C),
+            (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferencePreview","id":1,"system":1,"sid":6999}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }
@@ -3535,6 +4281,8 @@ mod tests {
             ("/api/v1/calls", "GET", "/api/v1/calls", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/api/v1/calls/{*path}", "GET", "/api/v1/calls/nope.json", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/storage", "GET", "/api/v1/storage", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
+            ("/api/v1/problems", "GET", "/api/v1/problems", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
+            ("/api/v1/talkgroups/{system}/{talkgroup}/sites", "GET", "/api/v1/talkgroups/x/1/sites", None, None, ["404", "g", "404", "404", "404"], Some(["404", "g", "404", "404", "404"])),
             ("/api/v1/export/{table}", "GET", "/api/v1/export/calls", None, None, ["200", "g", "403", "403", "200"], Some(["403", "g", "403", "403", "403"])),
             ("/calls/{*path}", "GET", "/calls/x.wav", None, None, ["200", "g", "200", "200", "200"], Some(["200", "g", "200", "200", "200"])),
             ("/store/screenshots/{sha256}", "GET", "/store/screenshots/00", None, None, ["404", "g", "403", "403", "404"], None),
@@ -3591,11 +4339,11 @@ mod tests {
         {
             let mut c = ctx.config.lock().unwrap();
             let mut v = serde_json::to_value(&*c).unwrap();
-            v["plugins"] = serde_json::json!({ "openmhz": { "enabled": false, "settings": { "apiKey": "SECRET-1" } } });
+            v["plugins"] = serde_json::json!({ "openmhz": { "copies": [{ "id": 1, "settings": { "apiKey": "SECRET-1" } }] } });
             v["keys"] = serde_json::json!({ "radio": { "file": "SECRET-2.json", "passwordFile": "SECRET-3.txt" } });
             v["systems"][0]["keys"] = "SECRET-4".into();
-            v["systems"][0]["plugins"] = serde_json::json!({ "openmhz": { "apiKey": "SECRET-5" } });
-            v["conventional"] = serde_json::json!([{ "shortName": "conv", "plugins": { "openmhz": { "apiKey": "SECRET-6" } } }]);
+            v["systems"][0]["plugins"] = serde_json::json!({ "openmhz": { "1": { "apiKey": "SECRET-5" } } });
+            v["conventional"] = serde_json::json!([{ "shortName": "conv", "plugins": { "openmhz": { "1": { "apiKey": "SECRET-6" } } } }]);
             v["storage"]["url"] = "postgres://trp:SECRET-7@db/trunk".into();
             v["server"]["auth"]["proxy"] = serde_json::json!({ "cloudflare": { "team": "secret8team", "aud": "SECRET9aud" }, "users": { "SECRET-10@example.com": "luke" } });
             v["server"]["auth"]["users"]["luke"]["passkeys"] = serde_json::json!([{ "name": "SECRET-11", "created": 1, "id": "SECRET-12", "key": { "cred": "SECRET-13" } }]);
@@ -3607,7 +4355,7 @@ mod tests {
             let ctx = ctx.clone();
             async move {
                 let m = super::greeting(&ctx, access, Some("kiosk".into())).await;
-                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control)).collect::<Vec<_>>().join("\n")
+                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control).map(|t| t.to_string())).collect::<Vec<_>>().join("\n")
             }
         };
         let view = sent(ApiAccess::Listen).await;
@@ -3734,6 +4482,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Issue #328: every file a Trunk Recorder system names comes with its
+    /// config, beside it or (a path from where Trunk Recorder ran) by its name.
+    #[test]
+    fn a_trunk_recorder_config_brings_every_file_its_systems_name() {
+        let dir = std::env::temp_dir().join(format!("trunk-pro-trconfig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{ "systems": [
+                 { "shortName": "a", "type": "p25", "talkgroupsFile": "tg.csv", "unitTagsFile": "/home/radio/trunk-build/units.csv" },
+                 { "shortName": "b", "type": "conventional", "channelFile": "channels.csv", "talkgroupsFile": "missing.csv" } ] }"#,
+        )
+        .unwrap();
+        for f in ["tg.csv", "units.csv", "channels.csv"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let trunk_app::protocol::ToClient::TrConfig(b) = super::tr_config(&dir.display().to_string()) else { panic!() };
+        let v = serde_json::to_value(&b).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v["error"].is_null(), "{v}");
+        assert_eq!(v["files"], serde_json::json!({ "tg.csv": "tg.csv", "/home/radio/trunk-build/units.csv": "units.csv", "channels.csv": "channels.csv" }));
+    }
+
     #[test]
     fn paths_and_escapes() {
         assert_eq!(percent_decode("my%20ui/a%2Bb.js").as_deref(), Some("my ui/a+b.js"));
@@ -3840,13 +4612,25 @@ mod tests {
         assert_eq!(admit(true, Some("radio.example.com"), Some("https://radio.example.com"), &proxied), Ok(false));
     }
 
-    /// Live audio is asked for by a system's short name.
+    /// Live audio is asked for by a system's id.
     #[test]
-    fn listening_by_short_name() {
-        let l = Listen { system: Some("dcfd".into()), talkgroup: None, audio: true, voice: None };
-        assert!(l.wants("dcfd", 101) && !l.wants("wmata", 101));
-        let l = Listen { system: Some("wmata".into()), talkgroup: Some(101), audio: true, voice: None };
-        assert!(l.wants("wmata", 101) && !l.wants("wmata", 102) && !l.wants("dcfd", 101));
-        assert!(Listen { system: None, talkgroup: None, audio: true, voice: None }.wants("conv", 7));
+    fn listening_by_system_id() {
+        let one = |system: Option<u32>, talkgroup| Listen { filters: vec![ListenFilter { system: system.map(SystemId), talkgroup }], audio: true, voice: None, opus: None };
+        let l = one(Some(3), None);
+        assert!(l.wants(SystemId(3), 101) && !l.wants(SystemId(5), 101));
+        let l = one(Some(5), Some(101));
+        assert!(l.wants(SystemId(5), 101) && !l.wants(SystemId(5), 102) && !l.wants(SystemId(3), 101));
+        assert!(one(None, None).wants(SystemId(8), 7));
+        assert!(Listen { filters: Vec::new(), audio: true, voice: None, opus: None }.wants(SystemId(8), 7), "no filters: every call");
+    }
+
+    /// Several at once: a call is wanted when any filter matches.
+    #[test]
+    fn listening_to_several() {
+        let f = |system, talkgroup| ListenFilter { system: Some(SystemId(system)), talkgroup };
+        let l = Listen { filters: vec![f(3, Some(101)), f(3, Some(205)), f(5, None)], audio: true, voice: None, opus: None };
+        let wants = |system, tg| l.wants(SystemId(system), tg);
+        assert!(wants(3, 101) && wants(3, 205) && wants(5, 1) && wants(5, 2));
+        assert!(!wants(3, 102) && !wants(8, 101));
     }
 }

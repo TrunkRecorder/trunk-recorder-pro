@@ -504,6 +504,7 @@ pub(crate) mod tests {
         let device = Device::from_transport(transport as Arc<_>);
         // Default type is Float32Iq: rates undoubled.
         assert_eq!(device.samplerates(), vec![6_000_000, 3_000_000]);
+        assert!(device.samplerates_listed());
     }
 
     #[test]
@@ -514,14 +515,34 @@ pub(crate) mod tests {
         let transport = Arc::new(MockTransport::default());
         let device = Device::from_transport(Arc::clone(&transport) as Arc<_>);
         let calls = transport.take_recorded();
-        // Then packing off, as airspy_open_init leaves every device.
-        assert_eq!(calls.len(), 2, "the count query, then packing off");
-        assert_eq!(calls[0].request, wire::GET_SAMPLERATES);
-        assert_in_setter(&calls[1], wire::SET_PACKING, 0);
+        // The receiver off first, whatever it was left in; then packing
+        // off, as airspy_open_init leaves every device.
+        assert_eq!(calls.len(), 4, "receiver off, the count query twice, then packing off");
+        assert_eq!((calls[0].request, calls[0].value), (wire::RECEIVER_MODE, wire::RECEIVER_MODE_OFF));
+        assert_eq!(calls[1].request, wire::GET_SAMPLERATES);
+        assert_eq!(calls[2].request, wire::GET_SAMPLERATES);
+        assert_in_setter(&calls[3], wire::SET_PACKING, 0);
         // The C fallback pair, undoubled for the IQ default; asserted
         // against the independent wire transcription so production
         // drift is caught.
         assert_eq!(device.samplerates(), wire::FALLBACK_SAMPLERATES.to_vec());
+        assert!(!device.samplerates_listed(), "the fallback is said to be one");
+    }
+
+    #[test]
+    fn from_transport_asks_again_when_the_first_query_fails() {
+        let transport = Arc::new(MockTransport::default());
+        transport.script_reads(vec![
+            Err(nusb::transfer::TransferError::Stall),
+            Ok(2u32.to_le_bytes().to_vec()),
+            Ok([6_000_000u32, 3_000_000u32]
+                .iter()
+                .flat_map(|r| r.to_le_bytes())
+                .collect()),
+        ]);
+        let device = Device::from_transport(transport as Arc<_>);
+        assert_eq!(device.samplerates(), vec![6_000_000, 3_000_000]);
+        assert!(device.samplerates_listed());
     }
 
     #[test]

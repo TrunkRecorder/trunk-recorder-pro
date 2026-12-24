@@ -15,8 +15,8 @@ with its own:
   short name").
 - talkgroup file and unit names;
 - **Sites**: each a control channel to follow, with its modulation and site lock;
-- **Plugins**: its own plugin settings (those its plugins let a system set) and plugin delays;
-- **Recording**: its own call rules and what it keeps, where they differ from the **Recording** tab's.
+- **Call path**: the radios it is heard on, what is kept of its calls, and each plugin copy they go to, with its delay;
+- **Call rules**: its own call rules and what it keeps, where they differ from the **Recording** tab's.
 
 **Record** on the card switches a system off without removing it.
 
@@ -31,7 +31,7 @@ source carries its control channel and how many of its voice channels are covere
 
 A large P25, SmartNet or EDACS system has several *sites*, each with its own control channel and voice
 channels, covering a different area. To record more than one, add each as a site of the same
-system: on its card, under **Sites**, **Add site**, then give the new site its control channels and
+system: on its card, under **Sites**, **Add a site**, then give the new site its control channels and
 lock it to its site. The system's talkgroup file, unit names and call rules apply to every site.
 So do a plugin's settings, except those the plugin lets a site set again (an uploader's account
 for that site): each site has a row on the system's plugin settings, and **Sites** on a plugin's
@@ -52,7 +52,11 @@ channel announces its neighbouring sites, and the recorder offers them in two pl
   (**Not recorded**), each with an **Add** button. The new site records from the next
   Start, if a source covers it.
 
-A site added this way becomes a site of its system (a new system, if it isn't set up), with its
+**Name** gives a neighbour a name, and **Look up names** (P25) asks the directory for names and the town or
+county each site's tower is in. Setup lists them all under a system's **Neighbour names**, where you can also type
+one in by its site number ([Neighbours' names](../configuration/systems.md#neighbours-names)).
+
+A site added this way takes its name along, if it has one, and becomes a site of its system (a new system, if it isn't set up), with its
 control channel, a site lock (WACN, System ID, RFSS and site) and the modulation of a site you
 already have. **Find my system** can also add a control channel it found **as a site of** a system,
 or put it in place of one of a system's sites.
@@ -73,9 +77,11 @@ when a neighbouring site, or another system, is on or near one of them.
 
 It's under **Site lock** at the bottom of each site's card. Fill in only what you need; an empty
 field matches anything. Which fields there are depends on what the protocol announces (P25 has
-all five: NAC, WACN, System ID, RFSS and Site; SmartNet, NXDN Type-C and EDACS fewer; DMR and NXDN
-Type-D none in Setup, where colour code and RAN keep their sites apart). Each protocol's fields
-are listed in [Site lock](../configuration/systems.md#site-lock-expect).
+all five: NAC, WACN, System ID, RFSS and Site; SmartNet, NXDN Type-C, EDACS, LTR-Net and Passport
+fewer; DMR Tier III and Capacity Max a network and site; NXDN Type-D none, its RAN keeps its sites
+apart). A field the site never announces (a Capacity Plus site's network, an LTR Standard site's
+number) is ignored. Each protocol's fields are listed in
+[Site lock](../configuration/systems.md#site-lock-expect).
 
 What happens:
 
@@ -109,17 +115,21 @@ talkgroup. Recording each site, you'd get the same call several times. By defaul
 **How it works.** Calls on two sites of the same system are copies of each other when they're on
 the same talkgroup and began within 3 seconds of each other, one from each site. Every copy is
 recorded. When the last one ends, the best copy is saved. Another copy is dropped only when the
-saved one holds all of it: the same time (give or take 3 seconds), the same talkers, and decoded at
+saved one holds all of it (all it would be saved with: a scrap shorter than `minTransmissionS`, left
+out of its call anyway, doesn't count): the same time (give or take 3 seconds), the same talkers, and decoded at
 least as well (90% will do for the talkgroup's preferred site). Anything else is saved too: better
 a duplicate than a transmission lost. The log says which was dropped: "TG 101 FD Disp was heard on
 east and west: saved east's copy". Every copy saved carries the same `transmission_id` in its
-call JSON.
+call JSON. A busy talkgroup's calls can wait for another site's copies to end and then be saved
+together; they're still saved, and sent to plugins such as Broadcastify Calls, in the order they were said. A call
+that ends before one said ahead of it on its talkgroup (which missed its end and ran on to its timeout, say) waits
+for it.
 
 **Conversations or transmissions.** A call is usually the talkgroup's conversation: its
 transmissions, one talker after another, until it has been quiet for the call timeout. Sites don't
 always agree on that: one may keep a voice channel through a whole conversation while another
 grants each transmission a channel of its own, so their copies don't line up and one site's long
-call holds several of the other's. Turn **Conversations** off in the system's own **Recording**
+call holds several of the other's. Turn **Conversations** off in the system's own **Call rules**
 rules (`conversationMode`) and each transmission is a call of its own on every site: the best copy
 of each transmission is kept, whichever site heard it best. Setup suggests it for a system with
 several sites. Each call is then one talker, so there are more, shorter calls.
@@ -129,7 +139,7 @@ that fades mid-call, or whose voice channel no source covers, doesn't cost you t
 
 **The best copy** is the one with the most cleanly decoded audio: voice frames that weren't lost,
 repeated or muted. A tie goes to the one with fewer corrected bit errors, then to the one that
-started first. If the best copy isn't kept (shorter than its site's **Shortest call, s**, say), the
+started first. If the best copy isn't kept (shorter than its site's **Shortest call**, say), the
 next best is tried.
 
 **Preferring a site.** To prefer a site for every talkgroup whose row names none, or that has no
@@ -143,7 +153,10 @@ Recorder's **Preferred NAC** column also works: the site's NAC, or its RFSS and 
 least 90% of the best copy's clean audio; below that, the best copy wins anyway.
 
 **On the dashboard.** An active call heard on other sites shows **also on …** under its talkgroup
-on a system's page under **Radio system** (hover: "The same call on other sites of its system; the best copy is saved"). Live listening plays one site
+on a system's page under **Radio system** (hover: "The same call on other sites of its system; the best copy is saved").
+Once saved, its reception in the Listen list and on the talkgroup's page shows each site's copy,
+how much of it decoded cleanly, and why the one kept was kept (see
+[A saved call's reception](dashboard.md#a-saved-calls-reception)). The call JSON has the same, in `copies`. Live listening plays one site
 at a time for each talkgroup and stays with it until it goes quiet, however the sites divide the talkgroup into calls.
 
 **Turning it off.** **One copy per multi-site call** on the **Recording** tab
@@ -178,8 +191,9 @@ Check which field the message names; if you edited the config by hand, check dec
 them one system**, or move one under **Sites**), or **One copy per multi-site call** is
 off. Or the grants came more than 3 seconds apart.
 
-**Calls from one site never get kept.** Its copies decode less cleanly than another site's. Add a
-**Preferred Site** for the talkgroups you want from it, or improve its reception.
+**Calls from one site never get kept.** Its copies decode less cleanly than another site's: open a
+call's reception to compare the sites' clean audio and signal. Add a **Preferred Site** for the
+talkgroups you want from it, or improve its reception.
 
 **A neighbouring site was added but records nothing.** No source covers its control channel. Its
 site card shows **CC → none**.

@@ -1,9 +1,9 @@
 //! The folders calls are written to — the recordings folder, and the RAM
 //! spool while it's on — each a [`Folder`]. Every file goes into one through
 //! it ([`Folder::write`], [`Folder::move_in`]), and it's checked with a file
-//! of its own ([`Folder::check`]) at startup and whenever its path changes;
-//! after that, the calls' own files are the check (nothing is written to it
-//! just to see). Both say how writing to it goes, in one place: the first failure is logged with why and what to do about it, and
+//! of its own ([`Folder::check`]) at startup and whenever its path (or the
+//! folders in it calls go to: [`call_folders`]) changes; after that, the
+//! calls' own files are the check (nothing is written to it just to see). Both say how writing to it goes, in one place: the first failure is logged with why and what to do about it, and
 //! is an event; while it lasts, the files not written are counted (logged at
 //! most once a minute); and the folder taking files again is said once. The
 //! platform message's `folders` ([`Folders::report`]) has it for the
@@ -12,13 +12,12 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 pub use trunk_app::files::Problem;
 use trunk_app::files::{self, Doing};
-use trunk_app::stats::MonitorEvent;
 
 /// Files not written, said at most this often while a folder fails.
 const LOG_EVERY: Duration = Duration::from_secs(60);
@@ -44,10 +43,23 @@ fn unmounted_drive(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Write a file of our own into `dir` (made first when `make`), make sure it
-/// reached the disk, and delete it: whether files can be written there, and
-/// if not, why.
-pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
+/// The folders in the recordings folder every call goes to, each system's
+/// and conventional system's ([`trunk_app::filename::fixed_folder`] of its
+/// file name format): "" for the recordings folder itself. The check writes
+/// in these, not in the recordings folder when no call does (#447: shares
+/// mounted in a folder locked against writes, so that a share not mounted
+/// can't fill the disk beneath).
+pub fn call_folders(cfg: &trunk_app::config::Config) -> Vec<String> {
+    let format = |o: &trunk_app::config::RecordingOverride| trunk_app::filename::fixed_folder(&cfg.recording.with(o).filename_format);
+    let mut out: Vec<String> = cfg.systems.iter().map(|s| format(&s.recording)).chain(cfg.conventional.iter().map(|v| format(&v.recording))).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether folder `dir` is there, made when it isn't and `make`; if not, why
+/// (a drive not mounted is never made: the calls would go on the disk beneath).
+fn present(dir: &Path, make: bool) -> Result<(), Problem> {
     if dir.as_os_str().is_empty() {
         return Err(Problem::new("No folder set", "the recordings folder is empty in the settings".into(), Some("Choose one in Setup → Recording".into())));
     }
@@ -62,8 +74,17 @@ pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
         }
         files::make_dir(dir)?;
     }
+    Ok(())
+}
+
+/// Write a file of our own into `dir` (made first when `make`), make sure it
+/// reached the disk, and delete it: whether files can be written there, and
+/// if not, why.
+pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
+    present(dir, make)?;
     let file = dir.join(format!(".trunk-pro-write-check-{}", std::process::id()));
-    let written = fs::File::create(&file).and_then(|mut f| f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all()));
+    let mut f = files::create(&file)?;
+    let written = f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all());
     if let Err(e) = written {
         let _ = fs::remove_file(&file);
         return Err(Problem::of(Doing::Write, &file, &e));
@@ -86,6 +107,9 @@ struct Failing {
 struct State {
     /// Where it is (empty: none, as the spool when it's off).
     path: PathBuf,
+    /// The folders in it calls go to ([`call_folders`]), checked in its stead
+    /// (none: itself).
+    within: Vec<String>,
     /// Checked with [`probe`] at this path (none: not yet).
     checked: Option<Instant>,
     /// It was there (or made) at this path: should it go, it isn't made again.
@@ -94,8 +118,6 @@ struct State {
     checking: bool,
     failing: Option<Failing>,
 }
-
-type Tell = OnceLock<Box<dyn Fn(MonitorEvent) + Send + Sync>>;
 
 /// A folder the app writes calls to ([`Folders`]): every write into it goes
 /// through here, and how they go is kept, said and reported.
@@ -108,12 +130,11 @@ pub struct Folder {
     /// need one); else a folder with none is off (the spool).
     needed: bool,
     state: Mutex<State>,
-    tell: Arc<Tell>,
 }
 
 impl Folder {
-    fn new(name: &'static str, what: &'static str, needed: bool, tell: Arc<Tell>) -> Folder {
-        Folder { name, what, needed, state: Default::default(), tell }
+    fn new(name: &'static str, what: &'static str, needed: bool) -> Folder {
+        Folder { name, what, needed, state: Default::default() }
     }
 
     pub fn path(&self) -> PathBuf {
@@ -127,28 +148,42 @@ impl Folder {
         if s.path == path {
             return false;
         }
-        *s = State { path: path.to_path_buf(), checking: s.checking, ..Default::default() };
+        *s = State { path: path.to_path_buf(), within: std::mem::take(&mut s.within), checking: s.checking, ..Default::default() };
         true
     }
 
-    /// It's at `path` now: a new place checked at once, in the background
-    /// ([`Folder::check_new`]).
-    pub fn follow(self: &Arc<Self>, path: &Path) {
-        if self.set_path(path) {
+    /// Calls go to these folders in it now ([`call_folders`]), not yet
+    /// checked; true when that's new.
+    pub fn set_within(&self, within: Vec<String>) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.within == within {
+            return false;
+        }
+        (s.within, s.checked) = (within, None);
+        true
+    }
+
+    /// It's at `path` now, calls going to `within` in it: a new place
+    /// checked at once, in the background ([`Folder::check_new`]).
+    pub fn follow(self: &Arc<Self>, path: &Path, within: Vec<String>) {
+        if self.set_path(path) | self.set_within(within) {
             self.check_new();
         }
     }
 
-    /// Check it now ([`probe`]): made when it hasn't been there at this path. Gives what was found.
+    /// Check it now: there (made when it hasn't been at this path), and a
+    /// file written ([`probe`]) in each folder calls go to. Gives what was found.
     pub fn check(&self) -> Result<(), Problem> {
-        let (path, seen) = {
+        let (path, seen, within) = {
             let s = self.state.lock().unwrap();
-            (s.path.clone(), s.seen)
+            (s.path.clone(), s.seen, s.within.clone())
         };
         if path.as_os_str().is_empty() && !self.needed {
             return Ok(());
         }
-        let r = probe(&path, !seen);
+        let dirs: Vec<PathBuf> = if within.is_empty() { vec![path.clone()] } else { within.iter().map(|w| if w.is_empty() { path.clone() } else { path.join(w) }).collect() };
+        // (Its folders are made as a call's would be.)
+        let r = present(&path, !seen).and_then(|_| dirs.iter().try_for_each(|d| probe(d, true)));
         let mut s = self.state.lock().unwrap();
         if s.path != path {
             return r;
@@ -187,6 +222,13 @@ impl Folder {
         r
     }
 
+    /// Add `bytes` to the end of `file` (in this folder; it and its own folders made as needed).
+    pub fn append(&self, file: &Path, bytes: &[u8]) -> Result<(), Problem> {
+        let r = self.make_parent(file).and_then(|_| files::append(file)).and_then(|mut f| f.write_all(bytes).map_err(|e| Problem::of(Doing::Write, file, &e)));
+        self.note(&r, true);
+        r
+    }
+
     /// The folders `file` goes in, made, so something else can write it there
     /// (an encoder); said as a write is when they can't be.
     pub fn prepare(&self, file: &Path) -> Result<(), Problem> {
@@ -213,7 +255,7 @@ impl Folder {
             (s.path.clone(), s.seen)
         };
         if !root.as_os_str().is_empty() && !root.is_dir() {
-            probe(&root, !seen)?;
+            present(&root, !seen)?;
         }
         match file.parent() {
             Some(d) => files::make_dir(d),
@@ -222,40 +264,33 @@ impl Folder {
     }
 
     /// How a write (`file`: of a call's file; else a check) went: the edges
-    /// logged and told as events, the failures between counted.
+    /// logged, the failures between counted (its row of [`Folders::report`],
+    /// whence the computer's `unwritable` problem and its events).
     fn note(&self, r: &Result<(), Problem>, file: bool) {
         let mut s = self.state.lock().unwrap();
         s.seen |= r.is_ok();
         let path = s.path.display().to_string();
-        let event = match (r, s.failing.as_mut()) {
-            (Ok(()), None) => None,
+        match (r, s.failing.as_mut()) {
+            (Ok(()), None) => {}
             (Ok(()), Some(_)) => {
                 let f = s.failing.take().unwrap();
                 let lost = if f.lost > 0 { format!(" ({} not written meanwhile)", files(f.lost)) } else { String::new() };
                 log::info!("The {} takes files again: {path}{lost}", self.what);
-                Some(MonitorEvent::FolderWritable { folder: self.name.into(), path, lost: f.lost })
             }
             (Err(p), None) => {
                 log::error!("Can't write to the {} {path}: {p}", self.what);
                 let lost = file as u64;
                 s.failing = Some(Failing { problem: p.clone(), since: crate::clock::unix_s(), lost, unlogged: 0, logged: Instant::now() });
-                Some(MonitorEvent::FolderUnwritable { folder: self.name.into(), path, why: p.why.clone(), detail: p.detail.clone(), fix: p.fix.clone() })
             }
             (Err(p), Some(f)) => {
                 f.lost += file as u64;
                 f.unlogged += file as u64;
                 // (Another reason now: its own line at once.)
-                let changed = f.problem.why != p.why;
-                if changed || (f.unlogged > 0 && f.logged.elapsed() >= LOG_EVERY) {
+                if f.problem.why != p.why || (f.unlogged > 0 && f.logged.elapsed() >= LOG_EVERY) {
                     log::error!("Can't write to the {} {path}: {p} ({} not written since {})", self.what, files(f.lost), since(f.since));
                     (f.unlogged, f.logged, f.problem) = (0, Instant::now(), p.clone());
                 }
-                changed.then(|| MonitorEvent::FolderUnwritable { folder: self.name.into(), path, why: p.why.clone(), detail: p.detail.clone(), fix: p.fix.clone() })
             }
-        };
-        drop(s);
-        if let (Some(e), Some(tell)) = (event, self.tell.get()) {
-            tell(e);
         }
     }
 
@@ -293,26 +328,20 @@ pub struct Folders {
     pub recordings: Arc<Folder>,
     /// The RAM spool's, while it's on.
     pub spool: Arc<Folder>,
-    tell: Arc<Tell>,
 }
 
 impl Default for Folders {
     fn default() -> Self {
-        let tell: Arc<Tell> = Default::default();
-        Folders { recordings: Arc::new(Folder::new("recordings", "recordings folder", true, tell.clone())), spool: Arc::new(Folder::new("spool", "RAM spool", false, tell.clone())), tell }
+        Folders { recordings: Arc::new(Folder::new("recordings", "recordings folder", true)), spool: Arc::new(Folder::new("spool", "RAM spool", false)) }
     }
 }
 
 impl Folders {
-    /// Who hears of a folder failing and taking files again (the event feed).
-    pub fn on_event(&self, f: Box<dyn Fn(MonitorEvent) + Send + Sync>) {
-        let _ = self.tell.set(f);
-    }
-
-    /// Each tick of the monitor: the recordings folder where the config has
-    /// it now (checked, should that be new).
-    pub fn tick(&self, capture_dir: &Path) {
-        self.recordings.follow(capture_dir);
+    /// The recordings folder where the config has it now, and the folders
+    /// in it calls go to (checked, should either be new): at startup, and
+    /// each tick of the monitor.
+    pub fn follow(&self, cfg: &trunk_app::config::Config) {
+        self.recordings.follow(Path::new(&cfg.recording.capture_dir), call_folders(cfg));
     }
 
     /// The platform message's `folders`: each `{name, path, ok}` (ok: null
@@ -333,13 +362,6 @@ mod tests {
         d
     }
 
-    fn events(f: &Folders) -> Arc<Mutex<Vec<MonitorEvent>>> {
-        let seen: Arc<Mutex<Vec<MonitorEvent>>> = Default::default();
-        let s = seen.clone();
-        f.on_event(Box::new(move |e| s.lock().unwrap().push(e)));
-        seen
-    }
-
     /// A folder that isn't there is made at the first check, and nothing of the check is left in it.
     #[test]
     fn a_new_folder_is_made_and_checked() {
@@ -354,8 +376,8 @@ mod tests {
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
-    /// A file where the folder should be: said once (logged, an event, the
-    /// report), its writes counted, and the folder taking files again said once.
+    /// A file where the folder should be: said (logged, the report), its writes
+    /// counted, and the folder taking files again said.
     #[test]
     fn failing_and_back_are_said_once_and_the_files_between_counted() {
         let root = dir("blocked");
@@ -363,7 +385,6 @@ mod tests {
         let d = root.join("calls");
         fs::write(&d, b"in the way").unwrap();
         let f = Folders::default();
-        let seen = events(&f);
         f.recordings.set_path(&d);
         assert!(f.recordings.check().is_err());
         let r = f.report();
@@ -372,14 +393,60 @@ mod tests {
             assert!(f.recordings.write(&d.join("2026/11/22/1-2.wav"), b"RIFF").is_err());
         }
         assert_eq!(f.report()[0]["lost"], 3);
-        assert_eq!(seen.lock().unwrap().len(), 1, "the edge, not every write");
         fs::remove_file(&d).unwrap();
         fs::create_dir(&d).unwrap();
         f.recordings.write(&d.join("2026/11/22/1-3.wav"), b"RIFF").unwrap();
         assert_eq!(f.report()[0]["ok"], true);
-        let seen = seen.lock().unwrap();
-        assert!(matches!(&seen[1], MonitorEvent::FolderWritable { lost: 3, .. }), "{:?}", seen[1]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// #447: calls go to shares mounted in a folder that's locked against
+    /// writes. The check writes where the calls go, not in the folder itself;
+    /// and a folder calls go to that can't be written to is said.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_writes_where_calls_go() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // (root writes anywhere)
+        }
+        let d = dir("within");
+        fs::create_dir_all(d.join("p25")).unwrap();
+        fs::create_dir_all(d.join("dmr")).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+        let f = Folders::default();
+        f.recordings.set_path(&d);
+        f.recordings.set_within(vec!["dmr".into(), "p25".into()]);
+        let ok = f.recordings.check();
+        assert!(f.recordings.write(&d.join("p25/2026/12/22/1-2.wav"), b"RIFF").is_ok(), "a call's folders made in its share");
+        f.recordings.set_within(vec!["".into(), "p25".into()]);
+        let root = f.recordings.check();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(d.join("dmr"), fs::Permissions::from_mode(0o555)).unwrap();
+        f.recordings.set_within(vec!["dmr".into(), "p25".into()]);
+        let dmr = f.recordings.check();
+        fs::set_permissions(d.join("dmr"), fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&d);
+        ok.unwrap();
+        assert_eq!(root.unwrap_err().why, "Permission denied", "a system writing in the folder itself needs it");
+        let e = dmr.unwrap_err();
+        assert!(e.detail.contains("dmr"), "{}", e.detail);
+    }
+
+    /// The folders calls go to, by the systems' formats: "" for the recordings folder itself.
+    #[test]
+    fn call_folders_are_each_formats_fixed_folder() {
+        let cfg: trunk_app::config::Config = serde_json::from_value(json!({
+            "recording": { "captureDir": "/mnt/audio", "filenameFormat": "p25/{short_name}/{time:%F}/{talkgroup}" },
+            "systems": [
+                { "shortName": "a", "type": "p25", "controlChannels": [851e6] },
+                { "shortName": "b", "type": "p25", "controlChannels": [852e6] },
+                { "shortName": "c", "type": "dmr", "controlChannels": [853e6], "recording": { "filenameFormat": "dmr/{talkgroup}" } },
+            ],
+            "conventional": [{ "shortName": "d", "type": "conventional", "channels": [{ "frequency": 154e6 }], "recording": { "filenameFormat": "" } }],
+        }))
+        .unwrap();
+        assert_eq!(call_folders(&cfg), ["", "dmr", "p25"]);
     }
 
     /// A folder that went while the app ran isn't made again (it would be on

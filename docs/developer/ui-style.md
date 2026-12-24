@@ -11,7 +11,7 @@ The interface has three kinds of screen, each with its own density:
 | Kind | Where | What it's for | Density |
 | --- | --- | --- | --- |
 | **Dashboard** | Overview, Listen, RF, Decode, Radio system, Platform, Plugins, Interfaces | Watching the recorder: figures, charts, status | Dense; figures are the largest type |
-| **Setup** | Setup (its tabs: Systems, Conventional, Radios, Recording, Data, Plugins) | Changing settings | Roomy; headings and labels lead |
+| **Setup** | Setup (its tabs, in three groups: Capture: Systems, Radios; Recordings: Recording, Data; Connections: Access, Plugins, Interfaces) | Changing settings | Roomy; headings and labels lead |
 | **Guide** | The setup guide (`Onboarding.tsx`, `.ob-*`) | One question at a time, for someone new | Large type, line art, one column |
 
 Pick the one a new screen is closest to and follow its rules; don't mix them
@@ -110,10 +110,34 @@ Rules:
 
 ### Dashboard
 
-Numbers lead. `--fs-hero` (2.6 rem) and `--fs-kpi` (1.65 rem) are for
-figures; a card's title is 15 px / 600 (`.card-title h3`); a section's
-heading is the small, capitalized, muted eyebrow (`h2.section-title`,
-13 px), because there the figures, not the headings, are what's read.
+Numbers lead, and each level of heading is a step down in size, as in
+Setup. The tokens are on `:root`, so Setup's chips and asides use them too:
+
+| Level | Size / weight | Colour | Element |
+| --- | --- | --- | --- |
+| Page | 22 px / 600 | `--text` | `h1` in the top bar |
+| Section | `--fs-heading` (18 px) / 650 | `--text` | `h2.section-title` ("Systems", "Over time") |
+| Card or panel | `--fs-panel` (15 px) / 600 | `--text` | `.card-title h3`, a panel's `h2` |
+| Figure | `--fs-hero` (2.6 rem), `--fs-kpi` (1.65 rem) / 650 | `--text` | `.stat-value` |
+| Figure's label | `--fs-caption` (12 px) / 550, capitals | `--muted` | `.stat-label` |
+| Table heading | `--fs-caption` (12 px) / 550 | `--muted` | `table.calls th` |
+| Body, table cells | `--fs-body` (14 px), `--fs-small` (13 px) | `--text` | |
+| Hint, sub-line | `--fs-small` (13 px) | `--muted` | `.hint`, `.stat-sub` |
+| Smallest (axes, badges) | `--fs-tiny` (11 px) | `--muted` | `.axis`, `.badge-kind` |
+
+- Headings are sentence case. Capitals are only for a figure's label, which
+  sits right above its number.
+- A new rule names its size by token, never in px: one token, one meaning.
+- Nothing is smaller than 11 px, and sizes are whole steps: 11, 12, 13, 14,
+  15, then the headings.
+- A count beside a heading is a `.count` badge ("Active calls `4`"), never
+  "(4)" or part of the name.
+- A figure's level is `levelOf(value, zone)`, its zone from `ZONES` (`web/src/dash/data.ts`), whose lines are the
+  recorder's (`problems.rs`): never two numbers in the page.
+- Colour says what kind of thing text is: `--text` for names and values,
+  `--muted` for labels, units and hints, a status colour only for a status,
+  `--mono` for what's read exactly (frequencies, IDs).
+
 `h2.big` (26 px) is for the page's one message when there's nothing to
 show ("Not recording").
 
@@ -125,7 +149,7 @@ read once, slowly, by someone new.
 ## Setup's layout: section → card → group → field
 
 ```
-Section   "Trunked systems"   P25, SmartNet … control channels.   [Expand all] [Add a system]
+Section   "Systems"   P25, SmartNet … control channels.   [Expand all] [Add a system ▾]
 ┌ Card ─────────────────────────────────────────────────────────────────────────┐
 │ ›  ● wmata   SmartNet / SmartZone   [CC → 1, 2]   ◉ Record  Remove │
 ├────────────────────────────────────────────────────────────────────────────────┤
@@ -145,7 +169,7 @@ actions for the whole list on the right: the primary one (Add …) last, as a
 plain `.btn`; others (`Import …`, `Expand all`) as `.btn.ghost` before it.
 The section's cards follow, 16 px apart. Sections are 36 px apart.
 
-An empty list shows `.set-empty`: a dashed box saying what's missing and
+One button can hold several choices: `<MenuButton>` ("Add a system": Trunked, Conventional, Import…). An empty list shows `.set-empty`: a dashed box saying what's missing and
 what to do ("No trunked systems yet. Add one, import a Trunk Recorder
 config, or find one on the air below.").
 
@@ -170,8 +194,8 @@ radios) use `<Card cardKey n>`, which folds to its head:
 
 - The whole name area is the toggle button (a chevron that turns), with
   `aria-expanded`. The switch and buttons sit outside it.
-- Open state is remembered per card in `localStorage` (`trp.setupOpen`,
-  keys like `sys-0`).
+- Open state is remembered per card in `localStorage` (`trp.setupCards`,
+  by the card's `cardKey`: `sys:dcfd`, `src:0`).
 - With one card in a list it starts open; with several, folded. Adding one
   calls `addCard()` so the new card opens and the others keep how they
   look; a card's open state is keyed by its `cardKey`, so the ones after a
@@ -182,8 +206,20 @@ radios) use `<Card cardKey n>`, which folds to its head:
   scroll to it. Anything that links to a setup field should go through
   `showTodo()`.
 
-A card that's alone on its tab and short (Log, M4A, Interfaces) doesn't
+A card that's alone on its tab and short (Log, M4A) doesn't
 fold: use a plain `section.set-card` with a `.set-card-head`.
+
+### Fold (`<Fold>`, `SetupLayout.tsx`)
+
+A part of a card that folds to its head with a chevron like a card's (a summary like "as Recording" or "3 changed"). `kind`
+is `panel` (a box of its own: a copy of a plugin), `row` (a list with rules
+between: a copy's systems) or `quiet` (what few change, folded at first:
+System overrides).
+
+### SubTabs (`<SubTabs>`)
+
+A tab's halves (Settings | Install) on Setup's Plugins and Interfaces tabs.
+Setup's own tabs are in three labelled groups (Capture, Recordings, Connections).
 
 ### Group (`<Group>`)
 
@@ -216,19 +252,29 @@ query) they stack. Groups in a card are separated by a 1 px rule.
 
 Group names used so far, to reuse where they fit: **Basics** (names, type),
 **On the air** (where to find it), **Talkgroups and units**, **Sites**,
-**Plugins** and **Recording** (a system's own versions of what the Plugins
-and Recording tabs set; Recording in two disclosures, **Recording** for call
-rules and **Archive** for file names and what's kept),
+**Call path** (a system's radio → recorded → sent-to steps, each a link to
+where it is set; its signals under it) and **Call rules** (a system's own
+versions of what the Recording tab sets, in two folds, **Recording** for call
+rules and **Archive** for file names and what's kept; a rule left alone says
+"from Recording", one set here has a blue dot),
 **Device**, **Tuning**, **Gain**, **Frequency correction**, **Storage**,
-**Recording**, **Startup**, **Where it goes**, **What it
+**Recording**, **Startup**, **Mac app**, **Where it goes**, **What it
 says**.
 
 ### Field (`<Field>`)
 
-A label, the input, and an optional hint below.
+A label, the input, and an optional hint below. Its `origin` says where the
+value is from: "from <copy name>" beside the label for a field left empty that
+the copy sets, a dot for one set here or changed from its default.
 
-- **Label:** the thing, in sentence case, with its unit after a comma:
-  "Gain, dB", "Center frequency, MHz", "Pre-roll, s". No colon.
+A number with a known range is a `<SliderNumber>`: a slider with its box
+beside it. Use it for gain, squelch, pre-roll and the call rules' numbers; a
+level with no box to type in ("+3") is a slider alone.
+
+- **Label:** the thing, in sentence case, with its unit after a comma in the code:
+  "Gain, dB", "Center frequency, MHz", "Pre-roll, s". No colon. `unitOf` reads
+  the trailing unit and `LabelText` leaves it out of the label, so Setup shows
+  the unit inside the number's box ("Pre-roll" with "s" in it).
 - **Hint:** short, no closing full stop, starts with a capital. Says the
   range, the default, the consequence or an example ("0–49.6", "Later ones are fallbacks", "Top outbound channel"). A hint that
   isn't needed is left out. When a field is overridden, the hint says the
@@ -280,7 +326,19 @@ say why in its hint ("Both are kept anyway").
 For what most people never open: help text ("CSV format", "Dongle not
 showing up?"), and advanced or override panels. The summary says what's
 inside and its state: "Site lock — off", "Archive — 3
-changed".
+changed" ("Archive — as Recording").
+
+### Find a setting and how changes stand
+
+The search at Setup's top right (`web/src/SetupSearch.tsx`) reads the pages
+themselves, so a new field needs nothing registered: give it a clear label.
+Beside it Setup says how changes stand: **Saved** (**Saved · live**),
+**N not applied**, **Restart to apply**, **Next app start**.
+
+### Needs setup
+
+**Needs setup** is the one phrase for "not set up yet" (a plugin, a system's
+plugin section, a TETRA speech codec). Don't use "Not set up".
 
 ## Dashboard patterns
 
@@ -313,6 +371,7 @@ changed".
 | Banner | `.banner` | A message across a page or card; `.bad` for errors; `.subtle` for a reminder. Has its action on the right ("Open setup", "Dismiss") |
 | Segmented choice | `.seg` | A choice among 2–5 that changes what else is shown (a radio's kind); the chosen one filled with `--accent` |
 | Tabs | `.setup-tabs` | Text and icon on a rule, the current one underlined in `--accent`; a count and a to-do badge after the name |
+| Select | `select` | Every `<select>` gets `appearance: none` and the interface's own arrow from one rule in `styles.css`, so menus look the same in Safari. Don't restyle a select's `background-image` |
 | Empty state | `.set-empty`, `.empty`, `.chart-empty` | Says what's missing and what to do |
 
 ## Writing

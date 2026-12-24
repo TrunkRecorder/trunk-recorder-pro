@@ -13,17 +13,18 @@
 //! ```text
 //! carrier IQ ─┬─ 9600 baud 2FSK → framer → (the control channel's) → Parser → Message
 //!             └─ power → keyed / not, and when it keyed ─┐
-//! Parser: "LCN 4 assigned at t" ─────────────────────────┴─→ votes → LCN 4 = 860.1125 MHz
+//! Parser: "LCN 4 assigned at t" ─────────────────────────┴─→ votes → LCN 4 = 860.11250 MHz
 //! ```
 
 use std::collections::BTreeMap;
+use crate::mhz;
 
 use num_complex::Complex32;
 
 use super::framer::Framer;
 use super::parser::{EdacsConfig, Parser};
 use crate::smartnet::{Bit, Fsk2};
-use crate::trunk::message::{table_from_str, table_to_string};
+use crate::trunk::message::{table_from_str, table_to_string, Votes};
 use crate::trunk::Message;
 
 /// A carrier keyed this long after (or before) an assignment is its channel.
@@ -70,7 +71,7 @@ pub struct Site {
     /// Assignments waiting to be judged: (LCN, when).
     pending: Vec<(u8, f64)>,
     /// (LCN, frequency) → its share of the assignments it keyed for.
-    votes: BTreeMap<(u8, u64), f32>,
+    votes: Votes<u8, u64>,
     /// The channel list as configured, and what the air taught.
     configured: BTreeMap<u8, u64>,
     learned: BTreeMap<u8, u64>,
@@ -93,7 +94,7 @@ impl Site {
                 .collect(),
             cc: None,
             pending: Vec::new(),
-            votes: BTreeMap::new(),
+            votes: Votes::new(LEARN_VOTES),
             configured,
             learned: BTreeMap::new(),
             notes: Vec::new(),
@@ -180,7 +181,7 @@ impl Site {
             let hz = self.carriers[i].hz;
             self.parser.cc_hz = Some(hz);
             if let Some(w) = was {
-                self.notes.push((false, format!("Control channel moved from {:.4} to {:.4} MHz", w as f64 / 1e6, hz as f64 / 1e6)));
+                self.notes.push((false, format!("Control channel moved from {} to {}", mhz(w as f64), mhz(hz as f64))));
             }
         }
         if self.cc == Some(i) {
@@ -218,7 +219,7 @@ impl Site {
             }
             let share = 1.0 / keyed.len() as f32;
             for hz in keyed {
-                *self.votes.entry((lcn, hz)).or_default() += share;
+                self.votes.add(lcn, hz, share);
             }
             self.decide(lcn);
         }
@@ -226,22 +227,15 @@ impl Site {
 
     /// Enough votes for LCN `lcn`: its frequency, as the air says.
     fn decide(&mut self, lcn: u8) {
-        let mut v: Vec<(f32, u64)> = self.votes.iter().filter(|&(&(l, _), _)| l == lcn).map(|(&(_, hz), &n)| (n, hz)).collect();
-        v.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let Some(&(best, hz)) = v.first() else { return };
-        let second = v.get(1).map_or(0.0, |x| x.0);
-        if best < LEARN_VOTES || best < 2.0 * second {
-            return;
-        }
+        let Some(hz) = self.votes.winner(lcn) else { return };
         if self.learned.get(&lcn) == Some(&hz) {
             return;
         }
-        let mhz = |f: u64| format!("{:.4} MHz", f as f64 / 1e6);
         let list = self.configured.get(&lcn).copied();
         let text = match list {
-            Some(f) if f.abs_diff(hz) < SAME_HZ => format!("LCN {lcn} = {} confirmed from the air", mhz(hz)),
-            Some(f) => format!("LCN {lcn} is {} on the air, not {} as the channel list has it: following the air", mhz(hz), mhz(f)),
-            None => format!("LCN {lcn} is {} on the air (not in the channel list): following it", mhz(hz)),
+            Some(f) if f.abs_diff(hz) < SAME_HZ => format!("LCN {lcn} = {} confirmed from the air", mhz(hz as f64)),
+            Some(f) => format!("LCN {lcn} is {} on the air, not {} as the channel list has it: following the air", mhz(hz as f64), mhz(f as f64)),
+            None => format!("LCN {lcn} is {} on the air (not in the channel list): following it", mhz(hz as f64)),
         };
         let warn = list.is_none_or(|f| f.abs_diff(hz) >= SAME_HZ);
         self.notes.push((warn, text));
@@ -325,7 +319,7 @@ mod tests {
         }
         let notes = site.take_notes();
         assert_eq!(site.control_hz(), Some(857_000_000), "{notes:?}");
-        assert!(notes.iter().any(|n| n.1.contains("LCN 3 is 857.0500 MHz on the air")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.1.contains("LCN 3 is 857.05000 MHz on the air")), "{notes:?}");
         assert_eq!(site.parser.cfg.freq(3), Some(857_050_000));
         assert_eq!(site.parser.cfg.freq(4), None, "LCN 4 was listed on LCN 3's frequency");
         // The later grants follow the air.

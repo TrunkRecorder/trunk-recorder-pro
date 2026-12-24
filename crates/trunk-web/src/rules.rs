@@ -4,8 +4,9 @@
 //! Configs come and go as JSON. Used by the page in both builds (the desktop
 //! app's too), not by the engine worker.
 
-use trunk_app::config::usable_half_width;
+use trunk_app::config::{usable_half_width, CopyId, PluginSetup};
 use trunk_app::place::{place_sources, Placing, Targets};
+use trunk_app::protocol::Caps;
 use trunk_app::Config;
 use trunk_core::dsp::inband::subaudible::{PrivacyCode, Tone};
 use trunk_core::trunk::{Access, ConvMode};
@@ -17,7 +18,54 @@ pub fn signal_taps() -> String {
     serde_json::json!(trunk_core::trunk::taps::TAPS).to_string()
 }
 
-fn read(json: &str) -> Result<Config, String> {
+/// Every fate of a call (why it wasn't recorded or kept, how it ended) with its label, as JSON
+/// ([`trunk_core::trunk::calls::fates`]): the dashboard's one table of them.
+#[wasm_bindgen(js_name = callFates)]
+pub fn call_fates() -> String {
+    serde_json::json!(trunk_core::trunk::calls::fates()).to_string()
+}
+
+/// What's wrong with a talkgroup list (numbers, ranges, patterns; JSON strings), as the SDK reads
+/// one ([`trunk_recorder_plugin::filter::talkgroup_list`]): "" nothing. Every talkgroup field's check.
+#[wasm_bindgen(js_name = talkgroupListProblem)]
+pub fn talkgroup_list_problem(json: &str) -> String {
+    let list: Vec<String> = serde_json::from_str(json).unwrap_or_default();
+    trunk_recorder_plugin::filter::talkgroup_list(&list).err().unwrap_or_default()
+}
+
+/// Which of `numbers` a pick of talkgroups (JSON, the SDK's [`trunk_recorder_plugin::Talkgroups`]: a
+/// system's `recordTalkgroups`, a plugin's) takes, as the recorder and plugins match them: JSON
+/// `{ "picked": [bool], "problem": string | null }`; with a problem, none is told.
+#[wasm_bindgen(js_name = talkgroupsPicked)]
+pub fn talkgroups_picked(pick_json: &str, numbers: &[u32]) -> String {
+    let pick: trunk_recorder_plugin::Talkgroups = serde_json::from_str(pick_json).unwrap_or_default();
+    match pick.filter() {
+        Ok(f) => serde_json::json!({ "picked": numbers.iter().map(|&n| f.passes(n)).collect::<Vec<_>>(), "problem": null }),
+        Err(e) => serde_json::json!({ "picked": [], "problem": e }),
+    }
+    .to_string()
+}
+
+/// A filename format as the recorder reads it ([`trunk_app::filename::parse`]): JSON `{ pieces, problems }`.
+#[wasm_bindgen(js_name = filenameFormat)]
+pub fn filename_format(format: &str) -> String {
+    let (pieces, problems) = trunk_app::filename::parse(format);
+    serde_json::json!({ "pieces": pieces, "problems": problems }).to_string()
+}
+
+/// What's wrong with one piece of a format (JSON, as [`filename_format`] gives them) on its own: "" nothing.
+#[wasm_bindgen(js_name = filenamePieceProblem)]
+pub fn filename_piece_problem(piece: &str) -> String {
+    serde_json::from_str::<trunk_app::filename::Piece>(piece).ok().and_then(|p| p.problem()).unwrap_or_default()
+}
+
+/// The tokens a filename format may use, as JSON.
+#[wasm_bindgen(js_name = filenameTokens)]
+pub fn filename_tokens() -> String {
+    serde_json::json!(trunk_app::filename::TOKENS).to_string()
+}
+
+pub(crate) fn read(json: &str) -> Result<Config, String> {
     Config::from_json(json).map_err(|e| format!("Bad config: {e}"))
 }
 
@@ -144,8 +192,6 @@ pub fn config_problem(json: &str) -> Option<String> {
     read(json).map_or_else(Some, |c| c.problem())
 }
 
-/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
-/// given; none when not above 0.
 /// What each conventional row (a JSON list) files a call under when neither it nor the air names
 /// a talkgroup ([`trunk_app::config::default_talkgroups`]), as JSON.
 #[wasm_bindgen(js_name = defaultTalkgroups)]
@@ -163,6 +209,15 @@ pub fn channels_share(a_json: &str, b_json: &str) -> bool {
     }
 }
 
+/// A talkgroup's mode from RadioReference's letter and its encryption (0 none, 1 some, 2 all), or
+/// none: not a mode ([`trunk_core::trunk::radioreference_mode`]).
+#[wasm_bindgen(js_name = radioReferenceMode)]
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    trunk_core::trunk::radioreference_mode(letter, enc)
+}
+
+/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
+/// given; none when not above 0.
 #[wasm_bindgen(js_name = hzOf)]
 pub fn hz_of(v: f64) -> Option<f64> {
     trunk_app::channels::hz_of(v)
@@ -198,12 +253,19 @@ pub fn config_needs_restart(json: &str, run_json: &str) -> bool {
 }
 
 /// Config `json` with what waits for the next Start put back as `run_json` has it
-/// ([`Config::undo_restart`]): the browser build's `undoRestart`, as the desktop
+/// ([`Config::live_parts`]): the browser build's `undoRestart`, as the desktop
 /// recorder's. None when either can't be read.
 #[wasm_bindgen(js_name = configUndoRestart)]
 pub fn config_undo_restart(json: &str, run_json: &str) -> Option<String> {
     let (c, run) = (read(json).ok()?, read(run_json).ok()?);
-    serde_json::to_string(&c.undo_restart(&run)).ok()
+    serde_json::to_string(&c.live_parts(&run)).ok()
+}
+
+/// Where each system's series go ([`Config::series_keys`]): JSON `[{ id, key, sites: [[siteId,
+/// key]], channels: [key] }]`, trunked then conventional.
+#[wasm_bindgen(js_name = configSeriesKeys)]
+pub fn config_series_keys(json: &str) -> String {
+    read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(c.series_keys()).to_string())
 }
 
 /// Each source's centre, Hz: as set, or where Start places it (0: nowhere it fits).
@@ -212,22 +274,36 @@ pub fn config_centers(json: &str) -> Vec<f64> {
     read(json).map_or_else(|_| Vec::new(), |c| c.resolved_centers())
 }
 
-/// Each source's label and title: JSON `[{ label, title }]`. The label
-/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio: what
-/// a system's or channel's `receiveOn` names it by, and its status by. The
+/// Each source's label and title: JSON `[{ label, title }]`, for showing. The label
+/// ([`trunk_app::config::Source::label`], "RTL-SDR SN 200") is the radio it opens; the
 /// title ([`trunk_app::config::Source::title`], "Source 2 (Whip)") is what it's called.
+/// (A source is told from another by its id, which `receiveOn` and its status name it by.)
 #[wasm_bindgen(js_name = configSources)]
 pub fn config_sources(json: &str) -> String {
     let named = |c: Config| c.sources.iter().enumerate().map(|(i, s)| serde_json::json!({ "label": s.label(), "title": s.title(i) })).collect::<Vec<_>>();
     read(json).map_or_else(|_| "[]".into(), |c| serde_json::json!(named(c)).to_string())
 }
 
+/// Whether config `json`'s storage keeps where talkgroups and radios are heard, by site
+/// ([`trunk_app::config::StorageSettings::keeps_sites`]).
+#[wasm_bindgen(js_name = configKeepsSites)]
+pub fn config_keeps_sites(json: &str) -> bool {
+    read(json).is_ok_and(|c| c.storage.keeps_sites())
+}
+
+/// The id a source added to config `json` now is given ([`Config::free_source_id`]).
+#[wasm_bindgen(js_name = configFreeSourceId)]
+pub fn config_free_source_id(json: &str) -> u32 {
+    // (As it is: reading it would number the sources a page has added and not numbered yet.)
+    serde_json::from_str::<Config>(json).unwrap_or_default().free_source_id().0
+}
+
 /// The radios found, as source `i` (-1: a new one, or one to scan with) may be set to them
-/// ([`Config::radio_picks`]): `found` JSON `[{ kind, id }]` (`id` the serial or device arguments
-/// a source names it by); out `{ radios: [{ unpickable?, first? }], freeSerial? }`.
+/// ([`Config::radio_picks`]): `found` JSON, the `radios` message's list ([`FoundRadio`]s: their
+/// `kind`, `by` and `id` are read); out `{ radios: [{ unpickable?, first?, at? }], freeSerial?, own? }`.
 #[wasm_bindgen(js_name = configRadioPicks)]
 pub fn config_radio_picks(json: &str, i: i32, found: &str) -> String {
-    let found: Vec<trunk_app::config::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
+    let found: Vec<trunk_app::protocol::FoundRadio> = serde_json::from_str(found).unwrap_or_default();
     let c = read(json).unwrap_or_default();
     serde_json::json!(c.radio_picks(usize::try_from(i).ok(), &found)).to_string()
 }
@@ -256,26 +332,26 @@ pub fn place_sources_js(json: &str) -> String {
 }
 
 /// Better centres and rates for the sources than they have ([`trunk_app::config::Config::advice`]):
-/// `found` a JSON array, each source's found radio (`{ rates?, rateRange? }`, or null); `heard`
+/// `found` a JSON array, what each source's radio said it is (a found radio's `caps`, or null); `heard`
 /// JSON `{ <shortName>: [{ hz, weight }] }`, what each system was heard on (its calls). Out the
 /// advice's JSON, or `null` when there's none.
 #[wasm_bindgen(js_name = configAdvice)]
 pub fn config_advice(json: &str, found: &str, heard: &str) -> String {
-    let found: Vec<Option<trunk_app::rates::Rates>> = serde_json::from_str::<Vec<serde_json::Value>>(found).unwrap_or_default().iter().map(trunk_app::rates::Rates::from_found).collect();
+    let found: Vec<Option<trunk_app::rates::Rates>> = serde_json::from_str::<Vec<Option<Caps>>>(found).unwrap_or_default().into_iter().map(|c| c.and_then(|c| c.rates)).collect();
     let heard: trunk_app::config::Heard = serde_json::from_str(heard).unwrap_or_default();
     read(json).ok().and_then(|c| c.advice(&found, &heard)).map_or_else(|| "null".into(), |a| serde_json::json!(a).to_string())
 }
 
-/// What a found radio's JSON (`{ rates?, rateRange? }`; "" or `null`: not known) says it runs at.
-fn found_rates(found: &str) -> Option<trunk_app::rates::Rates> {
-    serde_json::from_str::<serde_json::Value>(found).ok().and_then(|v| trunk_app::rates::Rates::from_found(&v))
+/// What a radio said it runs at, from what it said it is (`caps`, a found radio's [`Caps`] JSON; "" or `null`: not known).
+fn found_rates(caps: &str) -> Option<trunk_app::rates::Rates> {
+    serde_json::from_str::<Option<Caps>>(caps).ok().flatten().and_then(|c| c.rates)
 }
 
 /// The rates a source of kind `kind` may run at ([`trunk_app::rates::offered`]): its radio's
-/// (`found`, its JSON), else its kind's, the usual first.
+/// (`found`, its [`Caps`] JSON), else its kind's, the usual first.
 #[wasm_bindgen(js_name = sourceRates)]
 pub fn source_rates(kind: &str, found: &str) -> Vec<u32> {
-    trunk_app::rates::offered(kind, found_rates(found).as_ref())
+    trunk_app::config::SourceInfo::of(kind).map_or_else(Vec::new, |k| trunk_app::rates::offered(k, found_rates(found).as_ref()))
 }
 
 /// The inputs a source of kind `kind` picks from, by number (a HydraSDR's); none for the others.
@@ -284,7 +360,186 @@ pub fn source_inputs(kind: &str) -> Vec<String> {
     if kind == "hydrasdr" { trunk_app::config::HYDRASDR_INPUTS.map(String::from).to_vec() } else { vec![] }
 }
 
-/// Whether the radio (`found`, its JSON) runs at `hz`: true when it didn't say.
+/// The channel a carrier heard at `hz` is on, whole Hz ([`trunk_app::found::channel_hz`]).
+#[wasm_bindgen(js_name = channelHz)]
+pub fn channel_hz(hz: f64) -> f64 {
+    trunk_app::found::channel_hz(hz)
+}
+
+/// The key of the license on `hz` in a system's `fcc` ([`trunk_app::config::fcc_key`]).
+#[wasm_bindgen(js_name = fccKey)]
+pub fn fcc_key(hz: f64) -> String {
+    trunk_app::config::fcc_key(hz)
+}
+
+/// What to look licenses up for ([`trunk_app::licenses::of_signals`]): the monitored system's `controls`, Hz, then
+/// the signals found (JSON, the `found` message's): JSON `[{ freqHz, widthHz? }]`.
+#[wasm_bindgen(js_name = licenseSignals)]
+pub fn license_signals(controls: &[f64], found: &str) -> String {
+    serde_json::json!(trunk_app::licenses::of_signals(controls, serde_json::from_str::<Vec<trunk_app::found::Reading>>(found).unwrap_or_default())).to_string()
+}
+
+/// The kinds of signal the survey can listen to ([`trunk_core::identify::Kind::monitored`]), JSON.
+#[wasm_bindgen(js_name = monitoredKinds)]
+pub fn monitored_kinds() -> String {
+    use trunk_core::identify::Kind;
+    serde_json::json!(Kind::ALL.into_iter().filter(|k| k.monitored()).collect::<Vec<_>>()).to_string()
+}
+
+/// Whether a source of kind `from` (an [`trunk_core::trunk::OriginKind`]'s name) may name what is `named` already, by
+/// `was` (an `Origin`, JSON; "": not known): [`trunk_core::trunk::may_name`].
+#[wasm_bindgen(js_name = mayName)]
+pub fn may_name(named: bool, was: &str, from: &str) -> bool {
+    let was: Option<trunk_core::trunk::Origin> = serde_json::from_str(was).ok();
+    trunk_core::trunk::OriginKind::from_name(from).is_some_and(|from| trunk_core::trunk::may_name(named, was.as_ref(), from))
+}
+
+/// A site's name from somewhere else as a config keeps one ([`trunk_app::config::clean_site_name`]).
+#[wasm_bindgen(js_name = cleanSiteName)]
+pub fn clean_site_name(name: &str) -> String {
+    trunk_app::config::clean_site_name(name)
+}
+
+/// `want` as a name for a new site of system `system` (JSON, in config `json` or not yet) that Start takes
+/// ([`Config::free_site_name`]).
+#[wasm_bindgen(js_name = configFreeSiteName)]
+pub fn config_free_site_name(json: &str, system: &str, want: &str, sep: &str) -> String {
+    read(json).unwrap_or_default().free_site_name(&serde_json::from_str(system).unwrap_or_default(), None, want, sep)
+}
+
+/// Whether two identities (JSON) of one system may be one site ([`trunk_core::trunk::Identity::same_site`]).
+#[wasm_bindgen(js_name = siteAgrees)]
+pub fn site_agrees(a: &str, b: &str) -> bool {
+    let id = |x: &str| serde_json::from_str(x).map(|s| trunk_core::trunk::Identity::of_site(&s)).unwrap_or_default();
+    id(a).same_site(&id(b))
+}
+
+/// Which of system `system`'s (JSON) sites, by place, each of `listed` (JSON `[ListedSite]`) is, null: none of them
+/// ([`trunk_app::sites::sites_listed`]). `heard`: JSON `[[siteId, identity]]`, what the sites running say of themselves.
+#[wasm_bindgen(js_name = sitesListed)]
+pub fn sites_listed(system: &str, heard: &str, listed: &str) -> String {
+    let heard: Vec<(trunk_core::trunk::SiteId, trunk_recorder_plugin::SiteIdentity)> = serde_json::from_str(heard).unwrap_or_default();
+    let listed: Vec<trunk_app::sites::ListedSite> = serde_json::from_str(listed).unwrap_or_default();
+    serde_json::json!(trunk_app::sites::sites_listed(&serde_json::from_str(system).unwrap_or_default(), &heard.into_iter().collect(), &listed)).to_string()
+}
+
+/// SmartNet's fixed band plan for a site on control channels `ccs` (Hz), rebanded or a splinter one:
+/// [`trunk_core::smartnet::plan::fixed_plan`].
+#[wasm_bindgen(js_name = smartnetFixedPlan)]
+pub fn smartnet_fixed_plan(ccs: &[f64], rebanded: bool, splinter: bool) -> Option<String> {
+    trunk_core::smartnet::plan::fixed_plan(ccs, rebanded, splinter).map(str::to_string)
+}
+
+/// The systems' ids of config `json` as the recorder numbers them ([`Config::assign_system_ids`]): JSON
+/// `{ systems, conventional, next }`; none: it isn't a config.
+#[wasm_bindgen(js_name = configSystemIds)]
+pub fn config_system_ids(json: &str) -> Option<String> {
+    let c = read(json).ok()?;
+    let (systems, conventional): (Vec<_>, Vec<_>) = (c.systems.iter().map(|s| s.id).collect(), c.conventional.iter().map(|v| v.id).collect());
+    Some(serde_json::json!({ "systems": systems, "conventional": conventional, "next": c.next_system_id }).to_string())
+}
+
+/// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
+#[wasm_bindgen]
+pub struct Owners(Config);
+
+#[wasm_bindgen]
+impl Owners {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> Owners {
+        Owners(read(json).unwrap_or_default())
+    }
+    /// Whose `hz` is already ([`Config::owner_of`]): JSON `{ shortName, control }`, or none.
+    #[wasm_bindgen(js_name = ownerOf)]
+    pub fn owner_of(&self, hz: f64) -> Option<String> {
+        self.0.owner_of(hz).map(|o| serde_json::json!(o).to_string())
+    }
+    /// The trunked system signal `reading` (JSON) may be of ([`Config::maybe_of`]), its short name: `heard` JSON
+    /// `[[systemId, [identity]]]`, what each running system's sites said of themselves.
+    #[wasm_bindgen(js_name = maybeOf)]
+    pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
+        let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
+        self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+}
+
+/// What copy `copy` of plugin `id` goes by in delay rules, problems and its data folder ([`CopyId::label`]).
+#[wasm_bindgen(js_name = copyLabel)]
+pub fn copy_label(id: &str, copy: u32) -> String {
+    CopyId(copy).label(id)
+}
+
+/// A label's plugin and copy ([`CopyId::parse`]): JSON `{ id, copy }`.
+#[wasm_bindgen(js_name = parseLabel)]
+pub fn parse_label(label: &str) -> String {
+    let (id, copy) = CopyId::parse(label);
+    serde_json::json!({ "id": id, "copy": copy }).to_string()
+}
+
+/// A plugin as the config starts it, one copy, off ([`PluginSetup`]'s default), as JSON.
+#[wasm_bindgen(js_name = newPluginSetup)]
+pub fn new_plugin_setup() -> String {
+    serde_json::json!(PluginSetup::default()).to_string()
+}
+
+/// A plugin's setup (JSON) with another copy, named `name` ([`PluginSetup::add_copy`]): JSON `{ setup, copy }`, its number.
+#[wasm_bindgen(js_name = addCopy)]
+pub fn add_copy(setup_json: &str, name: &str) -> String {
+    let mut setup: PluginSetup = serde_json::from_str(setup_json).unwrap_or_default();
+    let copy = setup.add_copy(name);
+    serde_json::json!({ "setup": setup, "copy": copy }).to_string()
+}
+
+/// A config (JSON) without what names a copy of a plugin it no longer has ([`Config::drop_gone_copies`],
+/// as the recorder takes any edit), or none if it can't be read.
+#[wasm_bindgen(js_name = configDropGoneCopies)]
+pub fn config_drop_gone_copies(json: &str) -> Option<String> {
+    let mut c = read(json).ok()?;
+    c.drop_gone_copies();
+    serde_json::to_string(&c).ok()
+}
+
+/// Some system that records names encryption keys, so a call may be decrypted ([`Config::has_keys`]).
+#[wasm_bindgen(js_name = configHasKeys)]
+pub fn config_has_keys(json: &str) -> bool {
+    read(json).is_ok_and(|c| c.has_keys())
+}
+
+/// What a plugin subscribed to `topics` (JSON, their names) takes ([`trunk_app::plugins::Takes`]): JSON `{ decrypted, delayed }`.
+#[wasm_bindgen(js_name = pluginTakes)]
+pub fn plugin_takes(topics: &str) -> String {
+    let topics: Vec<trunk_recorder_plugin::Topic> = serde_json::from_str(topics).unwrap_or_default();
+    serde_json::json!(trunk_app::plugins::Takes::of(&topics)).to_string()
+}
+
+/// Whether version `a` is newer than `b` ([`trunk_app::versions::newer`]).
+#[wasm_bindgen(js_name = newerVersion)]
+pub fn newer_version(a: &str, b: &str) -> bool {
+    trunk_app::versions::newer(a, b)
+}
+
+/// A config's delay rules ([`trunk_app::delay::Delays`]), read once for every plugin and system asked of.
+#[wasm_bindgen]
+pub struct DelayRules(Config, trunk_app::delay::Delays);
+
+#[wasm_bindgen]
+impl DelayRules {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> DelayRules {
+        let c = read(json).unwrap_or_default();
+        let delays = trunk_app::delay::Delays::of(&c);
+        DelayRules(c, delays)
+    }
+    /// What they come to for the plugin copy `label` on `system` (its short name): JSON
+    /// [`trunk_app::delay::InEffect`]; none for a system the config hasn't.
+    #[wasm_bindgen(js_name = inEffect)]
+    pub fn in_effect(&self, label: &str, system: &str) -> Option<String> {
+        let id = self.0.id_of(system)?;
+        serde_json::to_string(&self.1.in_effect(label, id)).ok()
+    }
+}
+
+/// Whether the radio (`found`, its [`Caps`] JSON) runs at `hz`: true when it didn't say.
 #[wasm_bindgen(js_name = rateOk)]
 pub fn rate_ok(hz: f64, found: &str) -> bool {
     found_rates(found).is_none_or(|r| r.allows(hz))
@@ -320,6 +575,14 @@ pub fn channels_write(json: &str) -> String {
 /// Each conventional mode and what a row of it can say ([`ConvMode`]'s questions), in the order Setup
 /// lists them: JSON `[{ mode, name, codeName?, takesCode, matchesTalkgroup, airNamesTalkgroup, analog,
 /// analogReceiver, hasFm, slotted }]`.
+/// Where a source's samples can be lost (the status's `lost`, trunk-app's LossKind), for the
+/// dashboard to say as the log does: JSON `[{ kind, label, cause }]`.
+#[wasm_bindgen(js_name = lossKinds)]
+pub fn loss_kinds() -> String {
+    let kinds: Vec<_> = trunk_app::protocol::LossKind::ALL.iter().map(|&k| serde_json::json!({ "kind": k, "label": k.label(), "cause": k.cause() })).collect();
+    serde_json::to_string(&kinds).unwrap_or_default()
+}
+
 #[wasm_bindgen(js_name = convModes)]
 pub fn conv_modes() -> String {
     let modes: Vec<_> = ConvMode::ALL
@@ -407,8 +670,10 @@ pub fn signal_problem(json: &str) -> Option<String> {
 pub fn signal_note(json: &str) -> String {
     use trunk_core::dsp::inband::{pattern::PatternKind, signal::tolerance_note};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    let Some(kind) = PatternKind::from_name(&d.pattern) else { return String::new() };
-    tolerance_note(kind, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
+    if *d.pattern == PatternKind::Other {
+        return String::new();
+    }
+    tolerance_note(*d.pattern, &d.tones_hz.iter().map(|&f| f as f32).collect::<Vec<_>>(), d.knox, d.extra_tolerance_pct as f32)
 }
 
 /// A signal (JSON) in words, as the recorder logs a pattern heard: "two-tone
@@ -418,7 +683,10 @@ pub fn signal_note(json: &str) -> String {
 pub fn signal_text(json: &str, kind: bool) -> String {
     use trunk_core::dsp::inband::pattern::{describe, describe_detail, PatternKind};
     let Ok(d) = serde_json::from_str::<trunk_app::config::SignalDef>(json) else { return String::new() };
-    let Some(k) = PatternKind::from_name(&d.pattern) else { return String::new() };
+    let k = *d.pattern;
+    if k == PatternKind::Other {
+        return String::new();
+    }
     let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
     let (hz, lengths) = (f32s(&d.tones_hz), f32s(&d.lengths_s));
     if kind { describe(k, &hz, &lengths, &d.digits, d.knox, 0, None) } else { describe_detail(k, &hz, &lengths, &d.digits, 0, None) }
@@ -435,19 +703,9 @@ pub fn signal_id(text: &str) -> String {
 /// it), step by step: JSON `[{ hz: [..], s }]`.
 #[wasm_bindgen(js_name = toneSteps)]
 pub fn tone_steps(json: &str) -> String {
-    use trunk_core::dsp::inband::pattern::{steps, PatternKind};
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct Spec {
-        pattern: String,
-        tones: Vec<f32>,
-        lengths: Vec<f32>,
-        digits: String,
-        knox: bool,
-        cycles: u32,
-    }
-    let Ok(p) = serde_json::from_str::<Spec>(json) else { return "[]".into() };
-    let Some(kind) = PatternKind::from_name(&p.pattern) else { return "[]".into() };
-    let out: Vec<serde_json::Value> = steps(kind, &p.tones, &p.lengths, &p.digits, p.knox, p.cycles).into_iter().map(|s| serde_json::json!({ "hz": s.hz, "s": s.s })).collect();
+    use trunk_core::dsp::inband::pattern::steps;
+    let Ok(p) = serde_json::from_str::<trunk_recorder_plugin::TonePattern>(json) else { return "[]".into() };
+    let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
+    let out: Vec<serde_json::Value> = steps(p.pattern, &f32s(&p.tones), &f32s(&p.lengths), &p.digits, p.knox, p.cycles).into_iter().map(|s| serde_json::json!({ "hz": s.hz, "s": s.s })).collect();
     serde_json::Value::from(out).to_string()
 }

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::iq_capture;
+use crate::{http, iq_capture};
 use crate::toolkit::{hex, sha256_hex};
 use crate::{die, Args};
 use trunk_core::trunk::frames::VoiceFrame;
@@ -41,7 +41,8 @@ use trunk_core::trunk::frames::VoiceFrame;
 const EXPECTED: &str = "corpus/expected";
 const CACHE: &str = "captures/.corpus";
 const BASE: &str = "https://iq.trunkrecorder.pro/blobs/";
-const API: &str = "https://trunkrecorder.pro/corpus/api/v1";
+/// The corpus's service (a capture is sent to it: [`crate::iq_send`]).
+pub const API: &str = "https://trunkrecorder.pro/corpus/api/v1";
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Manifest {
@@ -104,15 +105,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
 
 /// `url`'s text; None if it isn't there.
 fn get_text(url: &str) -> Result<Option<String>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into();
-    let mut r = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    if r.status().as_u16() == 404 {
-        return Ok(None);
-    }
-    if !r.status().is_success() {
-        return Err(format!("{url}: {}", r.status()));
-    }
-    r.body_mut().read_to_string().map(Some).map_err(|e| format!("{url}: {e}"))
+    http::find(url, 10 << 20, None)?.map(|b| String::from_utf8(b).map_err(|_| format!("{url}: not text"))).transpose()
 }
 
 /// The list of captures, from the service or a file.
@@ -193,12 +186,11 @@ fn fetch(base: &str, cache: &Path, f: &FileRef) -> Result<PathBuf, String> {
     let have = fs::metadata(&part).map_or(0, |m| m.len());
     if have < f.bytes {
         let url = format!("{base}{}", f.sha256);
-        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into();
-        let mut req = agent.get(&url);
+        let mut req = http::agent(None).get(&url);
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }
-        let mut r = req.call().map_err(|e| format!("{url}: {e}"))?;
+        let mut r = req.call().map_err(|e| http::unreachable(&url, e))?;
         let resumed = r.status().as_u16() == 206;
         if !resumed && r.status().as_u16() != 200 {
             return Err(format!("{url}: {}", r.status()));

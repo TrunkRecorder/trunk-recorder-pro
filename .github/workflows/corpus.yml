@@ -35,3 +35,11 @@ jobs:
         run: target/release/trunk-pro tool corpus run --out /tmp/corpus --tier voice && target/release/trunk-pro tool corpus run --out /tmp/corpus-control --tier control
       - if: github.event_name != 'pull_request'
         run: target/release/trunk-pro tool corpus run --out /tmp/corpus
+      # Each run's reports, kept to look back on (the run's page shows only its own).
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-report-${{ github.run_number }}
+          path: /tmp/corpus*.report.*
+          if-no-files-found: ignore
+          retention-days: 90

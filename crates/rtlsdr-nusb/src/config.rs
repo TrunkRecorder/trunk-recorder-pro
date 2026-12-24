@@ -97,10 +97,12 @@ impl Settings {
                 "must be in 1..=1766000000; the actual minimum depends on the tuner and direct sampling",
             ));
         }
-        if !(900_001..=3_200_000).contains(&self.sample_rate_hz) {
+        if !((225_001..=300_000).contains(&self.sample_rate_hz)
+            || (900_001..=3_200_000).contains(&self.sample_rate_hz))
+        {
             return Err(Error::invalid_config(
                 "sample_rate_hz",
-                "must be in 900001..=3200000 samples/s",
+                "must be in 225001..=300000 or 900001..=3200000 samples/s",
             ));
         }
         if let GainConfig::Manual(db) = self.gain
@@ -245,7 +247,7 @@ mod tests {
         for hz in [0, 1_766_000_001, u64::MAX] {
             assert!(Config::builder().frequency_hz(hz).build().is_err());
         }
-        for rate in [0, 900_000, 3_200_001, u32::MAX] {
+        for rate in [0, 225_000, 300_001, 900_000, 3_200_001, u32::MAX] {
             assert!(Config::builder().sample_rate_hz(rate).build().is_err());
         }
         for gain in [f32::NAN, f32::INFINITY, -0.1, 52.6] {
@@ -264,6 +266,11 @@ mod tests {
     fn sample_rate_limits_are_independent_of_ppm() {
         for ppm in [-488, -100, 0, 100, 488] {
             for (rate, accepted) in [
+                (225_000, false),
+                (225_001, true),
+                (256_000, true),
+                (300_000, true),
+                (300_001, false),
                 (900_000, false),
                 (900_001, true),
                 (3_200_000, true),

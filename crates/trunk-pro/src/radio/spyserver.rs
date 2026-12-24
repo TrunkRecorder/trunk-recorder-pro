@@ -15,16 +15,16 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use num_complex::Complex32;
 use trunk_app::config::SampleFormat;
+use trunk_core::dsp::iq16::I16Scale;
 
-use super::net::{timed_out, CONNECT, POLL, SILENT};
+use super::net::{timed_out, CONNECT, POLL};
 use super::{Caps, Deadline, Rates};
-use crate::sdr::{Applied, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
+use crate::sdr::{pump, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
 
 #[derive(Clone, Debug)]
 pub struct SpyserverConfig {
@@ -294,20 +294,26 @@ fn parse_sync(b: &[u8]) -> Result<ClientSync, String> {
     Ok(ClientSync { can_control: w(0) != 0, gain: w(1), device_center_hz: f64::from(w(2)) })
 }
 
-/// A sample message as complex floats in `out` (full scale ±1), with the gain the server applied divided
-/// out (`gain`: linear).
-fn decode(kind: u16, body: &[u8], gain: f32, out: &mut Vec<Complex32>) -> Result<(), String> {
+/// A sample message as the block to send, the gain the server applied (`gain`: linear) divided out:
+/// 16-bit samples as they came, read at a full scale that takes it out ([`I16Scale::with_gain`], made
+/// float as the channelizer takes them); 8-bit and float ones as complex floats (full scale ±1), as a
+/// capture file's are read. (A part of a sample at the end is not one.)
+fn block(kind: u16, body: &[u8], gain: f32, sink: &Sink) -> Result<Block, String> {
     let format = match kind {
         MSG_UINT8_IQ => SampleFormat::Cu8,
         MSG_INT16_IQ => SampleFormat::Cs16,
         MSG_FLOAT_IQ => SampleFormat::Cf32,
         other => return Err(format!("a sample message of type {other}, which isn't read here")),
     };
-    // (As a capture file's samples are read, the gain the server applied divided out.)
+    if format == SampleFormat::Cs16 {
+        let mut iq = sink.i16_buffer(body.len() / 2);
+        iq.vec().extend(trunk_app::samples::i16s(&body[..body.len() / 4 * 4]));
+        return Ok(Block::I16 { iq, scale: I16Scale::BITS16.with_gain(gain) });
+    }
     let k = 1.0 / gain;
-    out.clear();
-    out.extend(trunk_app::samples::to_iq(format, body).into_iter().map(|c| c * k));
-    Ok(())
+    let mut iq = sink.iq_buffer(body.len() / format.bytes_per_sample());
+    iq.vec().extend(trunk_app::samples::to_iq(format, body).into_iter().map(|c| c * k));
+    Ok(Block::Iq(iq))
 }
 
 // --- the connection ----------------------------------------------------------------------------
@@ -447,15 +453,10 @@ fn handshake(sock: &mut TcpStream, name: &str) -> Result<(Info, ClientSync, Vec<
     }
 }
 
-/// What the SpyServer at `server` (`host:port`) is remembered by ([`super::remember`]).
-pub fn key(server: &str) -> String {
-    super::net::key("spyserver", server)
-}
-
 impl Info {
     /// What it said of the receiver behind it, as a radio's [`Caps`]: its model, the rates it offers, its gain steps (0 up).
     fn caps(&self) -> Caps {
-        Caps { model: self.model(), rates: Rates::List(self.offered()), gains: trunk_app::gain::Reported { steps: (0..=self.max_gain).map(f64::from).collect(), ..Default::default() } }
+        Caps { model: self.model(), rates: Some(Rates::List(self.offered())), gains: trunk_app::gain::Reported { steps: (0..=self.max_gain).map(f64::from).collect(), ..Default::default() }, ..Default::default() }
     }
 }
 
@@ -467,7 +468,7 @@ fn hello(name: &str, server: &str) -> Result<(TcpStream, Info, ClientSync, Vec<u
     if info.device == 0 {
         return Err(format!("{name}: the server has no receiver attached"));
     }
-    super::remember(&key(server), info.caps());
+    super::remember("spyserver", server, info.caps());
     Ok((sock, info, sync, pending))
 }
 
@@ -480,6 +481,8 @@ pub fn ask(server: &str) -> Result<Caps, String> {
 /// Connect, introduce, and settle what the stream will be (the stage, the format, where the window can sit).
 fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
     let name = cfg.name();
+    // (Tried again: what was noted of another client having it is forgotten until it's found so again.)
+    super::noted("spyserver", &cfg.server, None);
     let (sock, info, sync, pending) = hello(&name, &cfg.server)?;
     let rates = info.rates();
     let Some(&(stage, rate)) = rates.iter().find(|&&(_, r)| (r - cfg.rate_hz).abs() < 1.0) else {
@@ -512,12 +515,15 @@ fn connect(cfg: &SpyserverConfig) -> Result<(Client, Vec<u8>), String> {
         client.gain_index = sync.gain;
         let slack = info.slack_hz(rate);
         if (cfg.center_hz - client.device_center).abs() > slack + 1000.0 {
-            return Err(format!(
+            let e = format!(
                 "{name}: another client has the receiver, on {:.3} MHz, and a second can only move its window within ±{:.0} kHz of that: {:.3} MHz is out of reach until that client lets go",
                 client.device_center / 1e6,
                 slack / 1e3,
                 cfg.center_hz / 1e6
-            ));
+            );
+            // (Something else has it: noted, as a radio on USB another program has.)
+            super::noted("spyserver", &cfg.server, Some(&e));
+            return Err(e);
         }
     }
     Ok((client, pending))
@@ -565,9 +571,6 @@ impl Radio for SpyserverConfig {
             self.gain = n;
         }
     }
-    fn gain(&self) -> Option<Gain> {
-        Some(Gain::Step(self.gain))
-    }
     fn stream_once(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, ctl: Option<&Control>) -> Result<(), String> {
         stream_once(self, sink, stop, ctl)
     }
@@ -580,7 +583,12 @@ fn stream_once(cfg: &SpyserverConfig, sink: &mut Sink, stop: &AtomicBool, ctl: O
         super::open(&name, Deadline::Loads, false, move || connect(&cfg))?
     };
     sink.opened(format!("{:08X}", client.info.serial), client.info.model());
-    let result = start(&mut client, cfg).and_then(|()| run(&mut client, pending, sink, stop, ctl, cfg.center_hz));
+    sink.holds("spyserver", &cfg.server);
+    let result = start(&mut client, cfg).and_then(|()| {
+        // (The step it ended up at: clamped to the server's highest, or another client's.)
+        sink.gained(Some(Gain::Step(client.gain_index)));
+        run(&mut client, pending, sink, stop, ctl, cfg.center_hz)
+    });
     client.shutdown();
     result
 }
@@ -588,72 +596,70 @@ fn stream_once(cfg: &SpyserverConfig, sink: &mut Sink, stop: &AtomicBool, ctl: O
 fn run(c: &mut Client, mut pending: Vec<u8>, sink: &mut Sink, stop: &AtomicBool, ctl: Option<&Control>, center_hz: f64) -> Result<(), String> {
     c.sock.set_read_timeout(Some(POLL)).map_err(|e| format!("{}: {e}", c.name))?;
     let mut buf = vec![0u8; 64 << 10];
-    let mut samples: Vec<Complex32> = Vec::new();
-    let mut silence = Silence::new(SILENT);
     let mut pinged = Instant::now();
     // Messages the server skipped (it does when a client falls behind) show as a gap in the sequence.
     let mut last_seq: Option<u32> = None;
     let mut last_len = 0u64;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if let Some(ctl) = ctl {
-            match ctl.apply(c, center_hz, sink) {
+    pump(
+        sink,
+        stop,
+        ctl,
+        Silence::new(Silence::LINK),
+        c,
+        |c, ctl, sink| ctl.apply(c, center_hz, sink).map_err(|e| format!("{}: {e}", c.name)),
+        |c, sink, silence, _| {
+            if pinged.elapsed() >= PING_EVERY {
+                pinged = Instant::now();
+                c.ping()?;
+            }
+            match c.sock.read(&mut buf) {
+                Ok(0) => return Err(format!("{}: the server closed the connection (another client may have taken the receiver, or it lost it)", c.name)),
+                Ok(n) => {
+                    silence.heard(Instant::now());
+                    pending.extend_from_slice(&buf[..n]);
+                }
+                Err(e) if timed_out(&e) => silence.check(&c.name, Instant::now())?,
                 Err(e) => return Err(format!("{}: {e}", c.name)),
-                Ok(Applied::Closed) => return Ok(()),
-                Ok(_) => {}
             }
-        }
-        if pinged.elapsed() >= PING_EVERY {
-            pinged = Instant::now();
-            c.ping()?;
-        }
-        match c.sock.read(&mut buf) {
-            Ok(0) => return Err(format!("{}: the server closed the connection (another client may have taken the receiver, or it lost it)", c.name)),
-            Ok(n) => {
-                silence.heard(Instant::now());
-                pending.extend_from_slice(&buf[..n]);
-            }
-            Err(e) if timed_out(&e) => silence.check(&c.name, Instant::now())?,
-            Err(e) => return Err(format!("{}: {e}", c.name)),
-        }
-        let mut at = 0;
-        while let Some((h, total)) = next_message(&pending[at..]).map_err(|e| format!("{}: {e}", c.name))? {
-            let body = &pending[at + MSG_HEADER..at + total];
-            at += total;
-            match h.kind {
-                MSG_UINT8_IQ | MSG_INT16_IQ | MSG_FLOAT_IQ => {
-                    decode(h.kind, body, 10f32.powf(f32::from(h.flags) / 20.0), &mut samples).map_err(|e| format!("{}: {e}", c.name))?;
-                    let mut dropped = 0;
-                    if let Some(prev) = last_seq {
-                        let gap = h.sequence.wrapping_sub(prev).wrapping_sub(1);
-                        // (A big jump is a counter that started over, not that many lost messages.)
-                        if gap > 0 && gap < 1000 {
-                            dropped = u64::from(gap) * last_len;
+            let mut at = 0;
+            while let Some((h, total)) = next_message(&pending[at..]).map_err(|e| format!("{}: {e}", c.name))? {
+                let body = &pending[at + MSG_HEADER..at + total];
+                at += total;
+                match h.kind {
+                    MSG_UINT8_IQ | MSG_INT16_IQ | MSG_FLOAT_IQ => {
+                        let block = block(h.kind, body, 10f32.powf(f32::from(h.flags) / 20.0), sink).map_err(|e| format!("{}: {e}", c.name))?;
+                        let mut dropped = 0;
+                        if let Some(prev) = last_seq {
+                            let gap = h.sequence.wrapping_sub(prev).wrapping_sub(1);
+                            // (A big jump is a counter that started over, not that many lost messages.)
+                            if gap > 0 && gap < 1000 {
+                                dropped = u64::from(gap) * last_len;
+                            }
+                        }
+                        last_seq = Some(h.sequence);
+                        last_len = block.len() as u64;
+                        if !sink.send(block, dropped, silence.last()) {
+                            return Ok(false);
                         }
                     }
-                    last_seq = Some(h.sequence);
-                    last_len = samples.len() as u64;
-                    if !sink.iq(&samples, dropped, silence.last()) {
-                        return Ok(());
+                    MSG_CLIENT_SYNC => {
+                        if let Ok(s) = parse_sync(body) {
+                            c.adopt(&s);
+                        }
                     }
+                    _ => {}
                 }
-                MSG_CLIENT_SYNC => {
-                    if let Ok(s) = parse_sync(body) {
-                        c.adopt(&s);
-                    }
-                }
-                _ => {}
             }
-        }
-        pending.drain(..at);
-    }
+            pending.drain(..at);
+            Ok(true)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use num_complex::Complex32;
     use std::net::TcpListener;
 
     fn message(kind: u16, flags: u16, sequence: u32, body: &[u8]) -> Vec<u8> {
@@ -754,23 +760,33 @@ mod tests {
 
     #[test]
     fn samples_are_scaled_to_full_scale_with_the_servers_gain_taken_out() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        let sink = Sink::new(0, tx, 1e6, true);
+        // The block as floats, whatever it was sent as.
+        let read = |kind: u16, body: &[u8], gain: f32| match block(kind, body, gain, &sink).unwrap() {
+            Block::Iq(iq) => iq.to_vec(),
+            Block::I16 { iq, scale } => {
+                let mut x = vec![Complex32::default(); iq.len() / 2];
+                trunk_core::dsp::iq16::to_iq(&iq, scale, &mut x);
+                x
+            }
+            _ => panic!("neither float nor 16-bit"),
+        };
         // As a capture file's samples are read (8-bit offset around 127.5, as an RTL-SDR's).
-        let mut out = Vec::new();
-        decode(MSG_UINT8_IQ, &[255, 0], 1.0, &mut out).unwrap();
-        assert_eq!(out, vec![Complex32::new(1.0, -1.0)]);
+        assert_eq!(read(MSG_UINT8_IQ, &[255, 0], 1.0), vec![Complex32::new(1.0, -1.0)]);
         // 20 dB of gain applied by the server is a factor of ten to divide out.
-        decode(MSG_UINT8_IQ, &[255, 0], 10.0, &mut out).unwrap();
-        assert_eq!(out, vec![Complex32::new(0.1, -0.1)]);
+        assert_eq!(read(MSG_UINT8_IQ, &[255, 0], 10.0), vec![Complex32::new(0.1, -0.1)]);
         let i16s: Vec<u8> = [16384i16, -32768].iter().flat_map(|v| v.to_le_bytes()).collect();
-        decode(MSG_INT16_IQ, &i16s, 1.0, &mut out).unwrap();
-        assert_eq!(out, vec![Complex32::new(0.5, -1.0)]);
+        assert_eq!(read(MSG_INT16_IQ, &i16s, 1.0), vec![Complex32::new(0.5, -1.0)]);
+        assert_eq!(read(MSG_INT16_IQ, &i16s, 2.0), vec![Complex32::new(0.25, -0.5)]);
+        // 16-bit samples go on as they came, the server's gain in how they're read.
+        assert!(matches!(block(MSG_INT16_IQ, &i16s, 10.0, &sink), Ok(Block::I16 { ref iq, scale }) if iq[..] == [16384, -32768] && scale == I16Scale::BITS16.with_gain(10.0)));
         let floats: Vec<u8> = [0.25f32, -0.5].iter().flat_map(|v| v.to_le_bytes()).collect();
-        decode(MSG_FLOAT_IQ, &floats, 2.0, &mut out).unwrap();
-        assert_eq!(out, vec![Complex32::new(0.125, -0.25)]);
+        assert_eq!(read(MSG_FLOAT_IQ, &floats, 2.0), vec![Complex32::new(0.125, -0.25)]);
         // (A part of a sample at the end is not one.)
-        decode(MSG_UINT8_IQ, &[128, 128, 7], 1.0, &mut out).unwrap();
-        assert_eq!(out.len(), 1);
-        assert!(decode(999, &[], 1.0, &mut out).is_err());
+        assert_eq!(read(MSG_UINT8_IQ, &[128, 128, 7], 1.0).len(), 1);
+        assert_eq!(read(MSG_INT16_IQ, &[0, 0, 0, 0, 1, 2], 1.0).len(), 1);
+        assert!(block(999, &[], 1.0, &sink).is_err());
     }
 
     #[test]
@@ -849,14 +865,15 @@ mod tests {
         let address = format!("127.0.0.1:{port}");
         let caps = ask(&address).unwrap();
         assert_eq!(caps.model, "Airspy R2 / Mini");
-        assert_eq!(caps.rates, Rates::List(vec![2_500_000, 1_250_000, 625_000, 312_500, 156_250]), "whole Hz, the ones under 100 kHz left out");
+        assert_eq!(caps.rates, Some(Rates::List(vec![2_500_000, 1_250_000, 625_000, 312_500, 156_250])), "whole Hz, the ones under 100 kHz left out");
         assert_eq!((caps.gains.steps.len(), caps.gains.steps[0], caps.gains.steps[21]), (22, 0.0, 21.0), "its gain steps, 0 to its highest");
         let (_, settings) = server.join().unwrap();
         assert!(settings.is_empty(), "{settings:?}");
         assert!(ask("127.0.0.1:1").is_err(), "nothing there");
         // Remembered, as any radio is when opened: a list of radios and the gain-tuning tool read it.
-        assert_eq!(super::super::known(&key(&address)), Some(caps));
-        assert_eq!(super::super::known(&key("never.asked:5555")), None);
+        assert_eq!(super::super::known("spyserver", &address.to_uppercase()), Some(caps), "a host in any case");
+        assert_eq!(super::super::known("spyserver", "never.asked:5555"), None);
+        assert_eq!(super::super::known("rtlsdr", &address), None, "another kind's");
     }
 
     #[test]

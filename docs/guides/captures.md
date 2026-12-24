@@ -12,12 +12,13 @@ works while recording; `trunk-pro capture` on the command line needs recording s
 The **IQ capture** card at the bottom of the **RF** page records what TRP is receiving, to replay
 later or to send in when something isn't working. Pick what to capture, say whether it shows **A problem** or
 **Everything working**, add a note if you like, and press the button. Recording carries on as usual. Nothing is sent anywhere.
+The card shows what the capture you've picked takes on disk, per second and for its length, with your radios as they are set.
 
 | Capture | What it records | Use it for |
 |---|---|---|
 | **Control channel** | One site's control channel, for 30 or 60 seconds from when you press it (a DMR site: each of its frequencies) | Calls that aren't granted or followed, a control channel that decodes badly. A few MB. |
 | **Next call** | The voice channel of the next call to begin on a system, or on one talkgroup, from start to end | Calls that sound bad, are silent or go missing |
-| **Every radio** | Every radio, for 30, 60 or 120 seconds | A problem that isn't one channel's, or a known-good sample of your system to test new versions against |
+| **Radios** | Every radio, or the one you pick, for 30, 60 or 120 seconds | A problem that isn't one channel's, or a known-good sample of your system to test new versions against. One radio's is smaller, and its replay decodes only what that radio receives |
 
 A capture that waits on the air (a control channel's time, or the next call) is listed under the button with how it's
 going, and **Cancel** gives it up. A channel capture is replayed with `trunk-pro tool channel <folder>`.

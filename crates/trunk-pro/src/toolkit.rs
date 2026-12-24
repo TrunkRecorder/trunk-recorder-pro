@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 use sha2::{Digest, Sha256};
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::dsp::Channelizer;
 
 use crate::{die, Args};
@@ -37,6 +38,14 @@ impl Capture {
         cap
     }
 
+    /// The channel centres a scan tries: every `step` Hz across what the radio passes
+    /// (`--guard` Hz kept clear at each edge, the recorder's default otherwise).
+    pub fn raster(&self, a: &Args, step: f64) -> impl Iterator<Item = f64> + use<> {
+        let span = trunk_core::trunk::usable_half_width(self.fs, a.num("guard", trunk_core::trunk::DEFAULT_GUARD_HZ));
+        let (first, last) = (((self.center - span) / step).ceil() as i64, ((self.center + span) / step).floor() as i64);
+        (first..=last).map(move |k| k as f64 * step)
+    }
+
     /// Seconds of air in the capture.
     pub fn air(&self) -> f64 {
         self.iq.len() as f64 / 2.0 / self.fs
@@ -46,7 +55,7 @@ impl Capture {
     pub fn channelize(&self, chz: &mut Channelizer, mut each: impl FnMut(&Channelizer)) {
         let mut off = 0;
         while off < self.iq.len() {
-            let (used, ran) = chz.feed_u8(&self.iq[off..]);
+            let (used, ran) = chz.feed(IqSlice::U8(&self.iq[off..]));
             off += used;
             if ran {
                 each(chz);

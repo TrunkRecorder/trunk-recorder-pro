@@ -5,7 +5,7 @@
 // frequencies by their calls in the last week (the radio registry's).
 
 import { useMemo } from "react";
-import { activeSystems, foundRadio, formatMhz, sourceAdvice, type Advice, type Heard } from "./config.ts";
+import { activeSystems, formatMhz, sourceAdvice, sourceCaps, type Advice, type Heard } from "./config.ts";
 import { radioQuery, setSetupTab, setView, updateConfig, usePolled, useApp } from "./controller.ts";
 import { msps as rate } from "./fieldText.ts";
 import { Fig, Figs, Info } from "./charts.tsx";
@@ -27,22 +27,27 @@ export function heardOf(answers: [string, RadioResult | null][]): Heard {
   return out;
 }
 
-/** Advice for `c`'s sources (null: none): their radios as found, and what each trunked system was heard on. */
-export function useSourceAdvice(c: Config | null): Advice | null {
-  const s = useApp();
+/** What each of `c`'s trunked systems was heard on in the last week (null: nothing asked), asked of the registry: the advice weighs it, and a source's band shows it. */
+export function useHeard(c: Config | null): Heard {
   const names = c ? activeSystems(c).map((x) => x.shortName) : [];
   const answers = usePolled(`heard:${names.join(",")}`, () => Promise.all(names.map((n) => radioQuery({ what: "freqs", system: n, hours: HEARD_HOURS }).then((r): [string, RadioResult | null] => [n, r], (): [string, RadioResult | null] => [n, null]))), 300_000);
-  return useMemo(() => (c ? sourceAdvice(c, c.sources.map((x) => foundRadio(s.radios, x)), heardOf(answers ?? [])) : null), [c, s.radios, answers]);
+  return useMemo(() => heardOf(answers ?? []), [answers]);
 }
 
-/** What taking the advice does, a figure each with a short label: needs met, more reached, radios freed, sample rate saved. */
+/** Advice for `c`'s sources (null: none): their radios as found, and what each trunked system was heard on (`useHeard`). */
+export function useSourceAdvice(c: Config | null, heard: Heard): Advice | null {
+  const s = useApp();
+  return useMemo(() => (c ? sourceAdvice(c, c.sources.map((x) => sourceCaps(s.radios, x)), heard) : null), [c, s.radios, heard]);
+}
+
+/** What taking the advice does, a figure each with a short label: needs met, more reached, radios freed, the sample rate before and after. */
 export function adviceFigs(a: Advice): { k: string; v: string; u?: string; title?: string }[] {
   const { before: b, after: x } = a;
   const out: { k: string; v: string; u?: string; title?: string }[] = [];
   if (x.unmet < b.unmet) out.push({ k: "Systems missed", v: `${b.unmet} → ${x.unmet}`, title: "Systems or sites whose channels no source reaches" });
   if (x.reached > b.reached + 1e-9) out.push({ k: "Channels reached", v: b.reached > 0 ? `+${Math.max(1, Math.round((x.reached / b.reached - 1) * 100))}` : "more", u: b.reached > 0 ? "%" : undefined, title: "The channels the systems use, weighed by calls heard" });
   if (x.needed < b.needed) out.push({ k: "Radios needed", v: `${b.needed} → ${x.needed}` });
-  if (x.rateHz < b.rateHz - 1) out.push({ k: "Sample rate", v: `−${rate.format(b.rateHz - x.rateHz)}`, u: "MSPS", title: "Less CPU and USB" });
+  if (x.rateHz < b.rateHz - 1) out.push({ k: "Total sample rate", v: `${rate.format(b.rateHz)} → ${rate.format(x.rateHz)}`, u: "MSPS", title: "Every source's rate added up: lower takes less CPU and USB, and still reaches every channel" });
   return out;
 }
 

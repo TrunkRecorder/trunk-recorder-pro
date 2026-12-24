@@ -16,30 +16,35 @@ file name editor, the call JSON, M4A files, the archive and the RAM spool, see t
 
 In Setup these are on the **Recording** tab: the **Recorder** panel, **Call rules**, and (desktop)
 **M4A audio**. Rules marked "per system" can be overridden on each trunked or conventional system,
-in the **Recording** group of its card: call rules under **Recording**, and file names, the M4A and
+in the **Call rules** group of its card: call rules under **Recording**, and file names, the M4A and
 what's kept under **Archive** (**Keep .wav**, **Keep .m4a**, **Keep call JSON**, **Keep when a
 plugin fails**).
+
+A number outside its range is used as the nearest end of it (the log says so): see
+[Validation](README.md#validation).
 
 ## Recording keys
 
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `captureDir` | | `~/TrunkRecorderPro` | string | The recordings folder: a full path (`/data/recordings`, `C:\Recordings`), or `~/…` for the home folder. A relative path (`recordings`) won't start: it would mean a different folder to the recorder and to each plugin |
-| `prerollS` | | `1` | number | Seconds of air from before each grant added to the start of a trunked call. The interface allows 0–3 |
-| `maxRecorders` | | `32` | integer | Calls recorded at once, across all trunked systems. The interface allows 1–64 |
-| `callTimeoutS` | | `3` | number | Per system. A call ends this long after its last grant or update came in (or its last audio), s. Trunk Recorder checks once a second, so the same value there ends calls up to 2 s later. The interface allows 1–30 |
-| `conversationMode` | | `true` | bool | Per system (trunked and conventional). **Conversations**: a call holds a talkgroup's transmissions until it's quiet for `callTimeoutS`. `false`: each transmission is a call of its own, ended by its voice channel's terminator (P25, DMR, NXDN; analog: its squelch shut for 0.5 s), the next transmission's audio on its channel, or else `callTimeoutS`; so on a system with several sites the best copy of each transmission is kept. Setup suggests `false` for a system with several sites. See [multi-site](../guides/multi-site.md#calls-heard-on-several-sites) |
+| `prerollS` | | `1` | number | Seconds of air from before each grant added to the start of a trunked call, 0–3. Each radio keeps this much of its samples in memory, 0.3 s at least (what conventional calls start with), whatever it records: at 2.4 MS/s, 0.3 s used about 17 MiB less than 1 s per radio, measured on a Pi 4 and a PC. Less keeps less of the air before a grant |
+| `maxRecorders` | | `32` | integer | Calls recorded at once, across all trunked systems, 1–256 |
+| `callTimeoutS` | | `3` | number | Per system. A call ends this long after its last grant or update came in (or its last audio), s. Trunk Recorder checks once a second, so the same value there ends calls up to 2 s later. 1–30 |
+| `conversationMode` | | `true` | bool | Per system (trunked and conventional). **Conversations**: a call holds a talkgroup's transmissions until it's quiet for `callTimeoutS`. `false`: each transmission is a call of its own, ended by its voice channel's terminator (P25, DMR, NXDN; EDACS ProVoice, which sends none: its frames stopped for 0.5 s; analog: its squelch shut for 0.5 s), the next transmission's audio on its channel, or else `callTimeoutS`; so on a system with several sites the best copy of each transmission is kept. Setup suggests `false` for a system with several sites. See [multi-site](../guides/multi-site.md#calls-heard-on-several-sites) |
 | `recordUnknown` | | `true` | bool | Per system. Record talkgroups that aren't in the talkgroup file. Only matters when there is a talkgroup file; a talkgroup patched with a listed one is recorded anyway, and a conventional row with a name of its own counts as listed |
 | `recordEncrypted` | | `false` | bool | Per system. Keep calls flagged encrypted (by the grant or the talkgroup's `Mode`), with their radios, even with no audio. Encrypted transmissions are always left out of the audio, unless decrypted (see [systems.md](systems.md#encryption-keys-keys)). Config only: not in the interface |
 | `recordUnitToUnit` | | `true` | bool | Per system. Record P25 individual calls: unit-to-unit (private) and telephone interconnect |
 | `keepSilentCalls` | | `false` | bool | Per system. Keep calls with no audio (encrypted, or nothing decoded) |
 | `keepNoiseCalls` | | `false` | bool | Per system. Keep an analog conventional call that held one steady sound throughout: hiss (a squelch opened on noise) or a whistle (two carriers beating), not speech. Off, it isn't saved (`noise`). A page's tones and MDC count as content; on FM so does one long tone (an alert), on AM it's a whistle. Never dropped on a `dataOnly` system |
-| `minCallS` | | `0` | number | Per system. Delete calls with less audio than this, s, before they're uploaded. `0` keeps all. The interface allows 0–60 |
-| `maxCallS` | | `0` | number | Per system. Save a call this long and carry on in a new one, s; nothing is lost. `0`: parts of 600 s, so a stuck carrier never records without bound. The interface allows 0–3600 |
-| `minTransmissionS` | | `0` | number | Per system. Leave out transmissions shorter than this (key-ups, data bursts), s. `0` keeps all. The interface allows 0–10 |
+| `minCallS` | | `0` | number | Per system. Delete calls with less audio than this, s, before they're uploaded. `0` keeps all. 0–60 |
+| `maxCallS` | | `0` | number | Per system. Save a call this long and carry on in a new one, s; nothing is lost. `0`: parts of 600 s, so a stuck carrier never records without bound. 0–3600 |
+| `minTransmissionS` | | `0` | number | Per system. Leave out transmissions shorter than this (key-ups, data bursts), s. `0` keeps all. 0–10 |
 | `normalizeAudio` | | `true` | bool | Per system. Bring every call's speech to the same loudness (about −14 LUFS, peaks limited to −2.5 dBFS) |
-| `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. Applied up to ±40; the interface allows ±20 |
+| `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. ±20 |
 | `analogLevelDb` | | `0` | number | Per system. The same for analog calls |
+| `denoiseDb` | | `0` | number | Per system, 0–30, whole dB. Desktop. Analog calls' steady noise (hiss) reduced by up to this in the `.m4a` made of each, trunked and conventional; `0` is off. The `.wav` and live audio stay as received; a conventional channel's own `denoiseDb` wins. See [Noise reduction](../guides/recordings.md#noise-reduction) |
+| `toneSteadyDb` | | `12` | number | Per system, 6–20. How much a tone's level may vary, dB, and still count as one. A tone that fades or dips is missed at a low value: a patched analog feed's tones are the usual case. Raise it for such a system. A tone already within the limit is detected the same at any value, so raising it only adds tones that were missed; but the limit is also what keeps a held vowel or a whistle from reading as a tone, so lower it (to 6, the limit before 12 became the default) for a system whose speech reads as tones. Affects tone detection only, not the saved audio |
 | `archiveWav` | | `true` | bool | Per system. **Keep .wav**: keep each call's `.wav` once the plugins are done with it. `false`: deleted then (with no plugin, never written) |
 | `archiveM4a` | | `false` | bool | Per system. **Keep .m4a**: keep an `.m4a` of each call. Needs an encoder: see `m4a`. An `.m4a` is still made for a plugin that uploads M4A (OpenMHz, say) whether this is on or not; off, that one is deleted once the plugins are done |
 | `callLog` | | `true` | bool | Per system. **Keep call JSON**: the same, for the call JSON |
@@ -79,7 +84,7 @@ deleted right after (see [The archive](../guides/recordings.md#the-archive-whats
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `enabled` | | `false` | bool | Use the spool. macOS: a RAM disk the app makes (no administrator needed, hidden from the Finder and Spotlight). Linux: a folder in `/dev/shm`, or, run as a systemd service with `RuntimeDirectory=` (the shipped `trunk-pro.service` has it), `spool` in that folder under `/run`, using at most half of it |
-| `sizeMb` | | `256` | integer | Its size, MB (Linux: the most it may hold). Read as 16–65536; the interface allows 16–8192 |
+| `sizeMb` | | `256` | integer | Its size, MB (Linux: the most it may hold), 16–8192 |
 | `dir` | | `""` | string | A RAM-backed folder of your own (a tmpfs mount) instead. Config only |
 
 - A call a plugin failed on has its files moved to `captureDir`, following `archiveFilesOnFailure`.
@@ -162,7 +167,7 @@ above. A rule left out follows the global `recording`.
 
 | Key | Type |
 |---|---|
-| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb` | number |
+| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `denoiseDb`, `toneSteadyDb` | number |
 | `conversationMode`, `recordUnknown`, `recordEncrypted`, `recordUnitToUnit`, `keepSilentCalls`, `keepNoiseCalls`, `normalizeAudio`, `archiveWav`, `archiveM4a`, `callLog`, `archiveFilesOnFailure`, `dataOnly` | bool |
 | `filenameFormat` | string |
 

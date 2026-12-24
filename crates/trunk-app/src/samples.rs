@@ -1,22 +1,33 @@
 //! Sample formats of captures and drivers → float IQ.
 
+use trunk_core::dsp::iq16::I16Scale;
+use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::Complex32;
 
 use crate::config::SampleFormat;
 
-/// Interleaved I/Q bytes in `format` → complex samples in about [−1, 1].
+/// `cs16` bytes (little-endian) → the 16-bit values, I and Q interleaved.
+pub fn i16s(bytes: &[u8]) -> impl Iterator<Item = i16> + '_ {
+    bytes.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b))
+}
+
+/// Interleaved I/Q bytes in `format` → complex samples in about [−1, 1] (8- and 16-bit ones as
+/// the channelizer reads them: [`IqSlice::to_iq`]).
 pub fn to_iq(format: SampleFormat, bytes: &[u8]) -> Vec<Complex32> {
-    match format {
-        SampleFormat::Cu8 => bytes.chunks_exact(2).map(|c| Complex32::new((c[0] as f32 - 127.5) / 127.5, (c[1] as f32 - 127.5) / 127.5)).collect(),
-        SampleFormat::Cs16 => bytes
-            .chunks_exact(4)
-            .map(|c| Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0, i16::from_le_bytes([c[2], c[3]]) as f32 / 32768.0))
-            .collect(),
-        SampleFormat::Cf32 => bytes
-            .chunks_exact(8)
-            .map(|c| Complex32::new(f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]])))
-            .collect(),
-    }
+    let v: Vec<i16>;
+    let s = match format {
+        SampleFormat::Cu8 => IqSlice::U8(bytes),
+        SampleFormat::Cs16 => {
+            v = i16s(bytes).collect();
+            IqSlice::I16(&v, I16Scale::BITS16)
+        }
+        SampleFormat::Cf32 => {
+            return bytes.chunks_exact(8).map(|c| Complex32::new(f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]]))).collect();
+        }
+    };
+    let mut iq = vec![Complex32::default(); s.len()];
+    s.to_iq(&mut iq);
+    iq
 }
 
 #[cfg(test)]
