@@ -4,8 +4,8 @@
 import { useState } from "react";
 import { Fig } from "./charts.tsx";
 import { formatMhz, sameSignal, SYSTEM_KINDS } from "./config.ts";
-import { addFoundChannel, addFoundSite, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, setNotice, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
-import { ago, hex, dateAt } from "./fmt.ts";
+import { addFoundChannel, addFoundSite, downloadText, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, setNotice, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
+import { ago, csvFile, hex, dateAt, isoAt } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { canListen, maybeOf, ownerOf, signalSystem } from "./rules.ts";
 import { idText, Sought, soughtOn } from "./Survey.tsx";
@@ -45,6 +45,28 @@ const siteId = (x: FoundSite) => Math.min(...x.signals.map((f) => f.freqHz));
 /** The codes a conventional channel carried, most heard first; until any are counted, the one it was found with. */
 const codesOf = (f: FoundSignal, heard: HeardCode[] | undefined) => (heard?.length ? heard.map((h) => ({ code: h.code, n: h.calls + h.skipped })) : [{ code: f.code ?? "", n: 0 }]);
 
+/** The share of its messages decoded, %; none heard: undefined. */
+const decodedPct = (f: FoundSignal) => (f.good + f.bad ? Math.round((100 * f.good) / (f.good + f.bad)) : undefined);
+
+/** Who a signal is licensed to, as far as is known. */
+interface Licensee {
+  name: string | null;
+  callSign: string | null;
+}
+
+/** Signals as CSV, a line each: what the tables say of them, with every code. `place`, `heard` and `licensee` are what's known of one. */
+export function foundCsv(rows: FoundSignal[], place: (f: FoundSignal) => FoundPlace, heard: Record<string, HeardCode[]>, licensee: (f: FoundSignal) => Licensee | null): string {
+  return csvFile(
+    ["status", "mhz", "snr_db", "decoded_pct", "what", "modulation", "says", "codes", "heard", "first_heard", "last_heard", "licensee", "call_sign"],
+    rows.map((f) => {
+      const status = PLACES.find((x) => x.v === place(f))!.label;
+      const l = licensee(f);
+      const codes = f.code === null ? [] : codesOf(f, heard[String(f.freqHz)]).map((x) => x.code || "no code");
+      return [status, formatMhz(f.freqHz), f.snrDb.toFixed(0), decodedPct(f) ?? "", f.label, f.modulation, f.code === null ? said(f) : "", codes.join("; "), f.heard, isoAt(f.firstMs / 1000), isoAt(f.lastMs / 1000), l?.name ?? "", l?.callSign ?? ""];
+    }),
+  );
+}
+
 const SHOWN_CODES = 4;
 
 /** The first few of them, each with how often it was heard, and how many more there are. */
@@ -82,12 +104,13 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
   const inSystems = new Set(systems.flatMap((x) => x.signals));
   const rest = rows.filter((f) => !inSystems.has(f));
   // On the licenses of the system looked for, or the nearest: who the "Licensed to" cell names.
-  const licensee = (signals: FoundSignal[]) => {
+  const licensee = (signals: FoundSignal[]): Licensee | null => {
     const mine = signals.map((f) => soughtOn(sought, f.freqHz)).find(Boolean);
-    if (mine) return mine.name ? licenseeName(mine.name) : mine.callSign;
+    if (mine) return { name: mine.name ? licenseeName(mine.name) : null, callSign: mine.callSign };
     const top = licensesOn(s.surveyLicenses, signals[0].freqHz)?.licenses[0];
-    return top?.licensee ?? top?.callSign;
+    return top ? { name: top.licensee, callSign: top.callSign } : null;
   };
+  const licenseeWords = (signals: FoundSignal[]) => licensee(signals)?.name ?? licensee(signals)?.callSign;
   const siteColumns: SortColumns<FoundSite, "system" | "says" | "mhz" | "signal" | "heard" | "last" | "licensed"> = {
     system: { by: siteName },
     says: { by: siteSaid },
@@ -95,7 +118,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     signal: { by: (x) => x.signals[0].snrDb, first: "down" },
     heard: { by: siteHeard, first: "down" },
     last: { by: siteLastMs, first: "down" },
-    licensed: { by: (x) => licensee(x.signals) },
+    licensed: { by: (x) => licenseeWords(x.signals) },
   };
   const columns: SortColumns<FoundSignal, "mhz" | "signal" | "what" | "says" | "heard" | "last" | "licensed"> = {
     mhz: { by: (f) => f.freqHz },
@@ -104,10 +127,15 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     says: { by: (f) => (f.code === null ? said(f) : codesOf(f, s.heard[String(f.freqHz)]).map((x) => x.code).filter(Boolean).join(" ")) },
     heard: { by: (f) => f.heard, first: "down" },
     last: { by: (f) => f.lastMs, first: "down" },
-    licensed: { by: (f) => licensee([f]) },
+    licensed: { by: (f) => licenseeWords([f]) },
   };
   const siteTable = useSortedRows(systems, siteColumns, { start: { column: "mhz", way: "up" }, id: siteId, top: (x) => x.signals.some(isSought), list: shown });
   const table = useSortedRows(rest, columns, { start: { column: "mhz", way: "up" }, id: (f) => f.freqHz, top: isSought, list: shown });
+  /** The tables as a file, as they're shown: the trunked sites' control channels, a line each, then the rest. */
+  const save = () => {
+    const signals = [...siteTable.rows.flatMap((x) => x.signals), ...table.rows];
+    downloadText(`discovered-${PLACES.find((x) => x.v === shown)!.label.toLowerCase().replaceAll(" ", "-")}.csv`, foundCsv(signals, (f) => foundPlace(c, f), s.heard, (f) => licensee([f])));
+  };
   const licensed = s.surveyLicenses?.stage === "done" || !!sought;
   // A control channel can be listened to while the scan has the radio: as the scan heard it.
   const heardAt = (f: FoundSignal) => (sv.stage !== "idle" && canListen(f) ? sv.candidates.find((x) => sameSignal(heardHz(x), f.freqHz))?.freqHz : undefined);
@@ -162,12 +190,19 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
       <header className="panel-head">
         <h2>Discovered</h2>
         {s.found.length > 0 && <SubTabs label="Signals found" value={shown} options={PLACES.filter((x) => count(x.v)).map((x) => ({ ...x, count: count(x.v) }))} onChange={setPicked} />}
-        <Switch
-          label="Find while recording"
-          checked={!!c.findSignals}
-          title="Lists transmissions on frequencies that aren't set up. Uses some CPU; listens only while the computer keeps up"
-          onChange={(v) => updateConfig((x) => void (x.findSignals = v))}
-        />
+        <div className="row">
+          {s.found.length > 0 && (
+            <button className="btn ghost small" onClick={save} title="These signals, as a CSV file">
+              Download CSV
+            </button>
+          )}
+          <Switch
+            label="Find while recording"
+            checked={!!c.findSignals}
+            title="Lists transmissions on frequencies that aren't set up. Uses some CPU; listens only while the computer keeps up"
+            onChange={(v) => updateConfig((x) => void (x.findSignals = v))}
+          />
+        </div>
       </header>
       {s.found.length === 0 ? (
         <p className="set-empty">{c.findSignals ? "Nothing found yet." : "Scan, or find while recording."}</p>
@@ -224,7 +259,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                         {listenButton(heardAt(f))}
                       </td>
                       <td className="mono">{formatMhz(f.freqHz)}</td>
-                      <td className="mono" title={f.good + f.bad ? `${Math.round((100 * f.good) / (f.good + f.bad))} % decoded` : undefined}>
+                      <td className="mono" title={decodedPct(f) !== undefined ? `${decodedPct(f)} % decoded` : undefined}>
                         {f.snrDb.toFixed(0)} dB
                       </td>
                       <td>
