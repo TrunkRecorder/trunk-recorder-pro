@@ -170,6 +170,19 @@ Proposed: one method on `Shared` that takes a scan's readings through `Ours`;
 from `s.found`. Score and comparison move beside `Signal` in `identify.rs`.
 The probe uses `NoiseFloor`. `sameSite` under `addFound` and `isRow`.
 
+**Done 2026-12-24 (step 2, with B1 to B3):**
+- Own: every way of finding goes through `Ours` (`Shared::scan_found`, `found_signal`), control channels of a scan and
+  what was already listed excepted; `recall_own` clears the list. `conventional_hz` is gone.
+- Owner: `Config::owner_of`, `maybe_of` and `listed_hz` walk one list (`Config::listed`), exported as `Owners`; the
+  page's `ownerOf` / `systemWithChannel` / `maybeOf` rules are gone. A DMR channel table counts.
+- Raster: `found::channel_hz`, whole Hz, for the guide too. The license key stays apart, `config::fcc_hz`, for all.
+- `same_signal` / generated `SAME_SIGNAL_HZ`; a web test finds bare copies. Better, replaces, news: `identify::Hearing`.
+- Noise: `NoiseFloor::snr` in the probe, the monitor and the finder. Only readings where no carrier stood out moved
+  (empty 1 to 3 dB, now 0). `find_peaks` keeps its own local floor.
+- Carrier up: left as two, with a comment at each on why its width and threshold differ (4.8 dB over ±5 kHz, 3.4 dB over
+  ±3 kHz: the same points as before, the noise now taken off).
+- Sites: `siteAgrees` under `sameSite` and `isRow`; `siteKey` gone. `reaches` on `SourceConfig`, used by all four.
+
 ### 3.2 Plugin copies: per copy in identity, per plugin in verdicts
 
 - **Needs setup**: `Launch::unset` unioned per plugin (`manage.rs:529`) against

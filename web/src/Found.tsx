@@ -3,11 +3,12 @@
 
 import { useState } from "react";
 import { Fig } from "./charts.tsx";
-import { formatMhz, ownerOf } from "./config.ts";
-import { addFound, foundHz, foundPlace, ignoreFound, maybeOf, notAdded, setNotice, surveyListen, updateConfig, useApp, type FoundPlace } from "./controller.ts";
+import { formatMhz, sameSignal } from "./config.ts";
+import { addFound, foundHz, foundPlace, heardHz, ignoreFound, notAdded, setNotice, surveyListen, updateConfig, useApp, type FoundPlace } from "./controller.ts";
 import { ago } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
-import { hex, idText, isControl, Sought, soughtOn } from "./Survey.tsx";
+import { canListen, maybeOf, ownerOf } from "./rules.ts";
+import { hex, idText, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
 import { SubTabs, Switch } from "./SetupLayout.tsx";
 import { TableWrap } from "./scrollRow.tsx";
@@ -65,7 +66,7 @@ export function FoundPanel(props: { c: Config }) {
   const rows = [...s.found.filter(isSought), ...at.filter((x) => x.place === shown && !isSought(x.f)).map((x) => x.f)];
   const licensed = s.surveyLicenses?.stage === "done" || !!sought;
   // A control channel can be listened to while the scan has the radio: as the scan heard it.
-  const heardAt = (f: FoundSignal) => (sv.stage !== "idle" && isControl(f) ? sv.candidates.find((x) => Math.abs((x.correctedHz ?? x.freqHz) - f.freqHz) < 6_000)?.freqHz : undefined);
+  const heardAt = (f: FoundSignal) => (sv.stage !== "idle" && canListen(f) ? sv.candidates.find((x) => sameSignal(heardHz(x), f.freqHz))?.freqHz : undefined);
   const listening = sv.stage === "idle" ? null : (sv.monitor?.freqHz ?? null);
   const add = (f: FoundSignal) => {
     const name = addFound(f, s.found);
@@ -106,7 +107,7 @@ export function FoundPanel(props: { c: Config }) {
                   const why = notAdded(f);
                   const trunk = own ? undefined : maybeOf(c, s.status?.systems ?? [], f);
                   const listen = heardAt(f);
-                  const on = listen !== undefined && listening !== null && Math.abs(listening - listen) < 6_000;
+                  const on = listen !== undefined && listening !== null && sameSignal(listening, listen);
                   const mine = soughtOn(sought, f.freqHz);
                   return (
                     <tr key={f.freqHz} className={mine ? "sought" : undefined}>
@@ -119,7 +120,7 @@ export function FoundPanel(props: { c: Config }) {
                         {f.modulation && <span className="tag">{f.modulation}</span>}
                         {trunk && (
                           <span className="tag" title="Its code and band are this system's: likely one of its voice channels">
-                            maybe {trunk.shortName}
+                            maybe {trunk}
                           </span>
                         )}
                       </td>

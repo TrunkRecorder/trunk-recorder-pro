@@ -109,6 +109,15 @@ impl NoiseFloor {
         let beside = [slice(offset_hz - half) - 1.0, slice(offset_hz + half) + 1.0];
         beside.iter().filter(|&&i| i >= 0.0).filter_map(|&i| self.floor.get(i as usize)).copied().min_by(f64::total_cmp).unwrap_or(own)
     }
+
+    /// How strong what is within ±`half_hz` of `offset_hz` is in `chz`'s latest block, over the noise under it
+    /// (`wide` as [`NoiseFloor::under`] has it): its power with that noise taken off, as a ratio (nothing there:
+    /// 0.001). None: no floor to measure it by. Every signal-to-noise figure of a scan, and what says a carrier is
+    /// up, is this.
+    pub fn snr(&self, chz: &Channelizer, offset_hz: f64, half_hz: f64, wide: Option<f64>) -> Option<f64> {
+        let noise = self.under(offset_hz, wide, None);
+        (noise > 0.0).then(|| ((chz.band_power(offset_hz, half_hz) - noise) / noise).max(1e-3))
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +157,38 @@ mod tests {
         assert_eq!(b.under(15_000.0, Some(12_500.0), None), 1.15);
         // At the band's edge there is one side only.
         assert_eq!(b.under(-470_000.0, Some(12_500.0), None), 1.01);
+    }
+
+    /// A carrier so many dB over the noise in the meter's width measures that, whatever the width, the noise's own
+    /// level and the gain: 10 dB is 10, not the 10.4 it would be with the noise left in.
+    #[test]
+    fn a_signals_ratio_is_without_the_noise() {
+        let fs = 960_000.0;
+        for (half_hz, db, sigma) in [(3_000.0, 10.0, 0.1f32), (5_000.0, 3.0, 0.1), (5_000.0, 20.0, 0.001)] {
+            let mut iq = vec![Complex32::default(); fs as usize];
+            crate::nxdn::synth::add_noise(&mut iq, sigma, &mut 7);
+            // (Its noise's mean square, measured: the carrier's is that in the meter's width, `db` up.)
+            let noise = iq.iter().map(|x| x.norm_sqr() as f64).sum::<f64>() / iq.len() as f64;
+            let amp = (noise * 2.0 * half_hz / fs * 10f64.powf(db / 10.0)).sqrt();
+            for (i, x) in iq.iter_mut().enumerate() {
+                *x += Complex32::from_polar(amp as f32, (std::f64::consts::TAU * 150_000.0 / fs * i as f64 % std::f64::consts::TAU) as f32);
+            }
+            let (mut chz, mut floor) = (Channelizer::new(fs, 24_000.0, 0.01), NoiseFloor::new(false, fs));
+            assert_eq!(floor.snr(&chz, 0.0, half_hz, None), None, "nothing heard yet");
+            let (mut at, mut on, mut off, mut n) = (0, 0.0, 0.0, 0.0);
+            while at < iq.len() {
+                let (used, ran) = chz.feed(&iq[at..]);
+                at += used;
+                if ran {
+                    floor.take(&chz);
+                    on += floor.snr(&chz, 150_000.0, half_hz, None).unwrap();
+                    off += floor.snr(&chz, -150_000.0, half_hz, None).unwrap();
+                    n += 1.0;
+                }
+            }
+            assert!((10.0 * (on / n).log10() - db).abs() < 0.7, "{db} dB read as {:.1}", 10.0 * (on / n).log10());
+            assert!(10.0 * (off / n).log10() < -6.0, "noise alone read as {:.1} dB", 10.0 * (off / n).log10());
+        }
     }
 
     #[test]

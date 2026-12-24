@@ -46,6 +46,11 @@ and a reason.
   `radioReferenceSystem` with the `id` you sent. In the config: a system's `radioReference`, a site's
   `radioReferenceName`.
 
+**`found` lists less of your own, in whole Hz.** Nothing has to change. An ordinary scan no longer lists a voice or
+conventional channel the config has, or one its systems granted or announced (control channels still are). `freqHz` is
+always whole Hz, an air-band channel's too (`118008333`), so it is the key its codes have in `heard`. A frequency heard
+as another kind of system counts as news: its `dry` starts over.
+
 **Recording rules have `denoiseDb`** (a whole number, 0–30; 0: off), the top level's and each system's. **A
 conventional channel has one too**, over its system's (0: off on it; absent: the system's). An app that writes them
 keeps them. An exported channel CSV has one more column, `Denoise dB`, last (before `Stereo`).

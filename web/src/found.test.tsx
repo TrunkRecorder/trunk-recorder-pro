@@ -8,6 +8,7 @@ import { defaultConfig, normalizeConventional, normalizeSystem } from "./config.
 import { addFound, foundPlace, ignoreFound, notAdded, snapshot, start, transport } from "./controller.ts";
 import { FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
+import { channelHz, ownerOf } from "./rules.ts";
 import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
 
 const text = (h: string) => h.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -67,6 +68,40 @@ test("a P25 control channel is added with its site's others among those found", 
   addFound(a, [a, b, other]);
   assert.deepEqual(config().systems.at(-1)!.sites[0].controlChannelsHz, [857_987_500, 858_987_500]);
   assert.deepEqual([a, b, other].map((f) => foundPlace(config(), f)), ["setUp", "setUp", "new"]);
+});
+
+test("a site's control channels are one site's, though one was heard before all of its address", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  const [a, part, other] = [id, { nac: 0x443, sysId: 0x954, site: 1 }, { nac: 0x443, site: 1 }].map((identity, i) => foundSignal({ freqHz: 857_987_500 + i * 1e6, kind: "control", identity }));
+  connect(defaultConfig(), [a, part, other]);
+  addFound(a, [a, part, other]);
+  assert.deepEqual(config().systems.at(-1)!.sites[0].controlChannelsHz, [857_987_500, 858_987_500], "not one whose system isn't known");
+});
+
+test("every frequency the config lists is set up: a channel table's too, and one of an edit not saved yet", () => {
+  const c = defaultConfig();
+  c.systems = [
+    normalizeSystem({ shortName: "capmax", type: "dmr", controlChannelsHz: [460_100_000], lcnTableHz: { "2": 461_200_000 } }),
+    normalizeSystem({ shortName: "metro", type: "p25", sites: [{ controlChannelsHz: [857_987_500], voiceChannelsHz: [858_987_500] }] }),
+  ];
+  c.conventional = [normalizeConventional({ shortName: "county", channels: [{ freqHz: 155_752_500, mode: "fm", name: "", enabled: true }] })];
+  const at = (freqHz: number) => foundSignal({ freqHz, kind: "dmr" });
+  assert.deepEqual([460_100_000, 461_200_000, 857_987_500, 858_987_500, 155_752_500, 461_212_500].map((hz) => ownerOf(c, hz)), [
+    { shortName: "capmax", control: true }, { shortName: "capmax", control: false }, { shortName: "metro", control: true }, { shortName: "metro", control: false }, { shortName: "county", control: false }, undefined,
+  ]);
+  assert.match(connect(c, [at(461_200_000)]), /461\.2.*in capmax/);
+  const edited = { ...c, systems: [] };
+  assert.equal(foundPlace(edited, at(461_200_000)), "new");
+});
+
+test("an air-band signal: whole Hz, so its codes are found and its row is one the config takes", () => {
+  // (What the recorder lists: found::channel_hz, the raster of 25/3 kHz.)
+  const hz = channelHz(118_008_300);
+  assert.equal(hz, 118_008_333);
+  const f = foundSignal({ freqHz: hz, kind: "am" });
+  assert.match(connect(defaultConfig(), [f], { [String(hz)]: [{ code: "", calls: 42, skipped: 0, lastMs: 1 }] }), /×42/);
+  addFound(f);
+  assert.deepEqual(config().conventional.at(-1)!.channels.map((x) => x.freqHz), [118_008_333]);
 });
 
 test("TETRA: another carrier of a cell set up is in its system, by the main carrier; one of another cell is new", () => {

@@ -1,7 +1,8 @@
 // The running systems as their control channels describe them: sites and
 // their decoding, neighbours not recorded yet, patches, DMR and NXDN carriers.
 
-import { formatMhz, reaches, roaming, sameSite, siteAddress, systemColor, systemWithChannel } from "../config.ts";
+import { formatMhz, reaches, roaming, sameSignal, sameSite, siteAddress, systemColor } from "../config.ts";
+import { ownerOf } from "../rules.ts";
 import { Fig, Figs, Info, Light } from "../charts.tsx";
 import { LookUpSites, NameSite, SiteNameText } from "../SiteNames.tsx";
 import { siteNamed } from "../siteNames.ts";
@@ -33,8 +34,8 @@ export function neighbours(c: Config, from: RunningSite[], running: RunningSite[
     const type = c.systems.find((y) => y.id === x.systemId)?.type ?? "p25";
     for (const a of x.adjacent) {
       const k = `${type} ${siteAddress(a.identity, type)}`;
-      const here = running.some((y) => sameSite(y.identity, a.identity) || (y.controlChannelHz != null && Math.abs(y.controlChannelHz - a.freqHz) < 6_000));
-      if (!out.has(k) && !here && !systemWithChannel(c, a.freqHz)) out.set(k, { a, from: x, type });
+      const here = running.some((y) => sameSite(y.identity, a.identity) || (y.controlChannelHz != null && sameSignal(y.controlChannelHz, a.freqHz)));
+      if (!out.has(k) && !here && !ownerOf(c, a.freqHz)?.control) out.set(k, { a, from: x, type });
     }
   }
   return [...out.values()];

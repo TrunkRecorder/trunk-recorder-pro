@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
+import { foundSignal } from "./foundTest.ts";
 import type { FromRecorder, SurveyMonitor } from "./protocol.ts";
 import { ScanStep } from "./Onboarding.tsx";
 
@@ -45,4 +46,10 @@ test("Setup guide: listening to a control channel shows its figures, each labell
   assert.match(t, /Tuning correction \+1\.2 ppm/);
   assert.match(t, /Voice channels 2/);
   assert.ok(!t.includes("of messages decoded") && !t.includes("seen so far"), "no figures inside sentences");
+});
+
+test("Setup guide: a system found is shown, and added, on its channel (a 7.5 kHz one isn't moved to 6.25 kHz)", () => {
+  const cand = { ...foundSignal({ freqHz: 155_752_900, kind: "dmrControl" }), correctedHz: 155_752_460 };
+  connect({ type: "survey", stage: "done", source: 0, message: "", error: null, progress: null, candidates: [cand], monitor: null, suggest: null } as unknown as FromRecorder);
+  assert.match(text(render()), /155\.7525 MHz/);
 });

@@ -16,9 +16,9 @@
 
 use std::sync::Arc;
 
-use crate::dsp::{Channelizer, NoiseFloor};
-use crate::identify::{Identifier, Kind, Receivers, Signal};
-use crate::survey::{find_peaks, spectrum_cells, Peak, SAME_SIGNAL_HZ};
+use crate::dsp::{ChannelWidth, Channelizer, NoiseFloor};
+use crate::identify::{same_signal, Identifier, Kind, Receivers, Signal};
+use crate::survey::{find_peaks, spectrum_cells, Peak};
 use crate::trunk::engine::{SourceConfig, Tuning};
 
 /// A look: spectra over this long, s, and how many. A carrier counts that was up for most of one.
@@ -30,8 +30,10 @@ const MAX_CARRIERS: usize = 64;
 const MIN_LOOKS: u32 = 2;
 /// Over the noise at least this, dB: weaker, there's little to make out.
 const MIN_SNR_DB: f64 = 10.0;
-/// One followed is still up at this, dB, over ± this, Hz.
-const STILL_DB: f64 = 5.0;
+/// One followed is still up at this over the noise, dB, within ± this, Hz ([`NoiseFloor::snr`]). Less of both than
+/// a scan's meter asks ([`crate::survey`]): where the carrier is has been seen, a look's spectra are averaged, and an FM
+/// one in a pause is a bare line, which a wider meter would lose in the noise beside it.
+const STILL_DB: f64 = 3.4;
 const METER_HALF_HZ: f64 = 3_000.0;
 /// Not seen for this long, s, its transmission is over (a pause between two of a conversation isn't).
 const GONE_S: f64 = 1.0;
@@ -73,6 +75,8 @@ pub struct Heard {
 
 struct Carrier {
     peak: Peak,
+    /// Its signal-to-noise ratio ([`NoiseFloor::snr`]) in each spectrum of this look so far, together.
+    level: f64,
     looks: u32,
     seen_s: f64,
     told_s: f64,
@@ -92,6 +96,8 @@ pub struct Finder {
     wants: Wants,
     row: Vec<f32>,
     rows: Vec<f32>,
+    /// As it was when this look began.
+    floor: NoiseFloor,
     blocks: u64,
     /// Blocks between two of a look's spectra.
     stride: u64,
@@ -112,7 +118,7 @@ impl Finder {
     /// On `chz`, listening to `most` carriers at once.
     pub fn new(chz: &Channelizer, wants: Wants, most: usize) -> Finder {
         let stride = ((LOOK_S / ROWS as f64 / chz.block_seconds()).round() as u64).max(1);
-        Finder { wants, row: vec![0.0; spectrum_cells(chz)], rows: Vec::new(), blocks: 0, stride, looks: 0, carriers: Vec::new(), listening: Vec::new(), most, heard: Vec::new() }
+        Finder { wants, row: vec![0.0; spectrum_cells(chz)], rows: Vec::new(), floor: NoiseFloor::new(false, chz.fs()), blocks: 0, stride, looks: 0, carriers: Vec::new(), listening: Vec::new(), most, heard: Vec::new() }
     }
 
     /// `chz`, the channelizer of the last of `cfgs`, ran a block of samples (not of a gap: nothing was heard in
@@ -125,8 +131,15 @@ impl Finder {
         if !self.blocks.is_multiple_of(self.stride) {
             return;
         }
+        if self.rows.is_empty() {
+            self.floor.take(chz);
+        }
         chz.cell_powers(&mut self.row);
         self.rows.extend_from_slice(&self.row);
+        for c in &mut self.carriers {
+            let wide = ChannelWidth::narrow(c.peak.width_hz / 2.0).wide();
+            c.level += self.floor.snr(chz, c.peak.offset_hz, METER_HALF_HZ, wide).unwrap_or(0.0);
+        }
         if self.rows.len() < ROWS * self.row.len() {
             return;
         }
@@ -134,15 +147,9 @@ impl Finder {
         let now_s = self.now_s(chz);
         // Those followed already: up while there's power on them (an FM one is a bare line in a pause, which
         // is no peak).
-        let mut floor = NoiseFloor::new(false, chz.fs());
-        floor.take(chz);
-        let cell_hz = chz.fs() / self.row.len() as f64;
         for c in &mut self.carriers {
-            let at = |hz: f64| (((c.peak.offset_hz + hz + chz.fs() / 2.0) / cell_hz) as usize).min(self.row.len() - 1);
-            let (lo, hi) = (at(-METER_HALF_HZ), at(METER_HALF_HZ));
-            let sum: f32 = self.rows.chunks(self.row.len()).flat_map(|r| &r[lo..=hi]).sum();
-            let mean = sum as f64 / (ROWS * (hi - lo + 1)) as f64;
-            if mean >= floor.under(c.peak.offset_hz, None, None) * 10f64.powf(STILL_DB / 10.0) {
+            let level = std::mem::take(&mut c.level) / ROWS as f64;
+            if level >= 10f64.powf(STILL_DB / 10.0) {
                 (c.looks, c.seen_s) = (c.looks + 1, now_s);
             }
         }
@@ -186,7 +193,7 @@ impl Finder {
 
     fn look(&mut self, peaks: Vec<Peak>, now_s: f64) {
         for p in peaks.into_iter().filter(|p| p.snr_db >= MIN_SNR_DB) {
-            let near = self.carriers.iter_mut().filter(|c| (c.peak.offset_hz - p.offset_hz).abs() < SAME_SIGNAL_HZ);
+            let near = self.carriers.iter_mut().filter(|c| same_signal(c.peak.offset_hz, p.offset_hz));
             match near.min_by(|a, b| (a.peak.offset_hz - p.offset_hz).abs().total_cmp(&(b.peak.offset_hz - p.offset_hz).abs())) {
                 Some(c) => {
                     if c.seen_s < now_s {
@@ -197,7 +204,7 @@ impl Finder {
                         c.peak = p;
                     }
                 }
-                None => self.carriers.push(Carrier { peak: p, looks: 1, seen_s: now_s, told_s: now_s, done: false, counted: false }),
+                None => self.carriers.push(Carrier { peak: p, level: 0.0, looks: 1, seen_s: now_s, told_s: now_s, done: false, counted: false }),
             }
         }
         self.carriers.retain(|c| now_s - c.seen_s < GONE_S);
@@ -222,7 +229,7 @@ impl Finder {
             if c.looks < MIN_LOOKS {
                 continue;
             }
-            if before.iter().any(|s| (hz - s.center_hz).abs() <= s.usable_half_width()) {
+            if before.iter().any(|s| s.reaches(hz)) {
                 self.carriers[i].done = true;
                 continue;
             }
@@ -242,7 +249,7 @@ impl Finder {
 
     /// The carrier at `offset_hz`, if it's up.
     fn at(&self, offset_hz: f64) -> Option<usize> {
-        self.carriers.iter().position(|c| (c.peak.offset_hz - offset_hz).abs() < SAME_SIGNAL_HZ)
+        self.carriers.iter().position(|c| same_signal(c.peak.offset_hz, offset_hz))
     }
 
     fn tell(&mut self, i: usize, freq_hz: f64, now_s: f64, began: bool, signal: Option<Signal>) {

@@ -5,6 +5,7 @@ import type { Channel, Config, Conventional, DirectoryLink, Drivers, RadioRefere
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
+import { SAME_SIGNAL_HZ } from "./signals.gen.ts";
 
 export { SYSTEM_KINDS };
 
@@ -22,7 +23,7 @@ export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type
 import { readUnitNamesFile } from "./units.ts";
 import { fromNow } from "./origins.ts";
 import { hostOf } from "./pluginSettings.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
 export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
@@ -438,9 +439,6 @@ const SYSTEM_KEYS: (keyof System)[] = [
 /** Every key of Site this version knows. */
 export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "radioReferenceName", "enabled", ...SITE_KEYS];
 
-/** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
-export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);
-
 /** FCC licenses as the config keeps them: keys on the raster, call signs upper case, empty ones and names left out; absent when there are none. */
 function fccMap(x: unknown): { fcc?: FccLicenses } {
   const out: FccLicenses = {};
@@ -656,11 +654,18 @@ export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
 }
 
-/** One site: the same System ID (TETRA: network) and site, and no WACN, RFSS or MCC that both state and disagree on. */
+/** Whether two carriers, Hz, are one signal: the recorder's rule (identify.rs, same_signal). */
+export const sameSignal = (a: number, b: number): boolean => Math.abs(a - b) < SAME_SIGNAL_HZ;
+
+/** Whether `a` and `b` may be one site, for two known to be of one system: the same site number, and nothing of its address or NAC that both state and disagree on. */
+export function siteAgrees(a: SiteIdentity, b: SiteIdentity): boolean {
+  return a.site != null && a.site === b.site && (["nac", "wacn", "sysId", "rfss", "mcc", "network"] as const).every((k) => a[k] == null || b[k] == null || a[k] === b[k]);
+}
+
+/** One site, whatever its system: both state the same System ID (TETRA, DMR: network), and they agree on the rest (`siteAgrees`). */
 export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
-  const agree = (x: number | null | undefined, y: number | null | undefined) => x == null || y == null || x === y;
-  const of = (x: SiteIdentity) => (x.sysId != null ? `system ${x.sysId}` : x.network != null ? `network ${x.network}` : null);
-  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss) && agree(a.mcc, b.mcc);
+  const both = (k: "sysId" | "network") => a[k] != null && b[k] != null;
+  return (both("sysId") || both("network")) && siteAgrees(a, b);
 }
 
 /** A site by its address: each field a site of `type` states that `id` has, as the recorder's table names it ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7"). */
@@ -715,17 +720,6 @@ export function siteLabel(id: SiteIdentity): string | null {
   const n = siteNumber(id);
   if (n === null) return null;
   return id.network != null && id.rfss == null ? `net ${id.network} · site ${n}` : `site ${n}`;
-}
-
-/** The system (and its site) a control channel is already configured on, if any. */
-export function systemWithChannel(c: Config, hz: number): System | undefined {
-  return c.systems.find((sys) => sys.sites.some((x) => [...x.controlChannelsHz, ...watchedChannels(sys, x)].some((f) => Math.abs(f - hz) < 6_000)));
-}
-
-/** The system (trunked or conventional) that has `hz` already: a control or voice channel of its sites, or a row. */
-export function ownerOf(c: Config, hz: number): System | Conventional | undefined {
-  const near = (f: number) => Math.abs(f - hz) < 6_000;
-  return systemWithChannel(c, hz) ?? c.systems.find((x) => x.sites.some((y) => y.voiceChannelsHz.some(near))) ?? c.conventional.find((v) => v.channels.some((ch) => near(ch.freqHz)));
 }
 
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */

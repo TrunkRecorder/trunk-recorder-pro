@@ -24,6 +24,7 @@ import {
   parseFreqList,
   newSiteName,
   newSystem,
+  reaches,
   resolvedCenters,
   autoTuneOn,
   sameOnTheAir,
@@ -1730,7 +1731,7 @@ function CoverageBar(props: { c: Config; center: number; rateHz: number; guardHz
   const half = usableHalfWidth(rateHz, props.guardHz);
   const lo = center - rateHz / 2;
   const pos = (hz: number) => ((hz - lo) / rateHz) * 100;
-  const inside = (hz: number) => Math.abs(hz - center) <= half;
+  const inside = (hz: number) => reaches({ rateHz, guardHz: props.guardHz }, center, hz);
   const systems = activeSystems(c);
   const ticks: { hz: number; kind: "cc" | "voice"; color: string; label: string; faint?: number }[] = [];
   activeSites(c).forEach(({ sys: x, site }) => {

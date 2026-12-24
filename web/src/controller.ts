@@ -8,7 +8,7 @@ import { received, tell } from "./frame.ts";
 import { LivePlayer } from "../../docs/api/client.js";
 import { blank, copyLabel, copyOf, copyOverride, copyOwn, copyPerSite, parseLabel } from "./protocol.ts";
 import { copiesOf, newPluginSetup, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { configReplaced } from "./rules.ts";
+import { configReplaced, fccKey, licenseSignals, ownerOf } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -84,6 +84,7 @@ import type {
   Channel,
   FoundSignal,
   SignalReading,
+  SurveyCandidate,
   SurveyKind,
 } from "./protocol.ts";
 import {
@@ -92,7 +93,6 @@ import {
   activeSites,
   detectRadios,
   pickable,
-  fccKey,
   fccPrimary,
   newConventional,
   networkFields,
@@ -102,12 +102,12 @@ import {
   normalizeSite,
   resolvedCenters,
   reaches,
+  sameSite,
   sameSystem,
   shortNameFor,
   siteNameOf,
   receiverOf,
   trpBase,
-  ownerOf,
 } from "./config.ts";
 import { askDirectory, forgetSiteName, freeSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
 import { bare, keepCards } from "./cards.ts";
@@ -2198,17 +2198,11 @@ export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSig
   });
 }
 
-/** What to look licenses up for: the monitored system's control channels first, then the signals found, identified ones first, strongest first (not the weak unknown ones, nor those ignored). */
+/** What to look licenses up for: the monitored system's control channels, then the signals found (not those ignored). */
 export function surveySignals(sv: SurveyState, found: FoundSignal[]): LicenseSignal[] {
   const m = sv.stage === "idle" ? null : sv.monitor;
-  const ccs = m ? [m.advertisedHz, ...m.secondary].filter((f): f is number => !!f).map((freqHz) => ({ freqHz })) : [];
-  const signals = found
-    .filter((x) => !x.ignored && (x.kind !== "other" || x.snrDb >= 10))
-    .sort((a, b) => Number(a.kind === "other") - Number(b.kind === "other") || b.snrDb - a.snrDb)
-    .map((x) => ({ freqHz: x.freqHz, widthHz: Math.min(25_000, Math.max(6_250, x.widthHz)) }));
-  const out: LicenseSignal[] = [];
-  for (const x of [...ccs, ...signals]) if (out.length < 64 && !out.some((y) => fccKey(y.freqHz) === fccKey(x.freqHz))) out.push(x);
-  return out;
+  const controls = m ? [m.advertisedHz, ...m.secondary].filter((f): f is number => !!f) : [];
+  return licenseSignals(controls, found.filter((x) => !x.ignored));
 }
 
 /** "Identify surveyed sites": look up the signals found near (lat, lon); the answer lands in `surveyLicenses`. */
@@ -2345,7 +2339,7 @@ function withLicenses(sys: System, site: Site, isNew: boolean): void {
 /** The frequencies of some sites (or a conventional system's channels) worth looking licenses up for: control, voice and repeater channels. */
 export function siteFrequencies(sites: Site[]): LicenseSignal[] {
   const all = sites.flatMap((x) => [...x.controlChannelsHz, ...x.voiceChannelsHz, ...(x.dmrChannelsHz ?? []), ...(x.nxdnChannelsHz ?? []), ...Object.values(x.lcnTableHz ?? {})]);
-  return [...new Set(all.filter((f) => f > 0).map((f) => Math.round(f / 6250) * 6250))].slice(0, 64).map((freqHz) => ({ freqHz }));
+  return [...new Set(all.filter((f) => f > 0).map(fccKey))].slice(0, 64).map((k) => ({ freqHz: Number(k) }));
 }
 
 /** What applying a survey result did to source `i`. */
@@ -2532,8 +2526,8 @@ export const notAdded = (f: SignalReading): string | null => {
 /** The channel a found signal is set up on: a TETRA carrier's is its cell's main one. */
 export const foundHz = (f: SignalReading): number => f.tetra?.mainHz ?? f.freqHz;
 
-/** The site key of a P25 control channel: its secondaries share it. */
-const siteKey = (id: SiteIdentity) => (id.sysId != null && id.site != null ? `${id.nac}/${id.sysId}/${id.rfss}/${id.site}` : null);
+/** Where a scan's candidate is: as heard, corrected once the radio's error is known. */
+export const heardHz = (x: SurveyCandidate): number => x.correctedHz ?? x.freqHz;
 
 /**
  * Add a signal found on the air: a control channel as a system (P25's as a
@@ -2548,8 +2542,7 @@ export function addFound(f: SignalReading, among: SignalReading[] = []): string 
   const to = as(f);
   const hz = foundHz(f);
   if (f.kind === "control") {
-    const key = siteKey(f.identity);
-    const others = among.filter((x) => x.kind === "control" && x.freqHz !== hz && key !== null && siteKey(x.identity) === key);
+    const others = among.filter((x) => x.kind === "control" && x.freqHz !== hz && sameSite(x.identity, f.identity));
     return addSite([hz, ...others.map((x) => x.freqHz)], { ...f.identity }, "p25");
   }
   let name = "";
@@ -2571,27 +2564,6 @@ export function addFound(f: SignalReading, among: SignalReading[] = []): string 
     name = conv.shortName;
   });
   return name;
-}
-
-/** Near enough to a system's frequencies to be in its band, Hz. */
-const BAND_HZ = 15e6;
-
-/**
- * The trunked system a voice channel found on the air may be one of: of its kind, in its band, with the code
- * one of its sites sends (its NAC, colour code or RAN), as set or as heard.
- */
-export function maybeOf(c: Config, live: EngineStatus["systems"], f: SignalReading): System | undefined {
-  const type = f.kind;
-  if (type !== "p25" && type !== "dmr" && type !== "nxdn") return undefined;
-  const code = (x: SiteIdentity) => (type === "p25" ? x.nac : type === "dmr" ? x.colorCode : x.ran);
-  const its = { p25: f.identity.nac, dmr: f.dmr?.colorCode, nxdn: f.nxdn?.ran }[type];
-  if (its == null) return undefined;
-  return c.systems.find((sys) => {
-    if (sys.type !== type) return false;
-    const heard = live.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
-    const near = sys.sites.some((x) => [...x.controlChannelsHz, ...x.voiceChannelsHz].some((hz) => Math.abs(hz - f.freqHz) < BAND_HZ));
-    return near && [...sys.sites.map((x) => x.expect), ...heard].some((x) => code(x) === its);
-  });
 }
 
 /** Dismiss a found signal, or take that back. */

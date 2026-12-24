@@ -119,6 +119,11 @@ impl SourceConfig {
     pub fn usable_half_width(&self) -> f64 {
         if self.audio { 0.0 } else { usable_half_width(self.rate_hz, self.guard_hz) }
     }
+
+    /// Whether, tuned where it is, it reaches a channel at `hz` (a stream reaches none).
+    pub fn reaches(&self, hz: f64) -> bool {
+        !self.audio && (hz - self.center_hz).abs() <= self.usable_half_width()
+    }
 }
 
 /// How far from a source's centre a channel may be, Hz: half its bandwidth
@@ -1275,7 +1280,7 @@ impl Radio {
     /// The source `system` receives a channel at `hz` on.
     fn source_for(&self, system: usize, hz: f64) -> Option<usize> {
         let any = Pins::any();
-        self.pins.get(system).unwrap_or(&any).first(self.cfgs.len(), |i| (hz - self.cfgs[i].center_hz).abs() <= self.cfgs[i].usable_half_width())
+        self.pins.get(system).unwrap_or(&any).first(self.cfgs.len(), |i| self.cfgs[i].reaches(hz))
     }
 
     fn rx(&self, source: usize) -> MutexGuard<'_, SourceRx> {

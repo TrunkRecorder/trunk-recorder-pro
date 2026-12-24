@@ -273,6 +273,9 @@ frequency (corrected by the measured ppm once known), signal strength, what it i
 ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
 heard (once a scan, or once a pass, and each transmission while recording) and when it was last heard. Hover over the signal strength for the share of messages decoded.
 
+Voice and conventional channels you've set up, and the ones your systems use, aren't put on it: only control channels are,
+set up or not. One that was on the list when you added it stays, under **Set up**.
+
 The list has up to four parts:
 
 - **New**: not set up yet.

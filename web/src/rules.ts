@@ -12,7 +12,8 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { LicenseSignal } from "./controller.ts";
 
 let ready = false;
 
@@ -212,6 +213,25 @@ export const nameProblem = perConfig((j) => rules().configNameProblem(j) ?? null
 
 /** Each source's label (Source::label, "RTL-SDR SN 200": the radio it opens) and title ("Source 2 (Whip)", Source::title: what every message and page calls it), for showing. A source is told from another by its `id`, not these. */
 export const sourceNames = perConfig((j) => JSON.parse(rules().configSources(j)) as { label: string; title: string }[]);
+
+/** Whose a frequency is (Config::owner_of): its system's short name; `control`: one a site listens to all the time (a control channel, or one watched as one is). */
+export interface Owner {
+  shortName: string;
+  control: boolean;
+}
+const owners = perConfig((j) => new (rules().Owners)(j));
+
+/** Whose the signal at `hz` is already, by `c` as it is being edited (Config::owner_of, what the recorder leaves alone when it finds signals): undefined when it isn't set up. */
+export function ownerOf(c: Config, hz: number): Owner | undefined {
+  const o = owners(c).ownerOf(hz);
+  return o === undefined ? undefined : (JSON.parse(o) as Owner);
+}
+
+/** The trunked system a voice channel found on the air may be one of, by its code and band, as set or as the running systems (`live`) heard (Config::maybe_of): its short name. */
+export function maybeOf(c: Config, live: SystemStatus[], f: SignalReading): string | undefined {
+  const heard: [number, SiteIdentity[]][] = live.map((y) => [y.id, y.sites.map((x) => x.identity)]);
+  return owners(c).maybeOf(JSON.stringify(f), JSON.stringify(heard));
+}
 
 /** Where each system's series go, recording or not (Config::series_keys): by its id, its own key (`sys/<short name>`), each site's by its id, and (conventional) each channel's it records. */
 export interface SeriesKeys {
@@ -527,6 +547,28 @@ export function radioReferenceMode(letter: string, enc: 0 | 1 | 2): string | nul
 /** A frequency as written (a field, a list, an imported config): Hz, from MHz under 10 000, else as given; undefined when not above 0. channels::hz_of. */
 export function hzOf(v: number): number | undefined {
   return rules().hzOf(v) ?? undefined;
+}
+
+/** The channel a carrier heard at `hz` is on, whole Hz: its band's raster (found::channel_hz). */
+export function channelHz(hz: number): number {
+  return rules().channelHz(hz);
+}
+
+/** A frequency's key in FccLicenses (config::fcc_key): a license's, not the channel a signal is on (channelHz). */
+export function fccKey(hz: number): string {
+  return rules().fccKey(hz);
+}
+
+/** What to look licenses up for (licenses::of_signals): the monitored system's `controls` first, then the signals found, identified ones first, strongest first (not the weak unknown ones). */
+export function licenseSignals(controls: number[], found: FoundSignal[]): LicenseSignal[] {
+  return JSON.parse(rules().licenseSignals(Float64Array.from(controls), JSON.stringify(found))) as LicenseSignal[];
+}
+
+let monitored: SurveyKind[] | undefined;
+
+/** Whether the survey can listen to a signal, to learn its system (Kind::monitored). */
+export function canListen(x: SignalReading): boolean {
+  return (monitored ??= JSON.parse(rules().monitoredKinds()) as SurveyKind[]).includes(x.kind);
 }
 
 /** Ranges of frequencies as typed ("420-450, 851000000-852000000"), commas between, each end read as hzOf reads it: the ranges (in order, each once), and the parts that aren't one. channels::ranges_of. */

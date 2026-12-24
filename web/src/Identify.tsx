@@ -6,8 +6,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccKey, formatMhz, trpBase } from "./config.ts";
-import { hzOf } from "./rules.ts";
+import { formatMhz, trpBase } from "./config.ts";
+import { fccKey, hzOf } from "./rules.ts";
 import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";

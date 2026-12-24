@@ -360,6 +360,56 @@ pub fn source_inputs(kind: &str) -> Vec<String> {
     if kind == "hydrasdr" { trunk_app::config::HYDRASDR_INPUTS.map(String::from).to_vec() } else { vec![] }
 }
 
+/// The channel a carrier heard at `hz` is on, whole Hz ([`trunk_app::found::channel_hz`]).
+#[wasm_bindgen(js_name = channelHz)]
+pub fn channel_hz(hz: f64) -> f64 {
+    trunk_app::found::channel_hz(hz)
+}
+
+/// The key of the license on `hz` in a system's `fcc` ([`trunk_app::config::fcc_key`]).
+#[wasm_bindgen(js_name = fccKey)]
+pub fn fcc_key(hz: f64) -> String {
+    trunk_app::config::fcc_key(hz)
+}
+
+/// What to look licenses up for ([`trunk_app::licenses::of_signals`]): the monitored system's `controls`, Hz, then
+/// the signals found (JSON, the `found` message's): JSON `[{ freqHz, widthHz? }]`.
+#[wasm_bindgen(js_name = licenseSignals)]
+pub fn license_signals(controls: &[f64], found: &str) -> String {
+    serde_json::json!(trunk_app::licenses::of_signals(controls, serde_json::from_str::<Vec<trunk_app::found::Reading>>(found).unwrap_or_default())).to_string()
+}
+
+/// The kinds of signal the survey can listen to ([`trunk_core::identify::Kind::monitored`]), JSON.
+#[wasm_bindgen(js_name = monitoredKinds)]
+pub fn monitored_kinds() -> String {
+    use trunk_core::identify::Kind;
+    serde_json::json!(Kind::ALL.into_iter().filter(|k| k.monitored()).collect::<Vec<_>>()).to_string()
+}
+
+/// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
+#[wasm_bindgen]
+pub struct Owners(Config);
+
+#[wasm_bindgen]
+impl Owners {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> Owners {
+        Owners(read(json).unwrap_or_default())
+    }
+    /// Whose `hz` is already ([`Config::owner_of`]): JSON `{ shortName, control }`, or none.
+    #[wasm_bindgen(js_name = ownerOf)]
+    pub fn owner_of(&self, hz: f64) -> Option<String> {
+        self.0.owner_of(hz).map(|o| serde_json::json!(o).to_string())
+    }
+    /// The trunked system signal `reading` (JSON) may be of ([`Config::maybe_of`]), its short name: `heard` JSON
+    /// `[[systemId, [identity]]]`, what each running system's sites said of themselves.
+    #[wasm_bindgen(js_name = maybeOf)]
+    pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
+        let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
+        self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+}
+
 /// Whether the radio (`found`, its [`Caps`] JSON) runs at `hz`: true when it didn't say.
 #[wasm_bindgen(js_name = rateOk)]
 pub fn rate_ok(hz: f64, found: &str) -> bool {

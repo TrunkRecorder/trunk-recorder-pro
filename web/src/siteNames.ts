@@ -4,7 +4,7 @@
 // also says which city or county a site's licensed tower is in. For the
 // interface alone: nothing records by them, and they're never shared. A
 // recorded site's name is its own (siteNameOf).
-import { networkFields, siteNameOf } from "./config.ts";
+import { networkFields, sameSignal, siteAgrees, siteNameOf } from "./config.ts";
 import type { Config, SiteIdentity, SiteName, System } from "./protocol.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 
@@ -13,13 +13,9 @@ export const SITE_NAME_MAX = 64;
 
 /** Whether row `r` is the site `id`: each address field both state agrees, its network the announcing site's (`own`) where the row leaves it out. */
 function isRow(r: SiteName, id: SiteIdentity, type: SystemKind, own: SiteIdentity = {}): boolean {
-  if (r.site.site == null || r.site.site !== id.site) return false;
-  if (r.site.rfss != null && id.rfss != null && r.site.rfss !== id.rfss) return false;
-  return networkFields(type).every((f) => {
-    const said = r.site[f] ?? own[f];
-    // (Said nowhere: a row typed with a site number alone, on a kind that has no more.)
-    return said == null || id[f] == null || said === id[f];
-  });
+  // (Said nowhere: a row typed with a site number alone, on a kind that has no more.)
+  const network = Object.fromEntries(networkFields(type).map((f) => [f, r.site[f] ?? own[f]]));
+  return siteAgrees({ ...r.site, ...network }, id);
 }
 
 /** The system announcing a site, and what its own control channel says of itself. */
@@ -154,7 +150,7 @@ export async function askDirectory(base: string, sites: { identity: SiteIdentity
       if (s.wacn !== wacn || s.sysId !== sysId) continue;
       const sure = id === linked || wacn !== DEFAULT_WACN;
       const hits = left.flatMap((w) => {
-        const x = s.sites.find((y) => y.rfss === w.identity.rfss && y.site === w.identity.site && (sure || (w.freqHz != null && y.controlChannelsHz.some((f) => Math.abs(f - w.freqHz!) < 6_000))));
+        const x = s.sites.find((y) => y.rfss === w.identity.rfss && y.site === w.identity.site && (sure || (w.freqHz != null && y.controlChannelsHz.some((f) => sameSignal(f, w.freqHz!)))));
         return x ? [{ w, x }] : [];
       });
       if (!hits.length) continue;

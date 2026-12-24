@@ -1,8 +1,9 @@
 // Systems with sites (config.ts): the sites recorded, their names, and
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSignal, sameSite, siteAddress, siteAgrees, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens } from "./rules.ts";
@@ -50,6 +51,24 @@ test("a neighbouring site: by the fields its protocol states, and how a radio ro
   assert.equal(roaming(cell, { ...tetra, network: 7 }), "inter-system");
   assert.equal(roaming(cell, { ...tetra, mcc: 234 }), "inter-system", "the same MNC in another country is another network");
   assert.ok(sameSite({ ...cell, site: 402 }, tetra) && !sameSite(cell, tetra) && !sameSite({ ...cell, network: 7, site: 402 }, tetra) && !sameSite({ ...cell, mcc: 234, site: 402 }, tetra));
+});
+
+test("one site: what both state agrees, and its system is known", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  for (const k of ["nac", "wacn", "sysId", "rfss", "site"] as const) {
+    assert.ok(!sameSite(id, { ...id, [k]: 2 }) && !siteAgrees(id, { ...id, [k]: 2 }), `another ${k}`);
+    const { [k]: _, ...without } = id;
+    assert.equal(sameSite(id, without), k !== "sysId" && k !== "site", `no ${k}`);
+    assert.equal(siteAgrees(id, without), k !== "site", `no ${k}`);
+  }
+});
+
+test("no other copy of how near one signal is", () => {
+  const dir = new URL(".", import.meta.url);
+  const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/\.gen\.ts$|test/i.test(f) && !f.includes("pkg"));
+  const bare = files.filter((f) => /[<>]=? ?6_?000\b/.test(readFileSync(new URL(f, dir), "utf8")));
+  assert.deepEqual(bare, []);
+  assert.ok(sameSignal(1e6, 1e6 + 5_999) && !sameSignal(1e6, 1e6 + 6_000));
 });
 
 test("sameOnTheAir: systems set up apart whose sites announce one system", () => {

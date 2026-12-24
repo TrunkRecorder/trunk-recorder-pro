@@ -618,7 +618,7 @@ fn one_radio(cfg: &Config, i: usize) -> Config {
     let mut systems = cfg.systems.clone();
     for sys in &mut systems {
         let all = sys.clone();
-        sys.sites.retain(|x| x.control_channels_hz.iter().copied().chain(x.watched_channels(&all)).chain(x.voice_hz(&all)).any(reached));
+        sys.sites.retain(|x| x.followed_hz(&all).into_iter().chain(x.voice_hz(&all)).any(reached));
         ours(&mut sys.receive_on);
     }
     systems.retain(|sys| !sys.sites.is_empty());

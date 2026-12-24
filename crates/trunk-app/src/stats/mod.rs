@@ -31,12 +31,12 @@ use serde_json::{json, Value};
 use trunk_core::metrics::{system_key, Device, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
 use trunk_core::finder::{self, Want};
-use trunk_core::survey::SAME_SIGNAL_HZ;
+use trunk_core::identify::{same_signal, SAME_SIGNAL_HZ};
 use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
-use crate::found::{channel_hz, FoundList, Reading};
+use crate::found::{FoundList, Reading};
 use crate::heard::HeardCodes;
 use crate::problems::{self, About, List, SiteFacts, SourceFacts};
 use crate::protocol::ToClient;
@@ -94,7 +94,11 @@ struct Ours {
 
 impl Ours {
     fn has(&self, hz: f64) -> bool {
-        self.listed.iter().any(|f| (f - hz).abs() < SAME_SIGNAL_HZ) || self.told.range((hz - SAME_SIGNAL_HZ) as u64 + 1..).next().is_some_and(|&f| (f as f64) < hz + SAME_SIGNAL_HZ)
+        self.listed.iter().any(|&f| same_signal(f, hz)) || self.was_told(hz)
+    }
+
+    fn was_told(&self, hz: f64) -> bool {
+        self.told.range((hz - SAME_SIGNAL_HZ).max(0.0) as u64..).take_while(|&&f| (f as f64) < hz + SAME_SIGNAL_HZ).any(|&f| same_signal(f as f64, hz))
     }
 }
 
@@ -125,25 +129,35 @@ impl Shared {
         self.recall_own(cfg);
     }
 
-    /// The frequencies `cfg`'s systems were heard to use, now or on an earlier run, are the recorder's own.
+    /// The frequencies `cfg` lists, and those its systems were heard to use, now or on an earlier run, are the
+    /// recorder's own; those heard to be aren't found any more.
     pub fn recall_own(&self, cfg: &crate::Config) {
         let told: Vec<u64> = {
             let radio = self.radio.lock().unwrap();
             cfg.system_ids().filter_map(|(id, _)| radio.systems.get(&id)).flat_map(|s| s.freqs.keys().copied().collect::<Vec<_>>()).collect()
         };
-        self.ours.lock().unwrap().told.extend(told);
+        let mut ours = self.ours.lock().unwrap();
+        ours.listed = cfg.listed_hz();
+        ours.told.extend(told);
+        self.found.lock().unwrap().owned(|hz| ours.was_told(hz));
     }
 
     /// A system said `hz` is a channel of its own (a grant) or of a neighbouring site: not to be found.
     pub fn told_of(&self, hz: u64) {
         if hz != 0 && self.ours.lock().unwrap().told.insert(hz) {
-            self.found.lock().unwrap().owned(hz as f64);
+            self.found.lock().unwrap().owned(|f| same_signal(f, hz as f64));
         }
+    }
+
+    /// Whether `hz` is the recorder's own: set up, or one its systems were heard to use. Whatever finds signals, a
+    /// scan or the recording, goes by this.
+    fn is_own(&self, hz: f64) -> bool {
+        self.ours.lock().unwrap().has(hz)
     }
 
     /// What is wanted of a transmission at `hz` ([`trunk_core::finder::Wants`]).
     pub fn want(&self, hz: f64) -> Want {
-        if self.ours.lock().unwrap().has(hz) {
+        if self.is_own(hz) {
             return Want::Nothing;
         }
         match self.found.lock().unwrap().want(hz) {
@@ -152,17 +166,38 @@ impl Shared {
         }
     }
 
+    /// What a scan going over the bands once has found so far, at `at_ms` ([`FoundList::scan`]).
+    pub fn scan_found(&self, found: impl IntoIterator<Item = Reading>, at_ms: f64) {
+        let ours = self.ours.lock().unwrap();
+        self.found.lock().unwrap().scan(found, |hz| ours.has(hz), at_ms);
+    }
+
+    /// That scan is over, or starts again: its finds join the list for good, and the codes of the conventional
+    /// channels among them those heard (what one set up carries, its own calls count).
+    pub fn end_scan(&self) {
+        let (found, at_ms) = self.found.lock().unwrap().end_scan();
+        for r in found.iter().filter(|r| !self.is_own(r.freq_hz)) {
+            self.note_code(r, at_ms);
+        }
+    }
+
     /// A transmission was found, while recording or by a scan kept going, at `at_ms`.
     pub fn found_signal(&self, h: &finder::Heard, at_ms: f64) {
+        // (Granted since it was asked about.)
+        if self.is_own(h.freq_hz) {
+            return;
+        }
         let r = h.signal.as_ref().map(|s| Reading::new(s, h.snr_db, h.width_hz));
-        let new_code = r.as_ref().is_some_and(|r| self.note_code(&Reading { freq_hz: channel_hz(r.freq_hz), ..r.clone() }, at_ms));
+        let new_code = r.as_ref().is_some_and(|r| self.note_code(r, at_ms));
         self.found.lock().unwrap().hear(h.freq_hz, r, new_code, h.began, at_ms);
     }
 
-    /// The code found signal `r` was sent with, if it's a conventional channel's, among those its frequency
-    /// carried; whether it's a new one there.
-    pub fn note_code(&self, r: &Reading, at_ms: f64) -> bool {
-        r.code().is_some_and(|code| self.heard.lock().unwrap().note(r.freq_hz.round() as u64, &code, false, at_ms))
+    /// The code found signal `r` was sent with, if it's a conventional channel's, among those its channel
+    /// carried, as the found list has it; whether it's a new one there.
+    fn note_code(&self, r: &Reading, at_ms: f64) -> bool {
+        let Some(code) = r.code() else { return false };
+        let hz = self.found.lock().unwrap().channel(r.freq_hz);
+        self.heard.lock().unwrap().note(hz as u64, &code, false, at_ms)
     }
 
     /// The heard codes and the signals found, as [`Shared::unsaved_lists`] gave them on an earlier run.
@@ -970,10 +1005,71 @@ mod tests {
         shared.found_signal(&heard(851_500_000.0, Kind::Control), 1.0);
         shared.busy.store(true, Ordering::Relaxed);
         assert_eq!([461_100_000.0, 470_000_000.0, 851_500_000.0].map(|hz| shared.want(hz)), [Want::Later, Want::Later, Want::Count]);
+        // Heard a little off next time: its code goes with the one on the list, by the same number.
+        shared.busy.store(false, Ordering::Relaxed);
+        shared.found_signal(&heard(155_752_400.0, Kind::P25), 1.0);
+        shared.found_signal(&heard(155_754_000.0, Kind::P25), 2.0);
+        shared.found_signal(&heard(118_008_000.0, Kind::Am), 2.0);
+        let (codes, list) = (shared.heard.lock().unwrap().json(), shared.found.lock().unwrap().json());
+        for x in list.as_array().unwrap().iter().filter(|x| !x["code"].is_null()) {
+            assert!(codes[x["freqHz"].to_string().trim_end_matches(".0")].is_array(), "{} has no codes in {codes}", x["freqHz"]);
+        }
         // The config's rows changed while recording: they are.
         cfg.conventional[0].channels.clear();
         shared.set_finding(&cfg);
         assert_ne!(shared.want(460_100_000.0), Want::Nothing);
+    }
+
+    /// However a signal is found, by a scan going over the bands once, one kept going, or while recording, whose its
+    /// frequency is has one answer; and what a system is recalled or heard to use leaves the list, wherever on it (B1).
+    #[test]
+    fn every_way_of_finding_leaves_the_recorders_own_alone() {
+        use crate::config::{Channel, Conventional, Site, System, SystemKind};
+        use trunk_core::identify::{Kind, Signal};
+        let sys = System::one_site("metro", Site { control_channels_hz: vec![851_012_500.0], ..Default::default() });
+        let table = System { kind: SystemKind::Dmr, ..System::one_site("dmr", Site { control_channels_hz: vec![452e6], lcn_table_hz: [("1".to_string(), 453e6)].into(), ..Default::default() }) };
+        let conv = Conventional { channels: vec![serde_json::from_str::<Channel>(r#"{ "freqHz": 460100000, "mode": "fm" }"#).unwrap()], ..Default::default() };
+        let mut cfg = Config { systems: vec![sys, table], conventional: vec![conv], ..Default::default() };
+        cfg.assign_system_ids();
+        let reading = |hz: f64, kind| Reading::new(&Signal { kind, ..Signal::unknown(hz) }, 20.0, 12_500.0);
+        let listed = |s: &Shared| s.found.lock().unwrap().items().iter().map(|x| x.reading.freq_hz).collect::<Vec<_>>();
+        let used = |s: &Shared, hz: u64| drop(s.radio.lock().unwrap().systems.entry(cfg.systems[0].id).or_default().freqs.insert(hz, Default::default()));
+        // (Voice channels heard on an earlier run and granted now, a table's, a row's, a stranger's.)
+        let air = [852_012_500.0, 853_012_500.0, 453e6, 460_100_000.0, 470e6];
+        let scan = Shared::new();
+        used(&scan, 852_012_500);
+        scan.recall_own(&cfg);
+        scan.told_of(853_012_500);
+        let (kept_going, alone) = (Shared::new(), Shared::new());
+        for s in [&kept_going, &alone] {
+            used(s, 852_012_500);
+            s.start_finding(&cfg);
+            s.told_of(853_012_500);
+            for hz in air.into_iter().filter(|&hz| s.want(hz) != Want::Nothing) {
+                s.found_signal(&finder::Heard { freq_hz: hz, snr_db: 20.0, width_hz: 12_500.0, began: true, signal: Some(Signal { kind: Kind::P25, ..Signal::unknown(hz) }) }, 1.0);
+            }
+        }
+        scan.scan_found(air.map(|hz| reading(hz, Kind::P25)), 1.0);
+        assert_eq!(listed(&scan), [470e6]);
+        scan.end_scan();
+        assert_eq!((listed(&scan), listed(&kept_going), listed(&alone)), (vec![470e6], vec![470e6], vec![470e6]));
+        assert!(scan.heard.lock().unwrap().json()["460100000"].is_null(), "a row's own calls count its codes");
+        // Control channels show, whosever: its own ("set up"), and a neighbour's, which may be added.
+        scan.told_of(854_012_500);
+        scan.scan_found([851_012_500.0, 854_012_500.0, 855_012_500.0].map(|hz| reading(hz, Kind::Control)).into_iter().chain([reading(856_012_500.0, Kind::P25), reading(857_012_500.0, Kind::P25)]), 2.0);
+        assert_eq!(listed(&scan), [470e6, 851_012_500.0, 854_012_500.0, 855_012_500.0, 856_012_500.0, 857_012_500.0]);
+        // Granted while the scan goes on; and found before it was known whose it is, then recalled.
+        scan.told_of(856_012_500);
+        assert!(!listed(&scan).contains(&856_012_500.0));
+        scan.end_scan();
+        used(&scan, 857_012_500);
+        scan.recall_own(&cfg);
+        assert_eq!(listed(&scan), [470e6, 851_012_500.0, 854_012_500.0, 855_012_500.0]);
+        // Set up from the list: it stays there, as set up, though a scan hears it again.
+        cfg.conventional[0].channels.push(serde_json::from_str(r#"{ "freqHz": 470000000, "mode": "p25" }"#).unwrap());
+        scan.recall_own(&cfg);
+        scan.scan_found([reading(470e6, Kind::P25)], 3.0);
+        assert!(listed(&scan).contains(&470e6));
     }
 
     /// A radio is named by its unit tags and the aliases heard, by the tags'

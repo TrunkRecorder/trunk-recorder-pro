@@ -100,6 +100,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **A scan no longer lists your own channels as found.** Voice channels your systems use and conventional channels you
+  set up were put on Found on the air by an ordinary scan, though finding while recording and Keep scanning leave them
+  out. A DMR or NXDN channel in a site's channel table is shown as set up, not as new.
+- **An air-band signal shows the codes it carried, and is added on its exact channel.** Its frequency had a fraction of a
+  hertz, which matched nothing.
+- **The setup guide adds a 7.5 kHz channel where it is**: 155.7525 MHz was added as 155.7500.
+- **Add on a P25 control channel takes the site's other control channels** though the scan didn't hear all of one's
+  address.
+- **Signal-to-noise in a scan is without the noise everywhere.** A frequency looked for that has nothing on it reads
+  0 dB, not 1 to 3.
 - **Keep when a plugin fails holds through a restart.** A call one plugin failed on, still held back from another by a
   delay, was forgotten as failed when the recorder restarted, and its files were deleted once the other plugin had it.
 - **A held call isn't sent twice.** One given to its plugin whose file in `plugin-hold/` couldn't be deleted was given

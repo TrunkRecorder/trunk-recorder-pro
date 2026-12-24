@@ -5,13 +5,14 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, sameSignal, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
   can,
   applySurvey,
   addFound,
   dismissError,
   findRadios,
+  heardHz,
   identifySurvey,
   licenseeName,
   licensees,
@@ -41,6 +42,8 @@ import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
 import { newPluginSetup } from "./pluginSettings.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
+import { canListen, channelHz } from "./rules.ts";
+import { hex } from "./Survey.tsx";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
 import { savedWhere, takeWhere, WhereFields, WhyLocation, type Where } from "./Identify.tsx";
@@ -683,9 +686,8 @@ function Command(props: { cmd: string; label?: string }) {
 
 // ── find a system ────────────────────────────────────────────────────────────
 
-const isControl = (x: SurveyCandidate) => x.kind === "control" || x.kind === "smartnet";
-const hex = (v: number | null | undefined) => (v == null ? "?" : v.toString(16).toUpperCase());
-const raster = (hz: number) => Math.round(hz / 6250) * 6250;
+/** The channel a scan's candidate is on, as the found list has it. */
+const onChannel = (x: SurveyCandidate) => channelHz(heardHz(x));
 
 export function ScanStep(props: { s: AppState; c: Config; found: Found | null; onFound: (f: Found) => void; onBack: () => void; onNext: () => void }) {
   const { s, c, found } = props;
@@ -723,7 +725,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   };
   const useDmr = (cand: SurveyCandidate) => {
     const system = c.systems.length;
-    addFound({ ...cand, freqHz: raster(cand.correctedHz ?? cand.freqHz) });
+    addFound({ ...cand, freqHz: onChannel(cand) });
     stopSurvey();
     props.onFound({ system, source, sug: null, voice: [] });
   };
@@ -800,7 +802,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   }
 
   const m = sv.monitor;
-  const controls = sv.candidates.filter(isControl);
+  const controls = sv.candidates.filter(canListen);
   // Trunked DMR and NXDN sites: added as they are (nothing to listen for).
   const dmr = sv.candidates.filter((x) => x.kind === "dmrControl" || x.kind === "nxdnControl");
 
@@ -831,7 +833,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
     const total = m.good + m.bad;
     const pct = total ? Math.round((100 * m.good) / total) : 0;
     const id = m.identity;
-    const others = controls.filter((x) => Math.abs(x.freqHz - (m.freqHz ?? m.heardHz)) > 6000);
+    const others = controls.filter((x) => !sameSignal(x.freqHz, m.freqHz ?? m.heardHz));
     return (
       <section className="ob-step">
         <Head
@@ -895,7 +897,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
             <div className="ob-chips">
               {others.map((x) => (
                 <button key={x.freqHz} className="ob-chip" onClick={() => surveyListen(x.freqHz)}>
-                  <span className="ob-mono">{formatMhz(x.correctedHz ?? x.freqHz, 4)}</span>
+                  <span className="ob-mono">{formatMhz(heardHz(x), 4)}</span>
                   <span className="ob-chip-sub">{x.identity.sysId != null ? `System ID ${hex(x.identity.sysId)}` : x.kind === "smartnet" ? "SmartNet" : "P25"}</span>
                 </button>
               ))}
@@ -932,7 +934,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
               <span className="ob-card-art">
                 <IconTower />
               </span>
-              <span className="ob-card-title ob-mono">{formatMhz(raster(x.correctedHz ?? x.freqHz), 4)} MHz</span>
+              <span className="ob-card-title ob-mono">{formatMhz(onChannel(x), 4)} MHz</span>
               {x.kind === "nxdnControl" ? (
                 <span className="ob-card-sub">
                   {x.nxdn?.rate.toUpperCase() ?? "NXDN"} Type-C
@@ -946,7 +948,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
                 </span>
               )}
               {(() => {
-                const top = licensedOn([raster(x.correctedHz ?? x.freqHz)]);
+                const top = licensedOn([onChannel(x)]);
                 return top && <span className="ob-card-sub">{`${licenseeName(top.licensee)} · ${top.callSign}`}</span>;
               })()}
             </button>

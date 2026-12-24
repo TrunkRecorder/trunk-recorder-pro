@@ -21,6 +21,8 @@ use trunk_core::trunk::{IdField, Tap, TapSet};
 use crate::limits;
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
+use trunk_core::identify::same_signal;
+use crate::found::Reading;
 use trunk_core::metrics::{self, DeviceId};
 
 /// A source: the radio or capture it reads ([`SourceKind`]), where and how fast.
@@ -455,6 +457,16 @@ pub struct Receiving {
     pub hz: f64,
     /// Its source's position; None: none it may be received on reaches it.
     pub source: Option<usize>,
+}
+
+/// Whose a frequency is ([`Config::owner_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner<'a> {
+    /// Its system's (trunked or conventional).
+    pub short_name: &'a str,
+    /// It's one a site listens to all the time ([`Site::followed_hz`]): a control channel, or one watched as one is.
+    pub control: bool,
 }
 
 /// What each system was heard on, by short name: each frequency and how many
@@ -1654,9 +1666,15 @@ impl From<FccLicense> for trunk_recorder_plugin::FccLicense {
     }
 }
 
-/// A frequency's key in [`FccLicenses`]: Hz on the 6.25 kHz raster.
+/// The frequency a license is looked up and kept by: Hz on the 6.25 kHz raster, on any band. A key, not the channel a
+/// signal is on ([`crate::found::channel_hz`]).
+pub fn fcc_hz(freq_hz: f64) -> f64 {
+    (freq_hz / 6250.0).round() * 6250.0
+}
+
+/// A frequency's key in [`FccLicenses`] ([`fcc_hz`]).
 pub fn fcc_key(freq_hz: f64) -> String {
-    (((freq_hz / 6250.0).round() * 6250.0) as u64).to_string()
+    (fcc_hz(freq_hz) as u64).to_string()
 }
 
 /// The license that names a system: its control channels' (in order), else
@@ -1986,6 +2004,11 @@ impl Site {
         } else {
             vec![]
         }
+    }
+
+    /// The frequencies it listens to all the time: its control channels, and those it [watches](Site::watched_channels).
+    pub fn followed_hz(&self, sys: &System) -> Vec<f64> {
+        self.control_channels_hz.iter().copied().chain(self.watched_channels(sys)).collect()
     }
 
     /// Frequencies its calls may be granted on that it doesn't watch, for
@@ -4361,7 +4384,7 @@ impl Config {
         };
         let mut groups: Vec<Group> = self
             .active_sites()
-            .map(|(sys, s)| group(s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).collect(), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on))
+            .map(|(sys, s)| group(s.followed_hz(sys), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on))
             .collect();
         for v in self.conventional.iter().filter(|v| v.enabled) {
             let rows: Vec<&Channel> = v.channels.iter().filter(|c| c.enabled && c.freq_hz > 0.0).collect();
@@ -4383,11 +4406,54 @@ impl Config {
         Pins::only(self.sources.iter().enumerate().filter(|(_, s)| receive_on.contains(&s.id)).map(|(i, _)| i).collect())
     }
 
-    /// Every frequency set up, switched on or not: each site's control, watched and voice channels
-    /// ([`Site::voice_hz`]), and the conventional rows'. What the interface calls set up (config.ts's `ownerOf`).
+    /// Every frequency set up, switched on or not, and whose it is: each site's control and watched channels
+    /// ([`Site::followed_hz`]), its voice channels ([`Site::voice_hz`]), then the conventional rows'.
+    fn listed(&self) -> impl Iterator<Item = (f64, Owner<'_>)> {
+        let trunked = self.systems.iter().flat_map(|sys| {
+            sys.sites.iter().flat_map(move |s| {
+                let of = move |control| move |hz| (hz, Owner { short_name: &sys.short_name, control });
+                s.followed_hz(sys).into_iter().map(of(true)).chain(s.voice_hz(sys).into_iter().map(of(false)))
+            })
+        });
+        let rows = self.conventional.iter().flat_map(|v| v.channels.iter().map(|c| (c.freq_hz, Owner { short_name: &v.short_name, control: false })));
+        trunked.chain(rows).filter(|x| x.0 > 0.0)
+    }
+
+    /// Every frequency set up, switched on or not.
     pub fn listed_hz(&self) -> Vec<f64> {
-        let trunked = self.systems.iter().flat_map(|sys| sys.sites.iter().flat_map(move |s| s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).chain(s.voice_hz(sys))));
-        trunked.chain(self.conventional.iter().flat_map(|v| v.channels.iter().map(|c| c.freq_hz))).filter(|&f| f > 0.0).collect()
+        self.listed().map(|x| x.0).collect()
+    }
+
+    /// Whose the signal at `hz` is already: a control channel's before a voice channel's or a row's, then the
+    /// nearest's. None: it isn't set up. The interface asks this too (`ownerOf` in rules.ts), of the config as it is
+    /// being edited.
+    pub fn owner_of(&self, hz: f64) -> Option<Owner<'_>> {
+        let near = self.listed().filter(|x| same_signal(x.0, hz));
+        near.min_by(|a, b| b.1.control.cmp(&a.1.control).then((a.0 - hz).abs().total_cmp(&(b.0 - hz).abs()))).map(|x| x.1)
+    }
+
+    /// The trunked system a voice channel found on the air may be one of (`ours` says whose it is when it's set up):
+    /// of its kind, in its band, with the code one of its sites sends (its NAC, colour code or RAN), as set or as
+    /// `heard` by the running recorder.
+    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SystemId, Vec<SiteIdentity>>) -> Option<&System> {
+        /// Near enough to one of a system's frequencies to be in its band, Hz.
+        const BAND_HZ: f64 = 15e6;
+        let (kind, false) = r.kind.system()? else { return None };
+        use trunk_recorder_plugin::SystemKind as Sdk;
+        let of = |x: &SiteIdentity| match kind {
+            Sdk::P25 => x.nac,
+            Sdk::Dmr => x.color_code.map(u16::from),
+            Sdk::Nxdn => x.ran.map(u16::from),
+            _ => None,
+        };
+        // (A DMR site's colour code and an NXDN one's RAN are set apart from what else it is expected to say.)
+        let set = |s: &Site| [of(&s.expect), of(&SiteIdentity { color_code: s.color_code, ran: s.ran, ..Default::default() })];
+        let its = of(&SiteIdentity { nac: r.identity.nac, color_code: r.dmr.as_ref().and_then(|d| d.color_code), ran: r.nxdn.as_ref().and_then(|n| n.ran), ..Default::default() });
+        its?;
+        self.systems.iter().filter(|sys| Sdk::from(sys.kind) == kind).find(|sys| {
+            let near = sys.sites.iter().any(|s| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).any(|f| (f - r.freq_hz).abs() < BAND_HZ));
+            near && (sys.sites.iter().any(|s| set(s).contains(&its)) || heard.get(&sys.id).is_some_and(|ids| ids.iter().any(|x| of(x) == its)))
+        })
     }
 
     /// The source each frequency the config lists is received on, as the
@@ -4397,7 +4463,7 @@ impl Config {
     pub fn receivers(&self) -> Vec<Receiving> {
         let rx = self.receiving(&self.resolved_centers());
         let on = |system: &str, receive_on: &[SourceId], hz: f64| Receiving { system: system.to_string(), hz, source: rx(receive_on, hz) };
-        let trunked = self.active_sites().flat_map(|(sys, s)| s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).chain(s.voice_hz(sys)).map(move |hz| (sys, hz))).map(|(sys, hz)| on(&sys.short_name, &sys.receive_on, hz));
+        let trunked = self.active_sites().flat_map(|(sys, s)| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).map(move |hz| (sys, hz))).map(|(sys, hz)| on(&sys.short_name, &sys.receive_on, hz));
         let conv = self.active_conventional().flat_map(|v| v.channels.iter().filter(|c| c.enabled).map(move |c| (v, c))).map(|(v, c)| on(&v.short_name, &c.receive_on, c.freq_hz));
         trunked.chain(conv).collect()
     }
@@ -5167,6 +5233,48 @@ fn source_kinds_ts() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whose a frequency is has one walk: what's listed has an owner, whichever way its system lists it, and what
+    /// has an owner is listed.
+    #[test]
+    fn every_listed_frequency_has_its_owner() {
+        let mut c: Config = serde_json::from_value(serde_json::json!({
+            "systems": [
+                { "shortName": "p25", "type": "p25", "sites": [{ "controlChannelsHz": [851012500], "voiceChannelsHz": [852012500, 460100000] }] },
+                { "shortName": "dmr", "type": "dmr", "enabled": false, "sites": [{ "controlChannelsHz": [452000000], "dmrChannelsHz": [452100000], "lcnTableHz": { "1": 452200000 }, "colorCode": 3 }] },
+                { "shortName": "nxdn", "type": "nxdn", "sites": [{ "controlChannelsHz": [155002500], "nxdnChannelsHz": [155102500], "lcnTableHz": { "7": 155202500 }, "expect": { "ran": 5 } }] },
+                { "shortName": "edacs", "type": "edacs", "sites": [{ "lcnTableHz": { "1": 866012500, "2": 866037500 } }] },
+                { "shortName": "ltr", "type": "ltr", "sites": [{ "lcnTableHz": { "1": 461000000 } }] },
+            ],
+            "conventional": [{ "shortName": "rows", "channels": [{ "freqHz": 460105000, "mode": "fm" }, { "freqHz": 118008333, "mode": "am" }, { "freqHz": 851012500, "mode": "p25" }] }],
+        }))
+        .unwrap();
+        c.assign_system_ids();
+        let own = |hz: f64| c.owner_of(hz).map(|o| (o.short_name, o.control));
+        for (hz, x) in [(851_012_500.0, ("p25", true)), (852_012_500.0, ("p25", false)), (452e6, ("dmr", true)), (452_100_000.0, ("dmr", true)), (452_200_000.0, ("dmr", false)), (155_102_500.0, ("nxdn", true)), (155_202_500.0, ("nxdn", false)), (866_037_500.0, ("edacs", true)), (461e6, ("ltr", true)), (118_008_333.0, ("rows", false))] {
+            assert_eq!(own(hz), Some(x), "{hz}");
+        }
+        for hz in c.listed_hz() {
+            assert!(own(hz).is_some() && own(hz + 5_999.0).is_some(), "{hz}");
+        }
+        assert_eq!((own(118_014_333.0), own(300e6)), (None, None));
+        assert_eq!([460_100_000.0, 460_105_000.0].map(|hz| own(hz).unwrap().0), ["p25", "rows"], "two within reach: the nearest's");
+        // A voice channel with a system's code, near its frequencies: as its site is set, or as it was heard.
+        let read = |hz: f64, kind: &str, more: serde_json::Value| -> Reading {
+            let mut v = serde_json::json!({ "freqHz": hz, "snrDb": 20.0, "widthHz": 12500.0, "kind": kind, "frames": 9, "good": 0, "bad": 0, "modulation": "", "identity": {} });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let maybe = |r: &Reading, heard: &BTreeMap<_, _>| c.maybe_of(r, heard).map(|s| s.short_name.clone());
+        let none = BTreeMap::new();
+        let dmr = |hz, cc: u8| read(hz, "dmr", serde_json::json!({ "dmr": { "variant": null, "colorCode": cc } }));
+        assert_eq!([dmr(453e6, 3), dmr(453e6, 4), dmr(158e6, 3)].map(|r| maybe(&r, &none)), [Some("dmr".into()), None, None]);
+        assert_eq!(maybe(&read(154e6, "nxdn", serde_json::json!({ "nxdn": { "rate": "nxdn96", "ran": 5, "system": null, "site": null } })), &none).as_deref(), Some("nxdn"));
+        let p25 = |kind| read(853e6, kind, serde_json::json!({ "identity": { "nac": 0x293 } }));
+        assert_eq!(maybe(&p25("p25"), &none), None);
+        let heard = BTreeMap::from([(c.systems[0].id, vec![SiteIdentity { nac: Some(0x293), ..Default::default() }])]);
+        assert_eq!([p25("p25"), p25("control"), p25("fm")].map(|r| maybe(&r, &heard)), [Some("p25".into()), None, None]);
+    }
 
     /// A stream source and its row: one config, run as any other. Its address is shown without
     /// its login or query; it places nothing and stays where it is; the engine is told it's audio,

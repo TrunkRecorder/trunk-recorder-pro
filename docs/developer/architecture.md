@@ -142,7 +142,10 @@ where it was (`panics::note`), which the reset's message carries too.
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
 bands. What each carrier found is, `identify::Identifier` says (`trunk-core/src/identify.rs`): every
-receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded).
+receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded). Which of two
+readings of a carrier is better is said beside it, `identify::Hearing`, for two of one scan (`better`), for a later one
+(`replaces`) and for whether it's news (`is_news`); so is how near two carriers are one signal (`same_signal`, the
+web's `sameSignal` by the generated `signals.gen.ts`).
 
 **Finding signals while recording** (`findSignals`; `trunk-core/src/finder.rs`) runs in each source's decoding, on its
 channelizer, only while it's on: `SourceRx::finder` is none otherwise. Four times a second a `Finder` picks the
@@ -151,7 +154,12 @@ carriers out of the spectrum as the survey does (`survey::find_peaks`), asks wha
 (`Shared::want`): nothing (the config's own, a frequency a system granted or announced, an ignored one), a count, a
 listen by some receivers, or later (a decoding thread over 60 % busy). `Event::Found` brings what it heard to the same
 `FoundList` and `HeardCodes` a scan fills. A scan kept going (`Survey::repeating`, `surveyStart`'s `repeat`) is the same
-`Finder` and the same closure at each hop, six `Identifier`s at once, until `Finder::settled` or 10 s. Whether analog audio is a voice, `dsp::content::speech` says.
+`Finder` and the same closure at each hop, six `Identifier`s at once, until `Finder::settled` or 10 s. An ordinary scan's
+readings go through `Shared::scan_found`, by the same `Ours::has`: what the recorder has already isn't listed, but for a
+control channel (scans look for those) and what was on the list before. Whatever tells `Ours` of a frequency (a grant, an
+announcement, the store at the start: `Shared::recall_own`) takes it off the list too. A found signal is on its band's
+raster, whole Hz (`found::channel_hz`, one rule for the recorder and the page); a license is looked up by another, 6.25 kHz
+(`config::fcc_hz`). Whose a frequency is, `Config::owner_of` says, and which system a voice channel may be of, `Config::maybe_of`. Whether analog audio is a voice, `dsp::content::speech` says.
 
 ---
 
@@ -439,7 +447,9 @@ it: the one threshold the trunked analog squelch and conventional's carrier mete
 
 **The noise floor** (`dsp::NoiseFloor`) is a source's `noise_profile` in 64 slices, fewer where a slice would be
 under 30 kHz. Everything that needs the noise under a channel asks it (`NoiseFloor::under`, which looks beside a
-channel wide enough to fill its slice). A source with conventional channels has it kept up as blocks run, every
+channel wide enough to fill its slice), and a signal's ratio over it is `NoiseFloor::snr`, the noise taken off: the
+survey's probe and its monitor, and the finder, measure by it. (`survey::find_peaks` has a floor of its own, local to
+each carrier.) A source with conventional channels has it kept up as blocks run, every
 0.1 s (EMA 0.3), not during gap fill: detection watches the band all the time. On any other source nothing is
 measured until it's asked for (`Source::noise`): when a trunked voice channel opens (its analog squelch, its
 reception), and for the dashboard's levels and the history.
@@ -2210,7 +2220,9 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `bandplanProblem`. `web/src/rules.ts` loads them before
+`channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
+`Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
+`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced
 (`configReplaced`). So the dashboard needs a browser with WebAssembly SIMD (Safari 16.4,
 Chrome 91, Firefox 89 or later), and says so if it hasn't. Left in TypeScript on purpose: the
@@ -2387,6 +2399,11 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | TETRA | `trunk-core/src/tetra/` |
 | Vocoders, loudness, noise reduction | `trunk-core/src/mbe/`, `loudness.rs`, `denoise.rs` |
 | Generated tables (IMBE / AMBE) | `trunk-core/src/tables.rs` (op25 / mbelib values, copied mechanically) |
+| A source's noise floor, a signal's ratio over it | `trunk-core/src/dsp/floor.rs` |
+| What kind of signal a carrier is, which reading of it is better, whether two are one | `trunk-core/src/identify.rs` |
+| Finding signals while recording | `trunk-core/src/finder.rs` |
+| Signals found on the air: the list, the channel each is on | `trunk-app/src/found.rs`; what's the recorder's own, `trunk-app/src/stats/mod.rs` (`Ours`) |
+| Whose a frequency is | `trunk-app/src/config.rs` (`owner_of`, `maybe_of`, `listed_hz`) |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |
 | Messages, P25 parsing (`P25Parser`) · typed P25 OSPs | `trunk-core/src/trunk/message.rs` · `trunk-core/src/p25/osp.rs` |
