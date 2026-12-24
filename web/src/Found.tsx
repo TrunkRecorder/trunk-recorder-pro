@@ -12,7 +12,7 @@ import { idText, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
 import { IconButton, SubTabs, Switch } from "./SetupLayout.tsx";
 import { TableWrap } from "./scrollRow.tsx";
-import { SortHead, sortRows, useSortedRows, type SortColumns } from "./sortTable.tsx";
+import { SortHead, useSortedRows, type SortColumns } from "./sortTable.tsx";
 
 const PLACES: { v: FoundPlace; label: string }[] = [
   { v: "new", label: "New" },
@@ -54,12 +54,12 @@ interface Licensee {
   callSign: string | null;
 }
 
-/** Signals as CSV, a line each: what the tables say of them, with every code. `heard` and `licensee` are what's known of one. */
-export function foundCsv(rows: FoundSignal[], place: FoundPlace, heard: Record<string, HeardCode[]>, licensee: (f: FoundSignal) => Licensee | null): string {
-  const status = PLACES.find((x) => x.v === place)!.label;
+/** Signals as CSV, a line each: what the tables say of them, with every code. `place`, `heard` and `licensee` are what's known of one. */
+export function foundCsv(rows: FoundSignal[], place: (f: FoundSignal) => FoundPlace, heard: Record<string, HeardCode[]>, licensee: (f: FoundSignal) => Licensee | null): string {
   return csvFile(
     ["status", "mhz", "snr_db", "decoded_pct", "what", "modulation", "says", "codes", "heard", "first_heard", "last_heard", "licensee", "call_sign"],
     rows.map((f) => {
+      const status = PLACES.find((x) => x.v === place(f))!.label;
       const l = licensee(f);
       const codes = f.code === null ? [] : codesOf(f, heard[String(f.freqHz)]).map((x) => x.code || "no code");
       return [status, formatMhz(f.freqHz), f.snrDb.toFixed(0), decodedPct(f) ?? "", f.label, f.modulation, f.code === null ? said(f) : "", codes.join("; "), f.heard, isoAt(f.firstMs / 1000), isoAt(f.lastMs / 1000), l?.name ?? "", l?.callSign ?? ""];
@@ -131,12 +131,10 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
   };
   const siteTable = useSortedRows(systems, siteColumns, { start: { column: "mhz", way: "up" }, id: siteId, top: (x) => x.signals.some(isSought), list: shown });
   const table = useSortedRows(rest, columns, { start: { column: "mhz", way: "up" }, id: (f) => f.freqHz, top: isSought, list: shown });
-  /** One part as a file, in the tables' order: the trunked sites' control channels, a line each, then the rest. */
-  const save = (place: FoundPlace, name: string) => {
-    const its = at.filter((x) => x.place === place).map((x) => x.f);
-    const sites = sortRows(foundSites(its), siteColumns, siteTable.sort).flatMap((x) => x.signals);
-    const channels = sortRows(its.filter((f) => !sites.includes(f)), columns, table.sort);
-    downloadText(`discovered-${name}.csv`, foundCsv([...sites, ...channels], place, s.heard, (f) => licensee([f])));
+  /** The tables as a file, as they're shown: the trunked sites' control channels, a line each, then the rest. */
+  const save = () => {
+    const signals = [...siteTable.rows.flatMap((x) => x.signals), ...table.rows];
+    downloadText(`discovered-${PLACES.find((x) => x.v === shown)!.label.toLowerCase().replaceAll(" ", "-")}.csv`, foundCsv(signals, (f) => foundPlace(c, f), s.heard, (f) => licensee([f])));
   };
   const licensed = s.surveyLicenses?.stage === "done" || !!sought;
   // A control channel can be listened to while the scan has the radio: as the scan heard it.
@@ -192,12 +190,19 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
       <header className="panel-head">
         <h2>Discovered</h2>
         {s.found.length > 0 && <SubTabs label="Signals found" value={shown} options={PLACES.filter((x) => count(x.v)).map((x) => ({ ...x, count: count(x.v) }))} onChange={setPicked} />}
-        <Switch
-          label="Find while recording"
-          checked={!!c.findSignals}
-          title="Lists transmissions on frequencies that aren't set up. Uses some CPU; listens only while the computer keeps up"
-          onChange={(v) => updateConfig((x) => void (x.findSignals = v))}
-        />
+        <div className="row">
+          {s.found.length > 0 && (
+            <button className="btn ghost small" onClick={save} title="These signals, as a CSV file">
+              Download CSV
+            </button>
+          )}
+          <Switch
+            label="Find while recording"
+            checked={!!c.findSignals}
+            title="Lists transmissions on frequencies that aren't set up. Uses some CPU; listens only while the computer keeps up"
+            onChange={(v) => updateConfig((x) => void (x.findSignals = v))}
+          />
+        </div>
       </header>
       {s.found.length === 0 ? (
         <p className="set-empty">{c.findSignals ? "Nothing found yet." : "Scan, or find while recording."}</p>
@@ -282,16 +287,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
             </table>
           </TableWrap>
           )}
-          <IdentifyBar licenses={s.surveyLicenses} canIdentify={s.connected}>
-            <div className="row">
-              <button className="btn ghost small" disabled={!count("new")} onClick={() => save("new", "new")} title="The new signals, as a CSV file">
-                Export new
-              </button>
-              <button className="btn ghost small" disabled={!count("other")} onClick={() => save("other", "not-identified")} title="The signals not identified, as a CSV file">
-                Export not identified
-              </button>
-            </div>
-          </IdentifyBar>
+          <IdentifyBar licenses={s.surveyLicenses} canIdentify={s.connected} />
         </div>
       )}
     </section>

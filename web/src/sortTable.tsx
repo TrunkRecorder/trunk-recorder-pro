@@ -36,15 +36,16 @@ export function sortClicked<K extends string>(was: Sort<K>, column: K, columns: 
 }
 
 /**
- * A table's rows as its headings sort them, by `start` at first: those that are `top` above the rest, each part sorted, and
- * none moved under the pointer (`useSteady`). `list` names the list shown, where the table shows one of several. `heads`
- * goes on each `SortHead`, `body` on the `<tbody>`.
+ * A table's rows as they're sorted, by `start` at first, none moved under the pointer (`useSteady`). Those that are `top`, if
+ * any can be, are above the rest, each part sorted; `list` names the list shown, where the table shows one of several.
+ * `heads` goes on each `SortHead` (or sorts by what else picks a column: a column needs no heading), `body` on the `<tbody>`.
  */
-export function useSortedRows<T, K extends string>(all: T[], columns: SortColumns<T, K>, o: { start: Sort<NoInfer<K>>; id: (row: T) => string | number; top: (row: T) => boolean; list: string }) {
+export function useSortedRows<T, K extends string>(all: T[], columns: SortColumns<T, K>, o: { start: Sort<NoInfer<K>>; id: (row: T) => string | number; top?: (row: T) => boolean; list?: string }) {
   const [sort, setSort] = useState(o.start);
-  const sorted = [all.filter(o.top), all.filter((row) => !o.top(row))].flatMap((part) => sortRows(part, columns, sort));
-  const { rows, body } = useSteady(sorted, o.id, `${o.list} ${sort.column} ${sort.way}`);
-  return { rows, body, sort, heads: { sort, onSort: (column: K) => setSort((was) => sortClicked(was, column, columns)) } };
+  const top = o.top ?? (() => false);
+  const sorted = [all.filter(top), all.filter((row) => !top(row))].flatMap((part) => sortRows(part, columns, sort));
+  const { rows, body } = useSteady(sorted, o.id, `${o.list ?? ""} ${sort.column} ${sort.way}`);
+  return { rows, body, heads: { sort, onSort: (column: K) => setSort((was) => sortClicked(was, column, columns)) } };
 }
 
 /** `rows` in the order of `was` (ids), new ones after them. */
@@ -64,9 +65,9 @@ function useSteady<T>(rows: T[], id: (row: T) => string | number, list: string) 
   const was = useRef<{ list: string; ids: (string | number)[] }>({ list, ids: [] });
   const [, left] = useReducer((n: number) => n + 1, 0);
   // (Asked of the page, not kept: a row's button that had the focus can go with its row, and say nothing. The focus a
-  // mouse's click leaves behind isn't the keyboard's.)
+  // mouse's click leaves behind isn't the keyboard's, and a tap leaves the row it was on hovered: a finger isn't a pointer on it.)
   const on = ref.current;
-  const held = was.current.list === list && !!on && (on.matches(":hover") || !!on.querySelector(":focus-visible"));
+  const held = was.current.list === list && !!on && ((matchMedia("(hover: hover)").matches && on.matches(":hover")) || !!on.querySelector(":focus-visible"));
   const shown = held ? inOrderOf(rows, was.current.ids, id) : rows;
   useEffect(() => {
     was.current = { list, ids: shown.map(id) };

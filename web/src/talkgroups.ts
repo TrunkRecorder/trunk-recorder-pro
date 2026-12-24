@@ -60,7 +60,8 @@ function rrMode(cell: string): string | null {
  * some pages Category and the date it was updated — tab separated when copied
  * from a browser, else two or more spaces. A line with no talkgroup number
  * before a run of rows is the category heading they fall under ("Metro County
- * Fire"); a Category cell wins over it. The column header line is skipped.
+ * Fire"), less the page's Copy button after it; a Category cell wins over it.
+ * The column header line is skipped.
  *
  * The page's badges come along: "ONLINE" (a live feed) after a number
  * ("167 ONLINE", or stuck to it: "4407Online"), "Enc" / "enc" after the mode
@@ -89,8 +90,10 @@ export function parseRadioReferencePaste(text: string): Talkgroup[] {
     // A badge in the number's cell ("167 ONLINE").
     const num = /^(\d+)(\s*[A-Za-z].*)?$/.exec(f[0] ?? "");
     if (!num) {
-      // A heading: a category name, not a sentence of help text.
-      if (f.length === 1 && line.length <= 60) category = line;
+      // A heading: a category name, not a sentence of help text. The page's
+      // Copy button is at its end ("Monroe County Copy"), or on a line of its own.
+      const heading = line.replace(/(^|\s+)Copy$/, "");
+      if (heading && heading.length <= 60 && !/\t|\s{2}/.test(heading)) category = heading;
       continue;
     }
     rows.push({ num: Number(num[1]), cells: f.slice(1), category });
