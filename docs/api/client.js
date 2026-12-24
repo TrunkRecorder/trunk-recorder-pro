@@ -15,6 +15,9 @@ export const FRAME = { pcm: 2, opus: 3, deflatedText: 4 };
 /** The short name of the system a call or live-audio chunk names by number (`status.systemNames`); "" if unknown. */
 export const systemName = (status, system) => status?.systemNames?.[system] ?? "";
 
+/** The id (the config's) of the system a call or live-audio chunk names by number (`status.systemIds`); null if unknown. */
+export const systemId = (status, system) => status?.systemIds?.[system] ?? null;
+
 /**
  * A live-audio frame of PCM (binary message, type 2) → { system, callId, talkgroup, samples }
  * (Float32Array, 8000 per second), or null if it isn't one.
@@ -49,11 +52,11 @@ export function parseOpusFrame(buf) {
 
 /**
  * Whether a `listen` of `filters` ([{ system, talkgroup }, …]) wants a call of talkgroup `tg` of the
- * system `shortName`: any of them matches it (a filter without a system or a talkgroup takes any), or
+ * system with id `systemId`: any of them matches it (a filter without a system or a talkgroup takes any), or
  * there are none (every call). The recorder's rule.
  */
-export function listenWants(filters, shortName, tg) {
-  return !filters.length || filters.some((f) => (f.system == null || f.system === shortName) && (f.talkgroup == null || f.talkgroup === tg));
+export function listenWants(filters, systemId, tg) {
+  return !filters.length || filters.some((f) => (f.system == null || f.system === systemId) && (f.talkgroup == null || f.talkgroup === tg));
 }
 
 /**
@@ -635,7 +638,7 @@ export class TrunkClient {
     this.send({ type: "stop" });
   }
 
-  /** A system (its short name) switched on or off (`enabled`), as Setup's Record switch: while recording it acts at once, the others recording on. Its radios stay open. */
+  /** A system (its `id`) switched on or off (`enabled`), as Setup's Record switch: while recording it acts at once, the others recording on. Its radios stay open. */
   setSystemEnabled(system, enabled) {
     this.send({ type: "setSystemEnabled", system, enabled });
   }
@@ -664,7 +667,7 @@ export class TrunkClient {
 
   /**
    * Live audio on this connection: listen() every call, listen({ filters: [{ system, talkgroup }, …] })
-   * the calls any of them matches (`system`: a short name; leave either out for any), listen(false) none.
+   * the calls any of them matches (`system`: its `id`, systemId(); leave either out for any), listen(false) none.
    * listen({ system, talkgroup }) is listen({ filters: [{ system, talkgroup }] }). `voice: true` adds the
    * vocoder frames (on("voice", (m) => m.chunk)); `audio: false` leaves out the audio:
    * listen({ voice: true, audio: false }). Kept across reconnects. Chunks come to on("audio", …).

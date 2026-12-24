@@ -270,7 +270,7 @@ whenever `change` fires.
 |---|---|
 | `send(msg)` | send a command (queued while disconnected) |
 | `start()`, `stop()` | start / stop recording |
-| `listen()`, `listen({ filters: [{ system, talkgroup }, …] })`, `listen({ system, talkgroup })`, `listen(false)` | live audio: every call, the calls any filter matches (`system` by short name; either may be left out), one filter's, none. Kept across reconnects. Sent as [Opus](#opus-to-save-bandwidth) when the recorder offers it and the browser can decode it (`opus: false` asks for PCM); chunks come to `on("audio")` the same either way |
+| `listen()`, `listen({ filters: [{ system, talkgroup }, …] })`, `listen({ system, talkgroup })`, `listen(false)` | live audio: every call, the calls any filter matches (`system` by its `id`; either may be left out), one filter's, none. Kept across reconnects. Sent as [Opus](#opus-to-save-bandwidth) when the recorder offers it and the browser can decode it (`opus: false` asks for PCM); chunks come to `on("audio")` the same either way |
 | `listen({ voice: true, audio: false })` | digital calls' [vocoder frames](#vocoder-frames) as `voice` messages, with or without the audio; mixes with the filters above |
 | `subscribe(topics)` | the costly messages to receive: `["log"]` fills `log` (`"log:<shortName>"`: one system's lines); `"spectrum:0"` a waterfall's `spectrum`. Kept across reconnects. |
 | `setConfig(edit)` | `edit(copy)` changes a copy of the latest config, and the whole config is sent with `configVersion`. If the config changed elsewhere meanwhile it's refused, and `error` says so |
@@ -352,7 +352,8 @@ player per talkgroup can keep `followCall` and stay for good.
 **Helpers:** `duration(s)` gives `"1:05"`, `mhz(hz)` gives
 `"155.2000 MHz"`, and `escapeHtml(s)`. `systemName(status, system)` turns the `system`
 number a call or audio chunk carries into its short name
-(`status.systemNames`).
+(`status.systemNames`), and `systemId(status, system)` into its `id`
+(`status.systemIds`), which `listen` takes.
 
 ## Examples
 
@@ -978,7 +979,7 @@ match on `shortName` rather than on positions in the config.
 
 **Conventional systems.** `config.conventional[k]` are groups of fixed
 frequencies. Their calls are numbered after the trunked systems' (and
-`status.systemNames` names every number); while running they're in
+`status.systemNames` names every number, `status.systemIds` has its `id`); while running they're in
 `status.systems` too, after the trunked ones, with `sites: []` and
 `conventionalOpen` (channels open now). Each channel's calls are filed under
 a talkgroup: the channel's `talkgroup` (TG Number); without one, a digital
@@ -1031,7 +1032,7 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `mdcUnits` | On connecting, for each system with some | `system` (short name), `units`: the radios whose IDs came in MDC1200 (the radio registry's; show them in hex). Each call's `srcList` says it after |
 | `plugins` | On connecting (control access); after plugin changes; answers `plugins` | `plugins` (`PluginInfo[]`), `encoderFound` |
 | `state` | Recording starts / stops, or what waits for a restart changes | `phase`, `error`, `ended`, `restartNeeded`, `appRestart` |
-| `status` | ~2/s while running | `status` (`EngineStatus`: totals, `systemNames`: every system's short name by its number, `systems[]` (trunked, then conventional; each by its config `id`, with `key`, where its series are; `enabled: false` for one switched off while recording goes on) with `share` (a system shared with the directory: `{ state: "needsCallSign" | "waiting" | "shared" | "error", lastShared, error }`, else null), and each site (by its config `siteId`, with `key`, where its control channel's series are: `<key>/cc/…`) with its control channel, decode counts `good`/`bad`, site identity, `callsigns` (the FCC call signs a Motorola control channel sends, each with its `freqHz`), `adjacent` (the neighbouring sites it announces, each its address as `identity`, in the fields its kind's sites state (P25 `wacn`, `sysId`, `rfss`, `site`; NXDN `sysId`, `site`; LTR-Net `site`; TETRA `mcc`, `network`, `site`), and `freqHz`: other systems' too); patches and the like are in `decodeDetail`), `sources[]` (each radio: its `id`, its `label` (what it opens), its rate as set and `rateMeasured`, drops (`dropped`; of them `droppedQueue`, for want of room in the queue to its decoder, and `droppedUnreported`, found against the clock), how its decoding keeps up over the last few seconds (`decodingPct`, the share of the time its decoding thread was busy; `queuePct`, its queue at its fullest; `waitedMs`, the longest a block took from its driver to its decoder), errors and the last (`lastError`, `lastErrorS`), while it's down (failed, no samples since) since when (`downS`) and when it's tried again (`retryS`), frequency error measured `errorPpm` and the correction `tunePpm`, `released` while released with `releaseRadio`), `load` (share of real time the decoder is busy), `calls` (`CallView[]`, on the air now) |
+| `status` | ~2/s while running | `status` (`EngineStatus`: totals, `systemNames`: every system's short name by its number, `systemIds`: its `id`, likewise, `systems[]` (trunked, then conventional; each by its config `id`, with `key`, where its series are; `enabled: false` for one switched off while recording goes on) with `share` (a system shared with the directory: `{ state: "needsCallSign" | "waiting" | "shared" | "error", lastShared, error }`, else null), and each site (by its config `siteId`, with `key`, where its control channel's series are: `<key>/cc/…`) with its control channel, decode counts `good`/`bad`, site identity, `callsigns` (the FCC call signs a Motorola control channel sends, each with its `freqHz`), `adjacent` (the neighbouring sites it announces, each its address as `identity`, in the fields its kind's sites state (P25 `wacn`, `sysId`, `rfss`, `site`; NXDN `sysId`, `site`; LTR-Net `site`; TETRA `mcc`, `network`, `site`), and `freqHz`: other systems' too); patches and the like are in `decodeDetail`), `sources[]` (each radio: its `id`, its `label` (what it opens), its rate as set and `rateMeasured`, drops (`dropped`; of them `droppedQueue`, for want of room in the queue to its decoder, and `droppedUnreported`, found against the clock), how its decoding keeps up over the last few seconds (`decodingPct`, the share of the time its decoding thread was busy; `queuePct`, its queue at its fullest; `waitedMs`, the longest a block took from its driver to its decoder), errors and the last (`lastError`, `lastErrorS`), while it's down (failed, no samples since) since when (`downS`) and when it's tried again (`retryS`), frequency error measured `errorPpm` and the correction `tunePpm`, `released` while released with `releaseRadio`), `load` (share of real time the decoder is busy), `calls` (`CallView[]`, on the air now) |
 | `spectrum` | Topic `spectrum:<source>`: ~7/s while running | `source`, `centerHz`, `rateHz`, `bins`: 512 levels in dBFS, lowest frequency first, spanning `centerHz ± rateHz/2` |
 | `stats` | 1/s while running | `t` (Unix s), `values`: series name → value now ([Statistics and history](#statistics-and-history)), `problems`: what the recorder judges wrong with its sources, sites and systems now ([Problems](#problems)); a listen-only connection's without `updateFailing` |
 | `host` | Every 2 s (desktop app) | `t`, `values` (the computer's and plugins' series), `platform` (OS, cores, container and its limits, `disks[]` (`{ name, path, mount, totalBytes, freeBytes }`; the RAM spool's as `spool`, with `kind` (`"RAM disk"`, `"tmpfs"` (/dev/shm), `"service"` (systemd's runtime folder) or `"folder"`), calls `overflowed` to disk, times it was `removed` while running, and `missing`: gone and not made again), `folders[]` (the folders calls are written to, `recordings` and, while it's on, `spool`: `{ name, path, ok }`, `ok` null until checked; while one can't be written to, `why` in a few words, `detail` (what was being done and what the system said), `fix`, `since` and `lost`: files not written since), `probes[]` (connectivity checks), `clock` (the clock's health: the operating system's sync and time service, a measured offset from `server`, `driftMs` (the recording's own clock against the wall clock: shown, not judged, since call times are corrected for it), the radio systems' clocks, and `problem`: the recorder's verdict), `spotlight` (macOS: whether Spotlight indexes the recordings folder), `unavailable`: what this platform can't tell and why), `problems`: what the recorder judges wrong with the computer, its disks, folders and clock, and the plugins ([Problems](#problems)). A listen-only connection's `platform` leaves out where on the computer things are kept: the disks' `path` and `mount`, the folders' `path`, `detail` and `fix`, and `spotlight`; and its `problems` the plugins' and `updateFailing`. |
@@ -1200,7 +1201,7 @@ messages:
 | Bytes | Type | |
 |---|---|---|
 | 0 | u8 | version: `2` |
-| 1–2 | u16 LE | `system`: the system's number this run (as in `CallView.system`; `status.systems[].index`) — map it to its short name |
+| 1–2 | u16 LE | `system`: the system's number this run (as in `CallView.system`; `status.systems[].index`) — `status.systemNames` has its short name, `status.systemIds` its `id` |
 | 3–6 | u32 LE | call id (`CallView.id`) |
 | 7–10 | u32 LE | talkgroup |
 | 11– | i16 LE … | samples: mono, 8000 per second |
@@ -1223,7 +1224,7 @@ connection that sends `"codec": "opus"` in `listen`:
 
 ```json
 {"type": "listen", "on": true,
- "filters": [{"system": "dcfd", "talkgroup": 101}, {"system": "dcfd", "talkgroup": 205}], "codec": "opus"}
+ "filters": [{"system": 3, "talkgroup": 101}, {"system": 3, "talkgroup": 205}], "codec": "opus"}
 ```
 
 It's a second kind of binary message, `3`, in place of the `2` for the same chunk:
@@ -1251,9 +1252,10 @@ in the order they arrive.
 ### Which calls
 
 `filters` is a list of `{ "system", "talkgroup" }`: a call is heard when any of them matches it. `system` is
-a short name (any of its sites); either may be left out (or `null`) for any. No filters, `[]` or left out:
-every call. `[{"system": "dcfd", "talkgroup": 101}, {"system": "wmata"}]` is DCFD's talkgroup 101 and all of
-WMATA. A new `listen` replaces the last.
+a system's `id` (the config's, any of its sites; the same across renames); either may be left out (or `null`) for any.
+No filters, `[]` or left out: every call. With DCFD's `id` 3 and WMATA's 5, `[{"system": 3, "talkgroup": 101}, {"system": 5}]`
+is DCFD's talkgroup 101 and all of WMATA. A short name in `system` is an `error`, and the `listen` isn't taken. A new
+`listen` replaces the last.
 
 Audio arrives in bursts (digital voice is decoded a fraction of a second at a
 time), and calls on different talkgroups can interleave. To play it, queue
@@ -1360,9 +1362,9 @@ seconds). With client.js: `rec.status.nowS - c.startS`.
 the front. It's the same shape either way. With client.js: `rec.history`.
 
 **Listen to one talkgroup.** Send `{"type": "listen", "on": true, "filters":
-[{"talkgroup": 1234}]}`. Add `system` when talkgroup numbers repeat across
+[{"talkgroup": 1234}]}`. Add `system` (its `id`) when talkgroup numbers repeat across
 systems. With client.js: `rec.listen({ talkgroup: 1234 })`. For several,
-[more filters](#which-calls): `rec.listen({ filters: [{ system: "dcfd", talkgroup: 101 }, { system: "dcfd", talkgroup: 205 }] })`.
+[more filters](#which-calls): `rec.listen({ filters: [{ system: 3, talkgroup: 101 }, { system: 3, talkgroup: 205 }] })`.
 
 **Play new recordings one after another** (no live audio needed): on each
 `concluded`, queue `/calls/<path>.wav`, and play the queue with one `<audio>`

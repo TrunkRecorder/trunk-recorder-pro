@@ -328,7 +328,8 @@ only; `What::sort` is what makes two problems or episodes the same. `http.rs` is
 own (per-read limits, no overall one). In the page: `ask` for every question, `trpApi.ts` for trunkrecorder.pro (the
 browser build's license lookups and shares too), `rrLinks.ts`, `RrSystemPicker`, `RrLinked`. The scan save interval is
 `saving::SCAN_MS`, exported to the browser build. Left: `ListenFilter.system` (public API), by decision; `sharing`'s
-`status.share.error`, which everyone was already told.
+`status.share.error`, which everyone was already told. (Follow-up, 2026-12-24: `ListenFilter.system` is a system id now, and
+`status.systemIds` maps an audio frame's number to one.)
 
 Proposed: `trunk-pro/src/http.rs` (`agent(timeout)`, `get`, `post`, one error
 wording). `Kind::RadioReference` in the store, and an `Every { every, retry: Backoff }`
@@ -375,6 +376,8 @@ and `apiFit` are not in "The next release": v0.8.1 has them already. The tests a
 - What the API version covers is said truthfully (`INTERFACE_API`, publishing.md, the README): client.js's calls and the capabilities,
   not the messages nor `rec.on(<type>)`. It stays 1.
 - Left: `a-b` is parsed in the SDK's `talkgroup_matches` and in `radios`. One helper would be new public SDK API.
+  **Done 2026-12-24 (follow-up, the user's call):** `filter::range` in the SDK (0.25.0) is the one reading; `talkgroup_matches`, `check_talkgroup`,
+  `radios` and the delays' `spans_of` go through it. What the check refuses (`+1-5`) no longer matches as a range.
 
 ### 3.7 Web leftovers
 
@@ -461,8 +464,8 @@ By what the six steps' notes and the code at the end say. Nothing here was heard
 | 3.2 Plugin copies | Done. Left: the Down rule's numbers, a constant in the page (sharing them adds SDK API) |
 | 3.3 Delays | Done. Also, step 6: a `delayS` too long for a wait is none, where it crashed |
 | 3.4 Site names | Done. Left: a system's own name has no origin |
-| 3.5 RadioReference | Done. Left: `radio/stream.rs`' own HTTP agent (its limits are per read); `ListenFilter.system` by short name (public API); `sharing`'s `share.error`, seen by everyone as before |
-| 3.6 The wire | Done. Left: the `a-b` range parsed twice in Rust (sharing it adds SDK API) |
+| 3.5 RadioReference | Done. Left: `radio/stream.rs`' own HTTP agent (its limits are per read); `ListenFilter.system` by short name (public API; follow-up, 2026-12-24: by system id now); `sharing`'s `share.error`, seen by everyone as before |
+| 3.6 The wire | Done. The `a-b` range, left then, is `filter::range` since the follow-up (SDK 0.25.0) |
 | 3.7 Web leftovers | Done. Left: the Delays slider's span, a HackRF's and an Airspy's gain steps, px font sizes and kind-name tests older than the range |
 | 4. The last tracker | Held. Not checked then or since: `CallCopy.source_id`; whether every call list pages through `callPages.ts` |
 | 5. Docs and shims | Done |

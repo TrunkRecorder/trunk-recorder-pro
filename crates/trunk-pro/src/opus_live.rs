@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use rusty_opus::{Application, OpusEncoder};
 use trunk_app::protocol::{Frame, ListenFilter};
+use trunk_core::trunk::SystemId;
 
 use crate::runtime::Ctx;
 
@@ -117,12 +118,12 @@ impl Opus {
         }
     }
 
-    /// Chunk `samples` (8 kHz) of call `call_id` (talkgroup `talkgroup` of the system `short_name`, number
-    /// `system`), as a type 3 frame to send those who asked for Opus. None: not now (no one who wants Opus
+    /// Chunk `samples` (8 kHz) of call `call_id` (talkgroup `talkgroup` of the system `id`, number `system`
+    /// this run), as a type 3 frame to send those who asked for Opus. None: not now (no one who wants Opus
     /// wants this call, there are too many calls, or the encoder failed): whoever wants it is sent the PCM
     /// frame instead. Some(empty): the chunk didn't finish a packet; there's nothing to send yet.
-    pub fn frame(&self, system: u16, short_name: &str, call_id: u32, talkgroup: u32, samples: &[f32]) -> Option<Vec<u8>> {
-        if !self.wanted() || !self.listeners.lock().unwrap().values().any(|f| ListenFilter::wanted(f, short_name, talkgroup)) {
+    pub fn frame(&self, system: u16, id: SystemId, call_id: u32, talkgroup: u32, samples: &[f32]) -> Option<Vec<u8>> {
+        if !self.wanted() || !self.listeners.lock().unwrap().values().any(|f| ListenFilter::wanted(f, id, talkgroup)) {
             return None;
         }
         let mut calls = self.calls.lock().unwrap();
@@ -203,7 +204,7 @@ mod tests {
     #[test]
     fn nothing_is_encoded_while_no_one_wants_it() {
         let o = Opus::default();
-        assert!(o.frame(1, "dcfd", 7, 101, &speech(800, 0)).is_none());
+        assert!(o.frame(1, SystemId(3), 7, 101, &speech(800, 0)).is_none());
         assert!(o.calls.lock().unwrap().is_empty());
     }
 
@@ -211,15 +212,15 @@ mod tests {
     #[test]
     fn only_the_calls_wanted_as_opus_are_encoded() {
         let o = Opus::default();
-        let f = |system: &str, talkgroup| ListenFilter { system: Some(system.into()), talkgroup };
-        let a = o.add(vec![f("dcfd", Some(101))]);
-        let b = o.add(vec![f("wmata", None)]);
-        assert!(o.frame(1, "dcfd", 7, 101, &speech(160, 0)).is_some());
-        assert!(o.frame(1, "dcfd", 8, 205, &speech(160, 0)).is_none(), "no one wants talkgroup 205 as Opus");
-        assert!(o.frame(2, "wmata", 9, 5, &speech(160, 0)).is_some());
+        let f = |system, talkgroup| ListenFilter { system: Some(SystemId(system)), talkgroup };
+        let a = o.add(vec![f(3, Some(101))]);
+        let b = o.add(vec![f(5, None)]);
+        assert!(o.frame(1, SystemId(3), 7, 101, &speech(160, 0)).is_some());
+        assert!(o.frame(1, SystemId(3), 8, 205, &speech(160, 0)).is_none(), "no one wants talkgroup 205 as Opus");
+        assert!(o.frame(2, SystemId(5), 9, 5, &speech(160, 0)).is_some());
         assert_eq!(o.calls.lock().unwrap().len(), 2);
         o.remove(b);
-        assert!(o.wanted() && o.frame(2, "wmata", 9, 5, &speech(160, 160)).is_none(), "b is gone");
+        assert!(o.wanted() && o.frame(2, SystemId(5), 9, 5, &speech(160, 160)).is_none(), "b is gone");
         o.remove(a);
         assert!(!o.wanted() && o.calls.lock().unwrap().is_empty());
     }
@@ -235,7 +236,7 @@ mod tests {
                 break;
             }
             let end = (at + len).min(all.len());
-            let f = o.frame(2, "dcfd", 9, 4321, &all[at..end]).expect("encoded");
+            let f = o.frame(2, SystemId(3), 9, 4321, &all[at..end]).expect("encoded");
             at = end;
             if f.is_empty() {
                 continue;
@@ -275,11 +276,11 @@ mod tests {
     #[test]
     fn each_call_has_its_encoder_and_a_quiet_one_goes() {
         let o = wanting();
-        o.frame(1, "dcfd", 1, 1, &speech(160, 0)).unwrap();
-        o.frame(1, "dcfd", 2, 1, &speech(160, 0)).unwrap();
+        o.frame(1, SystemId(3), 1, 1, &speech(160, 0)).unwrap();
+        o.frame(1, SystemId(3), 2, 1, &speech(160, 0)).unwrap();
         assert_eq!(o.calls.lock().unwrap().len(), 2);
         o.calls.lock().unwrap().get_mut(&1).unwrap().at = Instant::now() - IDLE - Duration::from_secs(1);
-        o.frame(1, "dcfd", 2, 1, &speech(160, 160)).unwrap();
+        o.frame(1, SystemId(3), 2, 1, &speech(160, 160)).unwrap();
         assert_eq!(o.calls.lock().unwrap().keys().copied().collect::<Vec<_>>(), vec![2], "call 1 was quiet too long");
     }
 
@@ -287,17 +288,17 @@ mod tests {
     fn past_the_most_calls_a_call_is_left_to_pcm() {
         let o = wanting();
         for id in 0..MAX_CALLS as u32 {
-            assert!(o.frame(1, "dcfd", id, 1, &speech(160, 0)).is_some());
+            assert!(o.frame(1, SystemId(3), id, 1, &speech(160, 0)).is_some());
         }
-        assert!(o.frame(1, "dcfd", 1000, 1, &speech(160, 0)).is_none(), "one too many");
-        assert!(o.frame(1, "dcfd", 3, 1, &speech(160, 160)).is_some(), "a call already encoded goes on");
+        assert!(o.frame(1, SystemId(3), 1000, 1, &speech(160, 0)).is_none(), "one too many");
+        assert!(o.frame(1, SystemId(3), 3, 1, &speech(160, 160)).is_some(), "a call already encoded goes on");
     }
 
     #[test]
     fn a_frame_with_no_whole_packet_is_empty_and_loud_audio_is_clipped_not_refused() {
         let o = wanting();
-        assert_eq!(o.frame(1, "dcfd", 5, 1, &speech(100, 0)), Some(Vec::new()));
+        assert_eq!(o.frame(1, SystemId(3), 5, 1, &speech(100, 0)), Some(Vec::new()));
         let loud: Vec<f32> = (0..160).map(|i| if i % 2 == 0 { 40.0 } else { -40.0 }).collect();
-        assert!(!o.frame(1, "dcfd", 5, 1, &loud).unwrap().is_empty());
+        assert!(!o.frame(1, SystemId(3), 5, 1, &loud).unwrap().is_empty());
     }
 }

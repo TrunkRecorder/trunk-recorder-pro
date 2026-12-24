@@ -1870,7 +1870,7 @@ archive rules, M4A, spool, server, log, monitor and plugins stay in the platform
 
 `Config::call_systems` numbers every system as the engine does: active trunked systems 0, 1, …,
 then active conventional systems (enabled, with an enabled channel). It is the one place that
-number is worked out; the engine, plugins, status (`status.systemNames`) and the interface all go
+number is worked out; the engine, plugins, status (`status.systemNames`, `status.systemIds`) and the interface all go
 by it. There is no limit on conventional systems.
 
 **Edits while recording.** The recorder keeps the config a run started with (`Ctx.run`; the
@@ -2102,10 +2102,11 @@ A system's **short name** is unique: no two systems share one, trunked or conven
 though, is its `id` (`SystemId`; a site's is its `SiteId`): given once in the config and never
 given again, the same across renames and runs. What's kept of a system outside a run (its calls in
 the store, its names, its plugins' delays) and plugin events (`system_id`, `site_id`) go by it;
-stats series, band plans and capture rules still go by short name. The interface's filters,
-`listen`, "now playing" and system colours go by short name. Every message that carries a
-system's number also carries its short name, except the live-audio frame, whose number `status`
-maps to a name.
+stats series, band plans and capture rules still go by short name. `listen`'s filters go by
+the id, as `setSystemEnabled` does; the interface's own filters, "now playing" and system colours go by
+short name. Every message that carries a system's number
+also carries its short name, except the live-audio frame, whose number `status` maps to a name
+(`systemNames`) and an id (`systemIds`).
 
 The numbers below that aren't ids are handles for one run, never saved. Keep them apart: each
 indexes something different.
@@ -2125,7 +2126,7 @@ indexes something different.
 `Config::call_systems()` is the one place a config's systems are given their numbers (active
 trunked systems, then active conventional systems): the lookup from short name to number, and the
 order `Config::engine_config` lists them in for the engine. Plugins' `SystemInfo` and
-`status.systemNames` come from it.
+`status.systemNames` and `status.systemIds` come from it.
 
 Outside the engine a site is named one way, by its `SiteKey { system, site }`
 (`SystemConfig::site_key`): `own_name` (its name when it isn't its system's), `stats_key`
@@ -2380,7 +2381,7 @@ only for calls some connection that asked for Opus wants (`Ctx::opus` keeps each
 added by its `Listen` and taken out when it goes), is dropped when a call has been quiet 10 s or the last such connection leaves, and is
 refused past 64 calls at once or on an encoder error: `Out::Audio.opus` is then `None`, and each connection
 gets the PCM frame of that chunk instead, so a client handles both for every call. Which calls a connection
-hears is `ListenFilter::wanted` of `listen`'s `filters` (none: every call).
+hears is `ListenFilter::wanted` of `listen`'s `filters`, which name a system by its `SystemId` (none: every call).
 `rusty-opus` is pure Rust, so the four release builds (aarch64 at glibc 2.28 through zigbuild included) need nothing
 more for it, and libopus decodes its packets exactly.
 The client side is `AudioReceiver` in `docs/api/client.js`, which decodes with WebCodecs and keeps a call's

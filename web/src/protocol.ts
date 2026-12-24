@@ -1321,6 +1321,8 @@ export interface EngineStatus {
   systems: SystemStatus[];
   /** Every system's short name, by the number its calls and live audio carry as `system` (trunked systems first, then conventional). */
   systemNames: string[];
+  /** Every system's id (the config's), by the same number: what `listen`'s filters name a system by. */
+  systemIds: number[];
 }
 
 export interface SourceStatus {
@@ -2990,9 +2992,9 @@ export interface RadioResultBody {
  */
 export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
 
-/** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
+/** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {
-  system?: string | null;
+  system?: number | null;
   talkgroup?: number | null;
 }
 
@@ -3526,7 +3528,7 @@ export type ToRecorder =
 /** Live audio: one 20 ms (or longer) chunk of a call, 8 kHz. */
 export interface AudioChunk {
   callId: number;
-  /** The system's number this run: EngineStatus.systemNames names it. */
+  /** The system's number this run: EngineStatus.systemNames names it, `systemIds` has its id. */
   system: number;
   talkgroup: number;
   samples: Float32Array;

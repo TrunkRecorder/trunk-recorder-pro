@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::Serialize;
-use trunk_recorder_plugin::filter::talkgroup_matches;
+use trunk_recorder_plugin::filter::{range, talkgroup_matches};
 use trunk_recorder_plugin::TalkgroupFilter;
 
 use crate::config::{Config, CopyId, DelayRule, SystemId};
@@ -253,8 +253,8 @@ impl Named<'_> {
 /// touching the next. A pattern with a wildcard before a digit (`5*7`) names them one here, one
 /// there: those up to 65535 (a trunked system's) are found by trying each.
 fn spans_of(entry: &str) -> Vec<(u32, u32)> {
-    if let Some((a, b)) = entry.split_once('-').and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))) {
-        return vec![(a.min(b), a.max(b))];
+    if let Some(ends) = range(entry) {
+        return vec![ends];
     }
     let digits = entry.trim_end_matches(['*', '?']);
     let tail = &entry[digits.len()..];

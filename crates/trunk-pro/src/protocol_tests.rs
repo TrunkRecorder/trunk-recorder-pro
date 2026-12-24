@@ -977,7 +977,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "setConfig", "config": serde_json::to_value(conventional_config()).unwrap(), "version": 1 }),
         json!({ "type": "start" }),
         json!({ "type": "stop" }),
-        json!({ "type": "listen", "on": true, "filters": [{ "system": "dcfd", "talkgroup": 101 }, { "talkgroup": 7 }], "codec": "opus" }),
+        json!({ "type": "listen", "on": true, "filters": [{ "system": 3, "talkgroup": 101 }, { "talkgroup": 7 }], "codec": "opus" }),
         json!({ "type": "listDir", "path": "" }),
         json!({ "type": "surveyStart", "source": 0, "bands": ["800"], "findGain": true }),
         json!({

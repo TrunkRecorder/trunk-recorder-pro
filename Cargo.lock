@@ -3771,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-recorder-plugin"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "schemars 1.2.2",
  "serde",

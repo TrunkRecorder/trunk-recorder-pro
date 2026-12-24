@@ -4,8 +4,9 @@ import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
+import { LivePlayer } from "../../../docs/api/client.js";
 import { defaultConfig, newConventional, newSoapy, newSystem, normalizeSystem } from "../config.ts";
-import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
+import { setListen, setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
@@ -53,7 +54,7 @@ function running(c: Config, systems: SystemStatus[], calls: Partial<CallView>[] 
   ];
   clearSeries();
   for (const m of greeting) transport.onMessage(m);
-  transport.onMessage({ type: "status", status: { systems, recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: calls as CallView[] });
+  transport.onMessage({ type: "status", status: { systems, recording: 0, systemNames: systems.map((x) => x.shortName), systemIds: systems.map((x) => x.id) } as unknown as EngineStatus, sources: [], load: 0, calls: calls as CallView[] });
 }
 
 /** dcfd, a system of two sites (dcfd and south), and another of one. */
@@ -342,6 +343,31 @@ test("Radio: active calls keep their places, newest first, whether recording or 
   assert.match(text(html), /Active calls 3 Recording only/);
   assert.match(text(html), /TG2 .* TG3 .* TG1/, "by start, not by state: a call changing state doesn't jump");
   assert.match(html, /class="scroll-fades"><div class="table-wrap tall"><table class="calls"><thead><tr><th>Talkgroup/, "a box that scrolls past its cap, fading at an end with more past it");
+});
+
+test("Radio: Listen live asks for the system by its id, and another system's page says whose is playing by name", (t) => {
+  twoSites([{ id: 7, system: 1, systemName: "other", site: "other", talkgroup: 555, alphaTag: "Elsewhere", freqHz: 852_600_000, slot: null, state: "recording", reason: null, sources: [], startS: 1 }]);
+  t.after(() => setListen(false, null, null));
+  t.mock.method(LivePlayer.prototype, "resume", async () => {});
+  const played: number[] = [];
+  t.mock.method(LivePlayer.prototype, "play", (c: { callId: number }) => void played.push(c.callId));
+  const sent: ToRecorder[] = [];
+  t.mock.method(transport, "send", (m: ToRecorder) => void sent.push(m));
+  setListen(true, 2, null);
+  assert.deepEqual(sent, [{ type: "listen", on: true, filters: [{ system: 2, talkgroup: null }] }]);
+  // (A chunk carries its system's number this run: 1 is the system with id 2.)
+  for (const system of [0, 1]) transport.onAudio({ callId: 70 + system, system, talkgroup: 555, samples: new Float32Array(160) });
+  assert.deepEqual(played, [71], "only its calls");
+  setView("radio", "other");
+  assert.match(renderToString(<RadioPage />), /<input type="checkbox" checked=""\/?><span>Listen live/, "its own page: on");
+  setView("radio", "dcfd");
+  const page = renderToString(<RadioPage />);
+  assert.match(text(page), /Listening: other /, "by its name now");
+  assert.doesNotMatch(page, /<input type="checkbox" checked=""\/?><span>Listen live/);
+  setListen(true, 99, null);
+  assert.match(text(renderToString(<RadioPage />)), /Listening: a removed system /);
+  setListen(true, null, null);
+  assert.match(text(renderToString(<RadioPage />)), /Listening: all systems /);
 });
 
 test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {

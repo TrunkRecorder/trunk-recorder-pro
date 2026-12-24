@@ -13,7 +13,7 @@ function status(dropped: number, errors: number, calls: number, queue = 0, unrep
   const system = { index: 0, shortName: "metro", activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: calls, sites: [] };
   const m = {
     type: "status",
-    status: { nowS: 1, activeCalls: 0, recording: 0, channelsOpen: 0, conventionalOpen: 0, callsConcluded: calls, systems: [system], systemNames: ["metro"] },
+    status: { nowS: 1, activeCalls: 0, recording: 0, channelsOpen: 0, conventionalOpen: 0, callsConcluded: calls, systems: [system], systemNames: ["metro"], systemIds: [1] },
     sources: [{ index: 0, id: 1, label: "rtl0", centerHz: 0, rateHz: 0, rateMeasured: 0, dropped, lost: { driver: dropped - queue - unreported, queue, unreported }, errors, lastError: null, ended: false }],
     load: 0,
     calls: [],

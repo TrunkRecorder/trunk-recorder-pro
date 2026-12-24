@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
-import { listenWants, LivePlayer, parseUnitAliases } from "../../docs/api/client.js";
+import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
 import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, newPluginSetup, ownerOf } from "./rules.ts";
@@ -172,8 +172,8 @@ export interface AppState {
   /** The codes each conventional frequency (Hz, as a string) carried. */
   heard: Record<string, HeardCode[]>;
   listen: boolean;
-  /** Only play this system's calls live (its short name; null = any). */
-  listenSystem: string | null;
+  /** Only play this system's calls live (its id; null = any). */
+  listenSystem: number | null;
   /** Only play this talkgroup live (null = any). */
   listenTalkgroup: number | null;
   /** The call playing live; `system` is its system's short name. */
@@ -1505,6 +1505,11 @@ export function systemNamed(c: Config | null | undefined, name: string): { sys: 
   return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
 }
 
+/** The configured system with id `id` (trunked or conventional): the one lookup by id. */
+export function systemWithId(c: Config | null | undefined, id: number): System | Conventional | undefined {
+  return c?.systems.find((x) => x.id === id) ?? c?.conventional.find((x) => x.id === id);
+}
+
 /** The lists a system keeps in the config, each edited as a whole (editList). */
 type SystemList = "pluginDelays" | "signals";
 type ListOf<K extends SystemList> = NonNullable<System[K]>;
@@ -2532,15 +2537,15 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
-/** The `listen` filters the page's one system (short name; null = any) and talkgroup (null = any) make. */
-const listenFilters = (system: string | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
+/** The `listen` filters the page's one system (its id; null = any) and talkgroup (null = any) make. */
+const listenFilters = (system: number | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
 
-function listenMessage(on: boolean, system: string | null, talkgroup: number | null): ToRecorder {
+function listenMessage(on: boolean, system: number | null, talkgroup: number | null): ToRecorder {
   return on ? { type: "listen", on, filters: listenFilters(system, talkgroup) } : { type: "listen", on };
 }
 
-/** Live audio on/off; optionally only one system's (its short name; null = any) and/or one talkgroup's. */
-export function setListen(on: boolean, system: string | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
+/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's. */
+export function setListen(on: boolean, system: number | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
   set({ listen: on, listenSystem: system, listenTalkgroup: talkgroup });
   transport.send(listenMessage(on, system, talkgroup));
   if (on) void player.resume().catch(() => {});
@@ -2549,5 +2554,5 @@ export function setListen(on: boolean, system: string | null = state.listenSyste
 
 function onAudio(a: AudioChunk): void {
   // (What's still on its way after the filters changed: the recorder sends only what they want.)
-  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemNameOf(state, a.system), a.talkgroup)) player.play(a);
+  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemId(state.status, a.system), a.talkgroup)) player.play(a);
 }

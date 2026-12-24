@@ -7,6 +7,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
+- **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`
+  filter's `system` is the system's `id`, the number every other command names a system by, so what an app listens to
+  survives a rename. `status.systemIds` gives each system's id by the number its calls and audio carry, beside
+  `systemNames`; client.js has `systemId(status, system)`. **What to change:** send the id where you sent the short
+  name (`docs/developer/updating.md`). The pages here do.
+- **Plugin SDK 0.25.0** (`trunk-recorder-plugin`). It has the `updateFailing` problem recorder 0.8.2 reports
+  (`What::UpdateFailing`, `Service`), which a plugin on 0.24.0 reads as `What::Other`, and `filter::range`, the one
+  reading of a range like `1000-1099`: the SDK's talkgroup lists, the recorder's delays and its radios named by range
+  all read one through it now, where each read its own. The plugin API is still 2, and a plugin built on 0.24.0 runs as
+  it did. A plugin that matches every `What` with no `_` arm needs one for the new kind.
 - **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
   after that, in place of a plain folder. The README, license and third-party notices are now inside the app
   (`Contents/Resources`).

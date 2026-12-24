@@ -2476,6 +2476,13 @@
             "type": "string"
           },
           "description": "Every system's short name, by the number its calls and live audio carry as `system` (trunked systems first, then conventional)."
+        },
+        "systemIds": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "Every system's id (the config's), by the same number: what `listen`'s filters name a system by."
         }
       },
       "required": [
@@ -2486,7 +2493,8 @@
         "conventionalOpen",
         "callsConcluded",
         "systems",
-        "systemNames"
+        "systemNames",
+        "systemIds"
       ],
       "additionalProperties": false
     },
@@ -6302,7 +6310,7 @@
       "properties": {
         "system": {
           "type": [
-            "string",
+            "number",
             "null"
           ]
         },
@@ -6314,7 +6322,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call."
+      "description": "One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call."
     },
     "LockableKeys": {
       "type": "object",

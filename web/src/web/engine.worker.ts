@@ -6,7 +6,7 @@ import { withEdit } from "../talkgroups.ts";
 import { askTrp } from "../trpApi.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
-import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
+import { readConfig, talkgroupsReplace, unitNamesReplace } from "../rules.ts";
 import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, interface_api, learn_call_sign, link_shared, lists, load_lists, scan_saved_every_ms, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { listenWants } from "../../../docs/api/client.js";
@@ -105,7 +105,7 @@ async function radios(): Promise<FromRecorder> {
 }
 
 /** Hand the session's outputs to the page / storage. */
-function deliver(outs: { t: string; json?: string; system?: number; shortName?: string; tg?: number; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
+function deliver(outs: { t: string; json?: string; systemId?: number; shortName?: string; tg?: number; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
   for (const o of outs) {
     if (o.t === "text") post(JSON.parse(o.json!) as FromRecorder);
     else if (o.t === "callSign") {
@@ -119,7 +119,7 @@ function deliver(outs: { t: string; json?: string; system?: number; shortName?: 
     }
     else if (o.t === "share") void share(o.shortName!, o.json!, o.siteNames!);
     else if (o.t === "audio") {
-      if (listen.on && listenWants(listen.filters, o.shortName!, o.tg!)) {
+      if (listen.on && listenWants(listen.filters, o.systemId!, o.tg!)) {
         const buf = o.frame!.slice().buffer;
         postMessage({ audio: buf, tg: o.tg! } satisfies FromWorker, { transfer: [buf] });
       }
@@ -547,11 +547,18 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
     }
     case "setConfig": {
       const before = config;
-      config = m.config;
+      // As the recorder reads it (Config::from_json): a system added has its id from here on, and the page is told, as the desktop app tells it.
+      const read = readConfig(m.config);
+      if (read.error) {
+        post({ type: "configSaved", version: configVersion, error: read.error });
+        break;
+      }
+      config = read.config;
       post({ type: "configSaved", version: ++configVersion });
+      post({ type: "config", config, version: configVersion });
       restartCheck();
       // Sharing switched on or off (or what it uses changed, like licenses): at once, as on the desktop.
-      for (const x of m.config.systems) {
+      for (const x of config.systems) {
         const was = before?.systems.find((y) => y.shortName === x.shortName);
         if (session && JSON.stringify(was) !== JSON.stringify(x)) {
           if (x.share) session.set_recorder(await recorderId());

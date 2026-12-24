@@ -147,10 +147,9 @@ fn to_js(out: &mut Vec<Output>, history: &mut History) -> Array {
                 set(&obj, "t", "text");
                 set(&obj, "json", m.to_json());
             }
-            Output::Audio { short_name, audio, .. } => {
+            Output::Audio { system, audio, .. } => {
                 set(&obj, "t", "audio");
-                set(&obj, "system", audio.system);
-                set(&obj, "shortName", short_name);
+                set(&obj, "systemId", system.0);
                 set(&obj, "tg", audio.talkgroup);
                 set(&obj, "frame", Uint8Array::from(trunk_app::session::audio_frame(&audio).as_slice()));
             }

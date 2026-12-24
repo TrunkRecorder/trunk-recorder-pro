@@ -604,7 +604,7 @@ svg .label-free { fill: var(--muted); font: 11px var(--mono); }
     <thead><tr><th>Identifier</th><th>Indexes</th><th>Used by</th></tr></thead>
     <tbody>
       <tr><td><code>shortName</code></td><td>Every system, unique, saved</td><td>The identity: folders, companion files, plugin settings, what plugins and the interface key on</td></tr>
-      <tr><td>Engine system index (<code>Call::system</code>)</td><td>Active systems, trunked then conventional, from 0, in config order</td><td>Calls, events, live-audio frames, plugin <code>system</code>, <code>{sys_num}</code> in file names, <code>status.systems[].index</code> (<code>status.systemNames</code> maps them to short names)</td></tr>
+      <tr><td>Engine system index (<code>Call::system</code>)</td><td>Active systems, trunked then conventional, from 0, in config order</td><td>Calls, events, live-audio frames, plugin <code>system</code>, <code>{sys_num}</code> in file names, <code>status.systems[].index</code> (<code>status.systemNames</code> maps them to short names, <code>status.systemIds</code> to ids)</td></tr>
       <tr><td>Engine site index (<code>Call::site</code>)</td><td>Active sites, system by system</td><td>Calls, control channel events, <code>status.systems[].sites[].index</code></td></tr>
       <tr><td>A site's <code>name</code></td><td>Unique in its system</td><td>Preferred Site, call JSON <code>site</code>, control channel stats and band plan files (<code>SiteKey</code>)</td></tr>
       <tr><td>A Setup card's key (<code>cardKey</code>)</td><td>Every configured system and site, in this browser</td><td>The Setup cards (seeded from the short name, site name or position; never sent)</td></tr>
@@ -682,7 +682,7 @@ svg .label-free { fill: var(--muted); font: 11px var(--mono); }
     <thead><tr><th>Area</th><th>Client → recorder</th></tr></thead>
     <tbody>
       <tr><td>Recording</td><td><code>setConfig {config, version}</code> (always the whole config, edited from that version; answered with <code>configSaved {version, error?}</code>), <code>setTalkgroups {system, talkgroups}</code>, <code>undoRestart</code>, <code>start</code>, <code>stop</code>, <code>quit</code>, <code>channelFile</code></td></tr>
-      <tr><td>Watching</td><td><code>subscribe {topics}</code> (replaces the last; up to 64), <code>listen {on, system, talkgroup}</code>, <code>statsQuery {id, …}</code>, <code>radioQuery {id, what, …}</code>, <code>callsQuery {id, cursor, …}</code></td></tr>
+      <tr><td>Watching</td><td><code>subscribe {topics}</code> (replaces the last; up to 64), <code>listen {on, filters: [{system, talkgroup}]}</code> (<code>system</code>: its id), <code>statsQuery {id, …}</code>, <code>radioQuery {id, what, …}</code>, <code>callsQuery {id, cursor, …}</code></td></tr>
       <tr><td>Setup</td><td><code>devices</code>, <code>findRadios</code>, <code>listDir</code>, <code>readTrConfig</code>, <code>profileSource</code>, <code>surveyStart</code>, <code>surveyListen</code>, <code>surveyRescan</code>, <code>surveyStop</code></td></tr>
       <tr><td>Plugins and interfaces</td><td><code>plugins</code>, <code>addPlugin</code>, <code>removePlugin</code>, <code>interfaces</code>, <code>addInterface</code>, <code>removeInterface</code>; their stores: <code>store {kind, refresh?}</code>, <code>install {kind, id}</code> or <code>{kind, repository, tag?}</code> (progress in <code>installProgress {kind, key, id, stage, message}</code>), <code>kind</code> <code>plugin</code> or <code>interface</code></td></tr>
       <tr><td>Keys</td><td><code>unlockKeys {source, password}</code>, <code>lockKeys {source}</code> (key containers without a password file)</td></tr>
@@ -2099,7 +2099,7 @@ sequence($("ws-seq"), [
   ["l", "subscribe", "What this connection watches; replaces the last. Costly messages are built only while someone watches.", `{"type":"subscribe","topics":["spectrum:0","log"]}`],
   ["r", "subscribed", "Confirms the topics.", `{"type":"subscribed","topics":["spectrum:0","log"]}`],
   ["r", "spectrum · log", "Topic messages, to subscribers only: the waterfall about 7 a second, control-channel lines.", `{"type":"spectrum","source":0,"centerHz":851550000,"rateHz":2400000,"bins":[…512]}`],
-  ["l", "listen", "Live audio: the calls any filter matches (none: all of it), as PCM or Opus.", `{"type":"listen","on":true,"filters":[{"system":"county-p25","talkgroup":1201}]}`],
+  ["l", "listen", "Live audio: the calls any filter matches (none: all of it), as PCM or Opus.", `{"type":"listen","on":true,"filters":[{"system":1,"talkgroup":1201}]}`],
   ["r", "binary audio frame", "[2][u16 system][u32 call id][u32 talkgroup][i16 samples at 8 kHz], filtered per connection.", ""],
   ["r", "concluded", "A saved call, sent only once its files are on disk.", `{"type":"concluded","entry":{…}}`],
   ["l", "statsQuery", "History for the dashboard's charts; the id ties the answer to the question.", `{"type":"statsQuery","id":7,"series":["sys/county-p25/*"],"range":"6h"}`],

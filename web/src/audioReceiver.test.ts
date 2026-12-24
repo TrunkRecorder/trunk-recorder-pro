@@ -229,9 +229,9 @@ async function listened(t: any, webCodecs: boolean, capabilities: string[], want
 }
 
 test("a recorder that offers Opus is asked for it by a browser that can decode it, after PCM", async (t) => {
-  const sent = await listened(t, true, ["calls", "audioOpus"], { system: "dcfd", talkgroup: 101 });
+  const sent = await listened(t, true, ["calls", "audioOpus"], { system: 3, talkgroup: 101 });
   assert.equal(sent.at(-1).codec, "opus");
-  assert.deepEqual(sent.filter((m) => !m.codec).map((m) => m.filters), [[{ system: "dcfd", talkgroup: 101 }], [{ system: "dcfd", talkgroup: 101 }]], "PCM asked for until it's known");
+  assert.deepEqual(sent.filter((m) => !m.codec).map((m) => m.filters), [[{ system: 3, talkgroup: 101 }], [{ system: 3, talkgroup: 101 }]], "PCM asked for until it's known");
   assert.equal(sent.at(-1).on, true);
 });
 
@@ -256,22 +256,29 @@ test("PCM stays: a recorder from before Opus, a browser without WebCodecs, or a 
 });
 
 test("listen sends filters alone: one system / talkgroup is a list of one, nothing is every call", async (t) => {
-  const f = (system: string | null, talkgroup: number | null = null) => ({ system, talkgroup });
+  const f = (system: number | null, talkgroup: number | null = null) => ({ system, talkgroup });
   const last = async (want: unknown) => {
     const m = (await listened(t, false, [], want)).at(-1);
     assert.ok(!("system" in m) && !("talkgroup" in m), "no system / talkgroup of its own");
     return m.filters;
   };
-  assert.deepEqual(await last({ filters: [f("dcfd", 101), f("wmata")] }), [f("dcfd", 101), f("wmata")]);
-  assert.deepEqual(await last({ system: "dcfd", talkgroup: 5 }), [f("dcfd", 5)]);
+  assert.deepEqual(await last({ filters: [f(3, 101), f(5)] }), [f(3, 101), f(5)]);
+  assert.deepEqual(await last({ system: 3, talkgroup: 5 }), [f(3, 5)]);
   assert.deepEqual(await last({ talkgroup: 5 }), [f(null, 5)]);
   assert.deepEqual(await last({}), [], "every call");
 });
 
+test("a chunk's system number is its short name and its id, by the status; unknown, neither", async () => {
+  const { systemId, systemName } = await load();
+  const status = { systemNames: ["wmata", "dcfd"], systemIds: [5, 3] };
+  assert.deepEqual([systemName(status, 1), systemId(status, 1), systemId(status, 0)], ["dcfd", 3, 5]);
+  assert.deepEqual([systemName(status, 2), systemId(status, 2), systemId(null, 0)], ["", null, null]);
+});
+
 test("listenWants: any filter matches, a filter's missing part takes any, none is every call", async () => {
   const { listenWants } = await load();
-  const filters = [{ system: "dcfd", talkgroup: 101 }, { system: "wmata" }, { talkgroup: 7 }];
-  assert.ok(listenWants(filters, "dcfd", 101) && listenWants(filters, "wmata", 5) && listenWants(filters, "conv", 7));
-  assert.ok(!listenWants(filters, "dcfd", 102) && !listenWants(filters, "conv", 8));
-  assert.ok(listenWants([], "conv", 8));
+  const filters = [{ system: 3, talkgroup: 101 }, { system: 5 }, { talkgroup: 7 }];
+  assert.ok(listenWants(filters, 3, 101) && listenWants(filters, 5, 5) && listenWants(filters, 8, 7));
+  assert.ok(!listenWants(filters, 3, 102) && !listenWants(filters, 8, 8) && !listenWants(filters, null, 101));
+  assert.ok(listenWants([], 8, 8));
 });
