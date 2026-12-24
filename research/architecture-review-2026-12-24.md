@@ -364,6 +364,18 @@ tests and `client.test.ts`.
 sent when access goes between the guard and the session), `updating.md`. `hello.startedAt`, `interfaces.apiOldest`
 and `apiFit` are not in "The next release": v0.8.1 has them already. The tests and the rest are step 6's.
 
+**Done 2026-12-24 (step 6):**
+- `protocol_tests` compares client.js's `CLOSING`, `ClosedWhy` and `FRAME`, and the README's close-code table, with `Closing` and
+  `Frame`; and every kind of problem with the README's tables, which lacked `callsUnreported` and `controlElsewhere`.
+- `unit_names.json` beside `units.rs` is the cases of who a unit names file names; the Rust tests and `client.test.ts` read it. client.js
+  read untrimmed rows, IDs past u32, lookarounds, back references and meaningless escapes differently: fixed. So were three of Rust's
+  own: a regular expression with a space around it, a `$` that is no group's number, a range's name with `$1` in it.
+- `parseUnitAliases` (client.js) is the dashboard's too. `Frame::audio` writes both kinds of audio's header. `socketUrl` is the
+  address, `listenWants` the page's filter too, and the browser build's `hello.api` is `protocol::INTERFACE_API`, as the app's.
+- What the API version covers is said truthfully (`INTERFACE_API`, publishing.md, the README): client.js's calls and the capabilities,
+  not the messages nor `rec.on(<type>)`. It stays 1.
+- Left: `a-b` is parsed in the SDK's `talkgroup_matches` and in `radios`. One helper would be new public SDK API.
+
 ### 3.7 Web leftovers
 
 - **Figure colours** from hand-written thresholds beside `problems.gen.ts`:
@@ -377,6 +389,20 @@ and `apiFit` are not in "The next release": v0.8.1 has them already. The tests a
   **R**
 - CSS: literal px `font-size` lines went from 187 to 214. **R**
 - `ui-style.md:194` names `trp.setupOpen`; the code uses `trp.setupCards`. **R**
+
+**Done 2026-12-24 (step 6):**
+- Colours: `levelOf(value, zone)` (in `charts.tsx`, which `Meter` uses too) with `ZONES` (`dash/data.ts`), from `problems.rs`' `THRESHOLDS`.
+  Decoded % is where `controlPoor` warns and errs (over 10 and 30 % lost), so the dashboard's 90/70 stayed; the guide's 80/50 and the
+  survey's 50 moved to it. SNR, bad frames, decoding load, queue and disk days have no problem of their own: their numbers are as
+  they were, in the recorder's table; the log's minute summary reads the same 80 and 50. A web test finds a pair of lines written in a page.
+- Formatters: one `ago`, one `hex` ("—" for none, where the survey said "?"), dates by `dateAt`; a test finds bare ones.
+- Gain ranges are `SourceInfo::gain_db`: Setup's sliders, the gain tuner's top and an RTL-SDR's check read it. RTL-SDR's slider now
+  ends at 50, as its check did (the nearest step is used). A USRP's and a bladeRF's are the usual models', so a config isn't held to them.
+- The M4A bitrate is a `NumberInput`, limited to its range. `--fs-label` is Setup's alone; six sizes for every page are on `:root`, and the 46
+  lines with px sizes added in the range use them (one moved: 17 to 18 px). Short names were done in step 4.
+- Left: the Delays slider's 0–60 min is its span, not a limit (the box takes more, and so does the recorder), so it isn't in `limits.rs`. A
+  HackRF's and an Airspy's gain steps in Setup are still typed there; they agree with `gain.rs`. No test of a kind's name added in the range
+  asks what the kind table answers: the only ones narrow a source's type in its own editor. px sizes older than the range.
 
 ## 4. The last tracker's fixes, spot-checked
 
@@ -400,6 +426,10 @@ Shims that could go (beta, no legacy): `SavedRules` in `archive.rs:71` (tickets
 before v0.2.4), the old `trp.setupOpen` key removal, the `plugins/manage`
 redirect. **R**
 
+**Done 2026-12-24:** §15 and §8 in steps 2 to 5, `retired.rs`'s header and `settings.save` in step 3, with `SavedRules`; `ui-style.md` in
+step 6, with the other two shims and `importUrl`'s `#import=sys_…` links, which the directory made only from 21 to 24 October, before a
+recorder read them.
+
 ## 6. Suggested order
 
 1. **Bugs that lose or mislabel data**: B6, B8, B7, B9, B10, B13, and the docs
@@ -413,3 +443,29 @@ redirect. **R**
    before a release carries the current shape further.
 5. **RadioReference edges and `http.rs`** (3.5).
 6. **Wire tests** (3.6) and **web leftovers** (3.7).
+
+## 7. Outcome
+
+By what the six steps' notes and the code at the end say. Nothing here was heard on the air: the tests are on cases and replays.
+
+| Finding | Outcome |
+|---|---|
+| B1 to B3 (found signals) | Done, step 2 |
+| B4, B5 (Needs setup, delays) | Done, step 3 |
+| B6, B8, B13 (held failures, Ignore, guessed control channels) | Done, step 1 |
+| B7, B9, B11, B12 (site names, RadioReference updates, imports) | Done, step 4; B11's matcher corrected in step 5 |
+| B10 (a failed update waits a day) | Done, step 5 |
+| Older and smaller ones of §2 | Done, step 1 |
+| 1. Access | No leak found, nothing to change. The convention on `radioReferenceFound` / `Done` / `System` / `Preview` stands |
+| 3.1 Found signals | Done. Left: two carrier meters (different questions, each says why); `find_peaks`' own local floor |
+| 3.2 Plugin copies | Done. Left: the Down rule's numbers, a constant in the page (sharing them adds SDK API) |
+| 3.3 Delays | Done. Also, step 6: a `delayS` too long for a wait is none, where it crashed |
+| 3.4 Site names | Done. Left: a system's own name has no origin |
+| 3.5 RadioReference | Done. Left: `radio/stream.rs`' own HTTP agent (its limits are per read); `ListenFilter.system` by short name (public API); `sharing`'s `share.error`, seen by everyone as before |
+| 3.6 The wire | Done. Left: the `a-b` range parsed twice in Rust (sharing it adds SDK API) |
+| 3.7 Web leftovers | Done. Left: the Delays slider's span, a HackRF's and an Airspy's gain steps, px font sizes and kind-name tests older than the range |
+| 4. The last tracker | Held. Not checked then or since: `CallCopy.source_id`; whether every call list pages through `callPages.ts` |
+| 5. Docs and shims | Done |
+
+What keeps it so: tests that compare the two sides (close codes, frames, problems, unit names, delays, thresholds, source kinds), and
+tests that fail when a page writes its own signal distance, pair of colour lines or date format.
