@@ -59,7 +59,7 @@
 //! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
 //!     Record raw u8 IQ, like rtl_sdr.
 //!
-//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
 //! trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 //! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
 //!     either: [--identify lat,lon[,km]] [--api URL] (FCC licenses near there, from trunkrecorder.pro)
@@ -278,7 +278,7 @@ usage:
       (print every control channel message), --find (find signals on other
       frequencies too, and list them), --summary file (each site's
       control channel blocks as JSON), --quiet.
-  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
   trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
                    (just these frequencies, MHz: which of a system's sites are heard here)
@@ -287,6 +287,8 @@ usage:
       control channels, then listen to the best one and report its IDs,
       alternates, neighbours, voice channels and the dongle's frequency
       correction (ppm). --no-gain: don't search for the best gain.
+      --repeat: go on scanning, for channels only on the air now and then, till
+      --seconds or Ctrl-C; each signal is printed as it is found.
   trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
   trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
       How far in from each edge of the band the noise floor sags, and the

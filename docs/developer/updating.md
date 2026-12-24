@@ -45,6 +45,11 @@ default), `found` also grows while recording, with no scan.
 - `found.signals[].dry` counts the listens running that told nothing new. Nothing needs it.
 - A signal can leave the list: a system set up turned out to use its frequency.
 
+**A scan can be kept going (optional).** `surveyStart` takes `repeat: true`: it scans until `surveyStop`.
+
+- Its signals go on `found` only: `survey.candidates` stays empty, and `stage` stays `scanning`.
+- `survey.progress.pass` says which pass it is on, from 1. It is null for a scan that goes over the bands once.
+
 **`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
 (32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
 

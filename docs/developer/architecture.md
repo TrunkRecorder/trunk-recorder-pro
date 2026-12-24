@@ -54,7 +54,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 
 | Crate | Main entry points |
 |---|---|
-| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `denoise`, `identify::Identifier` (what a carrier is), `finder::Finder` (signals found while recording), `survey::Survey` |
+| `trunk-core` | `trunk::Engine` (everything), `dsp::Channelizer`, `dsp::c4fm::C4fm`, `dsp::cqpsk::Cqpsk`, `dsp::fm::Nbfm`, `dsp::am::Am`, `dsp::filters` (RRC, windowed-sinc), `p25`, `dmr`, `nxdn`, `smartnet`, `ambe` (AMBE+2 codeword, shared by DMR, NXDN and Phase 2), `bits` (bit fields, CRC-CCITT), `mbe` (vocoders, `mbe::Profile`), `metrics`, `loudness`, `denoise`, `identify::Identifier` (what a carrier is), `finder::Finder` (signals found while recording, or by a scan kept going), `survey::Survey` |
 | `trunk-app` | `Config`, `migrate` (older configs upgraded), `Session`, `Feeder`, `Output`, `protocol` (`ToClient`, `Command`), `stats` (dashboard measurements), `survey::SurveySession`, `filename`, `channels` (conventional CSV), `heard` (codes conventional frequencies carried), `keys` (key sources), `samples` (sample formats → IQ), `log::Record` |
 | `trunk-pro` | `main.rs` (CLI; `tool.rs` + `toolkit.rs`, `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` analysis tools), `runtime.rs` (`Ctx`, threads), `server.rs` (HTTP + WebSocket), `opus_live.rs` (live audio as Opus), `access.rs`, `sdr.rs` + `radio/` (drivers), `plugins/` (host, store, manage, archive, encode, delay, hold, cli), `interfaces/` (other interfaces: store, serve, cli), `store.rs` (what both stores share), `db/` (the call store: schema, writer, reads, backfill), `spool.rs`, `unlock.rs` (key containers), `statstore.rs`, `monitor.rs` + `platform.rs` (the computer), `survey.rs`, `paths.rs`, `logging.rs` |
 | `trunk-web` | `WebSession`, `WebRtl`, `WebSurvey`, `WebProfiler`; `rules` (the config's rules for the page) |
@@ -150,7 +150,8 @@ carriers out of the spectrum as the survey does (`survey::find_peaks`), asks wha
 `Identifier` at a time, with a second of pre-roll. What it's told comes from one closure over `trunk_app::stats::Shared`
 (`Shared::want`): nothing (the config's own, a frequency a system granted or announced, an ignored one), a count, a
 listen by some receivers, or later (a decoding thread over 60 % busy). `Event::Found` brings what it heard to the same
-`FoundList` and `HeardCodes` a scan fills. Whether analog audio is a voice, `dsp::content::speech` says.
+`FoundList` and `HeardCodes` a scan fills. A scan kept going (`Survey::repeating`, `surveyStart`'s `repeat`) is the same
+`Finder` and the same closure at each hop, six `Identifier`s at once, until `Finder::settled` or 10 s. Whether analog audio is a voice, `dsp::content::speech` says.
 
 ---
 

@@ -1175,7 +1175,7 @@ impl SourceRx {
             f.remove(chz);
         }
         if finder_resets.panicked(None, None, "Finding signals", &why) {
-            *finder = Some(Finder::new(chz, wants));
+            *finder = Some(Finder::new(chz, wants, 1));
         }
         Vec::new()
     }
@@ -3594,7 +3594,7 @@ impl Engine {
             if let Some(f) = finder.take() {
                 f.remove(chz);
             }
-            *finder = wants.clone().map(|w| Finder::new(chz, w));
+            *finder = wants.clone().map(|w| Finder::new(chz, w, 1));
         }
     }
 

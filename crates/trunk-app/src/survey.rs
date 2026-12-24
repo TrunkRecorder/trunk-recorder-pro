@@ -52,6 +52,9 @@ pub struct Request {
     /// Step the gain while monitoring (RTL-SDR).
     pub find_gain: bool,
     pub look_for: Option<LookFor>,
+    /// Go on scanning till it's stopped, for the signals that come and go ([`Survey::repeating`]). Not when looking
+    /// for a system: that is judged by one look at each frequency.
+    pub repeat: bool,
     /// CPU cores the probes may use (the platform's to say).
     pub threads: usize,
 }
@@ -118,6 +121,7 @@ impl Request {
             ranges,
             find_gain: v["findGain"].as_bool().unwrap_or(true),
             look_for: LookFor::from_json(&v["lookFor"]),
+            repeat: v["repeat"].as_bool().unwrap_or(false),
             threads: 1,
         }
     }
@@ -266,8 +270,15 @@ impl SurveySession {
     pub fn on(shared: Arc<Shared>, cfg: &Config, req: &Request) -> Result<SurveySession, String> {
         let sc = survey_config(cfg, req)?;
         let src = req.radio(cfg)?;
+        let survey = if req.repeat && req.look_for.is_none() {
+            shared.recall_own(cfg);
+            let of = shared.clone();
+            Survey::repeating(sc, Arc::new(move |hz| of.want(hz)))
+        } else {
+            Survey::new(sc)
+        };
         Ok(SurveySession {
-            survey: Survey::new(sc),
+            survey,
             shared,
             conventional_hz: cfg.conventional.iter().flat_map(|v| v.channels.iter().map(|c| c.freq_hz)).collect(),
             source: req.source,
@@ -296,9 +307,17 @@ impl SurveySession {
 
     /// It's over: what it found is kept, and told (to `out`).
     pub fn end(&mut self, now_ms: f64, out: &mut Vec<Output>) {
+        self.tell_heard(now_ms);
         self.tell_found(now_ms);
         self.keep_found();
         out.extend(self.shared.changed_lists().map(Output::Message));
+    }
+
+    /// What a scan kept going has heard since, to the list.
+    fn tell_heard(&mut self, now_ms: f64) {
+        for h in self.survey.take_heard() {
+            self.shared.found_signal(&h, now_ms);
+        }
     }
 
     /// What it has found so far, to the list.
@@ -356,6 +375,7 @@ impl SurveySession {
                 out.push(Output::Message(ToClient::SurveySpectrum { source: self.source, center_hz: center, rate_hz: self.survey.rate_hz(), bins }));
             }
         }
+        self.tell_heard(now_ms);
         if self.changed && now_ms - self.last_ms >= 400.0 {
             self.last_ms = now_ms;
             self.changed = false;
@@ -404,7 +424,7 @@ impl SurveySession {
                 })),
             })
         });
-        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center }));
+        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center, "pass": s.pass() }));
         json!({
             "type": "survey",
             "stage": match s.stage() { Stage::Scanning => "scanning", Stage::Monitoring => "monitoring", Stage::Done => "done" },

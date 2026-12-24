@@ -145,7 +145,7 @@ impl Reading {
 pub struct Found {
     #[serde(flatten)]
     pub reading: Reading,
-    /// How many times it was heard: once a scan, and each transmission heard while recording.
+    /// How many times it was heard: once a scan, once a pass of one kept going, and each transmission heard while recording.
     pub heard: u32,
     /// Unix ms.
     pub first_ms: f64,

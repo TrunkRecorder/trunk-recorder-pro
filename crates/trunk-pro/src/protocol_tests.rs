@@ -458,6 +458,22 @@ fn a_surveys_messages() {
     let next = trunk_app::stats::Shared::new();
     next.load_lists("", &kept[0]);
     assert_eq!(next.lists()[1].to_value(), told, "as it was told");
+    // Kept going: which pass it is on, and what it hears on the same list.
+    let shared = trunk_app::stats::Shared::new();
+    let mut s = SurveySession::on(shared.clone(), &cfg, &Request::from_json(&json!({ "source": 0, "bands": [], "repeat": true }))).unwrap();
+    air(2_400_000.0, 2.4, |iq, t| {
+        if t > 0.55 {
+            s.survey().push_iq(iq);
+            s.poll(t * 1000.0, &mut out);
+        }
+    });
+    let snap = s.snapshot();
+    assert_eq!((&snap["progress"]["pass"], &snap["candidates"]), (&json!(1), &json!([])));
+    msgs.push(ToClient::Survey(body(snap)).to_value());
+    s.survey().finish();
+    s.end(5000.0, &mut out);
+    texts(&mut out, &mut msgs);
+    assert_eq!(shared.found.lock().unwrap().items().len(), 1);
     // Looking for a system's sites, on a spare radio (a capture here): its sites judged as it goes.
     let req = json!({
         "source": 0, "radio": { "type": "file", "path": "y.cu8", "centerHz": 452000000, "rateHz": 2400000, "realtime": false },

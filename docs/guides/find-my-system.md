@@ -38,6 +38,25 @@ the step (*Step 3/44*). Once it has found a control channel and is listening to 
 what the radio hears, a checklist of what it has learned, and the signals it found. **Stop** ends
 it; **Scan again** starts over; **Close** puts the panel away when it's done.
 
+### Keep scanning
+
+A control channel is always on the air, so one scan finds it. A conventional channel is only there while somebody
+talks, and one scan nearly always misses it. **Keep scanning** goes round the bands until you press **Stop**. Leave it
+running on a spare radio beside the recording, or overnight.
+
+- At each step it looks for half a second, and stays up to 10 seconds while there's something new to listen to.
+- It listens, counts and leaves alone as [Find while recording](#find-while-recording) does, but to six signals at once.
+  A signal is counted once a pass, so its count next to the **Pass** number says how busy it is.
+- As it learns what's there it stops listening and passes get quicker: once everything is known, a step takes about
+  half a second and the radio's settling time.
+- It doesn't pick a control channel to listen to, or measure the radio's error. Press **Scan** for that.
+- A range the radio takes in whole isn't stepped: it stays there, and counts each transmission.
+
+What it finds goes on [Found on the air](#found-on-the-air), and is saved every minute. A check of a system's sites
+can't be kept going.
+
+### Radios that can scan
+
 In the browser only an RTL-SDR (and a capture file) can scan; every other kind of radio needs the
 desktop app. A capture file source can't be retuned, so it is looked at once, at its center
 frequency (*Scans at its center: 858.3000 MHz*); set the capture's center first.
@@ -252,7 +271,7 @@ Every signal a scan finds, and with **Find while recording** on every one heard 
 when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
 frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
 ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
-heard (once a scan, and each transmission while recording) and when it was last heard. Hover over the signal strength for the share of messages decoded.
+heard (once a scan, or once a pass, and each transmission while recording) and when it was last heard. Hover over the signal strength for the share of messages decoded.
 
 The list has up to four parts:
 

@@ -25,6 +25,10 @@
 //!                 [gain steps: SNR, TSBK rate, clipping → best gain]
 //! ```
 //!
+//! Kept going ([`Survey::repeating`]) it does neither: a control channel is on the air on any pass, but a
+//! conventional channel only when somebody talks, so it goes round the hops till it is stopped, a
+//! [`Finder`] at each: what is new is listened to, what is known only counted.
+//!
 //! The frequency error: a reference off by ε puts every frequency the radio
 //! reports at f/(1+ε), so ε = announced / heard − 1 (plus the correction
 //! already applied). Base stations are GPS- or rubidium-disciplined, far
@@ -42,8 +46,10 @@ use num_complex::Complex32;
 use crate::dsp::c4fm::SYMBOL_RATE;
 use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{Channelizer, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
+use crate::finder::{Finder, Heard, Wants};
 use crate::identify::{Decode, FreqEst, Identifier, Kind, Receivers, Signal, SnRx, CUTOFF_HZ};
 use crate::p25::diversity::{Bank, BankConfig, Group};
+use crate::trunk::engine::{SourceConfig, Tuning};
 use crate::trunk::identity::{IdField, Identity};
 use trunk_recorder_plugin::SystemKind;
 use crate::smartnet::plan::{self, PlanConfig, PlanFinder};
@@ -671,6 +677,44 @@ impl HopScan {
     }
 }
 
+/// Signals a hop of a repeating scan listens to at once: the radio has nothing else to do.
+const LISTENS: usize = 6;
+/// A repeating scan stays this long at a hop at most, s, whatever is still to be listened to: the next pass's.
+const STAY_S: f64 = 10.0;
+
+/// One hop of a scan kept going.
+struct HopFind {
+    chz: Channelizer,
+    finder: Finder,
+    /// The radio, as it is tuned: the finder's to know what it reaches.
+    radio: SourceConfig,
+    left: u64,
+}
+
+impl HopFind {
+    fn new(center_hz: f64, rate_hz: f64, wants: Wants) -> Self {
+        let chz = Channelizer::new(rate_hz, MIN_CHANNEL_RATE, 1.0);
+        let finder = Finder::new(&chz, wants, LISTENS);
+        let left = (STAY_S / chz.block_seconds()).ceil() as u64;
+        HopFind { chz, finder, radio: SourceConfig { center_hz, rate_hz, guard_hz: rate_hz * (1.0 - USABLE) / 2.0, ..Default::default() }, left }
+    }
+
+    fn tuning(&self) -> Tuning {
+        Tuning { center_hz: self.radio.center_hz, ppm: 0.0 }
+    }
+
+    /// Samples of the hop: how many were taken, and whether there is no more to be had there.
+    fn push(&mut self, iq: &[Complex32]) -> (usize, bool) {
+        let (used, ran) = self.chz.feed(iq);
+        if ran {
+            let tuning = self.tuning();
+            self.finder.on_block(&mut self.chz, tuning, std::slice::from_ref(&self.radio));
+            self.left = self.left.saturating_sub(1);
+        }
+        (used, ran && (self.left == 0 || self.finder.settled()))
+    }
+}
+
 enum GainPhase {
     Waiting,
     /// Asked for step `i`; waiting for the radio to confirm.
@@ -1180,6 +1224,7 @@ fn target_plan(targets: &[f64], rate: f64, range: (f64, f64)) -> Vec<Hop> {
 enum Work {
     None,
     Hop(Box<HopScan>),
+    Find(Box<HopFind>),
     Monitor(Box<Monitor>),
 }
 
@@ -1208,10 +1253,25 @@ pub struct Survey {
     ppm: Option<f64>,
     /// The targets the scan has probed so far.
     probed: Vec<f64>,
+    /// Kept going: what is wanted of a signal; which pass this is, from 1; and what was heard since last asked.
+    wants: Option<Wants>,
+    pass: u32,
+    heard: Vec<Heard>,
 }
 
 impl Survey {
     pub fn new(cfg: SurveyConfig) -> Self {
+        Survey::with(cfg, None)
+    }
+
+    /// One that goes on scanning till it is stopped, telling of each signal once a pass ([`Survey::take_heard`]):
+    /// no candidates, and it listens to no control channel of its own accord. With one hop (a capture, a range the
+    /// radio takes in whole) it stays there.
+    pub fn repeating(cfg: SurveyConfig, wants: Wants) -> Self {
+        Survey::with(cfg, Some(wants))
+    }
+
+    fn with(cfg: SurveyConfig, wants: Option<Wants>) -> Self {
         let mut s = Survey {
             hops: Vec::new(),
             hop: 0,
@@ -1227,6 +1287,9 @@ impl Survey {
             clip: (0, 0),
             ppm: None,
             probed: Vec::new(),
+            wants,
+            pass: 1,
+            heard: Vec::new(),
             cfg,
         };
         s.rescan();
@@ -1238,6 +1301,7 @@ impl Survey {
         self.candidates.clear();
         self.probed.clear();
         self.message.clear();
+        self.pass = 1;
         self.stage = Stage::Scanning;
         let looking = !self.cfg.targets.is_empty();
         let half = self.cfg.rate_hz / 2.0 * USABLE;
@@ -1258,13 +1322,21 @@ impl Survey {
 
     fn go_hop(&mut self, i: usize) {
         self.hop = i;
-        let h = &self.hops[i];
         if self.cfg.fixed_center_hz.is_some() {
-            self.work = Work::Hop(Box::new(HopScan::new(self.center_hz, h.band, &self.cfg, h.targets.clone())));
+            self.work = self.at_hop(i);
         } else {
             self.work = Work::None;
-            self.pending = Some(Command::Tune(h.center));
+            self.pending = Some(Command::Tune(self.hops[i].center));
             self.awaiting = Some(AfterTune::Hop(i));
+        }
+    }
+
+    /// What is done at hop `i`, the radio there.
+    fn at_hop(&self, i: usize) -> Work {
+        let h = &self.hops[i];
+        match &self.wants {
+            Some(w) => Work::Find(Box::new(HopFind::new(self.center_hz, self.cfg.rate_hz, w.clone()))),
+            None => Work::Hop(Box::new(HopScan::new(self.center_hz, h.band, &self.cfg, h.targets.clone()))),
         }
     }
 
@@ -1306,7 +1378,7 @@ impl Survey {
         self.center_hz = center_hz;
         self.skip = (self.cfg.settle_s * self.cfg.rate_hz) as u64;
         self.work = match after {
-            AfterTune::Hop(i) => Work::Hop(Box::new(HopScan::new(center_hz, self.hops[i].band, &self.cfg, self.hops[i].targets.clone()))),
+            AfterTune::Hop(i) => self.at_hop(i),
             AfterTune::Monitor(f) => Work::Monitor(Box::new(Monitor::new(center_hz, f, &self.cfg))),
         };
     }
@@ -1353,6 +1425,16 @@ impl Survey {
                     }
                     return;
                 }
+                Work::Find(f) => {
+                    let (used, over) = f.push(iq);
+                    iq = &iq[used..];
+                    self.heard.extend(f.finder.take());
+                    if over && self.hops.len() > 1 {
+                        self.next_hop();
+                        return;
+                    }
+                    continue;
+                }
                 Work::Monitor(m) => {
                     let (used, ran) = m.chz.feed(iq);
                     iq = &iq[used..];
@@ -1379,6 +1461,12 @@ impl Survey {
                     self.message = "The capture ended before the scan finished.".into();
                 }
             }
+            Work::Find(f) => {
+                let tuning = f.tuning();
+                f.finder.finish(&mut f.chz, tuning);
+                self.heard.extend(f.finder.take());
+                self.stage = Stage::Done;
+            }
             Work::None => {}
         }
     }
@@ -1394,7 +1482,7 @@ impl Survey {
                     self.ppm = m.info.ppm;
                 }
             }
-            Work::Hop(_) | Work::None => {}
+            Work::Hop(_) | Work::Find(_) | Work::None => {}
         }
     }
 
@@ -1416,6 +1504,12 @@ impl Survey {
     }
 
     fn next_hop(&mut self) {
+        if self.wants.is_some() {
+            let next = (self.hop + 1) % self.hops.len();
+            self.pass += u32::from(next == 0);
+            self.go_hop(next);
+            return;
+        }
         if self.hop + 1 < self.hops.len() && self.cfg.fixed_center_hz.is_none() {
             self.go_hop(self.hop + 1);
             return;
@@ -1476,6 +1570,14 @@ impl Survey {
             (self.hop + 1, self.hops.len(), h.band, h.center)
         })
     }
+    /// Which pass a scan kept going is on, from 1; None: it goes over its hops once.
+    pub fn pass(&self) -> Option<u32> {
+        (self.wants.is_some() && self.stage == Stage::Scanning).then_some(self.pass)
+    }
+    /// The signals a scan kept going has heard since last asked.
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard)
+    }
     /// The monitored channel's findings.
     pub fn system(&self) -> Option<&SystemInfo> {
         match &self.work {
@@ -1498,6 +1600,7 @@ impl Survey {
     pub fn spectrum(&self, bins: usize) -> Option<(f64, Vec<f32>)> {
         let bins = match &self.work {
             Work::Hop(h) => h.spectrum(bins),
+            Work::Find(f) => f.chz.power_spectrum(bins),
             Work::Monitor(m) => m.chz.power_spectrum(bins),
             Work::None => return None,
         };
@@ -1788,6 +1891,55 @@ mod tests {
             assert!(all.iter().any(|h| (f - h.center).abs() <= half), "{f} uncovered");
             f += 5000.0;
         }
+    }
+
+    /// Kept going, it goes round the hops: a signal is told of once a pass, listened to while that is wanted, and a
+    /// hop with nothing to listen to is soon left.
+    #[test]
+    fn a_scan_kept_going_goes_round() {
+        use crate::finder::Want;
+        use std::sync::{Arc, Mutex};
+        let fs = 960_000.0;
+        // A repeater 150 kHz up, longer on than any stay.
+        let tx = crate::dmr::synth::Tx { cc: 3, slot: 1, talkgroup: 101, source: 2001, superframes: 24, idle_before: 4, idle_after: 4, csbks: vec![], mobile: false };
+        let air = crate::dmr::synth::modulate(&crate::dmr::synth::dibits(&tx), fs, 150_000.0, 0.05, &mut 0.0);
+        let known = Arc::new(Mutex::new(false));
+        let k = known.clone();
+        let own = |lo: f64, hi: f64| ScanRange::own(HzRange { lo_hz: lo, hi_hz: hi }).unwrap();
+        let cfg = SurveyConfig { rate_hz: fs, ranges: vec![own(451.9e6, 452.1e6), own(460.0e6, 460.2e6)], ..Default::default() };
+        let mut s = Survey::repeating(cfg, Arc::new(move |_| if *k.lock().unwrap() { Want::Count } else { Want::Listen(Receivers::ALL) }));
+        let (mut heard, mut stays) = (Vec::new(), Vec::new());
+        let (mut center, mut at, mut seed) = (0.0, 0, 11);
+        while s.pass().unwrap() < 4 {
+            if let Some(Command::Tune(f)) = s.command() {
+                stays.push((f, 0));
+                (center, at) = (f, 0);
+                s.tuned(f);
+            }
+            // It is on the first hop; the other is quiet.
+            let n = (fs * 0.05) as usize;
+            let mut iq = vec![Complex32::default(); n];
+            crate::nxdn::synth::add_noise(&mut iq, 0.05, &mut seed);
+            if center == 452.0e6 {
+                iq.iter_mut().zip(&air[at..]).for_each(|(x, y)| *x += y);
+            }
+            at += n;
+            stays.last_mut().unwrap().1 += 1;
+            s.push_iq(&iq[..]);
+            heard.extend(s.take_heard());
+            *known.lock().unwrap() = !heard.is_empty();
+        }
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert!(heard.iter().all(|h| h.began && (h.freq_hz - 452.15e6).abs() < 2_500.0));
+        assert!(heard[0].signal.as_ref().is_some_and(|x| x.dmr.is_some()) && heard[1..].iter().all(|h| h.signal.is_none()), "{heard:?}");
+        assert!(s.candidates().is_empty() && s.stage() == Stage::Scanning);
+        // (Of 50 ms each: the first listens; the rest look, and go on.)
+        assert!(stays[0].1 > 40 && stays[1..6].iter().all(|x| x.1 <= 20), "{stays:?}");
+        // Stopped to listen to one, it is no longer going round; scanned again, it is from the start.
+        s.listen(452.15e6);
+        assert_eq!(s.pass(), None);
+        s.rescan();
+        assert_eq!(s.pass(), Some(1));
     }
 
     #[test]
