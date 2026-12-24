@@ -1204,18 +1204,18 @@ impl Session {
         set
     }
 
-    /// One talkgroup of system `system`, as it is now (none: not one of its talkgroups).
-    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup>) -> bool {
+    /// One talkgroup of system `system`, as its row is now (none: not one of its talkgroups).
+    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow>) -> bool {
         let Some(i) = self.index_of(system) else { return false };
-        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, row.clone());
-        // One row typed in (or taken out): edited.
         let origins = self.tg_origins.entry(system).or_default();
-        if row.is_some() {
-            origins.insert(number, trunk_core::trunk::OriginKind::Edited);
-        } else {
-            origins.remove(&number);
-        }
-        self.engine.set_talkgroup(i, number, row)
+        // (As the row says: what an edit makes of it is the list's to say, `edit_rows`.)
+        match row.as_ref().and_then(|r| r.origin.as_ref()) {
+            Some(o) => origins.insert(number, o.kind),
+            None => origins.remove(&number),
+        };
+        let tg = row.map(|r| r.tg);
+        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, tg.clone());
+        self.engine.set_talkgroup(i, number, tg)
     }
 
     /// System `system`'s own names for its radios are now `rows`: calls from now on are named by them.
@@ -3051,8 +3051,8 @@ mod loss_tests {
         assert_eq!(at, (190.0, 28.0, 10));
     }
 
-    /// A share says where each talkgroup row came from: as the list loaded said, and a row
-    /// typed in since is the user's.
+    /// A share says where each talkgroup row came from, as the list's row says, whatever is
+    /// done to it: one named by hand is the user's; one only ignored is still its source's.
     #[test]
     fn talkgroup_rows_keep_their_origins_for_shares() {
         use trunk_core::trunk::{Origin, OriginKind};
@@ -3071,8 +3071,20 @@ mod loss_tests {
         rows[1].origin = Some(Origin { kind: OriginKind::File, name: "dcfd.csv".into(), at: 2 });
         s.set_talkgroups(id, &rows);
         assert_eq!(origin(&s, 102), Some(OriginKind::File));
-        s.set_talkgroup(id, 101, Some(rows[0].tg.clone()));
-        assert_eq!(origin(&s, 101), Some(OriginKind::Edited));
+        let edits: [(u32, &[(&str, &str)], Option<OriginKind>); 6] = [
+            (101, &[("Ignore", "x")], Some(OriginKind::RadioReference)),
+            (101, &[("Alpha Tag", "Fire"), ("Ignore", "")], Some(OriginKind::RadioReference)),
+            (102, &[("Ignore", "x")], Some(OriginKind::File)),
+            (101, &[("Alpha Tag", "Fire Dispatch")], Some(OriginKind::Edited)),
+            (102, &[("Description", "Ambulances"), ("Ignore", "")], Some(OriginKind::Edited)),
+            (103, &[("Alpha Tag", "Police")], Some(OriginKind::Edited)),
+        ];
+        for (n, cells, want) in edits {
+            let row = trunk_core::trunk::edit_rows(&mut rows, n, cells, &Origin::edited(3));
+            assert_eq!(row.as_ref().and_then(|r| r.origin.as_ref()).map(|o| o.kind), want, "{n} {cells:?}: the list's row");
+            s.set_talkgroup(id, n, row);
+            assert_eq!(origin(&s, n), want, "{n} {cells:?}: the share's");
+        }
         s.set_talkgroup(id, 101, None);
         assert_eq!(origin(&s, 101), None);
     }
@@ -3759,7 +3771,7 @@ mod patch_tests {
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let named = |number: u32, tag: &str| trunk_core::trunk::Talkgroup { number, alpha_tag: tag.into(), ..Default::default() };
         let system = s.system_id(0);
-        s.set_talkgroup(system, 202, Some(named(202, "EMS")));
+        s.set_talkgroup(system, 202, Some(trunk_core::trunk::TalkgroupRow { tg: named(202, "EMS"), ..Default::default() }));
         let patched = Call { talkgroup: 101, talkgroup_info: Some(named(101, "Fire Dispatch")), patched_talkgroups: vec![101, 202, 303], ..Default::default() };
         let info = s.call_info(&patched);
         assert_eq!(info.patched_talkgroups, [101, 202, 303]);

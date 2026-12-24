@@ -270,7 +270,7 @@ pub enum EngineCmd {
     /// A system's talkgroups changed (loaded, pasted, edited in Setup).
     Talkgroups { system: SystemId, rows: Vec<TalkgroupRow> },
     /// One talkgroup of a system's file changed (an Ignore flag set from the dashboard).
-    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup> },
+    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow> },
     /// A system's own names for its radios changed (loaded, or one named on its page).
     UnitNames { system: SystemId, rows: Vec<UnitNameRow> },
     /// A system's keys changed (a key container unlocked or locked): calls in progress take them too.
@@ -1026,9 +1026,9 @@ pub fn set_talkgroup(ctx: &Ctx, system: SystemId, number: u32, edit: TalkgroupEd
         if let Some(r) = &edited {
             kept::write_talkgroup(&ctx.db, system, r.clone(), order);
         }
-        edited.map(|r| r.tg)
+        edited
     });
-    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.clone());
+    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.as_ref().map(|r| r.tg.clone()));
     ctx.tell_engine(EngineCmd::Talkgroup { system, number, row });
     publish(&ctx.hub, ToClient::TalkgroupEdited { system: short_name(ctx, system), talkgroup: number, edit, origin });
     Ok(())
