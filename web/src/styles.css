@@ -170,7 +170,7 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .table-wrap { overflow-x: auto; }
 /* A table wider than its box fades out at each end with more past it (TableWrap, scrollRow.tsx). */
 .scroll-fades { position: relative; min-width: 0; }
-.scroll-fades::before, .scroll-fades::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+.scroll-fades::before, .scroll-fades::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 3; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
 .scroll-fades::before { left: 0; background: linear-gradient(to right, var(--row-bg, var(--panel)), transparent); }
 .scroll-fades::after { right: 0; background: linear-gradient(to left, var(--row-bg, var(--panel)), transparent); }
 .scroll-fades.more-left::before, .scroll-fades.more-right::after { opacity: 1; }
@@ -193,6 +193,16 @@ table.calls td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertica
 table.calls tr.st-monitoring td { color: var(--muted); }
 table.calls tr.playing td { background: var(--panel-2); }
 table.calls tr.emergency td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+/* A heading that sorts its table (SortHead, sortTable.tsx). Its mark is in the space between columns: it takes none of its own. */
+/* (Above the next heading, which it reaches into.) */
+table.calls th[aria-sort], table.calls th:hover, table.calls th:focus-within { z-index: 2; }
+.sort-head { position: relative; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.sort-head:hover, .sort-head.on { color: var(--text); }
+.sort-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.sort-head svg { position: absolute; left: calc(100% + 5px); top: calc(50% - 4px); width: 8px; height: 8px; opacity: 0; }
+.sort-head:hover svg, .sort-head:focus-visible svg { opacity: 0.45; }
+.sort-head.on svg { opacity: 1; }
+.sort-head.down svg { transform: rotate(180deg); }
 td.actions { text-align: right; }
 .tg { font-family: var(--mono); font-weight: 600; }
 .tag { margin-left: 8px; color: var(--muted); }
