@@ -21,6 +21,10 @@ name there is answered with an `error`, and what the connection hears stays as i
 - With client.js: `rec.listen({ system, talkgroup })` and `rec.listen({ filters })` take the id, and so does
   `listenWants(filters, systemId, tg)`. `systemId(status, chunk.system)` is a chunk's system's id.
 
+**A share with the directory that failed says when it's tried again** (nothing to change). `status.systems[].share` has
+`retryS`, Unix s, null while it's being tried, and the new command `shareNow` (`{ "system": 3 }`, client.js
+`rec.shareNow(id)`) tries it at once.
+
 ## SDK 0.25.0 and recorder 0.8.2
 
 ### Plugins

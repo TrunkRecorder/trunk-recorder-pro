@@ -633,6 +633,9 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
       listen = { on: m.on, filters: m.filters ?? [] };
       session?.set_want_audio(m.on);
       break;
+    case "shareNow":
+      session?.share_now(m.system);
+      break;
     case "surveyStart":
       await surveyStart(m);
       break;

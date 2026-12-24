@@ -1011,6 +1011,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 102, "edit": { "alphaTag": "FIRE4A", "description": "", "tag": "Fire Tac", "category": "Fire" } }),
         json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
         json!({ "type": "setSystemEnabled", "system": 2, "enabled": false }),
+        json!({ "type": "shareNow", "system": 2 }),
         json!({ "type": "releaseRadio", "source": 3 }),
         json!({ "type": "listRadios" }),
         json!({ "type": "findRadios" }),

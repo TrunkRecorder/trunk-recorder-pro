@@ -15,7 +15,10 @@
 //!
 //! When: once there's something new (a talkgroup or voice channel heard the
 //! first time, a call sign), at most hourly; else daily, to say it's still
-//! heard; only while it's decoded. The platform sends it (`Output::Share`)
+//! heard; only while it's decoded. One that fails is tried again by itself
+//! ([`RETRY`]), or at once when the user asks ([`Ledger::now`]) or switches
+//! sharing on again: what's gone wrong is forgotten when a share is taken, not
+//! by the switch. The platform sends it (`Output::Share`)
 //! and says how it went ([`Ledger::done`]); the directory's answer links the
 //! system and its sites ([`crate::config::Config::link_shared`]).
 
@@ -125,12 +128,22 @@ impl Evidence {
     fn has_call_sign(&self) -> bool {
         self.fcc_call_sign || !self.call_signs.is_empty()
     }
+
+    /// Failing: tried again now, not when its wait is over (someone asked: its waits start over).
+    fn try_now(&mut self) {
+        if let Some((waits, at)) = &mut self.retry {
+            waits.reset();
+            *at = 0.0;
+        }
+    }
 }
 
 /// Every shared system's evidence and schedule, by short name.
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
     systems: BTreeMap<String, Evidence>,
+    /// Those switched off this run, as they were: switched on again, they go on from there.
+    off: BTreeMap<String, Evidence>,
     /// What sharing has done, by directory ID: kept beside the config (the
     /// platform saves [`Ledger::unsaved`], `sharing.json`), so sharing never
     /// rewrites the config itself.
@@ -153,15 +166,19 @@ impl Ledger {
     /// A system's `share` as it is now (switched on or off while recording).
     pub fn set(&mut self, sys: &System) {
         if shareable(sys) {
-            let e = self.systems.entry(sys.short_name.clone()).or_default();
+            let mut on_again = self.off.remove(&sys.short_name);
+            if let Some(e) = &mut on_again {
+                e.try_now();
+            }
+            let e = self.systems.entry(sys.short_name.clone()).or_insert_with(|| on_again.unwrap_or_default());
             if let Some(d) = sys.directory.as_ref().filter(|d| !d.id.is_empty()) {
                 let st = self.state.get(&d.id).cloned().unwrap_or_default();
                 e.link = Some((d.id.clone(), st.rev));
                 e.last_ms = e.last_ms.max(st.shared_at);
             }
             e.fcc_call_sign = has_call_sign(sys);
-        } else {
-            self.systems.remove(&sys.short_name);
+        } else if let Some(e) = self.systems.remove(&sys.short_name) {
+            self.off.insert(sys.short_name.clone(), e);
         }
     }
 
@@ -243,6 +260,13 @@ impl Ledger {
         (e.changed && gap >= MIN_GAP_MS) || gap >= HEARTBEAT_MS
     }
 
+    /// The user asked for a share that failed to be tried again now.
+    pub fn now(&mut self, short_name: &str) {
+        if let Some(e) = self.systems.get_mut(short_name) {
+            e.try_now();
+        }
+    }
+
     /// Its share is on its way.
     pub fn sent(&mut self, short_name: &str) {
         if let Some(e) = self.systems.get_mut(short_name) {
@@ -252,7 +276,8 @@ impl Ledger {
 
     /// How its share went: taken (its counts start again), or why not (tried again later).
     pub fn done(&mut self, short_name: &str, now_ms: f64, result: Result<Option<Linked>, String>) {
-        let Some(e) = self.systems.get_mut(short_name) else { return };
+        // (One switched off since is still answered: it isn't on its way any more when it's on again.)
+        let Some(e) = self.systems.get_mut(short_name).or_else(|| self.off.get_mut(short_name)) else { return };
         e.pending = false;
         match result {
             Ok(linked) => {
@@ -277,11 +302,12 @@ impl Ledger {
         }
     }
 
-    /// For the interface: `{ state: needsCallSign | waiting | shared | error, lastShared, error }`, or null when it isn't shared.
+    /// For the interface: `{ state: needsCallSign | waiting | shared | error, lastShared, error, retryS }`, or null when it isn't
+    /// shared. `retryS`: when one that failed is tried again (Unix s), null while it is.
     pub fn status_json(&self, short_name: &str) -> Value {
         let Some(e) = self.systems.get(short_name) else { return Value::Null };
         let state = if !e.has_call_sign() { "needsCallSign" } else if e.error.is_some() { "error" } else if e.last_ms > 0.0 { "shared" } else { "waiting" };
-        json!({ "state": state, "lastShared": if e.last_ms > 0.0 { Some(e.last_ms) } else { None }, "error": e.error })
+        json!({ "state": state, "lastShared": if e.last_ms > 0.0 { Some(e.last_ms) } else { None }, "error": e.error, "retryS": e.retry.filter(|&(_, at)| at > 0.0 && !e.pending).map(|(_, at)| (at / 1000.0).round()) })
     }
 
     /// The shares of `systems` (id, short name) that keep failing ([`crate::problems::update`]).
@@ -548,6 +574,55 @@ mod tests {
         assert!(l.due("dcfd", t + 6.0 * 60.0 * MIN), "never longer than its cap");
         l.done("dcfd", t, Ok(None));
         assert_eq!(told(&l), vec![], "taken: gone");
+    }
+
+    /// The user asks: tried at once, and still failing until it's taken. Switching it off and on is
+    /// asking too: it forgets neither the failure nor what was heard, and no share waits minutes for it.
+    #[test]
+    fn a_failure_is_tried_again_when_asked() {
+        let c = config(true);
+        let off = config(false);
+        let asks: [(&str, &dyn Fn(&mut Ledger)); 2] = [("Try now", &|l| l.now("dcfd")), ("off and on", &|l| { l.set(&off.systems[0]); l.set(&c.systems[0]) })];
+        for (how, ask) in asks {
+            let mut l = Ledger::new(&c.systems);
+            l.decoding("dcfd", NOW);
+            granted(&mut l, &grant(Some(0), 101, 851_000_000, false));
+            let t = NOW + 10.0 * MIN;
+            for _ in 0..5 {
+                l.sent("dcfd");
+                assert_eq!(l.status_json("dcfd")["retryS"], Value::Null, "being tried");
+                l.done("dcfd", t, Err("down".into()));
+            }
+            assert_eq!(l.status_json("dcfd")["retryS"], json!(((t + 80.0 * MIN) / 1000.0).round()));
+            assert!(!l.due("dcfd", t + MIN));
+            ask(&mut l);
+            assert!(l.due("dcfd", t + MIN), "{how}: at once");
+            assert_eq!((&l.status_json("dcfd")["state"], &l.status_json("dcfd")["error"], &l.status_json("dcfd")["retryS"]), (&json!("error"), &json!("down"), &Value::Null), "{how}: not yet shared");
+            assert!(l.evidence("dcfd").unwrap().talkgroups.contains_key(&101), "{how}: what it heard is kept");
+            l.sent("dcfd");
+            l.done("dcfd", t + MIN, Err("down".into()));
+            assert!(!l.due("dcfd", t + 5.0 * MIN) && l.due("dcfd", t + 6.0 * MIN), "{how}: its waits start over");
+            l.done("dcfd", t + 6.0 * MIN, Ok(None));
+            assert_eq!(l.status_json("dcfd")["state"], "shared");
+            // Nothing wrong: asking changes nothing.
+            ask(&mut l);
+            assert!(!l.due("dcfd", t + 7.0 * MIN), "{how}");
+        }
+    }
+
+    /// Switched off while a share is on its way, and on again after its answer: it isn't waited for.
+    #[test]
+    fn an_answer_after_its_switched_off_counts() {
+        let c = config(true);
+        let mut l = Ledger::new(&c.systems);
+        l.decoding("dcfd", NOW);
+        granted(&mut l, &grant(Some(0), 101, 851_000_000, false));
+        l.sent("dcfd");
+        l.set(&config(false).systems[0]);
+        assert_eq!((l.shares("dcfd"), l.status_json("dcfd"), l.due("dcfd", NOW + 10.0 * MIN)), (false, Value::Null, false));
+        l.done("dcfd", NOW + 5.0 * MIN, Err("down".into()));
+        l.set(&c.systems[0]);
+        assert!(l.due("dcfd", NOW + 10.0 * MIN));
     }
 
     #[test]
