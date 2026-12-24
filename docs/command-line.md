@@ -295,9 +295,9 @@ trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
     any of these: [--identify lat,lon[,km]] [--api URL]
 ```
 
-The command-line version of **Find my system**: scans the bands for control channels (P25,
+The command-line version of **Scan for systems**: scans the bands for control channels (P25,
 SmartNet, trunked DMR and NXDN), then listens to the best one and learns the system from it. See
-[Find my system](guides/find-my-system.md) for what it finds and how.
+[Scan for systems](guides/find-my-system.md) for what it finds and how.
 
 It prints a JSON line for each control channel candidate found, progress on stderr
 (`survey: <stage>`), and at the end a JSON line with what it learned (`monitor`), suggested

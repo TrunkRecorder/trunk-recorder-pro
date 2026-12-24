@@ -308,7 +308,7 @@ td.unit-cell .unit, .now-playing .unit {
 .qr-bg { fill: #fff; }
 .qr-fg { fill: #000; }
 
-/* Find my system (the first-run survey) */
+/* Scan for systems (the first-run survey) */
 .survey .bands { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .survey .bands legend { margin-bottom: 6px; padding: 0; }
 .survey .bands .bands-own { flex-basis: 100%; margin-top: 6px; }
@@ -733,7 +733,10 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .setup-tabs button:not(.on) .icon { opacity: 0.6; }
 .tab-count { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
 .setup-tabs .on .tab-count { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
-/* Signals found on the air and not set up yet. */
+/* Signals discovered and not set up yet. */
+.found h3 { margin: 0; font-size: var(--fs-group); font-weight: 650; }
+#scan, #found, .set-card { scroll-margin-top: 152px; }
+@media (max-width: 900px) { #scan, #found, .set-card { scroll-margin-top: 64px; } }
 .found .heard-code:first-child { margin-left: 0; }
 .tab-count.found { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
@@ -799,7 +802,7 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
   .set-group-body.cols-2, .set-group-body.cols-3 { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Panels from elsewhere (Find my system, M4A, interfaces, the import's to-dos): cards too. */
+/* Panels from elsewhere (Scan for systems, M4A, interfaces, the import's to-dos): cards too. */
 .setup .panel { border-radius: 14px; padding: 18px 22px; }
 .setup .panel-head { margin-bottom: 12px; }
 .setup .panel-head h2 { font-size: var(--fs-card); font-weight: 650; letter-spacing: -0.01em; text-transform: none; color: var(--text); }

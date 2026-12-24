@@ -18,7 +18,7 @@ but doesn't record them.
 
 ## Setting it up
 
-**Find my system** in Setup finds SmartNet control channels and, unlike most tools, works out the
+**Scan for systems** in Setup finds SmartNet control channels and, unlike most tools, works out the
 band plan from the air (see [SmartNet band plans](find-my-system.md#smartnet-band-plans)). That's
 the easiest way to set up a VHF or UHF system.
 
@@ -54,7 +54,7 @@ that number is. You have to tell the recorder which numbering the system uses:
 | **VHF / UHF (custom, OBT)** | `400_custom` | anything else, with the four numbers below |
 
 The names are Trunk Recorder's, so a Trunk Recorder config's band plan carries over. If you aren't
-sure between the 800 MHz plans, Find my system tells you; otherwise try `800_reband` first, and if
+sure between the 800 MHz plans, the scan tells you; otherwise try `800_reband` first, and if
 the recorder follows grants to frequencies where nothing is talking, try the others.
 
 ### Custom (OBT) band plans
@@ -94,7 +94,7 @@ Base, spacing and high are needed, and high must be above base; otherwise Setup 
 won't start ("SmartNet band plan 400_custom needs bandplanBaseHz, bandplanSpacingHz,
 bandplanOffset and bandplanHighHz"). The offset defaults to 0.
 
-If you don't know the numbers, run **Find my system** on the control channel. While it listens it
+If you don't know the numbers, run **Scan for systems** on the control channel. While it listens it
 watches the spectrum: each time the control channel grants channel *n*, one carrier comes up
 somewhere. A few of those, plus the control channel's own number and frequency, fix the line. It
 also recognises when a system is really on one of the fixed 800 or 900 MHz plans. The band plan it
@@ -173,7 +173,7 @@ system actually uses.
 ## Common problems
 
 **Calls are recorded on the wrong frequencies, or as silence.** The band plan is wrong. Check it
-with `tool smartnet --osw`, or let Find my system work it out.
+with `tool smartnet --osw`, or let the scan work it out.
 
 **Setup won't start: "unknown SmartNet band plan".** The `bandplan` value isn't one of
 `800_standard`, `800_reband`, `800_splinter`, `900` or `400_custom`.

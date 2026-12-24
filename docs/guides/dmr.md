@@ -63,11 +63,11 @@ In the config file (frequencies in Hz):
 }
 ```
 
-**Find my system** finds trunked DMR sites too (tick the **Business UHF** and **Business VHF**
+**Scan for systems** finds trunked DMR sites too (tick the **Business UHF** and **Business VHF**
 bands, which are off by default), with their kind and colour code. It adds the frequency it
 found; then add the rest yourself: the other repeaters under **Site frequencies** for Capacity
 Plus, or the voice frequencies under **Voice frequencies** for the others. See
-[Find my system](find-my-system.md).
+[Scan for systems](find-my-system.md).
 
 Every frequency listed, site and voice, has to be inside a source's band, or the recorder won't
 start ("DMR frequencies outside every source's bandwidth: … MHz").
@@ -273,7 +273,7 @@ often has them), or fill in the **Channel table**.
 **Capacity Plus calls missing.** Every repeater has to be listed under **Site frequencies**; a
 call on an unlisted repeater isn't heard.
 
-**Nothing decodes after adding a site from Find my system.** Check the colour code it found, and
+**Nothing decodes after adding a site from a scan.** Check the colour code it found, and
 that the other frequencies have been added.
 
 **Calls from another system.** Set **Colour code** to the site's, so a neighbour on a shared

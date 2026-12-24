@@ -1,6 +1,6 @@
-# Find my system
+# Scan for systems
 
-Find my system scans the air for trunked control channels, listens to the best one, and sets the
+**Scan for systems** searches the air for trunked control channels, listens to the best one, and sets the
 system up from what it hears. This page explains how the scan works, what it reports, the buttons
 in the interface, and the `trunk-pro survey` command.
 
@@ -11,7 +11,7 @@ channels, and measures your radio's frequency error (and on an RTL-SDR, the best
 
 ## Where to find it
 
-- On **Setup**, **Systems** tab: the **Find my system** panel, below the list of systems. It is open
+- On **Setup**, **Systems** tab: the **Scan for systems** panel, below the list of systems. It is open
   when no systems are set up yet; otherwise press **Show** (and **Hide** to put it away).
 - In the setup guide's **Find a system** step, which runs the same scan with fewer choices. See
   [Getting started](../getting-started.md#first-launch-the-setup-guide).
@@ -52,7 +52,7 @@ running on a spare radio beside the recording, or overnight.
 - It doesn't pick a control channel to listen to, or measure the radio's error. Press **Scan** for that.
 - A range the radio takes in whole isn't stepped: it stays there, and counts each transmission.
 
-What it finds goes on [Found on the air](#found-on-the-air), and is saved every minute. A check of a system's sites
+What it finds goes on [Discovered](#discovered), and is saved every minute. A check of a system's sites
 can't be kept going.
 
 ### Radios that can scan
@@ -167,7 +167,7 @@ While listening, the checklist fills in:
   Phase 2 TDMA channels are among them. This list grows as people talk, so listening longer
   catches more.
 
-What the sweep found is listed under [Found on the air](#found-on-the-air), below the scan.
+What the sweep found is listed under [Discovered](#discovered), below the scan.
 
 ### Frequency correction
 
@@ -265,9 +265,9 @@ It won't move the radio if that would leave another system with no source coveri
 channel. Then the message says *source 1 unchanged (in use) — needs a source at 852.3000 MHz*,
 and you add a radio there yourself.
 
-### Found on the air
+### Discovered
 
-Every signal a scan finds, and with **Find while recording** on every one heard as you record, goes on the **Found on the air** list, on **Setup → Systems** under the scan. It stays there
+Every signal a scan finds, and with **Find while recording** on every one heard as you record, goes on the **Discovered** list, on **Setup → Systems** under the scan (**Add a system → Discovered** goes to it). It stays there
 when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
 frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
 ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
@@ -283,18 +283,26 @@ The list has up to four parts:
 - **Ignored**: ones you dismissed with **Ignore**. They stay here however often they're heard; **Restore** takes that back.
 - **Not identified**: carriers nothing decoded, and that weren't speech.
 
+Trunked systems that are new come first, under **Systems**: a site a row, with all of its control channels found.
+Everything else is under **Channels**.
+
 What each row offers:
 
 - **Listen** (P25 and SmartNet control channels, while the scan has the radio) switches to listening to that one instead
-  of the one the scan picked. SmartNet has no **Add**: listening learns the band plan it needs.
-- **Add** on a P25 control channel adds it as a system straight away, with the other control
-  channels found for the same site (same NAC, System ID, RFSS and site) and a site lock. It doesn't set the radio.
-- **Add** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
+  of the one the scan picked. For SmartNet it is the best way in: listening learns the band plan.
+- **Set up**, on a trunked system, adds it and opens its card, for its name, its talkgroups and whatever else it needs. It
+  doesn't set the radio.
+- **Set up** on a P25 system takes the site's control channels (same System ID, RFSS and site) and a site lock. When its
+  system is one you have, the button is **Add site**; when the site is too, **Add to site** gives it the control channel.
+- **Set up** on a SmartNet system takes the band plan its band usually has (800 MHz: rebanded). That is a guess: check it, or
+  use **Listen**. Off 800 and 900 MHz, fill in the [plan's numbers](smartnet.md#custom-obt-band-plans).
+- **Set up** on an EDACS system leaves its channel list (LCNs) to fill in: until then no call is recorded.
+- **Set up** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
   Capacity Plus, add the site's other repeaters under **Site frequencies**; for the others, the
   voice channels under **Watched frequencies** or **Voice channels**. See [DMR](dmr.md).
-- **Add** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
+- **Set up** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
   table or voice frequencies next. See [NXDN](nxdn.md).
-- **Add** on a TETRA carrier adds a TETRA system on its cell's main carrier.
+- **Set up** on a TETRA carrier adds a TETRA system on its cell's main carrier.
 - **Add** on anything else (P25, DMR or NXDN with no control channel, FM or AM voice) adds a conventional channel with no code, so
   everyone on it is recorded. It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
   colour code or RAN, add that instead. One with a code and band of a system you have says *maybe* and its name.
@@ -349,7 +357,7 @@ There are three places to ask:
 
 - **The setup guide**: when choosing bands, turn on **Look up FCC license holders** and give the location. When the scan finds a system, the guide shows who it is
   *Licensed to*.
-- **The survey** (Systems tab): **Identify surveyed sites**, under **Found on the air**. The
+- **The survey** (Systems tab): **Identify surveyed sites**, under **Discovered**. The
   **Licensed to** column then shows each signal's nearest licensee, its call sign, radio service and
   how far away and in which direction, plus up to four more. *lapsed* means no active license is
   nearby on that frequency, so these are expired or cancelled ones.
@@ -368,7 +376,7 @@ optional, and plugins are told them.
 ## Which sites can be heard here
 
 A system with many sites (a statewide P25 system, a DMR Connect Plus network, a RadioReference
-sites list with eighty rows) usually has only a few within reach. Find my system can check them on
+sites list with eighty rows) usually has only a few within reach. The scan can check them on
 the air: it listens to each site's control channels and says which it heard. The check scans only
 those frequencies, not the bands.
 
@@ -426,7 +434,7 @@ Rows are edged green, yellow or red by how well the site decoded. Green is a cle
 signal at least 12 dB over the noise. Yellow is a decode with errors, a weak signal, or not as a
 control channel. Red is mostly failures.
 
-When the check is done, Find my system goes on as after a scan: it listens to the best control
+When the check is done, it goes on as after any scan: it listens to the best control
 channel it found among the frequencies checked, so the radio's frequency error, the band plan and
 the rest are measured too.
 

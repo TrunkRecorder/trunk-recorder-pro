@@ -97,7 +97,7 @@ dongles into ports or a powered hub that can carry them, and use good cables.
 ## After installing
 
 Go to [Getting started](../getting-started.md): it walks through finding your system's
-frequencies, adding the system (or letting **Find my system** find it), setting gain and
+frequencies, adding the system (or letting **Scan for systems** find it), setting gain and
 frequency correction, and pressing **Start**.
 
 ## Building from source

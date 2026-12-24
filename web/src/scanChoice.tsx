@@ -1,5 +1,5 @@
-// What Find my system scans (SurveyScan): bands (the recorder's SurveyBands)
-// and ranges of one's own. One picker for Setup → Find my system and the setup
+// What Scan for systems scans (SurveyScan): bands (the recorder's SurveyBands)
+// and ranges of one's own. One picker for Setup → Scan for systems and the setup
 // guide's scan step; the choice a scan last started with is remembered in this
 // browser, both halves of it alike, and is what either page starts from.
 import { useMemo, useState } from "react";

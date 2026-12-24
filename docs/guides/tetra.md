@@ -31,7 +31,7 @@ encrypted is followed and not recorded unless
 
 In **Setup** → **Systems**, **Add a system** and set **Type** to **TETRA**. Give its site the
 main carrier's frequency under **Control channels, MHz**; more are fallbacks. The cell tells its
-calls' channels itself: no channel table is needed. [Find my system](find-my-system.md) finds TETRA
+calls' channels itself: no channel table is needed. [Scan for systems](find-my-system.md) finds TETRA
 carriers and adds them.
 
 ```json

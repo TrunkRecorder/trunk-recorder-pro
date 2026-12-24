@@ -1629,7 +1629,7 @@ function DoneStep(props: { s: AppState; c: Config; sys: System | undefined; onSt
           Open without starting
         </button>
       </div>
-      <p className="ob-aside">More systems later: “Find my system”</p>
+      <p className="ob-aside">More systems later: “Scan for systems”</p>
     </section>
   );
 }

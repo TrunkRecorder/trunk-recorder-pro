@@ -92,7 +92,7 @@ test("the survey marks its signals, first; a system added from one of its contro
   });
   transport.onMessage({ type: "found", signals: [foundSignal({ freqHz: 851_012_500, kind: "control", identity: { nac: 0x123 } }), foundSignal({ freqHz: 857_987_500, kind: "control", identity: { nac: 0x443 } })] });
   lookFor(looking());
-  const html = text(renderToString(<><SurveyPanel c={snapshot().config!} /><FoundPanel c={snapshot().config!} /></>));
+  const html = text(renderToString(<><SurveyPanel c={snapshot().config!} /><FoundPanel c={snapshot().config!} onSetUp={() => {}} /></>));
   assert.ok(html.includes("Looking for") && html.includes("<b>4</b><small>licensed frequencies</small>"), html);
   assert.match(html, /<tr class="[^"]*\bsought\b/);
   assert.ok(html.includes("Licensed to") && html.includes("District of Columbia · "));

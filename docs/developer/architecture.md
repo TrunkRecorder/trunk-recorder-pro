@@ -1890,7 +1890,7 @@ doesn't work either out.
 **Tuning a gain while recording** (`tuneGain`; `trunk-app/src/gain.rs`, `trunk-app/src/tune.rs`,
 `trunk-pro/src/tune.rs`). `GainPlan::of` is each radio kind's gain as something to search: its
 axes (a table step, the overall gain, or stages), the moves in order (front of the chain first, the
-VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and Find my system
+VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and the scan
 read too. A tuning thread walks the plan (`Walk`), comparing each candidate with the best so far by
 turns; each candidate goes on the radio through `Ctx::trial_gain` (the radio's `Control`, as a
 live edit, but `Ctx.run` and the config keep what they had, so putting it back is setting the run's

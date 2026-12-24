@@ -1,4 +1,4 @@
-// "Find my system": the survey. Scan the bands for P25, SmartNet, trunked DMR and NXDN control channels,
+// "Scan for systems": the survey. Scan the bands for P25, SmartNet, trunked DMR and NXDN control channels,
 // listen to the best one, and add it as a system — control channels, site
 // identity, the dongle's frequency correction, gain and centre from what it
 // announces. Neighbouring sites it announces can be added as sites of it too.
@@ -454,9 +454,9 @@ export function SurveyPanel(props: { c: Config }) {
   if (!s.surveyBands.length) return null;
   const freqs = lookingFor ? lookedFreqs(lookingFor).length : 0;
   return (
-    <section className="panel survey">
+    <section className="panel survey" id="scan">
       <header className="panel-head">
-        <h2>Find my system</h2>
+        <h2>Scan for systems</h2>
         <div className="row">
           {active ? (
             <>

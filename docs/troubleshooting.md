@@ -244,7 +244,7 @@ it has decoded. A site like that which never decodes still shows lost.
 What to try, in order:
 
 1. **The frequency.** Is it a current control channel for this site? Check RadioReference, or let
-   [Find my system](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
+   [Scan for systems](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
    to another when one stops.
 2. **Inside the band.** The control channel should be well inside a source's band, not near its
    edge. The RF page's **Coverage** card shows where it falls.
@@ -265,7 +265,7 @@ amber: that points at reception (multipath, a marginal signal), not at traffic.
 Control channel 857.26250 MHz is not this system: NAC 2A3 (expected 2A4)
 ```
 
-The site has a site lock (its `expect` in the config, set by Find my system or by hand) and the
+The site has a site lock (its `expect` in the config, set by the scan or by hand) and the
 control channel it found belongs to a different system or site. Its grants aren't followed and the
 recorder keeps hunting. Either the frequency belongs to another site (fix the control channel list),
 or the expected identity is wrong (fix or clear it). See [Multiple sites](guides/multi-site.md).

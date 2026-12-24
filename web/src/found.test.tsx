@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeConventional, normalizeSystem } from "./config.ts";
-import { addFound, foundPlace, ignoreFound, notAdded, snapshot, start, transport } from "./controller.ts";
+import { addFound, foundPlace, foundSystems, ignoreFound, newFound, notAdded, snapshot, start, transport } from "./controller.ts";
 import { FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
 import { channelHz, ownerOf } from "./rules.ts";
@@ -26,13 +26,13 @@ function connect(c: Config, signals: FoundSignal[], heard: Record<string, HeardC
   transport.onMessage({ type: "survey", stage: "idle" });
   transport.onMessage({ type: "heard", heard });
   transport.onMessage({ type: "found", signals });
-  return text(renderToString(<FoundPanel c={snapshot().config!} />));
+  return text(renderToString(<FoundPanel c={snapshot().config!} onSetUp={() => {}} />));
 }
 const config = () => snapshot().config!;
 
 test("every kind of signal has an Add, or says why not", () => {
   const kinds: Record<SurveyKind, "system" | "channel" | "none"> = {
-    control: "system", dmrControl: "system", nxdnControl: "system", tetra: "system", p25: "channel", dmr: "channel", nxdn: "channel", fm: "channel", am: "channel", smartnet: "none", edacs: "none", other: "none",
+    control: "system", dmrControl: "system", nxdnControl: "system", tetra: "system", p25: "channel", dmr: "channel", nxdn: "channel", fm: "channel", am: "channel", smartnet: "system", edacs: "system", other: "none",
   };
   for (const [kind, as] of Object.entries(kinds) as [SurveyKind, string][]) {
     connect(defaultConfig(), []);
@@ -111,7 +111,7 @@ test("TETRA: another carrier of a cell set up is in its system, by the main carr
   const [ours, another] = [carrier(858_062_500, 858_562_500), carrier(855_012_500, 855_512_500)];
   const html = connect(c, [ours, another]);
   assert.deepEqual([ours, another].map((f) => foundPlace(config(), f)), ["setUp", "new"]);
-  assert.ok(html.includes("855.0125") && !html.includes("858.0625"), html);
+  assert.ok(html.includes("855.5125") && !html.includes("858.0625"), html);
   assert.match(connect(c, [ours]), /858\.0625.*in metro/, "with nothing new, what's set up shows");
   assert.equal(addFound(another), "tetra-401");
   assert.deepEqual(config().systems.at(-1)!.sites[0].controlChannelsHz, [855_512_500]);
@@ -142,6 +142,44 @@ test("a voice channel with a system's code in its band may be one of it", () => 
 test("finding while recording is off until it is switched on", () => {
   connect(defaultConfig(), []);
   assert.ok(!config().findSignals);
-  assert.doesNotMatch(renderToString(<FoundPanel c={config()} />), /checked/);
-  assert.match(renderToString(<FoundPanel c={{ ...config(), findSignals: true }} />), /checked/);
+  assert.doesNotMatch(renderToString(<FoundPanel c={config()} onSetUp={() => {}} />), /checked/);
+  assert.match(renderToString(<FoundPanel c={{ ...config(), findSignals: true }} onSetUp={() => {}} />), /checked/);
+});
+
+test("trunked systems come first, a site a row, each with Set up; one of a system here says so", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  const cc = (freqHz: number, site: number) => foundSignal({ freqHz, kind: "control", identity: { ...id, site } });
+  const all = [cc(857_987_500, 1), cc(858_987_500, 1), foundSignal({ freqHz: 155_752_500, kind: "fm" }), foundSignal({ freqHz: 855_012_500, kind: "smartnet" })];
+  assert.equal(foundSystems(all).length, 2);
+  const html = connect(defaultConfig(), all);
+  assert.match(html, /Discovered.*Systems.*P25.*857\.9875\d*, 858\.9875\d*.*Set up.*SmartNet.*Set up.*Channels.*155\.7525.* Add /);
+  addFound(all[0], all);
+  assert.match(connect(config(), [cc(851_012_500, 2)]), /site of p25-954-1-1.*Add site/);
+  assert.match(connect(config(), [cc(859_987_500, 1)]), /Add to site/);
+});
+
+test("another control channel of a site set up goes on that site, not on a copy of it", () => {
+  const cc = (freqHz: number) => foundSignal({ freqHz, kind: "control", identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 } });
+  connect(defaultConfig(), []);
+  addFound(cc(857_987_500));
+  const systems = config().systems.length;
+  addFound(cc(858_987_500));
+  assert.equal(config().systems.length, systems);
+  assert.deepEqual(config().systems.at(-1)!.sites.map((x) => x.controlChannelsHz), [[857_987_500, 858_987_500]]);
+});
+
+test("SmartNet takes its band's usual plan; on a band whose plans are each system's own, it's left to fill in", () => {
+  for (const [freqHz, plan] of [[855_012_500, "800_reband"], [936_012_500, "900"], [453_012_500, "400_custom"]] as const) {
+    connect(defaultConfig(), []);
+    addFound(foundSignal({ freqHz, kind: "smartnet", identity: { sysId: 0x2d1b } }));
+    const sys = config().systems.at(-1)!;
+    assert.deepEqual([sys.type, sys.shortName, sys.sites[0].bandplan], ["smartnet", "smartnet-2d1b", plan]);
+  }
+});
+
+test("new ones are counted by their rows: a site is one, whatever its control channels", () => {
+  const cc = (freqHz: number) => foundSignal({ freqHz, kind: "control", identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 } });
+  const all = [cc(857_987_500), cc(858_987_500), foundSignal({ freqHz: 155_752_500, kind: "fm" })];
+  assert.deepEqual(newFound(defaultConfig(), all), { systems: 1, channels: 1 });
+  assert.match(connect(defaultConfig(), all), /New 2/);
 });
