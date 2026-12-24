@@ -171,7 +171,8 @@ subcategories instead ([Conventional](conventional.md#radioreference)).
 4. **Update now** takes them again, showing the changes first. **Keep updated** does it once a day,
    without asking.
 5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
-   marked.
+   marked; ticked, one gets the channels it lacks: the frequencies RadioReference marks as control
+   channels as control channels, the others as voice channels.
 
 Taking them merges, it doesn't replace:
 - a talkgroup new to the list is added;

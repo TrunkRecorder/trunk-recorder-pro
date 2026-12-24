@@ -192,8 +192,6 @@ pub fn config_problem(json: &str) -> Option<String> {
     read(json).map_or_else(Some, |c| c.problem())
 }
 
-/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
-/// given; none when not above 0.
 /// What each conventional row (a JSON list) files a call under when neither it nor the air names
 /// a talkgroup ([`trunk_app::config::default_talkgroups`]), as JSON.
 #[wasm_bindgen(js_name = defaultTalkgroups)]
@@ -211,6 +209,15 @@ pub fn channels_share(a_json: &str, b_json: &str) -> bool {
     }
 }
 
+/// A talkgroup's mode from RadioReference's letter and its encryption (0 none, 1 some, 2 all), or
+/// none: not a mode ([`trunk_core::trunk::radioreference_mode`]).
+#[wasm_bindgen(js_name = radioReferenceMode)]
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    trunk_core::trunk::radioreference_mode(letter, enc)
+}
+
+/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
+/// given; none when not above 0.
 #[wasm_bindgen(js_name = hzOf)]
 pub fn hz_of(v: f64) -> Option<f64> {
     trunk_app::channels::hz_of(v)

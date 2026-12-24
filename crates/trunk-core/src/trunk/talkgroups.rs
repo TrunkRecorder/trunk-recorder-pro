@@ -410,6 +410,26 @@ pub fn rows_csv(rows: &[TalkgroupRow]) -> String {
     out
 }
 
+/// A talkgroup's mode from RadioReference's (`letter`: `D`, `T`, `A`, `M`…, `E` or `e` after it
+/// already, or not) and its encryption (`enc`: 0 none, 1 some, 2 all), which Trunk Recorder tells
+/// apart by the case: `TE` isn't recorded, `Te` is. A lone lower-case letter is the upper-case
+/// one. None: not a mode.
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    let m = letter.trim();
+    let m = if m.len() == 1 { m.to_ascii_uppercase() } else { m.to_string() };
+    if !["A", "D", "T", "E", "M", "DE", "TE", "De", "Te", "DM", "AE", "Ae"].contains(&m.as_str()) {
+        return None;
+    }
+    if enc == 0 || m.ends_with(['E', 'e']) {
+        return Some(m);
+    }
+    Some(match m.as_str() {
+        "D" | "T" | "A" => format!("{m}{}", if enc >= 2 { "E" } else { "e" }),
+        _ if enc >= 2 => "E".into(),
+        _ => m,
+    })
+}
+
 /// Talkgroup `number`'s row of `rows` with `cells` set, each (column,
 /// value), the column named as Trunk Recorder names it ("Alpha Tag",
 /// "Ignore"…; one it doesn't know is kept as it's given). A talkgroup

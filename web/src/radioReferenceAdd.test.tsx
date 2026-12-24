@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeSystem } from "./config.ts";
 import { radioReferencePreview, radioReferenceSystem, snapshot, transport } from "./controller.ts";
-import { addSystem, findExisting, ImportDialog, radioReferenceBundle, sitesTicked, updateSystem } from "./directoryImport.tsx";
+import { addSystem, asType, findExisting, ImportDialog, radioReferenceBundle, sitesFileBundle, sitesTicked, updateSystem } from "./directoryImport.tsx";
 import type { Config, RadioReferenceSite, RadioReferenceStatus, RadioReferencePreview, RadioReferenceSystem, Talkgroup, ToRecorder } from "./protocol.ts";
 import { changeLines, PreviewView, RadioReferenceAdd, RadioReferenceTrunked, sysIdTyped } from "./RadioReference.tsx";
 
@@ -162,6 +162,37 @@ test("its sites to pick: none ticked of many, the ones you have ticked and said 
   assert.equal((dialog(rr).match(/You have it</g) ?? []).length, 1);
   updateSystem(radioReferenceBundle(rr), 0, [0, 1], {});
   assert.deepEqual(snapshot().config!.systems[0].sites.map((x) => x.name), ["North", "South"]);
+});
+
+// (What a source doesn't mark is never made a control channel of a site you have, whichever source and kind; a new
+// site, with nothing else to go by, tries them all.)
+test("a site you have gets the control channels its source marks; the others, or all of a site with none marked, are voice channels", async () => {
+  const had = 855_462_500;
+  const [other, voice, voice2] = [857_987_500, 769_906_250, 770_106_250];
+  const freqs = (control: number[]) => [had, other, voice, voice2].map((hz, k) => ({ hz, lcn: k + 1, control: control.includes(hz) }));
+  const file = (control: number[]) => sitesFileBundle(["RFSS,Site Dec,Site NAC,Description,Frequencies", `1,3,443,North,${freqs(control).map((f) => `${(f.hz / 1e6).toFixed(6)}${f.control ? "c" : ""}`).join(",")}`].join("\n"), "trs_sites_6999.csv")!;
+  const cases = (["p25", "smartnet", "dmr", "nxdn", "edacs", "ltr", "tetra"] as const).flatMap((kind) =>
+    // (P25's site is known by its number too, so by a control channel you don't have.)
+    [[], [had], [had, other], ...(kind === "p25" ? [[other]] : [])].flatMap((marked) => [
+      { kind, marked, from: "RadioReference", b: radioReferenceBundle(dcfd({ kind, sites: [site({ freqs: freqs(marked) })] })) },
+      { kind, marked, from: "a sites file", b: asType(file(marked), kind) },
+    ]),
+  );
+  // (All in one config: an edit not sent yet keeps the next config from being taken.)
+  connected({ ...defaultConfig(), systems: cases.map((x, i) => normalizeSystem({ shortName: `had${i}`, type: x.kind, sites: [{ name: "North", controlChannelsHz: [had], expect: x.kind === "p25" ? { rfss: 1, site: 3 } : {} }] } as never)) });
+  const sorted = (x: number[]) => [...x].sort((a, b) => a - b);
+  cases.forEach(({ kind, marked, from, b }, i) => {
+    const what = `${kind} from ${from}, marked ${marked.map((f) => f / 1e6).join(" ") || "none"}`;
+    updateSystem(b, i, [0], {});
+    const [mine, ...more] = snapshot().config!.systems[i].sites;
+    assert.equal(more.length, 0, `${what}: the site you have`);
+    assert.deepEqual(mine.controlChannelsHz, [...new Set([had, ...marked])], `${what}: control channels`);
+    assert.deepEqual(sorted(mine.voiceChannelsHz), sorted([other, voice, voice2].filter((f) => !marked.includes(f))), `${what}: voice channels, none of them also a control channel`);
+    addSystem(b, `new${i}`, [0], {});
+    const added = snapshot().config!.systems.find((x) => x.shortName === `new${i}`)!.sites[0];
+    assert.deepEqual(sorted(added.controlChannelsHz), sorted(marked.length ? marked : [had, other, voice, voice2]), `${what}: a new site's`);
+  });
+  await sent300();
 });
 
 test("an update shown first: asked with nothing saved, each talkgroup added, renamed, kept and removed", async () => {

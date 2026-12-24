@@ -38,7 +38,7 @@ pub use engine::{sites, usable_half_width, ChannelKind, ChannelSnapshot, Engine,
 pub use message::{AdjacentSite, Message, MessageType, Neighbours, P25Parser, Patch};
 pub use names::{replace_rows, NameRow, Origin, OriginKind};
 pub use patches::Patches;
-pub use talkgroups::{edit_rows, merge_rows, parse_csv, parse_rows, read_rows, rows_csv, Change, Merged, RowChange, TalkgroupFile, Talkgroup, TalkgroupRow, Talkgroups};
+pub use talkgroups::{edit_rows, merge_rows, parse_csv, parse_rows, radioreference_mode, read_rows, rows_csv, Change, Merged, RowChange, TalkgroupFile, Talkgroup, TalkgroupRow, Talkgroups};
 pub use taps::{Tap, TapChunk, TapSet};
 pub use units::{edit_unit_names, read_unit_names, unit_names_csv, UnitAlias, UnitAliases, UnitNameRow, UnitNamesFile, UnitTags, UnitTagsMode};
 pub use voice::{ChannelQuality, CipherId, CodecTables};

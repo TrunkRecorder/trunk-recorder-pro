@@ -519,6 +519,11 @@ export function sameChannel(a: Channel, b: Channel): boolean {
   return rules().channelsShare(JSON.stringify(a), JSON.stringify(b));
 }
 
+/** A talkgroup's mode from RadioReference's letter and its encryption (0 none, 1 some, 2 all): "T" all encrypted is "TE"; null: not a mode. talkgroups::radioreference_mode. */
+export function radioReferenceMode(letter: string, enc: 0 | 1 | 2): string | null {
+  return rules().radioReferenceMode(letter, enc) ?? null;
+}
+
 /** A frequency as written (a field, a list, an imported config): Hz, from MHz under 10 000, else as given; undefined when not above 0. channels::hz_of. */
 export function hzOf(v: number): number | undefined {
   return rules().hzOf(v) ?? undefined;

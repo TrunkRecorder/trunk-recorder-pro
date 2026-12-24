@@ -17,7 +17,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, type SystemInput } from "./config.ts";
+import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, watchedChannels, type SystemInput } from "./config.ts";
 import { findOnAir, findPlaces, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
@@ -39,6 +39,8 @@ export interface Bundle {
   talkgroups?: Talkgroup[];
   /** What its source calls its kind of system ("Project 25 Phase II"). */
   kindWords?: string;
+  /** Whether each site's control channels are a guess: its source marked none, so they're every frequency it has (siteChannels). Absent: none is. */
+  controlGuessed?: boolean[];
   /** Where each site is (lat, lon), where known (a sites file says). */
   locations?: ([number, number] | null)[];
   /** A sites file: each site's frequencies by where they are in its row, from 1 (what an EDACS site's LCNs are: asType). */
@@ -54,6 +56,16 @@ export function parseBundle(x: unknown): Bundle | null {
   if (!b || typeof b !== "object" || b.format !== "trp-system" || b.v !== 1) return null;
   if (!b.system || typeof b.system !== "object" || !Array.isArray(b.system.sites) || !b.source?.id) return null;
   return { ...(b as Bundle), talkgroupsCsv: typeof b.talkgroupsCsv === "string" ? b.talkgroupsCsv : "" };
+}
+
+/**
+ * A site's channels from RadioReference's list of its frequencies: those it marks as control channels, the rest as
+ * voice channels. None marked: every one may be the control channel, a guess (Bundle.controlGuessed).
+ */
+function siteChannels(freqs: { hz: number; control: boolean }[]): { channels: Pick<Site, "controlChannelsHz" | "voiceChannelsHz">; guessed: boolean } {
+  const of = (control: boolean) => freqs.filter((f) => f.control === control).map((f) => f.hz);
+  const guessed = !freqs.some((f) => f.control);
+  return { channels: guessed ? { controlChannelsHz: of(false), voiceChannelsHz: [] } : { controlChannelsHz: of(true), voiceChannelsHz: of(false) }, guessed };
 }
 
 /**
@@ -82,6 +94,7 @@ export function sitesFileBundle(text: string, fileName: string): Bundle | null {
   const sites: Partial<Site>[] = [];
   const locations: ([number, number] | null)[] = [];
   const byPosition: Record<string, number>[] = [];
+  const controlGuessed: boolean[] = [];
   for (const line of lines.slice(1)) {
     const f = splitCsvLine(line).map((x) => x.trim());
     const get = (c: number) => (c >= 0 && f[c] ? f[c] : undefined);
@@ -91,13 +104,13 @@ export function sitesFileBundle(text: string, fileName: string): Bundle | null {
     });
     if (!freqs.length) continue;
     byPosition.push(/unconfirmed/i.test(get(cName) ?? "") ? {} : Object.fromEntries(freqs.filter((x) => x.at <= 25).map((x) => [x.at, x.hz])));
-    const control = freqs.filter((x) => x.control).map((x) => x.hz);
+    const { channels, guessed } = siteChannels(freqs);
+    controlGuessed.push(guessed);
     const num = (c: number, radix = 10) => (get(c) && !isNaN(parseInt(get(c)!, radix)) ? parseInt(get(c)!, radix) : undefined);
     const expect = Object.fromEntries(Object.entries({ rfss: num(cRfss), site: num(cSite), nac: num(cNac, 16) }).filter(([, v]) => v !== undefined));
     sites.push({
       name: [get(cSite), get(cName)].filter(Boolean).join(" ") || undefined,
-      controlChannelsHz: control.length ? control : freqs.map((x) => x.hz),
-      voiceChannelsHz: control.length ? freqs.filter((x) => !x.control).map((x) => x.hz) : [],
+      ...channels,
       expect,
     });
     const [lat, lon] = [parseFloat(get(cLat) ?? ""), parseFloat(get(cLon) ?? "")];
@@ -105,7 +118,7 @@ export function sitesFileBundle(text: string, fileName: string): Bundle | null {
   }
   if (!sites.length) return null;
   const id = fileName.replace(/\.csv$/i, "");
-  return { format: "trp-system", v: 1, source: { directory: "", id, rev: 0 }, system: { shortName: id.replace(/^trs_sites_/, "rr-"), sites }, talkgroupsCsv: "", locations, byPosition };
+  return { format: "trp-system", v: 1, source: { directory: "", id, rev: 0 }, system: { shortName: id.replace(/^trs_sites_/, "rr-"), sites }, talkgroupsCsv: "", controlGuessed, locations, byPosition };
 }
 
 /**
@@ -149,14 +162,12 @@ export function radioReferenceBundle(rr: RadioReferenceSystem): Bundle {
   const one = rr.sysIds.length === 1 ? rr.sysIds[0] : null;
   const rrSites = rr.sites.filter((s) => s.freqs.length);
   const sites: Partial<Site>[] = rrSites.map((s, k) => {
-    const marked = s.freqs.filter((f) => f.control).map((f) => f.hz);
     const name = cleanName(s.name) || undefined;
     const expect = Object.fromEntries(Object.entries({ rfss: s.rfss, site: s.site, nac: s.nac, sysId: one?.sysId, wacn: one?.wacn }).filter(([, v]) => v !== null && v !== undefined));
     return {
       name: name ?? `${rr.name || "site"} ${k + 1}`,
       ...(name ? { radioReferenceName: name } : {}),
-      controlChannelsHz: marked.length ? marked : s.freqs.map((f) => f.hz),
-      voiceChannelsHz: marked.length ? s.freqs.filter((f) => !f.control).map((f) => f.hz) : [],
+      ...siteChannels(s.freqs).channels,
       expect,
     };
   });
@@ -168,6 +179,7 @@ export function radioReferenceBundle(rr: RadioReferenceSystem): Bundle {
     talkgroupsCsv: "",
     talkgroups: rr.talkgroups,
     ...(rr.rrType ? { kindWords: rr.rrType } : {}),
+    controlGuessed: rrSites.map((s) => siteChannels(s.freqs).guessed),
     locations: rrSites.map((s) => (s.lat !== null && s.lon !== null ? [s.lat, s.lon] : null)),
     byPosition: rrSites.map((s) => Object.fromEntries(s.freqs.filter((f) => f.lcn).map((f) => [f.lcn, f.hz]))),
   };
@@ -305,9 +317,22 @@ export function openRadioReference(rr: RadioReferenceSystem): void {
 }
 
 /**
+ * Give site `have` of a `type` system the channels of `n` it lacks: control channels `n`'s source says are, the others
+ * as voice channels (radios are placed over them, nothing listens to one). A `guessed` control channel is one of the others.
+ */
+function addChannels(have: Site, n: Partial<Site>, type: System["type"], guessed: boolean): void {
+  const theirs = n.controlChannelsHz ?? [];
+  if (!guessed) have.controlChannelsHz = [...new Set([...have.controlChannelsHz, ...theirs])];
+  const watched = (x: Partial<Site>) => watchedChannels({ type }, x as Site);
+  const had = new Set([...have.controlChannelsHz, ...watched(have)]);
+  const others = [...(guessed ? theirs : []), ...(n.voiceChannelsHz ?? []), ...watched(n)].filter((f) => !had.has(f));
+  have.voiceChannelsHz = [...new Set([...have.voiceChannelsHz, ...others])];
+}
+
+/**
  * Update system `i` of the config with the bundle's: its directory link,
  * these sites (a site it has: siteHad, gets the
- * link and any channels it lacks; others are added), licenses and talkgroups
+ * link and any channels it lacks: addChannels; others are added), licenses and talkgroups
  * it lacks. Nothing of the user's is replaced. Returns the talkgroups added.
  */
 export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: Record<string, Talkgroup[]>): number {
@@ -323,8 +348,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
       const have = siteHad(s, n);
       if (have) {
         if (n.directoryId) have.directoryId = n.directoryId;
-        have.controlChannelsHz = [...new Set([...have.controlChannelsHz, ...(n.controlChannelsHz ?? [])])];
-        have.voiceChannelsHz = [...new Set([...have.voiceChannelsHz, ...(n.voiceChannelsHz ?? [])])];
+        addChannels(have, n, s.type, !!b.controlGuessed?.[k]);
         have.expect = { ...(n.expect ?? {}), ...have.expect };
       } else {
         const site = normalizeSite(bundleSite(n), s);

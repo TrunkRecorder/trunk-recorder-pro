@@ -3,7 +3,7 @@
 // written by the recorder's own code (rules.ts, through wasm): CSV only at
 // Load CSV and Download.
 import type { Origin, Talkgroup, TalkgroupEdit } from "./protocol.ts";
-import { talkgroupsEdit, talkgroupsFromCsv, talkgroupsToCsv, type TalkgroupFileReport } from "./rules.ts";
+import { radioReferenceMode, talkgroupsEdit, talkgroupsFromCsv, talkgroupsToCsv, type TalkgroupFileReport } from "./rules.ts";
 
 export type { Talkgroup };
 
@@ -41,14 +41,6 @@ export function splitCsvLine(line: string, delim = ","): string[] {
 }
 
 /**
- * Mode letters RadioReference's talkgroup tables use (Trunk Recorder's too):
- * A analog, D digital, T TDMA, M mixed, E encrypted; DE / TE always
- * encrypted, De / Te only sometimes — Trunk Recorder records those, so the
- * case is kept.
- */
-const RR_MODE = /^(A|D|T|E|M|DE|TE|De|Te|DM|AE|Ae)$/;
-
-/**
  * A Mode cell: "D", or the letter with RadioReference's encryption badge
  * after it, as its page's key says: "Enc" full encryption ("T Enc": TE,
  * which Trunk Recorder doesn't record), "enc" partial, some clear traffic
@@ -58,14 +50,8 @@ const RR_MODE = /^(A|D|T|E|M|DE|TE|De|Te|DM|AE|Ae)$/;
 function rrMode(cell: string): string | null {
   const c = cell.trim();
   const badge = /\s*(enc)\w*$/i.exec(c);
-  const raw = badge && badge.index > 0 ? c.slice(0, badge.index) : (c.split(/\s+/)[0] ?? "");
-  // A lone lower-case letter ("d") is the upper-case one.
-  const mode = raw.length === 1 ? raw.toUpperCase() : raw;
-  if (!RR_MODE.test(mode)) return null;
-  if (!badge || badge.index === 0 || /e$/i.test(mode)) return mode;
-  const full = badge[1][0] === "E";
-  const letter = mode === "D" || mode === "T" || mode === "A" ? mode : "";
-  return letter ? letter + (full ? "E" : "e") : full ? "E" : mode;
+  const letter = badge && badge.index > 0 ? c.slice(0, badge.index) : (c.split(/\s+/)[0] ?? "");
+  return radioReferenceMode(letter, !badge || badge.index === 0 ? 0 : badge[1][0] === "E" ? 2 : 1);
 }
 
 /**

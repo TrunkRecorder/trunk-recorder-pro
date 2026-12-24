@@ -717,20 +717,12 @@ pub fn merge_channels(old: &mut Vec<Channel>, new: Vec<Channel>) -> trunk_core::
     m
 }
 
-/// A talkgroup's mode as a talkgroup list writes it, from RadioReference's mode
-/// (`D`, `T`, `A`; with `E`/`e` already, or not) and its encryption (`enc`: 0
-/// none, 1 some, 2 all): as a pasted table reads (web `rrMode`).
+/// A talkgroup's mode as a talkgroup list writes it ([`trunk_core::trunk::radioreference_mode`],
+/// which reads a pasted table's too): none given is digital; one it doesn't know stays as it is,
+/// unless it's all encrypted.
 fn mode(rr: &str, enc: u32) -> String {
-    let m = rr.trim();
-    let m = if m.is_empty() { "D" } else { m };
-    if enc == 0 || m.ends_with(['E', 'e']) {
-        return m.to_string();
-    }
-    match m {
-        "D" | "T" | "A" => format!("{m}{}", if enc >= 2 { "E" } else { "e" }),
-        _ if enc >= 2 => "E".into(),
-        _ => m.to_string(),
-    }
+    let m = if rr.trim().is_empty() { "D" } else { rr.trim() };
+    trunk_core::trunk::radioreference_mode(m, enc).unwrap_or_else(|| if enc >= 2 { "E" } else { m }.into())
 }
 
 /// The name RadioReference gives `site` (a config site whose identity, heard or
@@ -815,6 +807,7 @@ mod tests {
     #[test]
     fn modes_say_their_encryption() {
         assert_eq!([mode("D", 0), mode("D", 1), mode("T", 2), mode("DE", 2), mode("", 0), mode("M", 2), mode("A", 1)], ["D", "De", "TE", "DE", "D", "E", "Ae"]);
+        assert_eq!([mode("d", 0), mode("t", 1), mode("e", 0), mode("X", 0), mode("X", 2)], ["D", "Te", "E", "X", "E"]);
     }
 
     /// Sites take RadioReference's names: a site with none given, or one whose name is still
