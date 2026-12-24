@@ -167,7 +167,8 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .wf-axis { display: flex; justify-content: space-between; gap: 8px; padding: 4px 10px; font-size: 11px; color: var(--muted); }
 .wf-axis-mid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.table-wrap { overflow-x: auto; }
+/* (Isolated: what its headings and rows stack over is each other, not the fades or the page.) */
+.table-wrap { overflow-x: auto; isolation: isolate; }
 /* A table wider than its box fades out at each end with more past it (TableWrap, scrollRow.tsx). */
 .scroll-fades { position: relative; min-width: 0; }
 .scroll-fades::before, .scroll-fades::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
@@ -188,7 +189,7 @@ table.channels .heard-code, .found .heard-code { display: inline-flex; align-ite
 .row .grow { flex: 1; min-width: 8em; }
 .table-wrap.history { max-height: 520px; overflow-y: auto; }
 table.calls { width: 100%; border-collapse: collapse; font-size: 13px; }
-table.calls th { text-align: left; font-weight: 550; color: var(--muted); font-size: var(--fs-caption); padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+table.calls th { text-align: left; font-weight: 550; color: var(--muted); font-size: var(--fs-caption); padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; background: var(--panel); }
 table.calls td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 table.calls tr.st-monitoring td { color: var(--muted); }
 table.calls tr.playing td { background: var(--panel-2); }
@@ -1915,7 +1916,7 @@ button.origin:hover { color: var(--accent); }
 .delays td .slider-number { min-width: 190px; }
 .delays-card .table-wrap.channels-wrap { max-height: none; overflow-y: visible; }
 @media (max-width: 700px) {
-  .setup .delays-card .table-wrap.channels-wrap { overflow: visible; border: 0; }
+  .setup .delays-card .table-wrap.channels-wrap { overflow: visible; isolation: auto; border: 0; }
   table.delays, table.delays tbody, table.delays tr, table.delays td { display: block; width: auto; }
   table.delays thead { display: none; }
   table.delays tr { position: relative; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }

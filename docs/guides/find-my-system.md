@@ -284,7 +284,7 @@ The list has up to four parts:
 - **Not identified**: carriers nothing decoded, and that weren't speech.
 
 Trunked systems that are new come first, under **Systems**: a site a row, with all of its control channels found.
-Everything else is under **Channels**.
+Everything else is under **Channels**. A long table scrolls in its own box, under its headings.
 
 What each row offers, as icons before it (point at one for its name):
 

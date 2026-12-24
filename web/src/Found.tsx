@@ -130,7 +130,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
           {systems.length > 0 && (
             <>
               <h3>Systems</h3>
-              <TableWrap>
+              <TableWrap key={shown} className="tall">
                 <table className="calls">
                   <thead>
                     <tr>
@@ -150,7 +150,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
           )}
           {systems.length > 0 && rest.length > 0 && <h3>Channels</h3>}
           {rest.length > 0 && (
-          <TableWrap>
+          <TableWrap key={shown} className="tall">
             <table className="calls">
               <thead>
                 <tr>
