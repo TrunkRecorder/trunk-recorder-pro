@@ -13,6 +13,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   then. **Add a system** has **Discovered**, with how
   many are new. A scan now reads a SmartNet system's ID and an NXDN site's system and site codes, so one of a system you
   have is added to it.
+- **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
+  has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
+  instead, in both or in neither (`server.macIcon`).
 
 ### Changed
 

@@ -2498,6 +2498,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Web server | `trunk-pro/src/server.rs` |
 | Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/protocol.rs` (`Frame::audio`, their header), `session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
+| The Mac app's menu bar and Dock icon (`server.macIcon`), its menu, and quitting from them | `trunk-pro/src/macos/`: AppKit has the main thread there, the server its own |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, by kind, and when it's written; the call store | `trunk-app/src/saving.rs` (`Kind`), `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |
