@@ -542,11 +542,10 @@ impl Channelizer {
         let s = self.latest();
         let per = n / out.len();
         for (c, o) in out.iter_mut().enumerate() {
-            let mut acc = 0.0f32;
-            for k in 0..per {
-                acc += s[(c * per + k + n / 2) % n].norm_sqr();
-            }
-            *o = acc / per as f32;
+            // (Its bins, on past the end from the start: only one cell of the whole band does.)
+            let from = (c * per + n / 2) % n;
+            let (a, b) = (&s[from..(from + per).min(n)], &s[..(from + per).saturating_sub(n)]);
+            *o = a.iter().chain(b).map(|x| x.norm_sqr()).sum::<f32>() / per as f32;
         }
     }
 

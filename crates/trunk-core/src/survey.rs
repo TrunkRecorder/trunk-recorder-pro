@@ -344,6 +344,25 @@ pub struct Peak {
     pub score: f64,
 }
 
+/// The lower quartile of the `w` values either side of each of `v` and itself (at least 1e-30). The window is kept
+/// sorted as it slides: one value goes and one comes.
+fn lower_quartiles(v: &[f64], w: usize) -> Vec<f64> {
+    let mut win: Vec<f64> = v[..w.min(v.len())].to_vec();
+    win.sort_unstable_by(f64::total_cmp);
+    let at = |win: &[f64], x: f64| win.partition_point(|y| y.total_cmp(&x).is_lt());
+    (0..v.len())
+        .map(|c| {
+            if c > w {
+                win.remove(at(&win, v[c - w - 1]));
+            }
+            if let Some(&x) = v.get(c + w) {
+                win.insert(at(&win, x), x);
+            }
+            win[win.len() / 4].max(1e-30)
+        })
+        .collect()
+}
+
 /// The narrowband carriers that stayed on through `rows` (spectra from
 /// [`Channelizer::cell_powers`], `cells` each, oldest first), strongest first,
 /// within ±`max_offset_hz` of the centre, `most` of them.
@@ -373,18 +392,7 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     }
     // Local floor: the lower quartile of ±80 kHz (follows the passband shape).
     let w = ((80_000.0 / cell_hz).round() as usize).max(8);
-    let floor = |v: &[f64]| -> Vec<f64> {
-        let mut win = Vec::with_capacity(2 * w + 1);
-        (0..cells)
-            .map(|c| {
-                win.clear();
-                win.extend_from_slice(&v[c.saturating_sub(w)..(c + w + 1).min(cells)]);
-                let q = win.len() / 4;
-                win.select_nth_unstable_by(q, f64::total_cmp).1.max(1e-30)
-            })
-            .collect()
-    };
-    let (f20, fmean) = (floor(&p20), floor(&mean));
+    let (f20, fmean) = (lower_quartiles(&p20, w), lower_quartiles(&mean, w));
     let r: Vec<f64> = (0..cells).map(|c| p20[c] / f20[c]).collect();
     let k = ((3500.0 / cell_hz).round() as usize).max(1);
     let s: Vec<f64> = (0..cells)
@@ -1583,6 +1591,22 @@ mod tests {
         // The intermittent one is below the continuity threshold; the spur too narrow.
         assert!(peaks.iter().all(|p| (p.offset_hz + 500_000.0).abs() > 20_000.0), "voice counted: {peaks:?}");
         assert!(peaks.iter().all(|p| (p.offset_hz - 100_000.0).abs() > 20_000.0), "spur counted: {peaks:?}");
+    }
+
+    #[test]
+    fn the_sliding_quartile_is_the_windows() {
+        let mut u = rng(7);
+        let v: Vec<f64> = (0..300).map(|i| if i % 7 == 0 { 0.5 } else { u() }).collect();
+        for w in [1, 8, 40, 299, 400] {
+            let each: Vec<f64> = (0..v.len())
+                .map(|c| {
+                    let mut x = v[c.saturating_sub(w)..(c + w + 1).min(v.len())].to_vec();
+                    x.sort_by(f64::total_cmp);
+                    x[x.len() / 4]
+                })
+                .collect();
+            assert_eq!(lower_quartiles(&v, w), each, "{w}");
+        }
     }
 
     /// A capture of a DMR repeater 150 kHz above the centre, with a little noise.
