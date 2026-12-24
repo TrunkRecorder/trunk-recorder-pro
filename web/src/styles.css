@@ -188,7 +188,7 @@ table.channels .heard-code, .found .heard-code { display: inline-flex; align-ite
 .row .grow { flex: 1; min-width: 8em; }
 .table-wrap.history { max-height: 520px; overflow-y: auto; }
 table.calls { width: 100%; border-collapse: collapse; font-size: 13px; }
-table.calls th { text-align: left; font-weight: 550; color: var(--muted); font-size: var(--fs-caption); padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+table.calls th { text-align: left; font-weight: 550; color: var(--muted); font-size: var(--fs-caption); padding: 4px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; background: var(--panel); }
 table.calls td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 table.calls tr.st-monitoring td { color: var(--muted); }
 table.calls tr.playing td { background: var(--panel-2); }
