@@ -26,7 +26,7 @@ pub const PPM_OFF: f64 = 2.0;
 /// A source delivering its samples this far off its rate (a share) isn't keeping up. (Measured over
 /// 5 s, a stream's over 30 s: trunk-app's `Delivery`.)
 pub const RATE_OFF: f64 = 0.05;
-/// A radio's error is a problem this long after it, s.
+/// A radio's error is a problem this long after it, s, and for as long as the radio sends no samples since.
 pub const RADIO_ERROR_S: f64 = 60.0;
 /// Seconds of a source's drops and clipping averaged.
 pub const RECENT_S: usize = 10;
@@ -53,6 +53,9 @@ pub const UNDER_USUAL: f64 = 0.6;
 pub const USUAL_MIN: f64 = 5.0;
 /// A system that lost a call for want of a recorder or a source is missing calls this long after, s.
 pub const MISSED_S: f64 = 300.0;
+/// An update in the background "keeps failing" once it has failed this many times in a row: one blip
+/// isn't told.
+pub const UPDATE_FAILURES: u32 = 3;
 /// A disk with less than this free, %: a warning, then an error.
 pub const DISK_LOW_PCT: f64 = 10.0;
 pub const DISK_FULL_PCT: f64 = 5.0;
@@ -81,6 +84,24 @@ pub const PLUGIN_TRIES: u64 = 10;
 /// on the lights alone.
 pub const NEWS_S: f64 = 10.0;
 
+// The lines a figure is coloured by where no problem is judged on it (yet): here so that there's one
+// of each. (A control channel's decoded share has the problem's: [`CONTROL_POOR_PCT`], [`CONTROL_BAD_PCT`].)
+
+/// A signal's SNR under this, dB: fair, then poor.
+pub const SNR_FAIR_DB: f64 = 15.0;
+pub const SNR_POOR_DB: f64 = 8.0;
+/// Voice frames that couldn't be decoded, %: heard as gaps, then a call hard to follow.
+pub const VOICE_LOST_PCT: f64 = 2.0;
+pub const VOICE_BAD_PCT: f64 = 8.0;
+/// Decoding busy this share of the time or more, or its queue this full or more, %: near the point
+/// where it can't keep up, though nothing was lost (the log's minute summary says so too); then at it.
+pub const DECODING_NEAR_PCT: f64 = 80.0;
+pub const DECODING_FULL_PCT: f64 = 95.0;
+pub const QUEUE_NEAR_PCT: f64 = 50.0;
+pub const QUEUE_FULL_PCT: f64 = 100.0;
+/// A disk with room for fewer days than this, at the rate calls came lately.
+pub const DISK_SOON_DAYS: f64 = 7.0;
+
 /// The thresholds the page draws by (a meter's zones, a figure's colour), as `web/src/problems.gen.ts` has them.
 pub const THRESHOLDS: &[(&str, f64)] = &[
     ("fullScaleDb", FULL_SCALE_DB),
@@ -93,10 +114,21 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("cpuPct", CPU_PCT),
     ("rateOffPct", RATE_OFF * 100.0),
     ("ppmOff", PPM_OFF),
+    ("controlPoorPct", CONTROL_POOR_PCT),
+    ("controlBadPct", CONTROL_BAD_PCT),
+    ("snrFairDb", SNR_FAIR_DB),
+    ("snrPoorDb", SNR_POOR_DB),
+    ("voiceLostPct", VOICE_LOST_PCT),
+    ("voiceBadPct", VOICE_BAD_PCT),
+    ("decodingNearPct", DECODING_NEAR_PCT),
+    ("decodingFullPct", DECODING_FULL_PCT),
+    ("queueNearPct", QUEUE_NEAR_PCT),
+    ("queueFullPct", QUEUE_FULL_PCT),
+    ("diskSoonDays", DISK_SOON_DAYS),
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.
-pub use trunk_recorder_plugin::{About, Problem, What};
+pub use trunk_recorder_plugin::{About, Problem, Service, What};
 
 /// A problem about `about`, as a judge has it (`since` is [`List::set`]'s to set).
 fn problem(about: &About, (level, what): (Level, What)) -> Problem {
@@ -183,6 +215,8 @@ pub struct SourceFacts {
     pub tuned: bool,
     /// Its last error, and how long ago, s.
     pub error: Option<(String, f64)>,
+    /// Down: it has sent no samples since an error (tried again, it may not fail again for a while).
+    pub down: bool,
     /// Its frequency error measured, the correction AutoTune applies, ppm, whether AutoTune is on,
     /// and the ppm that removes the error.
     pub error_ppm: Option<f64>,
@@ -204,7 +238,7 @@ pub fn source(f: &SourceFacts) -> Vec<Problem> {
     if f.drops > 0.0 {
         out.push((Level::Error, What::Dropping { per_s: f.drops.round() }));
     }
-    if let Some((e, _)) = f.error.as_ref().filter(|(_, ago)| *ago < RADIO_ERROR_S) {
+    if let Some((e, _)) = f.error.as_ref().filter(|(_, ago)| f.down || *ago < RADIO_ERROR_S) {
         out.push((Level::Error, What::RadioError { error: e.clone() }));
     }
     if f.clip_pct > CLIP_PCT {
@@ -297,6 +331,13 @@ pub fn system(id: SystemId, stopped_hz: Vec<f64>, no_recorder: Option<f64>, no_s
         out.push(problem(&about, (Level::Warning, What::OutOfBand)));
     }
     out
+}
+
+/// A system's update in the background with `service` that failed `failures` times in a row, the last
+/// with `error`: a problem once it keeps failing ([`UPDATE_FAILURES`]). Only told: recording goes on
+/// without it, and it's tried again by itself.
+pub fn update(id: SystemId, service: Service, failures: u32, error: &str) -> Option<Problem> {
+    (failures >= UPDATE_FAILURES).then(|| problem(&About::System(id.0), (Level::Info, What::UpdateFailing { service, error: error.into() })))
 }
 
 // ───────────────────────────── the computer's ─────────────────────────────
@@ -587,6 +628,7 @@ mod tests {
         assert!(source(&SourceFacts { quiet_db: Some(-34.0), tuned: true, ..f.clone() }).is_empty(), "the tuner found none better");
         assert_eq!(kinds(&source(&SourceFacts { error: Some(("USB gone".into(), 30.0)), ..f.clone() })), ["radioError:error"]);
         assert!(source(&SourceFacts { error: Some(("USB gone".into(), 61.0)), ..f.clone() }).is_empty(), "long past");
+        assert_eq!(kinds(&source(&SourceFacts { error: Some(("USB gone".into(), 61.0)), down: true, ..f.clone() })), ["radioError:error"], "not back since");
         assert_eq!(kinds(&source(&SourceFacts { error_ppm: Some(3.1), ..f.clone() })), ["ppmOff:warning"]);
         assert!(source(&SourceFacts { error_ppm: Some(3.1), auto_tune: true, ..f.clone() }).is_empty(), "AutoTune corrects it");
         assert!(source(&SourceFacts { error_ppm: Some(3.1), applied_ppm: 2.0, ..f.clone() }).is_empty());

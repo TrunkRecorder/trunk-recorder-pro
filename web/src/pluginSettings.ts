@@ -2,8 +2,9 @@
 // pages that show them (so the setup guide and Setup can share these
 // without importing each other).
 
-import { blank, blankValue, copyLabel, copyOf, copyOverride, copyOwn, copyPerSite, copySettings } from "./protocol.ts";
-import type { Config, Conventional, PluginCopy, PluginInfo, PluginManifest, PluginSchema, PluginSetup, PluginValues, System, SystemPluginValues } from "./protocol.ts";
+import { blank, blankValue, copyOf, copyOverride, copyOwn, copyPerSite, copySettings } from "./protocol.ts";
+import { copyLabel } from "./rules.ts";
+import type { Config, Conventional, PluginCopy, PluginInfo, PluginManifest, PluginSchema, PluginValues, System, SystemPluginValues } from "./protocol.ts";
 import type { SystemRef } from "./controller.ts";
 
 /** A schema's fields, in its `x-order`. */
@@ -64,9 +65,6 @@ export function copyAt(c: Config | null | undefined, id: string, copy: number): 
   return copiesOf(c, id).find((x) => x.id === copy);
 }
 
-/** A plugin as the config starts it: one copy, off. */
-export const newPluginSetup = (): PluginSetup => ({ nextCopyId: 2, copies: [{ id: 1, enabled: false }] });
-
 /** A copy's own name where its plugin has several ("Home", or "copy 2"); "" for a plugin's only copy. */
 export function copyName(c: Config | null | undefined, id: string, copy: number): string {
   const all = copiesOf(c, id);
@@ -86,14 +84,17 @@ export function copyLabels(c: Config | null | undefined, id: string, name: strin
   return [{ label: id, title: `${name} · every copy` }, ...all.filter((x) => x.id !== 1).map((x) => ({ label: copyLabel(id, x.id), title: copyTitle(c, id, name, x.id) }))];
 }
 
-/** "apiKey" → "Api key": a label for a field the plugin didn't title. */
+/** "packetsSent" → "Packets sent", "api_URL" → "Api URL": a label for a key the plugin didn't title. */
 export function spell(key: string): string {
   const words = key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
+    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .trim()
-    .toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
+    .split(/\s+/)
+    .map((w) => (/^[A-Z\d]{2,}$/.test(w) ? w : w.toLowerCase()));
+  const text = words.join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** A field's label: its title, else its key spelled out. */
@@ -102,36 +103,12 @@ export const labelOf = (schema: PluginSchema | undefined, k: string) => schema?.
 /** The schema has fields. */
 export const hasFields = (schema: PluginSchema | undefined) => fieldsOf(schema).length > 0;
 
-/** The fields an object's schema says have to be filled in. */
+/** The fields an object's schema says have to be filled in, to mark in a form (whether a copy still needs one is the recorder's to say: `copyRuntime(…).needs`). */
 export function requiredOf(schema: PluginSchema | undefined): string[] {
   const marked = fieldsOf(schema)
     .filter(([, f]) => f["x-required"])
     .map(([k]) => k);
   return [...new Set([...(schema?.required ?? []), ...marked])];
-}
-
-/** The labels of required fields left empty (a value inherited counts). */
-export function missing(schema: PluginSchema | undefined, values: PluginValues | undefined, inherited?: PluginValues): string[] {
-  return requiredOf(schema)
-    .filter((k) => blankValue(values?.[k]) && blankValue(inherited?.[k]))
-    .map((k) => labelOf(schema, k));
-}
-
-/** Is a system set up for a plugin? Its required fields are filled in (here or in the copy's): a plugin that marks
- * none needs nothing of a system, so it is. */
-export function systemSetUp(m: PluginManifest, values: PluginValues | undefined, inherited: PluginValues | undefined): boolean {
-  return missing(m.system_config, values, inherited).length === 0;
-}
-
-/** What a system's settings for a copy (`v`: own, override, sites') still need, by label, the copy's settings (`every`)
- * counting: its own required fields, and the copy's it sets again. */
-export function systemNeeds(m: PluginManifest, v: PluginValues | undefined, every: PluginValues | undefined): string[] {
-  return [...missing(m.system_config, copyOwn(v), every), ...missing(m.config, overrideOf(m, v), every)];
-}
-
-/** …and whether it's set up: nothing it needs, and (systemSetUp) something set. */
-export function copySetUp(m: PluginManifest, v: PluginValues | undefined, every: PluginValues | undefined): boolean {
-  return systemSetUp(m, copyOwn(v), every) && missing(m.config, overrideOf(m, v), every).length === 0;
 }
 
 /** A system plugins can be set up for: where it is, its id and short name, and the system itself. */
@@ -162,9 +139,18 @@ export function hasSystemSection(m: PluginManifest, x: PluginSystem): boolean {
 /** Copy `copy` of plugin `id`'s settings for system `x` (`plugins[id][copy]`). */
 export const systemValues = (x: PluginSystem, id: string, copy: number) => copySettings(x.sys.plugins?.[id], copy);
 
-/** Whether system `x` is set up for copy `copy` of plugin `p` (only asked when it has settings for each system; else it is). */
-export function systemReady(c: Config, m: PluginManifest, id: string, copy: number, x: PluginSystem): boolean {
-  return !hasFields(m.system_config) || copySetUp(m, systemValues(x, id, copy), copyAt(c, id, copy)?.settings);
+/** What copy `copy` of a plugin says of itself, and the recorder of it (`runtime.copies`). */
+export const copyRuntime = (p: PluginInfo, copy: number) => p.runtime.copies?.find((x) => x.copy === copy);
+
+/** The keys of copy `copy`'s own settings it still needs, as the recorder judges it (`needs`). */
+export function ownNeeds(p: PluginInfo, copy: number): string[] {
+  return (copyRuntime(p, copy)?.needs ?? []).filter((n) => !n.perSystem).map((n) => n.key);
+}
+
+/** What system `x` still needs set for copy `copy` of plugin `p`, by label, as the recorder judges it: nothing, it's set up. */
+export function systemNeeds(p: PluginInfo, copy: number, x: PluginSystem): string[] {
+  const needs = (copyRuntime(p, copy)?.needs ?? []).filter((n) => x.id !== undefined && n.systems.includes(x.id));
+  return needs.map((n) => labelOf(n.perSystem ? p.manifest?.system_config : p.manifest?.config, n.key));
 }
 
 /** The systems copy `copy` of plugin `id` is on for (none while the copy is off). */

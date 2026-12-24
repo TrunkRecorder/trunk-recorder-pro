@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 use super::names::{stamp, NameRow, Origin};
 use super::talkgroups::{csv_lines, split_csv_line};
+use trunk_recorder_plugin::filter::check_talkgroup;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnitAlias {
@@ -144,10 +145,12 @@ impl UnitTagsMode {
 }
 
 /// One of a system's own names for its radios — a line of Trunk Recorder's
-/// unitTagsFile (headerless CSV `unit,name`): the radio's unit ID, or a
-/// regular expression between slashes whose groups the name can use
-/// (`/^1(\d{3})$/,Engine $1` names 1123 "Engine 123"). The first row that
-/// matches names it.
+/// unitTagsFile (headerless CSV `unit,name`). The unit is a radio's ID, or
+/// many radios ([`radios`]): a range (`47000-47999`), a pattern of digits
+/// (`55*`, `89?*`) as a talkgroup list takes them, or a regular expression
+/// between slashes. The name can use a pattern's groups (`55*,Cruiser $1`
+/// names 55123 "Cruiser 123"). A radio's own row names it; failing that,
+/// the first row of many that takes it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UnitNameRow {
@@ -158,9 +161,9 @@ pub struct UnitNameRow {
 }
 
 impl UnitNameRow {
-    /// A pattern (many radios), not one radio's ID.
+    /// Many radios (a range or a pattern), not one radio's ID.
     pub fn is_pattern(&self) -> bool {
-        self.unit.starts_with('/')
+        self.unit.trim().parse::<u32>().is_err()
     }
 }
 
@@ -181,8 +184,8 @@ impl NameRow for UnitNameRow {
 }
 
 /// A unit names file read ([`read_unit_names`]): its rows, in order, and
-/// the units it can't read (kept; they name nothing): patterns that aren't
-/// regular expressions, and IDs after `0x` that aren't hex.
+/// the units it can't read (kept; they name nothing): ones that are none of
+/// [`radios`], and IDs after `0x` that aren't hex.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitNamesFile {
@@ -209,7 +212,7 @@ pub fn read_unit_names(text: &str) -> UnitNamesFile {
         if unit.is_empty() || name.is_empty() || !seen.insert(unit.clone()) {
             continue;
         }
-        if matches!(hex, Some(Err(_))) || pattern(&unit).is_none() {
+        if matches!(hex, Some(Err(_))) || radios(&unit).is_none() {
             out.bad.push(unit.clone());
         }
         out.unit_names.push(UnitNameRow { unit, name: name.into(), origin: None });
@@ -218,18 +221,18 @@ pub fn read_unit_names(text: &str) -> UnitNamesFile {
 }
 
 /// `rows` as a unit names file: a `unit,name` line each, in their order
-/// (IDs in decimal, however they were loaded).
+/// (IDs in decimal, however they were loaded; ranges and patterns as typed).
 pub fn unit_names_csv(rows: &[UnitNameRow]) -> String {
     rows.iter().map(|r| format!("{},{}\n", field(&r.unit), field(&r.name))).collect()
 }
 
 /// Radio `unit` named `name` among `rows` (blank: its own row taken out, so
-/// a pattern may name it). A radio's own row goes before the patterns, so
-/// it wins. A change makes `by` its origin. Its row as it is now (none:
+/// a pattern may name it). A radio's own row wins wherever it is; a new one
+/// goes before the patterns, to read that way. A change makes `by` its origin. Its row as it is now (none:
 /// none of its own).
 pub fn edit_unit_names(rows: &mut Vec<UnitNameRow>, unit: u32, name: &str, by: &Origin) -> Option<UnitNameRow> {
     let (key, name) = (unit.to_string(), name.trim());
-    let at = rows.iter().position(|r| r.unit == key);
+    let at = rows.iter().position(|r| r.unit.trim() == key);
     if name.is_empty() {
         if let Some(i) = at {
             rows.remove(i);
@@ -247,42 +250,105 @@ pub fn edit_unit_names(rows: &mut Vec<UnitNameRow>, unit: u32, name: &str, by: &
     Some(rows[i].clone())
 }
 
-/// A row's unit as a regular expression (none: a pattern that isn't one).
-fn pattern(unit: &str) -> Option<regex_lite::Regex> {
-    let re = match unit.strip_prefix('/').and_then(|p| p.strip_suffix('/')) {
-        Some(r) => r.to_string(),
-        None => format!("^{}$", regex_lite::escape(unit)),
-    };
-    regex_lite::Regex::new(&re).ok()
+/// The radios a row's unit names.
+#[derive(Clone, Debug)]
+enum Radios {
+    One(u32),
+    /// From the first ID to the second, both in.
+    Range(u32, u32),
+    Pattern(regex_lite::Regex),
+}
+
+/// A row's unit as the radios it names (none: one it can't read): a radio's
+/// ID; a range or a pattern of digits, as a talkgroup list takes them
+/// ([`check_talkgroup`]), a pattern's `?` one digit and `*` any number, each
+/// run of them a group (`89?*` is `^89(\d)(\d*)$`); or a regular expression
+/// between slashes. Spaces around it aren't part of it. (docs/api/client.js reads one too, for pages
+/// that have only it: `unit_names.json` holds both to the same answers.)
+fn radios(unit: &str) -> Option<Radios> {
+    let unit = unit.trim();
+    if let Some(re) = unit.strip_prefix('/').and_then(|p| p.strip_suffix('/')) {
+        return regex_lite::Regex::new(re).ok().map(Radios::Pattern);
+    }
+    check_talkgroup(unit).ok()?;
+    if let Some((a, b)) = unit.split_once('-') {
+        let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        return Some(Radios::Range(a.min(b), a.max(b)));
+    }
+    if !unit.contains(['*', '?']) {
+        return unit.parse().ok().map(Radios::One);
+    }
+    let mut re = String::from("^");
+    let mut chars = unit.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => re.push_str(r"(\d*)"),
+            '?' => {
+                let mut n = 1;
+                while chars.next_if_eq(&'?').is_some() {
+                    n += 1;
+                }
+                let _ = write!(re, r"(\d{{{n}}})");
+            }
+            digit => re.push(digit),
+        }
+    }
+    re.push('$');
+    regex_lite::Regex::new(&re).ok().map(Radios::Pattern)
 }
 
 /// A system's own names for its radios ([`UnitNameRow`]s) as the engine
 /// looks them up, and which come first ([`UnitTagsMode`]).
 #[derive(Clone, Debug, Default)]
 pub struct UnitTags {
-    tags: Vec<(regex_lite::Regex, String)>,
+    /// Radios' own rows, by ID.
+    ones: HashMap<u32, String>,
+    /// The rows naming many radios, in order, each name as a template of its groups.
+    many: Vec<(Radios, String)>,
     pub mode: UnitTagsMode,
 }
 
 impl UnitTags {
-    /// `rows` to look names up by (a pattern that isn't a regular expression names nothing).
+    /// `rows` to look names up by (a unit that is none of [`radios`] names nothing).
     pub fn new(rows: &[UnitNameRow], mode: UnitTagsMode) -> UnitTags {
-        // Trunk Recorder's (boost's) replacements: $1 and \1 alike.
-        let tags = rows.iter().filter_map(|r| Some((pattern(&r.unit)?, sed_groups(&r.name)))).collect();
-        UnitTags { tags, mode }
+        let mut t = UnitTags { mode, ..Default::default() };
+        for r in rows {
+            match radios(&r.unit) {
+                Some(Radios::One(id)) => {
+                    t.ones.entry(id).or_insert_with(|| r.name.clone());
+                }
+                Some(range @ Radios::Range(..)) => t.many.push((range, r.name.clone())),
+                // Trunk Recorder's (boost's) replacements: $1 and \1 alike.
+                Some(pattern) => t.many.push((pattern, sed_groups(&r.name))),
+                None => {}
+            }
+        }
+        t
     }
 
     pub fn len(&self) -> usize {
-        self.tags.len()
+        self.ones.len() + self.many.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.tags.is_empty()
+        self.len() == 0
     }
 
-    /// The name the rows give `unit`.
+    /// The name the rows give `unit`: its own row's, else the first of many
+    /// that takes it, a pattern's groups filled in.
     pub fn user(&self, unit: u32) -> Option<String> {
+        if let Some(name) = self.ones.get(&unit) {
+            return Some(name.clone());
+        }
         let id = unit.to_string();
-        self.tags.iter().find(|(r, _)| r.is_match(&id)).map(|(r, name)| r.replace(&id, name.as_str()).into_owned())
+        self.many.iter().find_map(|(radios, name)| match radios {
+            Radios::Range(a, b) => (*a..=*b).contains(&unit).then(|| name.clone()),
+            Radios::Pattern(re) => re.captures(&id).map(|c| {
+                let mut out = String::new();
+                c.expand(name, &mut out);
+                out
+            }),
+            Radios::One(_) => None,
+        })
     }
 
     /// A unit's name by the mode (Trunk Recorder's `tag` in srcList): the
@@ -305,7 +371,8 @@ impl UnitTags {
     }
 }
 
-/// `\1` → `${1}` (and `$1` → `${1}`, so a letter after it isn't read as part of the group's name).
+/// `\1` → `${1}` (and `$1` → `${1}`, so a letter after it isn't read as part of the group's name). A
+/// group goes by its number: any other `$` is itself (`$$`, as the regex crate writes one).
 fn sed_groups(s: &str) -> String {
     let mut out = String::new();
     let mut chars = s.chars().peekable();
@@ -317,6 +384,8 @@ fn sed_groups(s: &str) -> String {
                 chars.next();
             }
             out.push_str(&format!("${{{n}}}"));
+        } else if c == '$' && !numbered(chars.clone()) {
+            out.push_str("$$");
         } else {
             out.push(c);
         }
@@ -324,9 +393,37 @@ fn sed_groups(s: &str) -> String {
     out
 }
 
+/// Whether what follows a `$` is a group's number in braces (`{1}`).
+fn numbered(after: impl Iterator<Item = char>) -> bool {
+    let after: String = after.take_while(|c| *c != '}').collect();
+    after.strip_prefix('{').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rules client.js keeps a copy of, by the cases its own test reads too (web/src/client.test.ts).
+    #[test]
+    fn unit_names_as_client_js_reads_them() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("unit_names.json")).unwrap();
+        let rows = |c: &serde_json::Value| -> Vec<UnitNameRow> {
+            c["rows"].as_array().unwrap().iter().map(|r| UnitNameRow { unit: r[0].as_str().unwrap().into(), name: r[1].as_str().unwrap().into(), origin: None }).collect()
+        };
+        for c in cases["names"].as_array().unwrap() {
+            let t = UnitTags::new(&rows(c), UnitTagsMode::UserFirst);
+            for (unit, name) in c["units"].as_object().unwrap() {
+                assert_eq!(t.user(unit.parse().unwrap()).as_deref(), name.as_str(), "{}: {unit}", c["why"]);
+            }
+        }
+        let by = Origin::edited(50);
+        for c in cases["edits"].as_array().unwrap() {
+            let mut r = rows(c);
+            edit_unit_names(&mut r, c["unit"].as_u64().unwrap() as u32, c["name"].as_str().unwrap(), &by);
+            let after: Vec<_> = r.iter().map(|r| serde_json::json!([r.unit, r.name, r.origin.as_ref().map(|o| { assert_eq!(*o, by); "by" })])).collect();
+            assert_eq!(serde_json::json!(after), c["after"], "{}", c["why"]);
+        }
+    }
 
     #[test]
     fn unit_names_file() {
@@ -355,6 +452,26 @@ mod tests {
         let only = UnitTags { mode: UnitTagsMode::UserOnly, ..t.clone() };
         assert_eq!(UnitTags::name(Some(&only), Some(&heard), 555), None);
         assert_eq!(UnitTags::name(None, Some(&heard), 555).as_deref(), Some("HEARD"));
+    }
+
+    /// Issue #370: radios named by the bucket their IDs fall in — ranges and
+    /// patterns of digits as talkgroup lists take them, beside regular
+    /// expressions — and a radio's own row winning wherever it is.
+    #[test]
+    fn many_radios_named() {
+        let f = read_unit_names("/^55(.+)/,MSP Cruiser $1\n/^47/,MSP Console\n89?*,DOT District $1 Truck $2\n89*,DOT Truck $1\n50000-50009,MSP Helo\n55123,Colonel\n12-,broken\n5x*,broken\n");
+        assert_eq!(f.bad, ["12-", "5x*"], "not ranges, patterns or IDs: unreadable");
+        assert_eq!(f.unit_names.iter().filter(|r| r.is_pattern()).count(), 7);
+        let t = UnitTags::new(&f.unit_names, UnitTagsMode::UserFirst);
+        let named = |u| t.user(u);
+        assert_eq!(named(55124).as_deref(), Some("MSP Cruiser 124"));
+        assert_eq!(named(47153).as_deref(), Some("MSP Console"), "the name is the template, not the ID with the match swapped");
+        assert_eq!(named(89152).as_deref(), Some("DOT District 1 Truck 52"), "each wildcard run a group");
+        assert_eq!(named(8), None, "89?* needs a digit after 89");
+        assert_eq!(named(89).as_deref(), Some("DOT Truck "), "* may be none");
+        assert_eq!((named(50001).as_deref(), named(50010)), (Some("MSP Helo"), None));
+        assert_eq!(named(55123).as_deref(), Some("Colonel"), "its own row wins, though it comes after the pattern");
+        assert_eq!(read_unit_names(&unit_names_csv(&f.unit_names)).unit_names, f.unit_names, "written as typed");
     }
 
     /// A radio named on its page: its own row, ahead of the patterns, or

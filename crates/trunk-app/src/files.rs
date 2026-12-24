@@ -70,6 +70,13 @@ impl Problem {
             let fix = "Allow trunk-pro in System Settings → Privacy & Security → Files and Folders (or Full Disk Access), or choose a folder outside Documents, Desktop and Downloads";
             return Problem::new("Blocked by macOS privacy", detail, Some(fix.into()));
         }
+        // (Linux: not who owns it, but a lock on the folder, a network share's mapping, an ACL or a security policy.)
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if e.raw_os_error() == Some(libc::EPERM) {
+            let at = nearest_dir(path).map_or_else(|| path.display().to_string(), |(at, _)| at.display().to_string());
+            let fix = format!("Owning it isn't enough here: the folder is locked (immutable: see lsattr -d \"{at}\"), or a network share, ACL or security policy (SELinux, AppArmor) refuses this account. Lift that, or choose another folder");
+            return Problem::new("Operation not permitted", detail, Some(fix));
+        }
         match e.kind() {
             ErrorKind::PermissionDenied => {
                 let (owner, fix) = owner_of(path);
@@ -89,7 +96,7 @@ impl Problem {
 #[cfg(unix)]
 fn owner_of(path: &Path) -> (String, Option<String>) {
     use std::os::unix::fs::MetadataExt;
-    let Some((at, m)) = path.ancestors().find_map(|a| fs::metadata(a).ok().filter(|m| m.is_dir()).map(|m| (a, m))) else {
+    let Some((at, m)) = nearest_dir(path) else {
         return (String::new(), None);
     };
     let uid = unsafe { libc::geteuid() };
@@ -97,10 +104,31 @@ fn owner_of(path: &Path) -> (String, Option<String>) {
     let said = format!(" — {} is owned by {owner} ({mode:o}); the app runs as {me}", at.display());
     let fix = if m.uid() == uid {
         format!("Let its owner write to it (chmod u+w \"{}\"), or choose another folder", at.display())
+    } else if mounts_in(at, m.dev()) {
+        // (-R would walk into the drives and shares mounted in it, and change every file on them.)
+        format!("Give {me} the folder itself (sudo chown {me} \"{}\", not -R: drives or shares are mounted in it), or choose one {me} can write to", at.display())
     } else {
         format!("Give {me} the folder (sudo chown -R {me} \"{}\"), or choose one {me} can write to", at.display())
     };
     (said, Some(fix))
+}
+
+/// The nearest folder of `path` there is (itself, when it is one), and what it is.
+#[cfg(unix)]
+fn nearest_dir(path: &Path) -> Option<(&Path, fs::Metadata)> {
+    path.ancestors().find_map(|a| fs::metadata(a).ok().filter(|m| m.is_dir()).map(|m| (a, m)))
+}
+
+/// Whether another file system (a drive, a network share) is mounted in
+/// folder `dir`, on device `dev`: one of its folders is on another device.
+#[cfg(unix)]
+fn mounts_in(dir: &Path, dev: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    // (A mount is a folder: no need to look at every file of a big folder.)
+    entries.flatten().take(1000).any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && fs::metadata(e.path()).is_ok_and(|m| m.dev() != dev))
 }
 
 /// Windows: what to do (a folder under Program Files needs administrator
@@ -238,6 +266,31 @@ mod tests {
         let d = std::env::temp_dir().join(format!("trunk-app-files-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    /// #447: a folder with drives or shares mounted in it isn't given away with -R
+    /// (`/` has /dev on a device of its own, on Linux and macOS alike).
+    #[cfg(unix)]
+    #[test]
+    fn mounts_in_a_folder_are_seen() {
+        use std::os::unix::fs::MetadataExt;
+        let root = Path::new("/");
+        assert!(mounts_in(root, fs::metadata(root).unwrap().dev()));
+        let d = dir("mounts");
+        make_dir(&d.join("a/b")).unwrap();
+        assert!(!mounts_in(&d, fs::metadata(&d).unwrap().dev()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// #447: Linux's EPERM (an immutable folder, a share's mapping) isn't said to be about who owns it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn operation_not_permitted_is_not_an_owner_problem() {
+        let e = std::io::Error::from_raw_os_error(libc::EPERM);
+        let p = Problem::of(Doing::Write, Path::new("/mnt/audio/.check"), &e);
+        assert_eq!(p.why, "Operation not permitted");
+        let fix = p.fix.unwrap();
+        assert!(fix.contains("immutable") && !fix.contains("chown"), "{fix}");
     }
 
     #[test]

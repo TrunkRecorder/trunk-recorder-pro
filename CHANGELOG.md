@@ -7,31 +7,191 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
-- **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
-  (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
-  and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
-  takes its name along. They stay on your recorder. Config: a system's `siteNames`.
-- **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
-  town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
-  ID alone, and never replaces a name you gave. Many sites aren't known there yet.
 - **An interface can be on the recorder's own port too**, at `/ui/<id>/`, so a reverse proxy or a tunnel has one port
   to forward: switch on **Also at /ui/…** on its card in Setup → Interfaces. It keeps its own port and its access. It's
   off unless you turn it on: the browser takes a page there for part of the dashboard, so an interface you wouldn't
   trust with control should stay on its own port ([why](docs/interfaces/README.md#on-the-recorders-own-port)). Config:
   an interface's `underPath`.
 
+## [0.8.2] — 2026-12-24
+
+Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off
+unless you turn it on) or keep scanning until you stop it. A trunked system's talkgroups, sites and control channels
+can come from RadioReference with your own premium login, and kept up to date. Neighbouring sites have names, typed
+or looked up, and radios can be named by range. Analog calls can have their hiss taken out. Apps on a phone or a
+remote link get their messages compressed, and a connection's close says why. **Before updating, if a system you
+share in the Directory has private site or talkgroup names:** sharing now sends those too, so switch off **Share site
+names** or **Share talkgroup names** under **Share in the Directory** first. A review of the last two weeks' changes
+put each rule in one place, the recorder's, which fixed what the pages got wrong on their own: a plugin's second copy
+said to need setup, a delay shown shorter than the one applied, your own channels listed as found. A plugin's failure
+on a held call is now kept through a restart. **For app makers:** the `quit` message is gone; the recorder quitting is
+the close code `4000`. The rest is in `docs/developer/updating.md`.
+
+### Added
+
+- **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
+  Setup → Systems keeps every one, between scans and restarts: what it is, how often and when it was last heard, and the
+  codes it carried. **Add** sets one up, **Ignore** dismisses it for good, and the Systems tab counts what's new.
+- **Find signals while recording** (#461). Turn on **Find while recording** (Setup → Systems, on Found on the air) and
+  the recorder also watches the rest of what its radios receive. A transmission on a frequency you haven't set up is
+  listened to for a few seconds, named (P25, DMR, NXDN, TETRA, SmartNet, EDACS, FM or AM voice) and put on the list to
+  add. After that it is counted, and listened to a few more times to collect the codes it carries. Your systems' own
+  frequencies, granted voice channels too, and ones you ignored are left alone, and recording comes first: it
+  doesn't listen while the computer is busy. **Off** unless you turn it on, and then none of it runs. It starts and
+  stops at once, without a restart. Config: `findSignals`; `trunk-pro replay --find` does it with a capture.
+- **Keep scanning** (#461). A scan goes over the bands once, and a conventional channel is only on the air when somebody
+  talks. **Keep scanning**, beside **Scan** in Find my system, goes round until you stop it, on a spare radio beside the
+  recording too. What's new is listened to and put on the found list, what's known is only counted, so a pass gets
+  quicker as it learns. On the command line: `trunk-pro survey --repeat`.
+- **Scans name FM and AM voice**, with the CTCSS tone or DCS code, and **Add** sets it up as a conventional channel. They
+  were listed as not identified.
+- **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with
+  no code, so everyone on it is recorded, and the codes it carries are listed for you to give rows of their own.
+- **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
+  card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
+  (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
+  System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily, and
+  sooner after a failure.
+  A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
+  is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
+  **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
+  System ID: its sites (pick the ones near you), control channels, site identity and LCNs, its kind and its
+  talkgroups, linked to RadioReference.
+  **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
+  the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
+  tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
+- **The Events page says when a background update keeps failing**: a system's **Keep updated** from RadioReference (an
+  expired premium login, say) or its share with the directory, after 3 failures in a row, with the reason. It's a
+  suggestion: no light turns, and it goes when the next one works. API: the problem `updateFailing`, for control access.
+- **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
+  sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
+  66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
+  another computer. Nothing changes for clients that don't ask.
+- **A connection's close says why.** The recorder closes `/api/ws` with a code: `4000` quit, `4001` behind, `4002`
+  access changed or expired, `4003` refused, `4004` interface no longer served. That replaces the `quit` message, which
+  is gone: a client knows the recorder quit from the close itself. client.js's `TrunkClient` has a `closed` event with
+  the reason. client.js's `Connection` is the one connection the interface and `TrunkClient` both use: reconnecting,
+  messages in order, the close after the last of them, and live audio asked for as Opus once the recorder and the
+  browser can (`"codec": "pcm"` keeps a `listen` PCM); a client of your own can use it too. Trunk Monitor reads the
+  close code.
+- **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
+  (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
+  and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
+  takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Every site name says where it came from**: typed, the directory, RadioReference, a file or a Trunk Recorder config, as
+  talkgroups' names do. A source renames only the sites it named, so a name you typed stays. Config: a site's
+  `nameOrigin`, a `siteNames` row's `origin`.
+- **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
+  steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
+  upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).
+  The `.wav` and live audio stay as received. It's done as the `.m4a` is made, so decoding never waits for it.
+  Config: `recording.denoiseDb`, a system's `recording.denoiseDb`, a channel's `denoiseDb`; CSV: `Denoise dB`.
+  `trunk-pro tool denoise` does it to a saved WAV.
+- **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
+  town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
+  ID alone, and never replaces a name you gave. Many sites aren't known there yet.
+- **Name radios by range** (#370). Where a system's radio IDs come in blocks, name them all at once: **Radios by range**
+  on a system's card, under Unit names, takes a range (`47000-47999`) or a pattern (`55*`, `?` one digit, `*` any), and
+  the name can use what the `?`/`*` matched (`55*` named `Cruiser $1` names 55123 "Cruiser 123"). They're lines of the
+  unit names file, so a CSV can have them too.
+
 ### Changed
 
+- **A conventional NXDN channel added from a scan has no RAN**, so it records every radio on the frequency, not only
+  those with the RAN the scan heard. Set the row's code to go back to one.
+- **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
+  its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
+  from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
+  It's on for systems already shared; switch **Share talkgroup names** off under **Share in the Directory** to leave
+  them out. Config: a system's `shareTalkgroups`.
+- **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
+  line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
+  names 47153 "Console", not "Console153".
 - **Sharing a system now shares the names you gave its sites.** This includes systems you already share: from this
   version, each site's name goes to the public directory with what the recorder hears, so others see it on their
   neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
+- **A source on the network that keeps failing is tried less often**: an internet stream, rtl_tcp, SpyServer or
+  SoapyRemote waits 2 s, then 4, 8, 16 and every 30 s, and from 2 s again once it has run for a minute. It was every
+  2–3 s for as long as it failed. A radio on this computer still waits its 2–3 s. The log says when the next try is
+  (`; trying again in 8 s`), and the RF page shows how long a source has been down and when it's tried again
+  (`downS`, `retryS` in its status). A Stop or a Release no longer waits for the wait.
+- **Decoded % has one set of colours**: amber under 90 %, red under 70 %, where the recorder reports lost control
+  messages as a problem. The setup guide used 80 and 50, and Find my system 50.
+- **An M4A bitrate out of range is limited to it** (8–320), as other settings are. It went back to what it was.
+- The old `#/plugins/manage` address opens the Plugins page. Plugins are installed in Setup → Plugins → **Install**.
+- **The log says when a source is back.** A radio or an internet stream that failed and sends samples again logs
+  `connected again after 48 s`. Only its errors were logged. Its problem on the dashboard, and the one plugins are
+  told of, lasts until then; it went a minute after an error, back or not.
+
+- **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
+  and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
+  (#363). A recorder that starts without a connection now looks for a new release again within the hour, not the
+  next day.
 
 ### Fixed
 
+- **Needs setup is judged copy by copy.** A plugin whose second copy was off and not filled in was said to need setup,
+  though the copy that was on ran. Setup, the to-do list and the Plugins page now say what the recorder does: which
+  copy, and which of its systems.
+- **The Delays table says what a talkgroup really waits.** With a delay on a range and another on a talkgroup inside it
+  (`1000-1099` for 30 min, `1001` for 5), it showed 5 minutes for 1001 while the recorder held it 30. It now asks the
+  recorder's own rule, for ranges, wildcards and All but lists too.
+- **A plugin's copy has its own light on the Plugins page.** One failing its calls was green under a card that wasn't.
+- **Editing a plugin's settings waits for Apply when the change restarts it.** A plugin that takes settings as it runs
+  still restarts when a system has settings of its own for it, and did for every field typed.
+- **Share decrypted calls and delays are offered for a plugin that takes only live voice.**
+- **A plugin built for no known API version says its author has to update it**, not that the recorder is too old.
+- **A plugin copy imported from Trunk Recorder, or added, never gets a name another has.**
+- **A scan no longer lists your own channels as found.** Voice channels your systems use and conventional channels you
+  set up were put on Found on the air by an ordinary scan, though finding while recording and Keep scanning leave them
+  out. A DMR or NXDN channel in a site's channel table is shown as set up, not as new.
+- **An air-band signal shows the codes it carried, and is added on its exact channel.** Its frequency had a fraction of a
+  hertz, which matched nothing.
+- **The setup guide adds a 7.5 kHz channel where it is**: 155.7525 MHz was added as 155.7500.
+- **Add on a P25 control channel takes the site's other control channels** though the scan didn't hear all of one's
+  address.
+- **Signal-to-noise in a scan is without the noise everywhere.** A frequency looked for that has nothing on it reads
+  0 dB, not 1 to 3.
+- **Keep when a plugin fails holds through a restart.** A call one plugin failed on, still held back from another by a
+  delay, was forgotten as failed when the recorder restarted, and its files were deleted once the other plugin had it.
+- **A held call isn't sent twice.** One given to its plugin whose file in `plugin-hold/` couldn't be deleted was given
+  again after a restart.
+- **Updating a system you have from a RadioReference sites file (or its Add sites…) no longer makes voice channels
+  control channels.** Where RadioReference marks no control channel on a site you already have, its frequencies are
+  added as voice channels. A new site still tries every one.
+- **`trunk-pro survey --freqs` takes Hz too**, as `--ranges` does, and refuses what isn't a frequency instead of
+  leaving it out.
+- **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
+  the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
+- **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
+  computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
+  connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
+  page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
+  Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
+- **An internet stream slow to answer is waited for**, up to 10 s. A server had one second to answer, and one that took
+  longer failed with `couldn't connect: timeout: per read`.
+- An MP3 stream its server closed is now logged as an error and connected to again after a wait. It was connected to
+  again at once, over and over if the server kept closing it, and nothing was said.
+- **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
+  with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
+  folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
+  Linux, "Operation not permitted" (a folder made immutable, a share's mapping, an ACL) is now reported as that,
+  not as a question of who owns the folder. And when drives or shares are mounted in a folder, the suggested fix
+  no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
+- **Radio names in apps and interfaces are the recorder's** where a unit names line has spaces around it, a range past
+  the largest ID, or a regular expression the recorder can't use. client.js read those its own way.
+- A regular expression between slashes in the unit names with a space around it is read. A `$` in a name that isn't
+  a group's number (`$1`) stays as typed, and so does everything in a range's name.
+- A plugin delay too long to be one, written in the config by hand, no longer crashes the recorder.
+- **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
+  stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
+  and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,
+  even if no other call comes.
 
 ## [0.8.1] — 2026-12-19
 

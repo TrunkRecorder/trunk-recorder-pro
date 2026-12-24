@@ -317,6 +317,14 @@ The hang doesn't add noise to the end of a transmission: audio runs a little beh
 when the gate closes, everything since the carrier dropped is removed. A fade shorter than the
 hang keeps playing (as the noise it is), and live audio runs the hang later than the air.
 
+## Noise reduction
+
+Analog calls can have steady hiss taken out of their `.m4a` files: Recording's **Analog noise
+reduction**, or the system's own ([Noise reduction](recordings.md#noise-reduction)). An FM, AM or auto
+channel can differ from its system: its **Edit** has **Denoise** (not in the browser version), the most the
+noise is reduced by, dB; 0 is off on that channel, and empty follows the system. In the config it's the
+channel's `denoiseDb`, in a CSV its `Denoise dB`.
+
 ## Tuning the squelch
 
 The squelch is how far above the noise floor, in dB, a signal must be to open a channel. Each

@@ -14,12 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::config::CONFIG_VERSION;
-
-/// The key in a system's settings for a plugin that holds the plugin settings it changes.
-const OVERRIDE: &str = "override";
-/// The key in a system's settings for a plugin that holds each site's own, by site id.
-const PER_SITE: &str = "perSite";
+use crate::config::{CONFIG_VERSION, OVERRIDE, PER_SITE};
 
 /// Where a system set a setting a plugin now takes only as a copy's.
 #[derive(Clone, Copy)]

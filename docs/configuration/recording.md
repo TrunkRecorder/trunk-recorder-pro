@@ -43,6 +43,7 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `normalizeAudio` | | `true` | bool | Per system. Bring every call's speech to the same loudness (about −14 LUFS, peaks limited to −2.5 dBFS) |
 | `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. ±20 |
 | `analogLevelDb` | | `0` | number | Per system. The same for analog calls |
+| `denoiseDb` | | `0` | number | Per system, 0–30, whole dB. Desktop. Analog calls' steady noise (hiss) reduced by up to this in the `.m4a` made of each, trunked and conventional; `0` is off. The `.wav` and live audio stay as received; a conventional channel's own `denoiseDb` wins. See [Noise reduction](../guides/recordings.md#noise-reduction) |
 | `toneSteadyDb` | | `12` | number | Per system, 6–20. How much a tone's level may vary, dB, and still count as one. A tone that fades or dips is missed at a low value: a patched analog feed's tones are the usual case. Raise it for such a system. A tone already within the limit is detected the same at any value, so raising it only adds tones that were missed; but the limit is also what keeps a held vowel or a whistle from reading as a tone, so lower it (to 6, the limit before 12 became the default) for a system whose speech reads as tones. Affects tone detection only, not the saved audio |
 | `archiveWav` | | `true` | bool | Per system. **Keep .wav**: keep each call's `.wav` once the plugins are done with it. `false`: deleted then (with no plugin, never written) |
 | `archiveM4a` | | `false` | bool | Per system. **Keep .m4a**: keep an `.m4a` of each call. Needs an encoder: see `m4a`. An `.m4a` is still made for a plugin that uploads M4A (OpenMHz, say) whether this is on or not; off, that one is deleted once the plugins are done |
@@ -166,7 +167,7 @@ above. A rule left out follows the global `recording`.
 
 | Key | Type |
 |---|---|
-| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `toneSteadyDb` | number |
+| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `denoiseDb`, `toneSteadyDb` | number |
 | `conversationMode`, `recordUnknown`, `recordEncrypted`, `recordUnitToUnit`, `keepSilentCalls`, `keepNoiseCalls`, `normalizeAudio`, `archiveWav`, `archiveM4a`, `callLog`, `archiveFilesOnFailure`, `dataOnly` | bool |
 | `filenameFormat` | string |
 

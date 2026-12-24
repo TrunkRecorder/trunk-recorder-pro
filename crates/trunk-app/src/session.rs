@@ -11,7 +11,6 @@ use crate::facts::CallFacts;
 use crate::filename;
 use sdr_core::clock::{ClockConfig, ClockEvent, SampleClock};
 use crate::log::{Body, CallState, CallTag, Level, LogSystem, Record};
-use crate::heard::HeardCodes;
 use crate::saving::Saved;
 use trunk_core::dsp::iq16::I16Scale;
 use trunk_core::dsp::iq_slice::IqSlice;
@@ -40,10 +39,11 @@ pub enum Output {
     /// the recordings folder); `record` is its call JSON, and [`call_entry`]
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
+    /// `cleaning`: its .m4a is made from a cleaned copy, made where the .m4a is (none: from `wav`).
     /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
     /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
     /// [`Session::saved`], or [`Session::lost`] when they can't be written.
-    File { rel: String, call: Call, wav: Vec<u8>, record: trunk_recorder_plugin::CallRecord },
+    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -225,13 +225,10 @@ impl PluginTopics {
     }
 }
 
-/// Live audio as the browsers take it, a binary frame: `[2][u16 system][u32 call][u32 tg][i16…]`.
+/// Live audio as the browsers take it, a binary frame ([`crate::protocol::Frame::Pcm`]):
+/// `[2][u16 system][u32 call][u32 tg][i16…]`.
 pub fn audio_frame(a: &LiveAudio) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(11 + a.samples.len() * 2);
-    frame.push(2u8);
-    frame.extend_from_slice(&a.system.to_le_bytes());
-    frame.extend_from_slice(&a.call_id.to_le_bytes());
-    frame.extend_from_slice(&a.talkgroup.to_le_bytes());
+    let mut frame = crate::protocol::Frame::Pcm.audio(a.system, a.call_id, a.talkgroup, a.samples.len() * 2);
     frame.extend(trunk_core::wav::pcm16(&a.samples));
     frame
 }
@@ -294,6 +291,7 @@ fn source_facts(cfg: &Config, engine: &Engine, stats: &[Arc<Mutex<SourceStats>>]
         crate::problems::SourceFacts {
             id: s.id,
             error: ss.last_error.clone().map(|e| (e, now_s - ss.last_error_s)),
+            down: ss.down.is_some(),
             error_ppm: tune.error_ppm,
             applied_ppm: tune.applied_ppm,
             auto_tune: s.auto_tune,
@@ -330,6 +328,8 @@ struct SourceStats {
     last_error: Option<String>,
     /// When it came, Unix s (the error is shown for [`ERROR_SHOWN_S`]).
     last_error_s: f64,
+    /// It failed, and hasn't sent any samples since ([`Session::say_back`]).
+    down: Option<Down>,
     rate_measured: f64,
     gain_set: Option<String>,
     /// The radio it opened last ([`Session::source_opened`]).
@@ -366,6 +366,18 @@ struct SourceStats {
     reading: Option<Reading>,
     minute: Option<Minute>,
     room: usize,
+}
+
+/// A source down: it failed and has sent no samples since. Its problem lasts while it is
+/// ([`crate::problems::SourceFacts::down`]); the log says when it's back ([`Session::say_back`]).
+#[derive(Clone, Copy)]
+struct Down {
+    /// Its first failure in a row, Unix s (0: before the first poll, so from the start).
+    since_s: f64,
+    /// Its samples to its last failure: more, and it's back.
+    samples: u64,
+    /// When it's tried again, Unix s (none: it isn't, until Stop).
+    retry_s: Option<f64>,
 }
 
 impl SourceStats {
@@ -525,10 +537,6 @@ struct Minute {
 /// How often each source's losses and decoding are summed up in the log, when there's something
 /// to say ([`minute_summary`]), ms.
 const MINUTE_MS: f64 = 60_000.0;
-/// Decoding busy this share of the time or more, or its queue this full or more, % ([`minute_summary`]):
-/// near the point where it can't keep up, though nothing was lost.
-const DECODING_NEAR_PCT: f64 = 80.0;
-const QUEUE_NEAR_PCT: f64 = 50.0;
 /// A radio over the network whose samples came this late or more in a minute, ms, has it said in
 /// the minute's summary ([`minute_summary`]): more than one TCP retransmit (Linux waits 200 ms at
 /// the least before one), a link or a server that held them up.
@@ -551,7 +559,7 @@ fn minute_summary(title: &str, rate_hz: f64, lost: Lost, decoding_pct: Option<f6
     let how = how.join(", ");
     let late = late_ms.filter(|&l| l >= LATE_TOLD_MS).map(|l| format!("its samples came up to {l:.0} ms late, the network or its server holding them up (late, not lost)"));
     if lost.total() == 0 {
-        let near = decoding_pct.is_some_and(|p| p >= DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= QUEUE_NEAR_PCT);
+        let near = decoding_pct.is_some_and(|p| p >= crate::problems::DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= crate::problems::QUEUE_NEAR_PCT);
         let said: Vec<String> = [near.then(|| format!("{how}: close to dropping samples")), late].into_iter().flatten().collect();
         return (!said.is_empty()).then(|| (Level::Info, format!("{title}: nothing lost in the last minute, but {}", said.join("; and "))));
     }
@@ -948,6 +956,9 @@ pub struct RadioClock {
     pub valid: bool,
 }
 
+/// Signals found are listened to only while the busiest decoding thread is busy less than this share of the time.
+const FIND_LOAD: f64 = 0.6;
+
 pub struct Session {
     cfg: Config,
     engine: Engine,
@@ -967,6 +978,8 @@ pub struct Session {
     caller_pct: Option<f64>,
     /// The busiest thread's share of the last window each was measured in (the load: the status's, and `eng/load`).
     load: f64,
+    /// The engine finds signals ([`Session::follow_finding`]).
+    finding: bool,
     /// The dashboard's measurements ([`crate::stats`]).
     meas: Stats,
     log: Vec<LogLine>,
@@ -1002,8 +1015,6 @@ pub struct Session {
     wall_correction_ms: f64,
     last_plugin_status_ms: f64,
     last_plugin_totals_ms: f64,
-    /// The codes conventional frequencies carried ([`crate::heard`]).
-    heard: HeardCodes,
     /// AutoTune scores by source id, as loaded and as last given to save.
     tune: serde_json::Map<String, Value>,
     tune_saved: String,
@@ -1022,10 +1033,17 @@ pub struct Session {
     call_signs: std::collections::BTreeMap<(u16, u64), String>,
     /// What the systems shared with the directory have been heard doing, and when to share them.
     share: crate::share::Ledger,
+    /// Where each system's talkgroup rows came from, by number, for its shares (a row without one: none).
+    tg_origins: std::collections::BTreeMap<SystemId, std::collections::HashMap<u32, trunk_core::trunk::OriginKind>>,
     /// This install's anonymous ID for the directory (the platform keeps it); empty: nothing is shared.
     recorder_id: String,
     /// Given each of the engine's events before the session handles it (`replay` prints them).
     pub watch: Option<EventWatch>,
+}
+
+/// Where each of `rows` came from, by talkgroup number (rows without one left out).
+fn origins_of(rows: &[trunk_core::trunk::TalkgroupRow]) -> std::collections::HashMap<u32, trunk_core::trunk::OriginKind> {
+    rows.iter().filter_map(|r| Some((r.tg.number, r.origin.as_ref()?.kind))).collect()
 }
 
 impl Session {
@@ -1068,6 +1086,7 @@ impl Session {
             })
             .collect();
         let recordings = cfg.recordings();
+        shared.start_finding(&cfg);
         let meas = Stats::new(&cfg, shared, local_offset);
         {
             let mut book = meas.shared().names.lock().unwrap();
@@ -1091,6 +1110,7 @@ impl Session {
             caller_at_ms: 0.0,
             caller_pct: None,
             load: 0.0,
+            finding: false,
             start_ms: None,
             last_status_ms: 0.0,
             last_spec_ms: 0.0,
@@ -1106,7 +1126,6 @@ impl Session {
             wall_correction_ms: 0.0,
             last_plugin_status_ms: 0.0,
             last_plugin_totals_ms: 0.0,
-            heard: HeardCodes::default(),
             tune: Default::default(),
             tune_saved: String::new(),
             saving: Default::default(),
@@ -1116,6 +1135,7 @@ impl Session {
             next_status_s: STATUS_EVERY_S,
             call_signs: Default::default(),
             share: Default::default(),
+            tg_origins: names.iter().map(|(id, n)| (*id, origins_of(&n.talkgroups))).collect(),
             recorder_id: String::new(),
             watch: None,
         };
@@ -1125,7 +1145,21 @@ impl Session {
         }
         session.left_out = aside;
         session.key_sources();
+        session.follow_finding();
         Ok(session)
+    }
+
+    /// Signals are found while recording, or not, as the config says now ([`Shared::set_finding`]), and
+    /// listened to while no thread is busier than [`FIND_LOAD`].
+    fn follow_finding(&mut self) {
+        let shared = self.meas.shared();
+        shared.busy.store(self.load > FIND_LOAD, Ordering::Relaxed);
+        let on = shared.finding.load(Ordering::Relaxed);
+        if on != self.finding {
+            self.finding = on;
+            let shared = shared.clone();
+            self.engine.find_signals(on.then(|| Arc::new(move |hz| shared.want(hz)) as trunk_core::finder::Wants));
+        }
     }
 
     pub fn config(&self) -> &Config {
@@ -1158,14 +1192,22 @@ impl Session {
         let Some(i) = self.index_of(system) else { return false };
         let set = self.engine.set_talkgroups(i, crate::config::talkgroups_of(rows));
         self.meas.shared().names.lock().unwrap().set_systems(&self.engine.systems());
+        self.tg_origins.insert(system, origins_of(rows));
         set
     }
 
-    /// One talkgroup of system `system`, as it is now (none: not one of its talkgroups).
-    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup>) -> bool {
+    /// One talkgroup of system `system`, as its row is now (none: not one of its talkgroups).
+    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow>) -> bool {
         let Some(i) = self.index_of(system) else { return false };
-        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, row.clone());
-        self.engine.set_talkgroup(i, number, row)
+        let origins = self.tg_origins.entry(system).or_default();
+        // (As the row says: what an edit makes of it is the list's to say, `edit_rows`.)
+        match row.as_ref().and_then(|r| r.origin.as_ref()) {
+            Some(o) => origins.insert(number, o.kind),
+            None => origins.remove(&number),
+        };
+        let tg = row.map(|r| r.tg);
+        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, tg.clone());
+        self.engine.set_talkgroup(i, number, tg)
     }
 
     /// System `system`'s own names for its radios are now `rows`: calls from now on are named by them.
@@ -1284,6 +1326,25 @@ impl Session {
         }
     }
 
+    /// Each source down ([`Down`]) that sends samples again is back: the log says so, and how long after
+    /// it first failed (`start_ms`: the first poll, for one that failed before it).
+    fn say_back(&mut self, now_ms: f64, start_ms: f64) {
+        for i in 0..self.stats.len() {
+            let down = {
+                let mut s = self.stats[i].lock().unwrap();
+                match s.down {
+                    Some(d) if s.samples != d.samples => s.down.take().unwrap(),
+                    _ => continue,
+                }
+            };
+            // (None before: it had failed from the start.)
+            let again = if down.samples > 0 { "again " } else { "" };
+            let since_ms = if down.since_s > 0.0 { down.since_s * 1000.0 } else { start_ms };
+            let after = crate::log::span(Duration::from_secs_f64((now_ms - since_ms).max(0.0) / 1000.0));
+            self.records.push(Record::text(Level::Info, None, format!("{}: connected {again}after {after}", self.source_title(i))));
+        }
+    }
+
     /// Once a minute, each live source's losses by where and how its decoding kept up, in the log
     /// when there's something to say ([`minute_summary`]): its losses to now, and the windows that
     /// closed in it (each window is the status's, whole: one under way goes in the next minute).
@@ -1311,15 +1372,24 @@ impl Session {
         self.caller.add(Duration::from_secs_f64(ms.max(0.0) / 1000.0));
     }
 
-    pub fn source_error(&mut self, source: usize, error: &str) {
+    /// Source `source` failed with `error`; `retry`: it's tried again this long after (none: it isn't). It's
+    /// down until its samples come again ([`Down`]).
+    pub fn source_error(&mut self, source: usize, error: &str, retry: Option<Duration>) {
         self.meas.meter(source).errors += 1;
+        let now_s = self.meas.now();
+        let retry_s = retry.map(|r| now_s + r.as_secs_f64());
         {
             let mut s = self.stats[source].lock().unwrap();
             s.errors += 1;
             s.last_error = Some(error.to_string());
-            s.last_error_s = self.meas.now();
+            s.last_error_s = now_s;
+            let samples = s.samples;
+            let since_s = s.down.map_or(now_s, |d| d.since_s);
+            s.down = Some(Down { since_s, samples, retry_s });
         }
-        let text = format!("{}: {error}", self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source)));
+        // (The log says when it's tried again; its status has the time, its error and problem the error alone.)
+        let then = retry.map_or(String::new(), |r| format!("; trying again in {}", crate::log::span(r)));
+        let text = format!("{}: {error}{then}", self.source_title(source));
         self.log.push(LogLine { time_s: self.engine.status().now_s, kind: "error".into(), text: text.clone(), ..Default::default() });
         self.records.push(Record::text(Level::Error, None, text));
     }
@@ -1330,14 +1400,24 @@ impl Session {
         self.meas.set_tuned(source);
     }
 
+    /// What source `source` is called in the log ([`Source::title`](crate::config::Source::title)).
+    fn source_title(&self, source: usize) -> String {
+        self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source))
+    }
+
     /// Source `source`'s radio released (closed while recording goes on, so it can be swapped or
     /// looked at) or, `released` false, resumed: the status shows it and the log says so. To the
     /// engine it's a radio gone quiet, as an unplugged one is.
     pub fn source_released(&mut self, source: usize, released: bool) {
         let Some(st) = self.stats.get(source) else { return };
-        st.lock().unwrap().released = released;
+        {
+            let mut s = st.lock().unwrap();
+            s.released = released;
+            // (Taken back: "resumed" is what's said.)
+            s.down = None;
+        }
         self.meas.released(source, released);
-        let title = self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source));
+        let title = self.source_title(source);
         let text = if released { format!("{title}: radio released (Resume opens it again)") } else { format!("{title}: radio resumed") };
         self.records.push(Record::text(Level::Info, None, text));
     }
@@ -1362,7 +1442,7 @@ impl Session {
     /// within its range here), which the log says and the status shows.
     pub fn source_gain(&mut self, source: usize, asked: &str, set: Option<String>) {
         if let Some(set) = &set {
-            let text = format!("{}: gain {asked} is set as {set} (the radio's nearest)", self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source)));
+            let text = format!("{}: gain {asked} is set as {set} (the radio's nearest)", self.source_title(source));
             self.records.push(Record::text(Level::Info, None, text));
         }
         if let Some(s) = self.stats.get(source) {
@@ -1378,7 +1458,7 @@ impl Session {
         if st.opened.as_ref() == Some(&radio) {
             return;
         }
-        let title = self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source));
+        let title = self.source_title(source);
         let what = radio.to_string();
         if !what.is_empty() {
             self.records.push(Record::text(Level::Info, None, format!("{title}: opened {what}")));
@@ -1402,6 +1482,7 @@ impl Session {
     pub fn poll(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         let start = *self.start_ms.get_or_insert(now_ms);
         self.steer_clocks();
+        self.say_back(now_ms, start);
         self.meas.set_now(now_ms / 1000.0);
         self.fill_quiet(now_ms);
         self.set_taps();
@@ -1429,7 +1510,9 @@ impl Session {
                 (cfg.short_name_of(system).unwrap_or("conv").to_string(), site.and_then(|s| sites.get(s as usize)).map_or(String::new(), |s| s.1.clone()))
             };
             let facts = || source_facts(cfg, engine, stats, now_ms / 1000.0);
-            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, out);
+            let share = &self.share;
+            let updates = || share.problems(cfg.systems.iter().map(|s| (s.id, s.short_name.as_str())));
+            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, &updates, out);
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
@@ -1467,13 +1550,12 @@ impl Session {
             if let Some(p) = busiest {
                 self.load = p / 100.0;
             }
+            self.follow_finding();
             // (Once its windows have closed, so a minute's summary has the one that ended with it.)
             self.sum_up_minutes(now_ms);
             out.extend(self.records.drain(..).map(Output::Log));
             self.flush_log(out);
-            if self.heard.take_unshown() {
-                out.push(Output::Message(ToClient::Heard { heard: self.heard.json() }));
-            }
+            out.extend(self.meas.shared().changed_lists().map(Output::Message));
             if self.plugin_topics.status && now_ms - self.last_plugin_status_ms >= 5000.0 {
                 self.last_plugin_status_ms = now_ms;
                 self.forget_stopped(now_ms);
@@ -1495,6 +1577,7 @@ impl Session {
             self.handle(ev, out);
         }
         self.meas.stop(&self.engine, out);
+        self.meas.shared().busy.store(false, Ordering::Relaxed);
         self.flush(out);
     }
 
@@ -1567,12 +1650,6 @@ impl Session {
         })
     }
 
-    /// Preload the codes conventional frequencies carried before (what
-    /// [`Saved::Heard`] gave, saved as [`Session::HEARD_FILE`]).
-    pub fn load_heard(&mut self, json: &str) {
-        self.heard = HeardCodes::load(json);
-    }
-
     /// What's kept between runs that is due to be written now ([`crate::saving`]
     /// says when each is); `all`: everything that changed (the recording's end).
     pub fn due(&mut self, now_ms: f64, all: bool) -> Vec<Saved> {
@@ -1589,7 +1666,7 @@ impl Session {
             }
         }
         if due.minute {
-            out.extend(self.heard.take_unsaved().map(Saved::Heard));
+            out.extend(self.meas.shared().unsaved_lists());
             out.extend(self.tune_unsaved().map(Saved::Tune));
         }
         if due.registry {
@@ -1608,9 +1685,6 @@ impl Session {
     pub fn save_registry_every(&mut self, ms: f64) {
         self.saving.registry_every_ms = Some(ms);
     }
-
-    /// The file name (beside the config) the codes are kept in.
-    pub const HEARD_FILE: &'static str = "conventional.heard.json";
 
     /// The voice channels' tapes finished since last asked.
     pub fn take_voice_tapes(&self) -> Vec<trunk_core::trunk::tape::VoiceTape> {
@@ -1696,7 +1770,9 @@ impl Session {
             }
             let Some(ev) = self.share.evidence(&sys.short_name) else { continue };
             let tgs = systems.iter().find(|y| y.short_name == sys.short_name).map(|y| &y.talkgroups);
-            if let Some((observation, site_names)) = crate::share::observation(&self.recorder_id, concat!("trunk-pro/", env!("CARGO_PKG_VERSION")), sys, &sites, ev, tgs) {
+            let origins = self.tg_origins.get(&sys.id);
+            let origin = |n: u32| origins.and_then(|o| o.get(&n).copied());
+            if let Some((observation, site_names)) = crate::share::observation(&self.recorder_id, concat!("trunk-pro/", env!("CARGO_PKG_VERSION")), sys, &sites, ev, tgs, &origin) {
                 out.push(Output::Share { short_name: sys.short_name.clone(), observation, site_names });
             }
         }
@@ -2085,7 +2161,12 @@ impl Session {
             self.meas.observe(&ev, self.system_id(sys), &name, site, &self.engine, out);
         }
         match ev {
+            Event::Found(h) => {
+                let ms = self.wall(self.engine.status().now_s) * 1000.0;
+                self.meas.shared().found_signal(&h, ms);
+            }
             Event::Message { site, msg: m } => {
+                self.meas.shared().told_of(m.freq_hz);
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
                 if let Some((unit, what)) = m.unit_what() {
@@ -2152,7 +2233,7 @@ impl Session {
             }
             Event::ConvSkipped { freq_hz, code } => {
                 let ms = self.wall(self.engine.status().now_s) * 1000.0;
-                self.heard.note(freq_hz, &code, false, ms);
+                self.meas.shared().heard.lock().unwrap().note(freq_hz, &code, false, ms);
             }
             Event::Concluded(k) => {
                 // Trunk Recorder's layout: <shortName>/<year>/<month>/<day>/, local time; or the system's filename format.
@@ -2171,7 +2252,7 @@ impl Session {
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
-                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), record: k.record, call: k.call });
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {
@@ -2302,7 +2383,7 @@ impl Session {
     /// `call_num`: what a saved call counts, now it is one.
     pub fn saved(&mut self, call: &Call, call_num: u64, path: &str, bytes: u64) {
         if let Some(code) = heard_code(call) {
-            self.heard.note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
+            self.meas.shared().heard.lock().unwrap().note(call.freq_hz, &code, true, self.wall_of(call.start_s, call.start_s) * 1000.0);
         }
         let name = self.system_name(call.system).to_string();
         self.meas.call_saved(&name, self.system_id(call.system), call_num, path, bytes);
@@ -2381,6 +2462,8 @@ impl Session {
                         "queuePct": ss.reading.and_then(|r| r.queue_pct(ss.room)).map(|p| (p * 10.0).round() / 10.0),
                         "waitedMs": ss.reading.filter(|_| ss.room > 0).map(|r| r.peak.waited_ms.round()),
                         "errors": ss.errors, "lastError": recent, "lastErrorS": recent.filter(|_| ss.last_error_s > 0.0).map(|_| ss.last_error_s.round()), "ended": ss.ended,
+                        // Down (failed, no samples since): since when, and when it's tried again (none: not, or now).
+                        "downS": ss.down.map(|d| d.since_s.round()), "retryS": ss.down.and_then(|d| d.retry_s).filter(|&t| t > self.meas.now()).map(f64::round),
                         "released": ss.released,
                         "errorPpm": tune.error_ppm, "tunePpm": tune.applied_ppm, "tuneSeeded": tune.seeded,
                         // The ppm that removes the error: it was measured against the ppm this run opened the radio with.
@@ -2960,6 +3043,44 @@ mod loss_tests {
         // Its counts start again (another control channel): afresh.
         assert_eq!(decode_rate(&mut at, &y(190.0, 28.0, 10)), None);
         assert_eq!(at, (190.0, 28.0, 10));
+    }
+
+    /// A share says where each talkgroup row came from, as the list's row says, whatever is
+    /// done to it: one named by hand is the user's; one only ignored is still its source's.
+    #[test]
+    fn talkgroup_rows_keep_their_origins_for_shares() {
+        use trunk_core::trunk::{Origin, OriginKind};
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 858000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [{ "id": 1, "shortName": "dcfd", "type": "p25", "sites": [{ "name": "north", "controlChannelsHz": [857_987_500.0] }] }]
+        }))
+        .unwrap();
+        let id = cfg.systems[0].id;
+        let mut rows = trunk_core::trunk::parse_rows("Decimal,Alpha Tag\n101,Fire\n102,EMS\n");
+        rows[0].origin = Some(Origin { kind: OriginKind::RadioReference, name: String::new(), at: 1 });
+        let names: crate::config::NameLists = [(id, crate::config::SystemNames { talkgroups: rows.clone(), ..Default::default() })].into();
+        let mut s = Session::new(cfg, &names, EPOCH, &|_| None, |_| 0).unwrap();
+        let origin = |s: &Session, n: u32| s.tg_origins.get(&id).and_then(|o| o.get(&n).copied());
+        assert_eq!((origin(&s, 101), origin(&s, 102)), (Some(OriginKind::RadioReference), None));
+        rows[1].origin = Some(Origin { kind: OriginKind::File, name: "dcfd.csv".into(), at: 2 });
+        s.set_talkgroups(id, &rows);
+        assert_eq!(origin(&s, 102), Some(OriginKind::File));
+        let edits: [(u32, &[(&str, &str)], Option<OriginKind>); 6] = [
+            (101, &[("Ignore", "x")], Some(OriginKind::RadioReference)),
+            (101, &[("Alpha Tag", "Fire"), ("Ignore", "")], Some(OriginKind::RadioReference)),
+            (102, &[("Ignore", "x")], Some(OriginKind::File)),
+            (101, &[("Alpha Tag", "Fire Dispatch")], Some(OriginKind::Edited)),
+            (102, &[("Description", "Ambulances"), ("Ignore", "")], Some(OriginKind::Edited)),
+            (103, &[("Alpha Tag", "Police")], Some(OriginKind::Edited)),
+        ];
+        for (n, cells, want) in edits {
+            let row = trunk_core::trunk::edit_rows(&mut rows, n, cells, &Origin::edited(3));
+            assert_eq!(row.as_ref().and_then(|r| r.origin.as_ref()).map(|o| o.kind), want, "{n} {cells:?}: the list's row");
+            s.set_talkgroup(id, n, row);
+            assert_eq!(origin(&s, n), want, "{n} {cells:?}: the share's");
+        }
+        s.set_talkgroup(id, 101, None);
+        assert_eq!(origin(&s, 101), None);
     }
 
     /// Plugins are told the decode rate as it was last judged over the air, the figure the log
@@ -3644,7 +3765,7 @@ mod patch_tests {
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let named = |number: u32, tag: &str| trunk_core::trunk::Talkgroup { number, alpha_tag: tag.into(), ..Default::default() };
         let system = s.system_id(0);
-        s.set_talkgroup(system, 202, Some(named(202, "EMS")));
+        s.set_talkgroup(system, 202, Some(trunk_core::trunk::TalkgroupRow { tg: named(202, "EMS"), ..Default::default() }));
         let patched = Call { talkgroup: 101, talkgroup_info: Some(named(101, "Fire Dispatch")), patched_talkgroups: vec![101, 202, 303], ..Default::default() };
         let info = s.call_info(&patched);
         assert_eq!(info.patched_talkgroups, [101, 202, 303]);
@@ -3807,6 +3928,63 @@ mod tone_tests {
         assert_eq!((get("sys/wood/notSaved"), get("sys/wood/notSaved/why/writeFailed"), get("sys/wood/notSaved/why/noData")), (Some(2), Some(1), Some(1)), "its system's is the sum");
     }
 
+    /// A source that failed says when its samples come, once, how long after its first failure, and whether
+    /// it had sent any before; not one resumed (that's said), nor one that never failed. While it's down,
+    /// its status says since when and when it's tried again, and the log line when; the error itself
+    /// is the error alone.
+    #[test]
+    fn a_source_back_after_failing_says_so() {
+        const EPOCH: f64 = 1.75e12;
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "name": "County" }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), EPOCH, &|_| None, |_| 0).unwrap();
+        // What the log says by `at` s; `samples`: some came.
+        let by = |s: &mut Session, at: f64, samples: bool| {
+            if samples {
+                s.push_iq(0, IqSlice::U8(&[128; 4096]), 0, EPOCH + at * 1000.0);
+            }
+            let mut out = Vec::new();
+            s.poll(EPOCH + at * 1000.0, &mut out);
+            out.into_iter().filter_map(|o| if let Output::Log(r) = o { Some(r) } else { None }).filter(|r| format!("{r:?}").contains("connected")).collect::<Vec<_>>()
+        };
+        let back = |x: &str| vec![Record::text(Level::Info, None, format!("Source 1 (County): connected {x}"))];
+        let status = |s: &Session| {
+            let v = s.status_message(0.0).to_value();
+            let src = &v["sources"][0];
+            (src["downS"].clone(), src["retryS"].clone(), src["lastError"].clone())
+        };
+        s.source_error(0, "not there", None);
+        assert_eq!(by(&mut s, 1.0, false), []);
+        assert_eq!(by(&mut s, 4.0, true), back("after 3 s"), "failed from the start: not again");
+        assert_eq!(by(&mut s, 5.0, true), [], "once");
+        assert_eq!(status(&s).0, json!(null), "up");
+        s.source_error(0, "dropped", Some(Duration::from_secs(4)));
+        let t = EPOCH / 1000.0 + 5.0;
+        assert_eq!(status(&s), (json!(t), json!(t + 4.0), json!("dropped")), "down since, tried again at, the error alone");
+        let said: Vec<_> = s.records.iter().map(|r| format!("{r:?}")).filter(|r| r.contains("dropped")).collect();
+        assert!(said.iter().any(|r| r.contains("Source 1 (County): dropped; trying again in 4 s")), "{said:?}");
+        assert_eq!(by(&mut s, 6.0, false), []);
+        s.source_error(0, "not there", Some(Duration::from_secs(8)));
+        assert_eq!(by(&mut s, 50.0, false), []);
+        assert_eq!(status(&s).0, json!(t), "from its first failure in a row");
+        assert_eq!(status(&s).1, json!(null), "its try is past: being tried");
+        // Its problem lasts while it's down, however long the tries between take; once back, a minute after its last error.
+        let error = |s: &Session| s.meas.problems().iter().any(|p| p.what.kind() == "radioError");
+        assert_eq!(by(&mut s, 120.0, false), []);
+        assert!(error(&s), "not back yet");
+        assert_eq!(by(&mut s, 126.0, true), back("again after 2 min"), "from the first failure");
+        assert_eq!(by(&mut s, 128.0, true), []);
+        assert!(!error(&s), "back");
+        s.source_error(0, "dropped", None);
+        assert_eq!(by(&mut s, 130.0, false), []);
+        s.source_released(0, true);
+        s.source_released(0, false);
+        assert_eq!(by(&mut s, 140.0, true), [], "resumed");
+    }
+
     /// A source's series go by the radio it opened, known as it opens: two that say one serial go by
     /// their numbers; one resumed onto another radio goes by that one, its meter's totals from 0.
     #[test]
@@ -3830,6 +4008,45 @@ mod tone_tests {
         assert_eq!(keys(&s), (Some("src/rtlsdr-00000001".into()), Some("src/rtlsdr-00000300".into())), "resumed onto another radio");
         let status = s.status_message(0.0).to_value();
         assert_eq!((&status["sources"][1]["key"], &status["sources"][1]["device"]), (&json!("src/rtlsdr-00000300"), &json!({ "kind": "rtlsdr", "serial": "00000300" })));
+    }
+
+    /// A share that keeps failing is a problem of its system's in the `stats` message, a suggestion, and an
+    /// event; taken, it's gone.
+    #[test]
+    fn a_share_that_keeps_failing_is_its_systems_problem() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 855000000, "rateHz": 2400000 }],
+            "systems": [{ "id": 4, "shortName": "dcfd", "type": "p25", "enabled": true, "share": true, "sites": [{ "enabled": true, "controlChannelsHz": [855200000] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let mut t = 1.75e12;
+        let mut told = |s: &mut Session| {
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                t += 1000.0;
+                s.poll(t, &mut out);
+            }
+            let (mut now, mut events) = (Value::Null, Vec::new());
+            for m in out.iter().filter_map(|o| if let Output::Message(m) = o { Some(m) } else { None }) {
+                match m {
+                    ToClient::Stats { problems, .. } => now = json!(problems.iter().filter(|p| p.what.kind() == "updateFailing").collect::<Vec<_>>()),
+                    ToClient::MonitorEvent(b) if b["problem"]["what"]["kind"] == "updateFailing" => events.push(format!("{} {}", b["kind"].as_str().unwrap(), b["system"].as_str().unwrap())),
+                    _ => {}
+                }
+            }
+            (now, events)
+        };
+        for _ in 0..2 {
+            s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        }
+        assert_eq!(told(&mut s), (json!([]), vec![]));
+        s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        let (now, events) = told(&mut s);
+        assert_eq!((&now[0]["about"], &now[0]["level"], &now[0]["what"]), (&json!({ "of": "system", "id": 4 }), &json!("info"), &json!({ "kind": "updateFailing", "service": "directory", "error": "HTTP 500" })));
+        assert_eq!(events, ["problem dcfd"]);
+        s.share_done("dcfd", 1.75e12, Ok(None));
+        assert_eq!(told(&mut s), (json!([]), vec!["problemGone dcfd".to_string()]));
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
@@ -3856,7 +4073,7 @@ mod tone_tests {
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
-                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
+                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &Vec::new, &mut out);
                 kinds.extend(out.iter().filter_map(|o| match o {
                     Output::Message(ToClient::MonitorEvent(b)) => Some((format!("{}:{}", b["kind"].as_str().unwrap_or(""), b["problem"]["what"]["kind"].as_str().unwrap_or("")), b["problem"]["what"].get("peakDb").cloned())),
                     _ => None,

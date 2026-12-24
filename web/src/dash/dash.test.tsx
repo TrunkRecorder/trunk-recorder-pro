@@ -4,11 +4,11 @@ import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
+import { defaultConfig, newConventional, newSoapy, newSystem, normalizeSystem } from "../config.ts";
 import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
-import { coverage, dashSystems, highest, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
+import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
 import type { AdjacentSite, CallEntry, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
@@ -917,6 +917,31 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   assert.match(text(renderToString(<RfPage />)), /LNA 24 · VGA 30 · amp/);
 });
 
+test("RF: a stream that's down says for how long and when it's tried again, not in its error", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 1, type: "stream", url: "https://feed.example/county", centerHz: 0, rateHz: 16_000, ppm: 0 }];
+  running(c, []);
+  const now = Date.now() / 1000;
+  const status = (more: Partial<SourceStatus>) =>
+    transport.onMessage({
+      type: "status",
+      status: { systems: [], recording: 0 } as unknown as EngineStatus,
+      sources: [{ index: 0, id: 1, label: "feed.example", centerHz: 0, rateHz: 16_000, rateMeasured: 0, dropped: 0, errors: 3, lastError: "the server answered 404 Not Found", ended: false, settings: c.sources[0], ...more }],
+      load: 0,
+      calls: [],
+    });
+  setView("rf");
+  status({ downS: now - 125, retryS: now + 8 });
+  const t = text(renderToString(<RfPage />));
+  assert.match(t, /Down 2 m/);
+  assert.match(t, /Retry in [78] s/);
+  assert.match(t, /the server answered 404 Not Found(?! ;)/);
+  status({ downS: now - 125, retryS: null });
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Retry in/, "being opened now");
+  status({ downS: null, retryS: null });
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Down \d/, "back");
+});
+
 test("RF: a source's rate is marked off when the recorder says so, not by the page's own sum", () => {
   const c = defaultConfig();
   c.sources = [{ id: 1, type: "hackrf", serial: "", centerHz: 851_000_000, rateHz: 8_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 }];
@@ -1243,6 +1268,22 @@ test("Events: the page lists every event kept, by system and kind, and Lately an
   assert.doesNotMatch(page, /Elsewhere/);
   setView("radio", "other");
   assert.doesNotMatch(text(renderToString(<RadioPage />)), /Control channel lost/, "not another system's");
+});
+
+test("Events: an update from a service that keeps failing is listed, and turns no light", () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ id: 1, shortName: "dcfd", type: "p25", controlChannelsHz: [855e6] })];
+  running(c, []);
+  const failing = (service: "directory" | "radioReference") => problem("system", 1, "info", { kind: "updateFailing", service, error: "HTTP 500" });
+  problems();
+  const light = pageHealth(snapshot()).radio.level;
+  problems(failing("directory"), failing("radioReference"));
+  assert.equal(pageHealth(snapshot()).radio.level, light, "a suggestion, not a warning");
+  assert.ok(!sameProblem(failing("directory"), failing("radioReference")), "each service's is its own");
+  assert.ok(sameProblem(failing("directory"), failing("directory")));
+  const told = eventText({ type: "monitorEvent", t: 0, level: "info", kind: "problem", problem: failing("radioReference"), system: "dcfd" });
+  assert.equal(told, "dcfd: Updates from RadioReference keep failing: HTTP 500");
+  assert.equal(problemText(snapshot(), failing("directory")), "Sharing with the directory keeps failing: HTTP 500");
 });
 
 test("Events: the browser keeps the newest of the heard and of the rest, each as many as the recorder", () => {

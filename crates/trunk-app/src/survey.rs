@@ -14,16 +14,21 @@
 //! The platform drives it: [`SurveySession::survey`]'s commands tune the
 //! radio; samples and tune confirmations go back in.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
+use trunk_core::identify::{Kind, Receivers};
 use trunk_core::sitecheck::{self, Site};
-use trunk_core::survey::{Command, GainState, HzRange, Kind, Receivers, ScanRange, Stage, Survey, SurveyConfig, BANDS};
+use trunk_core::survey::{Command, GainState, HzRange, ScanRange, Stage, Survey, SurveyConfig, BANDS};
 
 use crate::config::{Config, SiteIdentity, Source, SourceKind};
+use crate::found::Reading;
 use crate::place::{busiest_window, Placing, Weighted};
 use crate::protocol::ToClient;
 #[cfg(test)]
 use crate::config::DEFAULT_GUARD_HZ;
 use crate::session::Output;
+use crate::stats::Shared;
 
 /// The R820T / R828D gains worth trying (19.7 to 49.6 dB), by place in its table ([`crate::gain::R82XX_DB`]).
 const RTL_GAINS: [usize; 7] = [11, 15, 18, 21, 23, 26, 28];
@@ -47,6 +52,9 @@ pub struct Request {
     /// Step the gain while monitoring (RTL-SDR).
     pub find_gain: bool,
     pub look_for: Option<LookFor>,
+    /// Go on scanning till it's stopped, for the signals that come and go ([`Survey::repeating`]). Not when looking
+    /// for a system: that is judged by one look at each frequency.
+    pub repeat: bool,
     /// CPU cores the probes may use (the platform's to say).
     pub threads: usize,
 }
@@ -113,6 +121,7 @@ impl Request {
             ranges,
             find_gain: v["findGain"].as_bool().unwrap_or(true),
             look_for: LookFor::from_json(&v["lookFor"]),
+            repeat: v["repeat"].as_bool().unwrap_or(false),
             threads: 1,
         }
     }
@@ -229,8 +238,13 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     Ok(sc)
 }
 
+/// An unidentified carrier this strong is shown, dB over the noise.
+const SHOWN_DB: f64 = 6.0;
+
 pub struct SurveySession {
     survey: Survey,
+    /// Where what it finds goes ([`crate::found`], [`crate::heard`]).
+    shared: Arc<Shared>,
     source: usize,
     /// The spare radio scanned with, for the interface ("RTL-SDR SN 200"); None: source `source`.
     spare: Option<String>,
@@ -247,10 +261,23 @@ pub struct SurveySession {
 
 impl SurveySession {
     pub fn new(cfg: &Config, req: &Request) -> Result<SurveySession, String> {
+        SurveySession::on(Shared::new(), cfg, req)
+    }
+
+    /// A scan whose finds go on `shared`'s lists. [`SurveySession::end`] it when it's over.
+    pub fn on(shared: Arc<Shared>, cfg: &Config, req: &Request) -> Result<SurveySession, String> {
         let sc = survey_config(cfg, req)?;
         let src = req.radio(cfg)?;
+        shared.recall_own(cfg);
+        let survey = if req.repeat && req.look_for.is_none() {
+            let of = shared.clone();
+            Survey::repeating(sc, Arc::new(move |hz| of.want(hz)))
+        } else {
+            Survey::new(sc)
+        };
         Ok(SurveySession {
-            survey: Survey::new(sc),
+            survey,
+            shared,
             source: req.source,
             spare: req.radio.as_ref().map(Source::label),
             look_for: req.look_for.clone(),
@@ -269,6 +296,41 @@ impl SurveySession {
         &mut self.survey
     }
 
+    /// Scan again from the start: what's found so far is kept.
+    pub fn rescan(&mut self) {
+        self.shared.end_scan();
+        self.survey().rescan();
+    }
+
+    /// It's over: what it found is kept, and told (to `out`).
+    pub fn end(&mut self, now_ms: f64, out: &mut Vec<Output>) {
+        self.tell_heard(now_ms);
+        self.tell_found(now_ms);
+        self.shared.end_scan();
+        out.extend(self.shared.changed_lists().map(Output::Message));
+    }
+
+    /// What a scan kept going has heard since, to the list.
+    fn tell_heard(&mut self, now_ms: f64) {
+        for h in self.survey.take_heard() {
+            self.shared.found_signal(&h, now_ms);
+        }
+    }
+
+    /// What it has found so far, each where it is once the radio's error is taken off.
+    fn readings(&self) -> impl Iterator<Item = Reading> + '_ {
+        let s = &self.survey;
+        s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB).map(|c| {
+            let r = Reading::new(&c.signal, c.snr_db, c.width_hz);
+            Reading { freq_hz: s.corrected(c.signal.freq_hz).unwrap_or(c.signal.freq_hz), ..r }
+        })
+    }
+
+    /// What it has found so far, to the list.
+    fn tell_found(&self, now_ms: f64) {
+        self.shared.scan_found(self.readings(), now_ms);
+    }
+
     /// Take the survey's next radio command.
     pub fn command(&mut self) -> Option<Command> {
         self.survey.command()
@@ -279,23 +341,14 @@ impl SurveySession {
         self.changed = true;
     }
 
-    /// What to look licenses up for: the monitored system's control
-    /// channels first (the ones that name it), then the signals found, the
-    /// strongest first (not the weak unknown ones).
+    /// What to look licenses up for ([`crate::licenses::of_signals`]).
     pub fn heard(&self) -> Vec<crate::licenses::Signal> {
-        let s = &self.survey;
-        let mut out: Vec<crate::licenses::Signal> = Vec::new();
-        if let Some(m) = s.system() {
-            out.extend(m.advertised_hz.into_iter().chain(m.secondary.iter().copied()).map(|f| crate::licenses::Signal { freq_hz: f as f64, width_hz: None }));
-        }
-        let mut cands: Vec<_> = s.candidates().iter().filter(|c| c.kind != Kind::Other || c.snr_db >= 10.0).collect();
-        cands.sort_by(|a, b| (a.kind == Kind::Other).cmp(&(b.kind == Kind::Other)).then(b.snr_db.total_cmp(&a.snr_db)));
-        out.extend(cands.iter().map(|c| crate::licenses::Signal { freq_hz: s.corrected(c.freq_hz).unwrap_or(c.freq_hz), width_hz: Some(c.width_hz) }));
-        out
+        let controls: Vec<f64> = self.survey.system().map_or_else(Vec::new, |m| m.advertised_hz.iter().chain(&m.secondary).map(|&f| f as f64).collect());
+        crate::licenses::of_signals(&controls, self.readings())
     }
 
-    /// A snapshot every 400 ms of wall clock (at once after a stage change),
-    /// the spectrum every 150 ms.
+    /// A snapshot every 400 ms (at once after a stage change), with the found list when it
+    /// changed; the spectrum every 150 ms. `now_ms`: Unix ms.
     pub fn poll(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         if now_ms - self.last_spec_ms >= 150.0 {
             self.last_spec_ms = now_ms;
@@ -304,10 +357,13 @@ impl SurveySession {
                 out.push(Output::Message(ToClient::SurveySpectrum { source: self.source, center_hz: center, rate_hz: self.survey.rate_hz(), bins }));
             }
         }
+        self.tell_heard(now_ms);
         if self.changed && now_ms - self.last_ms >= 400.0 {
             self.last_ms = now_ms;
             self.changed = false;
             out.push(Output::Message(ToClient::Survey(crate::protocol::body(self.snapshot()))));
+            self.tell_found(now_ms);
+            out.extend(self.shared.changed_lists().map(Output::Message));
         }
     }
 
@@ -318,17 +374,15 @@ impl SurveySession {
             .candidates()
             .iter()
             // (A frequency looked for is shown whatever it showed: a site check needs its quiet ones.)
-            .filter(|c| c.target.is_some() || c.kind != Kind::Other || c.snr_db >= 6.0)
+            .filter(|c| c.target.is_some() || c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB)
             .map(|c| {
-                json!({
-                    "freqHz": c.freq_hz.round(), "correctedHz": s.corrected(c.freq_hz).map(f64::round), "band": c.band, "snrDb": (c.snr_db * 10.0).round() / 10.0,
-                    "widthHz": c.width_hz.round(), "kind": c.kind.as_str(), "label": c.kind.label(), "frames": c.frames, "good": c.good, "bad": c.bad,
-                    "modulation": c.modulation, "identity": id(&c.identity),
-                    "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
-                    "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
-                    "tetra": c.tetra.map(|t| json!({ "mainHz": t.main_hz.map(f64::round) })),
-                    "targetHz": c.target, "up": c.up.map(|u| (u * 100.0).round() / 100.0),
-                })
+                let x = &c.signal;
+                let mut v = Reading::new(x, c.snr_db, c.width_hz).json();
+                v["correctedHz"] = json!(s.corrected(x.freq_hz).map(f64::round));
+                v["band"] = json!(c.band);
+                v["targetHz"] = json!(c.target);
+                v["up"] = json!(c.up.map(|u| (u * 100.0).round() / 100.0));
+                v
             })
             .collect();
         let monitor = s.system().map(|m| {
@@ -352,7 +406,7 @@ impl SurveySession {
                 })),
             })
         });
-        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center }));
+        let progress = s.progress().map(|(hop, hops, band, center)| json!({ "hop": hop, "hops": hops, "band": band, "centerHz": center, "pass": s.pass() }));
         json!({
             "type": "survey",
             "stage": match s.stage() { Stage::Scanning => "scanning", Stage::Monitoring => "monitoring", Stage::Done => "done" },

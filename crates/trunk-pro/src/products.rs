@@ -17,7 +17,7 @@ use trunk_core::trunk::SystemId;
 use trunk_recorder_plugin::{CallRecord, Product, ProductCall};
 
 use crate::db::Change;
-use crate::plugins::delay::Subject;
+use crate::plugins::subject::Subject;
 use crate::runtime::Ctx;
 use crate::runtime::publish_on;
 
@@ -76,7 +76,7 @@ impl Products {
         if p.kind().is_empty() {
             return;
         }
-        p.by = crate::plugins::parse_label(label).0.to_string();
+        p.by = trunk_app::config::CopyId::parse(label).0.to_string();
         if p.time <= 0.0 {
             p.time = crate::clock::unix_s();
         }

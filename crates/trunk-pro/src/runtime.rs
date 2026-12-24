@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Local, Offset, TimeZone};
 use serde_json::Value;
 use tokio::sync::broadcast;
-use trunk_app::protocol::{body, Audience, DroppedCall, ToClient};
+use trunk_app::protocol::{body, Audience, DroppedCall, Frame, ToClient};
 use trunk_app::saving::Saved;
 use trunk_recorder_plugin::Topic;
 use trunk_app::{Feeder, Output, Session};
@@ -36,47 +36,91 @@ use crate::radio::{airspy, bladerf, hackrf, rtl, soapy, spyserver, stream, uhd};
 use crate::sdr::{self, Block, Control, Gain, Inbox, SoapyGain, SourceMsg};
 use trunk_app::gain::hackrf_stages;
 
+/// A message's JSON as the connections are sent it: made once for all of them, and
+/// compressed at most once, by the first that asked for that ([`Frame::DeflatedText`]).
+pub struct Said {
+    text: String,
+    deflated: std::sync::OnceLock<Option<axum::body::Bytes>>,
+}
+
+impl Said {
+    /// Its compressed frame, made now if no connection has wanted it yet; none: it's
+    /// short enough to go as text.
+    pub fn deflated(&self) -> Option<&axum::body::Bytes> {
+        self.deflated.get_or_init(|| Frame::deflated(&self.text).map(Into::into)).as_ref()
+    }
+
+    /// Whether [`Said::deflated`] has nothing left to make.
+    pub fn deflate_made(&self) -> bool {
+        self.text.len() <= Frame::DEFLATE_OVER || self.deflated.get().is_some()
+    }
+}
+
+impl From<String> for Said {
+    fn from(text: String) -> Said {
+        Said { text, deflated: Default::default() }
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::ops::Deref for Said {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 /// A message for the connected browsers, serialized once for all of them.
 pub enum Out {
     /// For every connection.
-    Text(String),
+    Text(Said),
     /// Only for connections with control access ([`Audience::Control`]).
-    Control(String),
+    Control(Said),
     /// As it is, and as a listen-only connection sees it: the config, and the host's figures
     /// without where on the computer things are kept ([`crate::access::view`]).
-    Split { full: String, listen: String },
+    Split { full: Said, listen: Said },
     /// Only for browsers that subscribed to `topic` (see [`trunk_app::stats::Topics`]).
-    Topic { topic: String, text: String },
+    Topic { topic: String, text: Said },
     /// Live audio (binary frame) for talkgroup `tg` of the system with short
     /// name `short_name` (the frame carries the system's number this run);
     /// `opus`: the same as a type 3 frame for connections that asked for Opus (none: not made, they
     /// get `frame`; empty: no whole packet yet, they get nothing);
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
-    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<String> },
-    /// The recorder is quitting: every connection is told, then closed.
+    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
+    /// The recorder is quitting: every connection is closed, saying so ([`trunk_app::protocol::Closing::Quit`]).
     Quit,
 }
 
 impl Out {
     /// `m`, as each kind of connection may hear it.
     pub fn of(m: &ToClient) -> Out {
+        let json = |m: &ToClient| Said::from(m.to_json());
         match m {
-            ToClient::Quit => Out::Quit,
             ToClient::Config { config, version } => {
                 let listen = ToClient::Config { config: Box::new(crate::access::view::listen_config(config)), version: *version };
-                Out::Split { full: m.to_json(), listen: listen.to_json() }
+                Out::Split { full: json(m), listen: json(&listen) }
             }
             ToClient::Host(body) => {
                 let listen = ToClient::Host(crate::access::view::listen_host(body));
-                Out::Split { full: m.to_json(), listen: listen.to_json() }
+                Out::Split { full: json(m), listen: json(&listen) }
             }
             ToClient::MonitorEvent(body) => match crate::access::view::listen_event(body) {
-                Some(listen) => Out::Split { full: m.to_json(), listen: ToClient::MonitorEvent(listen).to_json() },
-                None => Out::Control(m.to_json()),
+                Some(listen) => Out::Split { full: json(m), listen: json(&ToClient::MonitorEvent(listen)) },
+                None => Out::Control(json(m)),
             },
-            _ if m.audience() == Audience::Control => Out::Control(m.to_json()),
-            _ => Out::Text(m.to_json()),
+            // (Each second: made twice only when there's something of theirs in it.)
+            ToClient::Stats { t, values, problems } => match crate::access::view::listen_stats(problems) {
+                Some(problems) => Out::Split { full: json(m), listen: json(&ToClient::Stats { t: *t, values: values.clone(), problems }) },
+                None => Out::Text(json(m)),
+            },
+            _ if m.audience() == Audience::Control => Out::Control(json(m)),
+            _ => Out::Text(json(m)),
         }
     }
 }
@@ -91,7 +135,7 @@ pub fn publish(hub: &Hub, m: ToClient) {
 
 /// Send `m` to the browsers subscribed to `topic`, and only those (the way `Output::Topic` goes).
 pub fn publish_on(hub: &Hub, topic: &Topic, m: ToClient) {
-    let _ = hub.send(Arc::new(Out::Topic { topic: topic.name(), text: m.to_json() }));
+    let _ = hub.send(Arc::new(Out::Topic { topic: topic.name(), text: m.to_json().into() }));
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,14 +202,11 @@ pub struct Ctx {
     pub reach_names: Mutex<Vec<String>>,
     /// The interfaces besides the built-in one, and their listeners.
     pub interfaces: crate::interfaces::Interfaces,
-    /// The radio registry and the event monitor: outlive recordings.
+    /// The radio registry, the event monitor, the heard codes and the signals found: outlive recordings.
     pub shared: Arc<trunk_app::stats::Shared>,
     /// The dashboard's minute history (a week), and where new minutes go.
     pub series: Arc<Mutex<trunk_app::stats::History>>,
     pub store: crate::statstore::Store,
-    /// The codes conventional frequencies carried, as last told: for browsers
-    /// that connect (the file is written only every so often).
-    pub heard_last: Mutex<Option<ToClient>>,
     /// How many connected browsers watch each topic (the recording is told as it changes).
     pub topics: Mutex<std::collections::BTreeMap<String, usize>>,
     /// Live audio as Opus: how many connections want it, and the encoders it takes for them ([`crate::opus_live`]).
@@ -204,6 +245,8 @@ pub struct Ctx {
     pub tune: crate::tune::Slot,
     /// What plugins make of calls, on its way to the call each is of ([`crate::products`]).
     pub products: crate::products::Products,
+    /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
+    pub radioreference: crate::radioreference::Updates,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }
@@ -234,7 +277,7 @@ pub enum EngineCmd {
     /// A system's talkgroups changed (loaded, pasted, edited in Setup).
     Talkgroups { system: SystemId, rows: Vec<TalkgroupRow> },
     /// One talkgroup of a system's file changed (an Ignore flag set from the dashboard).
-    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup> },
+    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow> },
     /// A system's own names for its radios changed (loaded, or one named on its page).
     UnitNames { system: SystemId, rows: Vec<UnitNameRow> },
     /// A system's keys changed (a key container unlocked or locked): calls in progress take them too.
@@ -768,7 +811,6 @@ fn run_session(ctx: &Arc<Ctx>, cfg: &Config, keys: Vec<trunk_app::config::Loaded
     }
     session.share_codecs(ctx.tetra_codec.tables());
     session.load_units(&|id| kept::read_units(&ctx.db, id));
-    session.load_heard(&kept::read(&ctx.db, Kind::Heard, "").unwrap_or_default());
     session.load_sharing(&kept::read(&ctx.db, Kind::Sharing, "").unwrap_or_default());
     session.load_tune(&kept::read(&ctx.db, Kind::Tune, "").unwrap_or_default());
     Ok(session)
@@ -939,17 +981,43 @@ fn origin_now() -> i64 {
 /// origin of the rows that change ([`replace_rows`]; none: as they come).
 pub fn set_names<R: NameList>(ctx: &Ctx, system: SystemId, rows: Vec<R>, from: Option<Origin>) -> Result<(), String> {
     let from = from.map(|f| f.at(origin_now()));
+    change_names(ctx, system, |list: &[R]| (replace_rows(list, rows, from.as_ref()), ()));
+    Ok(())
+}
+
+/// A talkgroup list from elsewhere (`from`: RadioReference) taken into system `system`'s
+/// without losing what's the user's ([`merge_rows`]): kept, told and taken as
+/// [`set_names`] does. What it did.
+pub fn merge_talkgroups(ctx: &Ctx, system: SystemId, rows: Vec<TalkgroupRow>, from: Origin) -> trunk_core::trunk::Merged {
+    let from = from.at(origin_now());
+    change_names(ctx, system, |list: &[TalkgroupRow]| {
+        let (rows, changes) = trunk_core::trunk::merge_rows(list, rows, &from);
+        (rows, trunk_core::trunk::Merged::of(&changes))
+    })
+}
+
+/// What [`merge_talkgroups`] would make of system `system`'s talkgroups, nothing kept: the
+/// rows, and each talkgroup it would do something with.
+pub fn preview_talkgroups(ctx: &Ctx, system: SystemId, rows: Vec<TalkgroupRow>, from: Origin) -> (Vec<TalkgroupRow>, Vec<trunk_core::trunk::RowChange>) {
+    let list = ctx.names.lock().unwrap().get(&system).map(|n| n.talkgroups.clone()).unwrap_or_default();
+    trunk_core::trunk::merge_rows(&list, rows, &from.at(origin_now()))
+}
+
+/// System `system`'s list of `R` made anew by `f` from what it is: kept, told to every
+/// browser, and taken by the recording at once; written in the background. What `f` said.
+fn change_names<R: NameList, T>(ctx: &Ctx, system: SystemId, f: impl FnOnce(&[R]) -> (Vec<R>, T)) -> T {
     // (Handed to the writer with the lock held: two browsers' edits are written in the order they're kept.)
-    let rows = edit_names(&mut ctx.names.lock().unwrap(), system, |n| {
+    let (rows, said) = edit_names(&mut ctx.names.lock().unwrap(), system, |n| {
         let list = R::of(n);
-        *list = replace_rows(list, rows, from.as_ref());
+        let (next, said) = f(list);
+        *list = next;
         R::keep(&ctx.db, system, list.clone());
-        list.clone()
+        (list.clone(), said)
     });
     ctx.tell_engine(R::engine(system, rows.clone()));
     names_changed(ctx);
     publish(&ctx.hub, R::told(short_name(ctx, system), rows));
-    Ok(())
+    said
 }
 
 /// One talkgroup of system `system`'s edited by hand: only the cells `edit`
@@ -965,9 +1033,9 @@ pub fn set_talkgroup(ctx: &Ctx, system: SystemId, number: u32, edit: TalkgroupEd
         if let Some(r) = &edited {
             kept::write_talkgroup(&ctx.db, system, r.clone(), order);
         }
-        edited.map(|r| r.tg)
+        edited
     });
-    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.clone());
+    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.as_ref().map(|r| r.tg.clone()));
     ctx.tell_engine(EngineCmd::Talkgroup { system, number, row });
     publish(&ctx.hub, ToClient::TalkgroupEdited { system: short_name(ctx, system), talkgroup: number, edit, origin });
     Ok(())
@@ -1014,13 +1082,21 @@ pub fn forget(ctx: &Ctx, system: Option<SystemId>, units: bool, registry: bool) 
 /// each is) to the store's writer ([`kept`]); `all`:
 /// everything that changed (the recording's end).
 fn save_due(ctx: &Ctx, session: &mut Session, now_ms: f64, all: bool) {
-    for saved in session.due(now_ms, all) {
-        let (kind, key) = (saved.kind(), saved.key().to_string());
-        match saved {
-            Saved::Units { system, csv } => kept::write_units(&ctx.db, system, &csv),
-            Saved::Registry { system, changes } => kept::write_registry(&ctx.db, system, changes),
-            Saved::Sharing(text) | Saved::Bandplan { plan: text, .. } | Saved::Heard(text) | Saved::Tune(text) => kept::write(&ctx.db, kind, &key, text),
-        }
+    session.due(now_ms, all).into_iter().for_each(|saved| save(ctx, saved));
+}
+
+/// The heard codes and the signals found, where they changed: now (a scan ended, one was ignored),
+/// recording or not.
+pub fn save_lists(ctx: &Ctx) {
+    ctx.shared.unsaved_lists().into_iter().for_each(|saved| save(ctx, saved));
+}
+
+fn save(ctx: &Ctx, saved: Saved) {
+    let (kind, key) = (saved.kind(), saved.key().to_string());
+    match saved {
+        Saved::Units { system, csv } => kept::write_units(&ctx.db, system, &csv),
+        Saved::Registry { system, changes } => kept::write_registry(&ctx.db, system, changes),
+        Saved::Sharing(text) | Saved::Bandplan { plan: text, .. } | Saved::Heard(text) | Saved::Found(text) | Saved::Tune(text) => kept::write(&ctx.db, kind, &key, text),
     }
 }
 
@@ -1050,35 +1126,36 @@ pub(crate) fn spawn_source(src: &Source, takes: Takes, i: usize, center: f64, tx
     std::thread::Builder::new().name(name.to_string()).spawn(move || {
         // (A radio on the network by its server, `host:port`: Source::server.)
         let server = src.server();
+        let net = src.on_network();
         let Source { id, kind, rate_hz, ppm, .. } = src;
         match kind {
             SourceKind::Rtlsdr { gain_db, agc, bias_tee, buf_len, buffers, .. } => {
-                sdr::run_with(i, id, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, rtl::RtlConfig { takes, server: server.clone(), center_hz: center as u64, rate_hz: rate_hz as u32, gain_db: (!agc).then_some(gain_db as f32), ppm, buf_len, buffers, bias_tee }, asked, tx, stop, ctl)
             }
             SourceKind::Usrp { args, gain_db, agc, antenna, wire_format } => {
-                sdr::run_with(i, id, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, uhd::UsrpConfig { args, center_hz: center, rate_hz, gain_db, agc, antenna, ppm, wire_format }, asked, tx, stop, ctl)
             }
             SourceKind::Hackrf { lna_db, vga_db, amp, bias_tee, .. } => {
-                sdr::run_with(i, id, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, hackrf::HackrfConfig { takes, center_hz: center, rate_hz, gain: hackrf_stages(lna_db, vga_db, amp), bias_tee, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Spyserver { iq_format, gain, digital_gain_db, .. } => {
-                sdr::run_with(i, id, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, spyserver::SpyserverConfig { server: server.clone().unwrap_or_default(), center_hz: center, rate_hz, format: iq_format, gain, digital_gain_db }, asked, tx, stop, ctl)
             }
             SourceKind::Airspy { gains, bias_tee, packing, .. } => {
-                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, airspy::AirspyConfig { lib: airspy::Lib::Airspy, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port: 0, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Hydrasdr { gains, bias_tee, packing, rf_port, .. } => {
-                sdr::run_with(i, id, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, airspy::AirspyConfig { lib: airspy::Lib::Hydrasdr, takes, center_hz: center, rate_hz, gain: gains.gain(), bias_tee, packing, rf_port, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Bladerf { serial, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format } => {
-                sdr::run_with(i, id, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, bladerf::BladerfConfig { serial, takes, center_hz: center, rate_hz, bandwidth_hz, gain_db, agc, bias_tee, oversample, wire_format, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::Soapy { args, agc, gain_db, gains, antenna, settings } => {
                 let gains = gains.into_iter().collect();
-                sdr::run_with(i, id, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
+                sdr::run_with(i, id, net, soapy::SoapyConfig { args, center_hz: center, rate_hz, agc, gain_db, gains, antenna, settings, ppm }, asked, tx, stop, ctl)
             }
             SourceKind::File { path, realtime, format } => run_file(i, &path, rate_hz, realtime, SampleFormat::of(format, &path), tx, stop),
-            SourceKind::Stream { url } => sdr::run_with(i, id, stream::StreamConfig { url }, asked, tx, stop, ctl),
+            SourceKind::Stream { url } => sdr::run_with(i, id, net, stream::StreamConfig { url }, asked, tx, stop, ctl),
         }
     })
 }
@@ -1087,7 +1164,7 @@ pub(crate) fn run_file(source: usize, path: &str, rate_hz: f64, realtime: bool, 
     let mut f = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
-            let _ = tx.send(SourceMsg::Error { source, error: format!("{path}: {e}") });
+            let _ = tx.send(SourceMsg::Error { source, error: format!("{path}: {e}"), retry: None });
             let _ = tx.send(SourceMsg::End { source });
             return;
         }
@@ -1151,7 +1228,7 @@ pub(crate) fn local_offset(t: i64) -> i32 {
 /// One that can't be made leaves calls going to the recordings folder.
 fn open_spool(ctx: &Ctx, cfg: &Config) {
     let want = &cfg.recording.ram_spool;
-    ctx.folders.recordings.follow(Path::new(&cfg.recording.capture_dir));
+    ctx.folders.follow(cfg);
     if !want.enabled || !want.dir.is_empty() {
         crate::spool::retire(&crate::paths::data_dir(), &ctx.folders.recordings);
     }
@@ -1166,7 +1243,7 @@ fn open_spool(ctx: &Ctx, cfg: &Config) {
     } else {
         None
     };
-    ctx.folders.spool.follow(spool.as_ref().map_or(Path::new(""), |s| s.dir.as_path()));
+    ctx.folders.spool.follow(spool.as_ref().map_or(Path::new(""), |s| s.dir.as_path()), Vec::new());
     *ctx.spool.lock().unwrap() = spool;
 }
 
@@ -1466,7 +1543,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
 /// One command for the running session. True when it was its last source's end.
 fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mut Vec<Output>) -> bool {
     match c {
-        EngineCmd::Source(SourceMsg::Error { source, error }) => session.source_error(source, &error),
+        EngineCmd::Source(SourceMsg::Error { source, error, retry }) => session.source_error(source, &error, retry),
         // (The one place a radio's gain set is weighed against the gain asked for.)
         EngineCmd::Source(SourceMsg::Gain { source, asked, set }) => session.source_gain(source, &asked.to_string(), (!asked.same(&set)).then(|| set.to_string())),
         EngineCmd::Source(SourceMsg::Released { source, released }) => session.source_released(source, released),
@@ -1536,6 +1613,8 @@ struct Finish {
     /// Its system's id (none: not one of the run's config).
     system_id: Option<SystemId>,
     wav: Vec<u8>,
+    /// Its .m4a is made from a cleaned copy, made here if an .m4a is (none: from `wav`).
+    cleaning: Option<trunk_core::denoise::Cleaning>,
     record: trunk_recorder_plugin::CallRecord,
     rules: FileRules,
     /// Its system's calls are data (`dataOnly`): kept for what was decoded from it, without its audio.
@@ -1702,7 +1781,9 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     let mut m4a = None;
     if let Some((e, kbps)) = encoder.filter(|_| p.make_m4a) {
         // (Its folder not made: the folder said why; "" here.)
-        let made = m4a_folder.prepare(&m4a_at).map_err(|_| String::new()).and_then(|_| e.m4a(&f.wav, &m4a_at, *kbps, &tags));
+        // (Cleaned here, off the engine's thread, and only for an .m4a: the WAV stays as received.)
+        let cleaned = f.cleaning.as_ref().map(|c| trunk_core::wav::encode(&c.cleaned(), trunk_core::mbe::SAMPLE_RATE));
+        let made = m4a_folder.prepare(&m4a_at).map_err(|_| String::new()).and_then(|_| e.m4a(cleaned.as_deref().unwrap_or(&f.wav), &m4a_at, *kbps, &tags));
         match made {
             Ok(()) => m4a = Some(m4a_at),
             Err(err) => {
@@ -1736,7 +1817,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, keep_json);
     ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
     let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), call_num: f.record.call_num, path: call.path.clone(), bytes });
-    ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
+    ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), wav_written, Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
         // (A plugin that can't be given it after all has skipped it, its scope having changed since,
         // or failed on it, too far behind to take it.)
@@ -1791,9 +1872,6 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
             Output::Fact { on, facts } => ctx.iq.fact(crate::iq_rules::Fact { on, facts }),
             Output::Message(ToClient::CallDropped(d)) => call_dropped(ctx, d),
             Output::Message(m) => {
-                if matches!(m, ToClient::Heard { .. }) {
-                    *ctx.heard_last.lock().unwrap() = Some(m.clone());
-                }
                 if let ToClient::Stats { t, values, problems } = &m {
                     ctx.tune.stats(*t, values);
                     ctx.problems.lock().unwrap().session = problems.clone();
@@ -1804,7 +1882,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 if let Some(p) = plugins {
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
-                let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json());
+                let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json().into());
                 let opus = ctx.opus.frame(audio.system, &short_name, audio.call_id, audio.talkgroup, &audio.samples);
                 let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
@@ -1827,7 +1905,7 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
             }
             Output::Log(r) => crate::logging::record(&r),
             Output::Topic { topic, msg } => {
-                let _ = ctx.hub.send(Arc::new(Out::Topic { topic, text: msg.to_json() }));
+                let _ = ctx.hub.send(Arc::new(Out::Topic { topic, text: msg.to_json().into() }));
             }
             Output::Rollup(r) => ctx.store.add(r),
             // Into the config where it has none, saved and sent to the browsers.
@@ -1846,9 +1924,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 let ctx = ctx.clone();
                 let _ = std::thread::Builder::new().name("share".into()).spawn(move || share(&ctx, short_name, observation, site_names));
             }
-            Output::File { rel, call, wav, record } => {
+            Output::File { rel, call, wav, cleaning, record } => {
                 let ((rules, data_only), system_id) = rules(call.system);
-                finish(Finish { rel, call, system_id, wav, record, rules, data_only })
+                finish(Finish { rel, call, system_id, wav, cleaning, record, rules, data_only })
             }
         }
     }
@@ -2030,7 +2108,7 @@ fn plugin_saves(ctx: &Arc<Ctx>) -> crate::plugins::Saves {
     let ctx = Arc::downgrade(ctx);
     Arc::new(move |label, given| {
         let ctx = ctx.upgrade().ok_or("TRP is stopping")?;
-        let (id, copy) = crate::plugins::parse_label(label);
+        let (id, copy) = trunk_app::config::CopyId::parse(label);
         let mut keys: Vec<String> = Vec::new();
         let mut there = false;
         crate::server::edit_config(&ctx, |cfg| {
@@ -2581,7 +2659,7 @@ mod folder_tests {
         fs::write(&dir, b"in the way").unwrap();
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record: Default::default(), rules, data_only: false };
         let (told, said) = mpsc::channel();
         finish_one(&ctx, &dir, None, call(1), None, &told);
         let r = ctx.folders.report();
@@ -2647,7 +2725,7 @@ mod audio_tests {
         let ctx = test_ctx(&dir);
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: false, archive_m4a: true, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record: Default::default(), rules, data_only: false };
         // (An encoder that isn't there.)
         let encoder = (plugins::Encoder::Ffmpeg(PathBuf::from("/nonexistent/ffmpeg")), 64);
         let (told, said) = mpsc::channel();
@@ -2663,6 +2741,45 @@ mod audio_tests {
         assert_eq!(ctx.recent.lock().unwrap().len(), 1, "not listed");
         assert!(!dir.join("ohmarcs/2026/11/29/2-1.json").exists(), "its JSON doesn't make a call of it");
     }
+
+    /// An .m4a is made from the call's cleaned audio, if it has some, else from its WAV; the WAV is as
+    /// recorded either way, in place of an .m4a that can't be made too.
+    #[cfg(unix)]
+    #[test]
+    fn an_m4a_is_made_from_the_cleaned_audio() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::db::TestDir::new("finish-cleaned");
+        let ctx = test_ctx(&dir);
+        ctx.folders.recordings.set_path(&dir);
+        // (An encoder that writes what it's given: its output is ffmpeg's last argument.)
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            (plugins::Encoder::Ffmpeg(p), 64)
+        };
+        let copies = script("copies", "for out; do :; done; cat > \"$out\"");
+        let fails = script("fails", "cat > /dev/null; exit 1");
+        let (told, _said) = mpsc::channel();
+        // (A call in hiss, and the request its channel's denoiseDb makes of it.)
+        let audio: Vec<f32> = (0..16_000u32).map(|i| 0.01 * ((i.wrapping_mul(2_654_435_761) >> 8) as f32 / 8_388_608.0 - 1.0)).collect();
+        let wav = trunk_core::wav::encode(&audio, 8000);
+        let cleaning = trunk_core::denoise::Cleaning { audio, max_db: 12.0, tones: Vec::new(), level: trunk_core::loudness::Level { normalize: false, gain_db: 0.0 } };
+        let clean = trunk_core::wav::encode(&cleaning.cleaned(), 8000);
+        assert_ne!(clean, wav);
+        let made = |n: u32, archive_wav: bool, cleaning: Option<&trunk_core::denoise::Cleaning>, encoder| {
+            let rules = FileRules { archive_wav, archive_m4a: true, call_log: true, archive_files_on_failure: true };
+            let rel = format!("fire/2026/12/22/{n}-1");
+            let f = Finish { rel: rel.clone(), call: Default::default(), system_id: None, wav: wav.clone(), cleaning: cleaning.cloned(), record: Default::default(), rules, data_only: false };
+            finish_one(&ctx, &dir, None, f, Some(encoder), &told);
+            // Each file there, and whether it's the cleaned audio.
+            ["m4a", "wav"].map(|ext| fs::read(dir.join(format!("{rel}.{ext}"))).ok().map(|b| b == clean))
+        };
+        assert_eq!(made(1, true, Some(&cleaning), &copies), [Some(true), Some(false)]);
+        assert_eq!(made(2, true, None, &copies), [Some(false), Some(false)]);
+        assert_eq!(made(3, false, Some(&cleaning), &copies), [Some(true), None]);
+        assert_eq!(made(4, false, Some(&cleaning), &fails), [None, Some(false)], "no .m4a: the call as recorded");
+    }
 }
 
 #[cfg(test)]
@@ -2674,7 +2791,7 @@ mod product_tests {
 
     fn call(n: u64, rules: FileRules, data_only: bool) -> Finish {
         let record = CallRecord { call_num: n, transmission_id: format!("ohmarcs-1-0-{n}"), short_name: "ohmarcs".into(), talkgroup: 1, start_time: 1000 + n as i64, ..Default::default() };
-        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), record, rules, data_only }
+        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record, rules, data_only }
     }
 
     fn page(text: &str) -> Page {

@@ -238,7 +238,7 @@ test("a recorder that offers Opus is asked for it by a browser that can decode i
 test("PCM stays: a recorder from before Opus, a browser without WebCodecs, or a page that asks for PCM", async (t) => {
   assert.ok((await listened(t, true, ["calls"], {})).every((m) => !m.codec), "recorder without audioOpus");
   assert.ok((await listened(t, false, ["audioOpus"], {})).every((m) => !m.codec), "browser without AudioDecoder");
-  assert.ok((await listened(t, true, ["audioOpus"], { opus: false })).every((m) => !m.codec), "page said no");
+  assert.ok((await listened(t, true, ["audioOpus"], { opus: false })).every((m) => m.codec === "pcm"), "page said no: PCM, by name");
   assert.ok((await listened(t, true, ["audioOpus"], { voice: true, audio: false })).every((m) => !m.codec), "no audio to send");
   // A browser that has the API but not Opus in it.
   browser(t, true);

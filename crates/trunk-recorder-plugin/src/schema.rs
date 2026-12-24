@@ -26,6 +26,8 @@
 //! - `"x-enabled-when": {"<field>": <condition>}` — can be set only while
 //!   the object's other fields are so (a value, a list, `{"pattern": "…"}`
 //!   or `{"not": …}`): shown off and greyed when not
+//! - `"x-fixed": true` on an array of objects — a list whose items the plugin
+//!   fills in (`settings.save`) and the user sets up: nothing to add or remove
 //! - `"x-advanced": true` — what few change: the recorder folds these under
 //!   **More**, below the other settings, until one is set
 //!   (`#[schemars(extend("x-advanced" = true))]`). A number with both a

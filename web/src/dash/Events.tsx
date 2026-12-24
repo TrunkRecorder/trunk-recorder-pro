@@ -3,11 +3,12 @@
 // recorder's problems list, not the feed. The Overview's Lately, a system's on its Radio system
 // page, and the Events page: every event kept, filtered, and saved as CSV.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { downloadText, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
 import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
-import { parseLabel, type Config, type MonitorEvent, type Problem, type ProblemEvent } from "../protocol.ts";
+import type { Config, MonitorEvent, Problem, ProblemEvent } from "../protocol.ts";
+import { parseLabel } from "../rules.ts";
 import { copyTitle } from "../pluginSettings.ts";
 import { dashSystems, folderFailing, folderWhy, OUT_OF_BAND, PROBLEM_LIGHT, problems, problemText, sameProblem, systemOfAbout, type Place } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
@@ -214,7 +215,8 @@ function Feed({ rows, empty }: { rows: EventRow[]; empty: string }) {
 
 /** The Overview's: the latest few, the rest on the Events page; "Going on", the problems the recorder has now. */
 export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limit?: number }) {
-  const rows = eventRows(events);
+  // (Made again as events come, not on every message the page re-renders for: up to 1500 kept.)
+  const rows = useMemo(() => eventRows(events), [events]);
   const on = troubles(useApp()).length;
   return (
     <Card
@@ -231,7 +233,7 @@ export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limi
 /** A system's (its problems and its sites', by id; new talkgroups and radios, signals): on its Radio system page (`system`, its short name). */
 export function SystemEvents({ events, system, limit = 8 }: { events: MonitorEvent[]; system: string; limit?: number }) {
   const c = useApp().config;
-  const rows = eventRows(events.filter((e) => eventSystem(c, e) === system));
+  const rows = useMemo(() => eventRows(events.filter((e) => eventSystem(c, e) === system)), [events, c, system]);
   return (
     <Card title={<>Events{rows.length > 0 && <span className="count">{rows.length}</span>}</>} onTitle={() => setView("events", system)}>
       <Feed rows={rows.slice(0, limit)} empty="Nothing notable yet." />
@@ -256,6 +258,9 @@ export function eventsCsv(rows: EventRow[]): string {
 }
 
 /** Every event the recorder keeps (in memory: since it started), filtered by kind, system and words; saved as CSV. */
+/** Rows the Events page lists at once (it's drawn again with every message: #449). */
+const SHOWN = 300;
+
 export function EventsPage() {
   const s = useApp();
   const system = s.path[0] ?? "";
@@ -263,14 +268,18 @@ export function EventsPage() {
   const [page, setPage] = useState<View | "all">("all");
   const [q, setQ] = useState("");
   const systems = dashSystems(s).map((x) => x.name);
-  const all = eventRows(s.events);
+  const all = useMemo(() => eventRows(s.events), [s.events]);
   const words = q.trim().toLowerCase();
-  const rows = all.filter(
-    (r) =>
-      (show === "all" || r.e.level !== "info") &&
-      (page === "all" || eventAt(r.e)[0] === page) &&
-      (!system || eventSystem(s.config, r.e) === system) &&
-      (!words || eventText(r.e).toLowerCase().includes(words)),
+  const rows = useMemo(
+    () =>
+      all.filter(
+        (r) =>
+          (show === "all" || r.e.level !== "info") &&
+          (page === "all" || eventAt(r.e)[0] === page) &&
+          (!system || eventSystem(s.config, r.e) === system) &&
+          (!words || eventText(r.e).toLowerCase().includes(words)),
+      ),
+    [all, show, page, system, s.config, words],
   );
   const oldest = s.events.reduce((a, e) => Math.min(a, e.t), Infinity);
   // (Going on: the recorder's problems now, of the page and system shown.)
@@ -314,7 +323,7 @@ export function EventsPage() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {rows.slice(0, SHOWN).map((r) => (
                   <tr key={rowKey(r)} onClick={open(r.e)} title={rowTip(r)}>
                     <td className="mono nowrap">{clockAt(since(r), true)}</td>
                     <td>
@@ -327,6 +336,11 @@ export function EventsPage() {
               </tbody>
             </table>
           </TableWrap>
+        )}
+        {rows.length > SHOWN && (
+          <p className="muted small">
+            The latest {SHOWN} of {rows.length} shown: Find narrows them, the CSV has them all.
+          </p>
         )}
       </Card>
     </div>

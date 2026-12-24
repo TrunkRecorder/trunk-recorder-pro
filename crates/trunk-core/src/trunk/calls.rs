@@ -313,6 +313,9 @@ pub struct Call {
     pub tone: Option<ToneHeard>,
     /// Conventional FM: the tone its channel row records (None: any).
     pub tone_set: Option<Tone>,
+    /// Conventional: how much of its steady noise is taken out of its .m4a, dB, if it's analog: its
+    /// channel row's, over its system's (0: none; None: as its system, [`super::record::SaveRules::analog_denoise_db`]).
+    pub denoise_db: Option<f32>,
     /// Why it ended, once it has.
     pub end: Option<CallEnd>,
     /// Not told yet: a channel kept after a transmission's terminator
@@ -360,6 +363,7 @@ impl Call {
             nac: None,
             tone: None,
             tone_set: None,
+            denoise_db: None,
             end: None,
             untold: false,
         }
@@ -400,6 +404,7 @@ impl Call {
             nac,
             tone,
             tone_set,
+            denoise_db,
             end: _,
             untold: _,
         } = self.clone();
@@ -434,6 +439,7 @@ impl Call {
             nac,
             tone,
             tone_set,
+            denoise_db,
             end: None,
             untold: false,
         };
@@ -1884,7 +1890,8 @@ mod tests {
         let again = c.continued(3, 5.0, talker(Flags { encrypted: true, emergency: true, ..Default::default() }), CarriesOn::NewTransmission);
         assert!(again.encrypted && again.emergency, "its own");
         assert!(c.continued(4, 5.0, vec![], CarriesOn::NewTransmission).encrypted, "no talker named");
-        let long = c.continued(5, 5.0, talker(Flags::default()), CarriesOn::TooLong);
+        let long = Call { denoise_db: Some(12.0), ..c.clone() }.continued(5, 5.0, talker(Flags::default()), CarriesOn::TooLong);
+        assert_eq!(long.denoise_db, Some(12.0), "a long call's next part is its channel's too");
         assert!(long.encrypted && long.decrypted && long.emergency, "the same conversation");
     }
 

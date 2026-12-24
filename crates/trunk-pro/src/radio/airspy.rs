@@ -521,7 +521,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let t = std::thread::spawn({
                 let stop = stop.clone();
-                move || crate::sdr::run_with(0, Default::default(), cfg, None, tx, stop, None)
+                move || crate::sdr::run_with(0, Default::default(), false, cfg, None, tx, stop, None)
             });
             let (mut n, mut dropped, mut power, mut first, mut error) = (0u64, 0u64, 0f64, None, None);
             let until = Instant::now() + Duration::from_secs(3);

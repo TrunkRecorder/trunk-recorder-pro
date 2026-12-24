@@ -62,6 +62,8 @@ STAGES = [
     ("p25-conventional", "p25.cu8", ["replay", "{f}", "--center", "851000000", "--rate", "2400000", "--p25", "851100000", "--out", "{out}"], False),
     ("dmr-conventional", "dmr.cu8", ["replay", "{f}", "--center", "464000000", "--rate", "2400000", "--dmr", "464100000", "--out", "{out}"], False),
     ("nxdn-trunked", "nxdn.cu8", ["replay", "{f}", "--center", "451000000", "--rate", "2400000", "--cc", "451018750", "--nxdn-trunk", "typeC", "--lcn", "12=451068750", "--out", "{out}"], False),
+    # Finding signals while recording: looking at the band, and listening to the P25 channel, which isn't set up.
+    ("find-signals", "p25.cu8", ["replay", "{f}", "--center", "851000000", "--rate", "2400000", "--fm", "850300000", "--squelch", "60", "--find", "--out", "{out}"], False),
     ("gap-wide", None, ["tool", "perf", "gap", "--rate", "20000000", "--gap-s", "2"], True),
     ("wide-samples", None, ["tool", "perf", "gap", "--rate", "61440000", "--gap-s", "1", "--as-samples"], True),
 ]

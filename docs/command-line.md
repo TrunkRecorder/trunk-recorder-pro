@@ -265,6 +265,7 @@ called `conv`.
 | `--tapes dir` | | Also write each channel as a SigMF tape in `dir`: its IQ and what its decoder needs, for [`tool channel`](developer/tools.md#tool-channel) |
 | `--taps` | none | Signal taps to save beside the calls, by id (`fm.discriminator,voice.air,voice.frames`): see [`taps`](configuration/recording.md#taps) |
 | `--messages` | off | Print every control channel message |
+| `--find` | off | Find signals on other frequencies too, as [`findSignals`](guides/find-my-system.md#find-while-recording) does, and list them |
 | `--summary file` | | Also write each site's control channel blocks, good and bad, as JSON: over all of it and, for one of our captures, over the part its live figures (`trp:live`) cover |
 | `--quiet` | off | Don't print control channels, calls and files as they happen |
 
@@ -287,7 +288,7 @@ trunk-pro replay vhf.cu8 --center 154500000 --rate 2400000 --fm 154130000,154415
 
 ```bash
 trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
-                 [--rate 2400000] [--buflen n] [--buffers n]
+                 [--rate 2400000] [--buflen n] [--buffers n] [--repeat]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
                  [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
@@ -311,19 +312,21 @@ settings (`suggest`) and how long it took.
 | `--gain dB` | AGC, then a gain search | A fixed gain; turns off the gain search |
 | `--no-gain` | | Don't search for the best gain |
 | `--ppm n` | 0 | Frequency correction while scanning, in whole ppm |
-| `--seconds n` | 30 | How long to listen to the best control channel |
+| `--seconds n` | 30 | How long to listen to the best control channel. With `--repeat`: how long to scan (until Ctrl-C) |
+| `--repeat` | | Go on scanning, as [Keep scanning](guides/find-my-system.md#keep-scanning) does, and listen to no control channel. A JSON line for each signal found, and again when something new is learned of it; after `--seconds`, one with all of them (`signals`), each with how often it was `heard`. Not with `--freqs`, and `--identify` does nothing |
 | `--identify lat,lon[,km]` | | Then look up the FCC licenses within `km` (50) of there for what was heard, from trunkrecorder.pro: a last JSON line, `{"licenses": [...]}` |
 | `--api URL` | https://trunkrecorder.pro | The API `--identify` asks |
 | `--rate Hz` | 2400000 | Sample rate |
 | `--buflen n` `--buffers n` | 0 (the driver's) | The RTL-SDR's USB transfer size and transfers in flight, as for [`capture`](#capture) |
 | `--radio json` | | Survey this radio instead of an RTL-SDR: a source as in the config (`'{"type":"bladerf",…}'`) |
-| `--freqs MHz,…` | | Don't scan: listen to just these frequencies, each probed, and say which of a system's sites are heard here |
+| `--freqs list` | | Don't scan: listen to just these frequencies, commas between, each in MHz (under 10 000) or Hz, each probed, and say which of a system's sites are heard here |
 | `--type t` | | With `--freqs`: look for only this protocol (`p25`, `smartnet`, `edacs`, `dmr` or `nxdn`), with its receivers only |
 | `--listen s` | by `--type` | With `--freqs`: how many seconds to listen to each |
 | `<capture>` `--center` `--format` | format from the extension | Look at a capture instead of scanning with a dongle. `--center` is required, and `--rate` is the capture's. An unknown `--format` is refused |
 
 ```bash
 trunk-pro survey --bands 800,700
+trunk-pro survey --ranges 450-460 --repeat --seconds 3600
 ```
 
 ## rolloff
@@ -485,6 +488,7 @@ stdout with a summary on stderr. Where a tool takes `--rate`, `--fs` is accepted
 | `tool revoice` | Run a call's saved vocoder frames through the vocoder again |
 | `tool sdr` | A saved `.sdr` file's metadata, or its frames |
 | `tool tones` | The in-band tones in saved calls, or the patterns they make up |
+| `tool denoise` | A saved call with its steady noise reduced |
 
 The tools for testing and measuring the decoders (`p25synth`, `dmrsynth`, `nxdnsynth`, `perf`,
 `corpus`, `submission`, `channel`, `snr`) are in [Developer tools](developer/tools.md).
@@ -607,6 +611,16 @@ Finds the in-band tones in saved calls as a call's are found while recording: DT
 progress and single tones, from a digital call's vocoder frames or an analog call's audio. With
 `--patterns`, the pages, alert tones and digit strings they make up instead, as the call JSON's
 `tone_patterns` (JSON lines). See [Signals](guides/signals.md).
+
+### tool denoise
+
+```bash
+trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+```
+
+Writes a saved call with its steady noise reduced by up to `--db` (a whole number, 0–30; 12 by default), as
+[noise reduction](guides/recordings.md#noise-reduction) does for a call's `.m4a`, and prints how long that took. Give it a
+WAV saved with **Even out loudness** off to hear it closest to what the recorder makes. 8 kHz WAVs only.
 
 ## plugin
 

@@ -6,14 +6,13 @@
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, pluginOn, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
-import { keepsSites, seriesKeys } from "../rules.ts";
+import { keepsSites, parseLabel, seriesKeys } from "../rules.ts";
 import { SPANS } from "../spans.gen.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import { copyName } from "../pluginSettings.ts";
-import { parseLabel } from "../protocol.ts";
+import { copyName, copyRuntime } from "../pluginSettings.ts";
 import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -279,8 +278,9 @@ export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | st
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
 
-/** Whether two problems are the same one: about the same thing, of the same kind (their figures may differ). */
+/** Whether two problems are the same one: about the same thing, of the same kind, the same service's (their figures may differ). */
 export function sameProblem(a: Problem, b: Problem): boolean {
+  if (a.what.kind === "updateFailing" && b.what.kind === "updateFailing" && a.what.service !== b.what.service) return false;
   return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
 }
 
@@ -297,6 +297,21 @@ export const METER_ZONES = {
   memory: [THRESHOLDS.memLowPct, THRESHOLDS.memShortPct],
   disk: [100 - THRESHOLDS.diskLowPct, 100 - THRESHOLDS.diskFullPct],
   spool: [100 - THRESHOLDS.spoolLowPct, 100 - THRESHOLDS.spoolFullPct],
+} satisfies Record<string, [number, number]>;
+
+/** A figure's zones, [warn, bad], at the recorder's lines (problems.gen.ts), for `levelOf`: the one table of what's good and what isn't. */
+export const ZONES = {
+  /** Control messages decoded, %: where the recorder's `controlPoor` warns and errs. */
+  decoded: [100 - THRESHOLDS.controlPoorPct, 100 - THRESHOLDS.controlBadPct],
+  /** dB over the noise. */
+  snr: [THRESHOLDS.snrFairDb, THRESHOLDS.snrPoorDb],
+  /** Voice frames that couldn't be decoded, %. */
+  voiceLost: [THRESHOLDS.voiceLostPct, THRESHOLDS.voiceBadPct],
+  /** A source's decoding thread busy, and its queue filled, %. */
+  decoding: [THRESHOLDS.decodingNearPct, THRESHOLDS.decodingFullPct],
+  queue: [THRESHOLDS.queueNearPct, THRESHOLDS.queueFullPct],
+  /** Days a disk has room for: a warning at most (`diskFull` is the problem). */
+  diskDays: [THRESHOLDS.diskSoonDays, 0],
 } satisfies Record<string, [number, number]>;
 
 /** The light a problem turns: a suggestion (`info`) turns none. */
@@ -389,6 +404,8 @@ export function problemText(s: AppState, p: Problem): string {
       return `${pct((100 * w.failed) / w.tries)} of calls failed`;
     case "callsUnreported":
       return `${w.calls.toLocaleString()} ${w.calls === 1 ? "call" : "calls"} not reported on: an update may fix it`;
+    case "updateFailing":
+      return `${w.service === "directory" ? "Sharing with the directory" : "Updates from RadioReference"} keep${w.service === "directory" ? "s" : ""} failing: ${w.error}`;
   }
 }
 
@@ -501,16 +518,20 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-/** A plugin: off, the recorder's worst problem with one of its copies (said to be that copy's, with several), waiting
- * for recording, or what it says. */
-export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
+/** A plugin, or copy `copy` of it: off, the recorder's worst problem with it (a plugin's, said to be its copy's with
+ * several), waiting for recording, or what it says. */
+export function pluginHealth(s: AppState, p: PluginInfo, on: boolean, copy?: number): Health {
   if (!on) return { level: "idle", why: "Off" };
-  const r = p.runtime;
+  const r = copy === undefined ? p.runtime : (copyRuntime(p, copy) ?? { state: "off", message: "" });
   const rank = { error: 0, warning: 1, info: 2 } as const;
-  const ps = problems(s).filter((x) => x.about.of === "plugin" && parseLabel(x.about.id).id === p.id).sort((a, b) => rank[a.level] - rank[b.level]);
+  const its = (label: string) => {
+    const of = parseLabel(label);
+    return of.id === p.id && (copy === undefined || of.copy === copy);
+  };
+  const ps = problems(s).filter((x) => x.about.of === "plugin" && its(x.about.id)).sort((a, b) => rank[a.level] - rank[b.level]);
   const h = healthOf(s, ps, r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
   const worst = ps.find((x) => x.level !== "info");
-  const own = worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
+  const own = copy === undefined && worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
   return own ? { ...h, why: `${own}: ${h.why}` } : h;
 }
 

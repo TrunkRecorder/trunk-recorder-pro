@@ -3,28 +3,18 @@
 // down), and its process (restarts, events it was too slow for). Installing
 // them and their settings are in Setup, on its Plugins tab.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { openSetup, pluginOn, useApp, type AppState } from "../controller.ts";
 import { Card, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
 import { ago, bytes, clockAt, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
 import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
-import { copyRuntime, shownCopies, stateOf } from "../Plugins.tsx";
-import { isRecording } from "../controller.ts";
+import { shownCopies, stateOf } from "../Plugins.tsx";
+import { copyRuntime, spell } from "../pluginSettings.ts";
 import { ENDPOINT_LEVEL, highest, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
-/** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
-function humanize(key: string): string {
-  const words = key
-    .replace(/[_-]+/g, " ")
-    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .trim()
-    .split(/\s+/)
-    .map((w) => (/^[A-Z\d]{2,}$/.test(w) ? w : w.toLowerCase()));
-  const text = words.join(" ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
+/** When a service counts as down, by the SDK's upload queue (trunk-recorder-plugin queue.rs `DOWN_AFTER`, `DOWN_SILENT`): what most plugins say it by. */
+const DOWN_WHEN = "Down after 3 failures in a row, or 5 min without success";
 
 /** An extra metric's value: a number compactly, text as it is, anything else as JSON. */
 function extraValue(v: unknown): string {
@@ -108,7 +98,6 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <Stat
               label="Waiting"
               value={m?.queued ?? "—"}
-              level={(m?.queued ?? 0) > 20 ? "warn" : undefined}
               sub={m?.retrying ? <Figs inline items={[{ k: "To retry", v: m.retrying, level: "warn" }]} /> : m ? "queue clear" : "not reported"}
               spark={m?.queued !== undefined ? <LiveSpark k={K.plg(p.id, "queued")} color="var(--series-4)" lo={0} sinceS={600} /> : undefined}
             />
@@ -150,8 +139,11 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <ul className="line-list" aria-label={`${p.manifest?.name ?? p.id} copies`}>
               {copies.map((k) => {
                 const kr = copyRuntime(p, k.id);
-                const ks = stateOf(p, k.enabled, isRecording(s.phase), kr ?? { state: "off", message: "" });
+                const ks = stateOf(s, p, k.enabled, k.id);
+                const kh = pluginHealth(s, p, k.enabled, k.id);
                 const level = ks.tone === "off" ? "idle" : ks.tone;
+                const wrong = kh.level === "bad" || kh.level === "warn";
+                const why = wrong ? kh.why : kr?.message !== "running" ? kr?.message : "";
                 return (
                   <li key={k.id}>
                     <Light level={level} title={ks.text} />
@@ -160,7 +152,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
                     {kr && kr.ok + kr.failed > 0 && <Fig v={compact(kr.ok)} u="sent" />}
                     {!!kr?.failed && <Fig v={compact(kr.failed)} u="failed" level="warn" title={kr.lastFailure || undefined} />}
                     {!!kr?.metrics?.queued && <Fig v={compact(kr.metrics.queued)} u="waiting" />}
-                    {k.enabled && kr?.message && kr.message !== "running" && <span className={ks.tone === "ok" ? "muted small" : "warn small"}>{kr.message}</span>}
+                    {k.enabled && why && <span className={wrong ? "warn small" : "muted small"}>{why}</span>}
                   </li>
                 );
               })}
@@ -188,9 +180,9 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <ul className="line-list">
               {m.endpoints.map((e) => (
                 <li key={e.name}>
-                  <Light level={ENDPOINT_LEVEL[e.state]} title={`${e.state}: down after 3 failures in a row, or 5 min without success`} />
+                  <Light level={ENDPOINT_LEVEL[e.state]} title={`${e.state}. ${DOWN_WHEN}`} />
                   <b>{e.name}</b>
-                  <Fig v={e.state} level={ENDPOINT_LEVEL[e.state]} title="Down after 3 failures in a row, or 5 min without success" />
+                  <Fig v={e.state} level={ENDPOINT_LEVEL[e.state]} title={DOWN_WHEN} />
                   {e.latencyMs !== undefined && <Fig v={num(e.latencyMs / 1000, 1)} u="s" title="Latency" />}
                   {e.state !== "up" && e.lastOk ? <span className="muted small">last success {ago(e.lastOk)}</span> : null}
                   {e.lastError ? <span className="warn small">{e.lastError}</span> : null}
@@ -202,7 +194,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <div className="kv small" aria-label="What the plugin reports">
               {extras.map(([k, v]) => (
                 <span key={k}>
-                  {humanize(k)} <b>{extraValue(v)}</b>
+                  {spell(k)} <b>{extraValue(v)}</b>
                 </span>
               ))}
             </div>
@@ -256,11 +248,6 @@ export function PluginHealthPage() {
   const plugins = s.plugins?.plugins ?? [];
   const on = plugins.filter((p) => pluginOn(s.config, p.id));
   const off = plugins.filter((p) => !pluginOn(s.config, p.id));
-  // (The address of the page plugins were once installed on: that's in Setup now.)
-  const old = s.path[0] === "manage";
-  useEffect(() => {
-    if (old) openSetup("plugins", "install");
-  }, [old]);
   return (
     <div className="page">
       {plugins.length === 0 ? (

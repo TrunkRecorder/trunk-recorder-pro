@@ -8,9 +8,9 @@
 import { useState } from "react";
 import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
 import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
-import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
+import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, levelOf, type Level } from "../charts.tsx";
 import { ago, bytes, clockAt, dateAt, dur, ms, num, pct } from "../fmt.ts";
-import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";
+import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges, ZONES } from "./data.ts";
 import { Field, NumberInput, TextArea, TextInput, Toggle } from "../inputs.tsx";
 import { Switch } from "../SetupLayout.tsx";
 import { StorageView } from "./Storage.tsx";
@@ -156,7 +156,7 @@ export function PlatformPage() {
           />
           {p.perCore && (
             <div className="cores">
-              <HeatStrip v={p.perCore} max={100} titles={p.perCore.map((c, i) => `core ${i}: ${c}%`)} h={16} label="each core" />
+              <HeatStrip v={p.perCore} max={100} title={(i) => `core ${i}: ${p.perCore?.[i]}%`} h={16} label="each core" />
               <span className="muted small">each core now</span>
             </div>
           )}
@@ -212,7 +212,7 @@ export function PlatformPage() {
                         { k: "Size", v: bytes(d.totalBytes) },
                         !spool && !!d.mount && { k: "Mount", v: d.mount },
                         spool && { k: "Kind", v: d.kind === "RAM disk" ? "RAM disk" : d.kind === "tmpfs" ? "/dev/shm" : d.kind === "service" ? "service folder" : "your folder" },
-                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: days < 7 ? "warn" : undefined, title: "At last week's average, before M4A or clean-up" },
+                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: levelOf(days, ZONES.diskDays), title: "At last week's average, before M4A or clean-up" },
                         days !== null && { k: "Per day", v: bytes(audioPerDay) },
                         spool && !!d.overflowed && { k: "Overflowed", v: num(d.overflowed, 0), u: d.overflowed === 1 ? "call" : "calls", level: "warn", title: "Calls that didn't fit and went to disk" },
                         spool && !!d.removed && { k: "Deleted", v: num(d.removed, 0), u: d.removed === 1 ? "time" : "times", level: "warn", title: "Deleted while running" },
@@ -243,7 +243,7 @@ export function PlatformPage() {
           <p className="empty" title="monitor.networkChecks">Checks off: no hosts, no time server</p>
         ) : upCells.length > 0 ? (
           <>
-            <Ribbon cells={upCells} titles={(up?.v ?? []).map((x, i) => `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round((x ?? 0) * 100)}% of checks answered`}`)} h={18} label="the hosts checked, answering" />
+            <Ribbon cells={upCells} title={(i) => { const x = up?.v[i] ?? null; return `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round(x * 100)}% of checks answered`}`; }} h={18} label="the hosts checked, answering" />
             <Figs inline items={[{ k: "Stretches with failures", v: downSteps, level: downSteps ? "warn" : undefined }]} />
           </>
         ) : (

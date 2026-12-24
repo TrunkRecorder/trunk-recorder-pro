@@ -247,6 +247,8 @@ export interface Channel {
   autoTune?: boolean;
   /** A stream's row: which of its audio channels it records; absent: both, mixed. */
   stereo?: Stereo;
+  /** FM, AM and auto (its analog calls): the steady noise in its calls' .m4a, those plugins upload too, is reduced by up to this, whole dB, in place of its system's `denoiseDb`; 0: not on this channel; absent: as its system. The .wav and live audio stay as received. */
+  denoiseDb?: number;
 }
 
 /** Which of a stream's channels a row records. */
@@ -280,6 +282,121 @@ export interface DirectoryLink {
   id: string;
 }
 
+/** A system's RadioReference system: its `sid` (the number in its page's address), and whether its talkgroups are taken again each day. */
+export interface RadioReferenceLink {
+  sid: number;
+  keepUpdated?: boolean;
+}
+
+/** A conventional system's RadioReference subcategories (each `scid`, the number in its page's address: a county's or agency's Fire, Law Dispatch …), and whether their channels are taken again each day. */
+export interface RadioReferenceChannels {
+  subcats: number[];
+  keepUpdated?: boolean;
+}
+
+/** Whose RadioReference login the recorder keeps (never the login), and until when it's premium (as RadioReference writes the date). */
+export interface RadioReferenceAccount {
+  username: string;
+  premiumUntil: string;
+}
+
+/** A RadioReference trunked system a search by System ID found. */
+export interface RadioReferenceFoundSystem {
+  sid: number;
+  name: string;
+  city: string;
+  /** When it was last changed there ("": not said). */
+  updated: string;
+}
+
+/** One of a RadioReference site's frequencies: its LCN (EDACS's, LTR's, DMR's) when it gives one, whether it's marked a control channel (or an alternate one), DMR's colour code. */
+export interface RadioReferenceFreq {
+  hz: number;
+  lcn?: number;
+  control: boolean;
+  colorCode?: number;
+}
+
+/** One of a RadioReference system's sites: its numbers, name, where it is (when said), its frequencies; SmartNet 800 MHz's band plan (rebanded, splinter). */
+export interface RadioReferenceSite {
+  rfss: number | null;
+  site: number | null;
+  nac: number | null;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  freqs: RadioReferenceFreq[];
+  rebanded: boolean;
+  splinter: boolean;
+}
+
+/** A RadioReference trunked system, to add: its kind in RadioReference's words and as the recorder's (null: one it doesn't know by them), its System IDs, sites and talkgroups. */
+export interface RadioReferenceSystem {
+  sid: number;
+  name: string;
+  city: string;
+  rrType: string;
+  kind: NonNullable<System["type"]> | null;
+  nxdnType: "typeC" | "typeD" | null;
+  sysIds: { sysId: number; wacn: number | null }[];
+  sites: RadioReferenceSite[];
+  talkgroups: Talkgroup[];
+}
+
+/** What taking a list into a system's talkgroups did: added, given new names, names kept (yours), dropped (gone from the list). */
+export interface MergedRows {
+  added: number;
+  updated: number;
+  kept: number;
+  removed: number;
+}
+
+/** One talkgroup taking a list would do something with: `was` as it is (absent: added), `theirs` with the list's names (absent: removed; `kept`: what the list calls it, yours staying). */
+export interface RowChange {
+  change: "added" | "updated" | "kept" | "removed";
+  was?: Talkgroup;
+  theirs?: Talkgroup;
+}
+
+/** What taking a system's names from RadioReference would do; nothing of it is kept. */
+export interface RadioReferencePreview {
+  sid: number;
+  /** The RadioReference system's name and city. */
+  name: string;
+  city: string;
+  merged: MergedRows;
+  changes: RowChange[];
+  /** The whole list as it would be, each row with its origin (setTalkgroups takes it, with no `from`). */
+  talkgroups: Talkgroup[];
+  /** The sites it would name: each one's place in the system's `sites`, its name now ("": none), RadioReference's. */
+  sites: { site: number; was: string; name: string }[];
+}
+
+/** What a system has taken from RadioReference, and how its last try went. */
+export interface RadioReferenceUpdated {
+  /** The trunked system taken from (0: a conventional system's, from `subcats`). */
+  sid: number;
+  /** The subcategories a conventional system's channels came from. */
+  subcats?: number[];
+  /** When it was last tried (Unix s). */
+  at: number;
+  /** When it was last taken (Unix s; 0: never): `at`, unless that one failed. */
+  succeededAt: number;
+  /** What it did when it was last taken. */
+  merged: MergedRows;
+  /** Sites given RadioReference's names. */
+  sitesNamed: number;
+  /** Why the last try didn't (the list is as it was). */
+  error?: string;
+}
+
+/** RadioReference as the recorder has it: the login's account (absent: signed out), whether this build has an app key (else signing in takes one), each linked system's last update by the system's `id`. */
+export interface RadioReferenceStatus {
+  account?: RadioReferenceAccount;
+  appKey: boolean;
+  updates: Record<string, RadioReferenceUpdated>;
+}
+
 /** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error. */
 export interface ShareStatus {
   state: "needsCallSign" | "waiting" | "shared" | "error";
@@ -297,7 +414,7 @@ export type VoiceModeName = "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" |
 export type CodecName = "imbe" | "ambe" | "acelp";
 
 /** What a signal the survey found is, as the recorder names it (`survey::Kind`; the server's tests check the list). */
-export type SurveyKind = "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
+export type SurveyKind = "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "fm" | "am" | "other";
 
 /**
  * A site's identity (NAC, WACN, System ID are hex on the air): what a site in
@@ -346,15 +463,19 @@ export interface System {
   receiveOn?: number[];
   /** Its FCC licenses by frequency (control, voice): see FccLicenses. */
   fcc?: FccLicenses;
-  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, and the
-   *  talkgroups heard (numbers, how often, encrypted), not their names. P25, SmartNet, DMR and NXDN. */
+  /** Share it with the community directory (trunkrecorder.pro/directory): its sites, channels, the
+   *  talkgroups heard (numbers, how often, encrypted), and the names below unless switched off. P25, SmartNet, DMR and NXDN. */
   share?: boolean;
   /** Its shares say the names its sites were given too (absent: yes, once `share` is on). */
   shareSiteNames?: boolean;
+  /** Its shares say its name and its talkgroups' names (alpha tags, descriptions, tags, groups, modes, priorities), each row with where it came from: typed, a file, RadioReference (absent: yes, once `share` is on). */
+  shareTalkgroups?: boolean;
   /** Names for sites it isn't recorded from (the neighbours its control channels announce), for the interface alone. A recorded site's name is its own (Site.name). */
   siteNames?: SiteName[];
   /** The directory's record of it, from its last share (shares land on it). */
   directory?: DirectoryLink;
+  /** The RadioReference system its talkgroups (and its sites' names) are taken from, with your own premium login. */
+  radioReference?: RadioReferenceLink;
   /** "smartnet": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM).
    *  "dmr": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every
    *  control channel and `dmrChannelsHz` frequency is watched.
@@ -427,8 +548,8 @@ export interface SiteName {
   name?: string;
   /** The city or county of its licensed tower, as the directory places it. Not a name. */
   near?: string;
-  /** Who named it: the user (absent; never replaced), or the directory. */
-  from?: "user" | "directory";
+  /** Where its name came from: typed, the directory (absent: not known, so yours). A source renames only what it named. */
+  origin?: Origin;
 }
 
 /** One site of a system: a control channel to follow, and how. */
@@ -440,6 +561,8 @@ export interface Site {
   name?: string;
   /** The community directory's ID for it, from the system's last share. */
   directoryId?: string;
+  /** Where its name came from: typed, a directory, RadioReference, a file (absent: not known, so yours, or it has none). A source renames only what it named, and a share says it. */
+  nameOrigin?: Origin;
   enabled: boolean;
   controlChannelsHz: number[];
   modulation: "auto" | "fsk4" | "qpsk";
@@ -541,6 +664,8 @@ export interface RecordingRules {
   digitalLevelDb: number;
   /** Then raise or lower analog calls, dB (analogLevels). */
   analogLevelDb: number;
+  /** Desktop: analog calls' steady noise (hiss) reduced by up to this in the .m4a made of each, whole dB; 0 = off. The .wav stays as received. A conventional channel's own `denoiseDb` wins. */
+  denoiseDb: number;
   /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */
@@ -686,6 +811,8 @@ export interface Conventional {
   name?: string;
   /** Its channels' FCC licenses by frequency (they can be different licensees'): see FccLicenses. */
   fcc?: FccLicenses;
+  /** The RadioReference subcategories its channels are taken from, with your own premium login. */
+  radioReference?: RadioReferenceChannels;
   enabled: boolean;
   /** Open threshold above the noise floor, dB (each channel may have its own). */
   squelchDb: number;
@@ -773,6 +900,8 @@ export interface Config {
   log?: LogSettings;
   /** What's kept on disk beside the config (desktop app): the call store. */
   storage?: StorageSettings;
+  /** Find signals while recording: transmissions on frequencies that aren't set up are named and listed (the `found` message). Off (the default), nothing of it runs. */
+  findSignals?: boolean;
   /** Rules that record what the radios receive when something happens. */
   diagnostics?: Diagnostics;
   /** What the dashboard watches on the computer (desktop app). */
@@ -1003,6 +1132,8 @@ export interface InterfaceInfo {
   /** How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update
    * it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`. */
   apiFit: ApiFit;
+  /** What to say of one that doesn't fit, the recorder's sentence; null when it fits. */
+  apiWhy: string | null;
 }
 
 /** How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`). */
@@ -1227,6 +1358,10 @@ export interface SourceStatus {
   lastError: string | null;
   /** When it was, Unix seconds. */
   lastErrorS?: number | null;
+  /** Down: it failed and has sent no samples since. Since its first failure in a row, Unix seconds (null: it isn't down). Its `radioError` problem lasts while it is. */
+  downS?: number | null;
+  /** When it's opened again, Unix seconds: a source on the network waits longer each time it fails in a row (2 s, doubling to 30 s), a radio on this computer its driver's few seconds. Null: not down, being opened now, or not tried again (the browser build). */
+  retryS?: number | null;
   ended: boolean;
   /** Its radio released while recording (`releaseRadio`): closed, so it can be swapped or looked at, until `resumeRadio`. The engine treats it as a radio gone quiet. */
   released?: boolean;
@@ -1699,10 +1834,19 @@ export interface SurveyScan {
 }
 
 /** A signal the scan found. `freqHz` as heard (uncorrected); `correctedHz` once the ppm is known. `band`: the hop's band or range; null: a frequency looked for outside every band. */
-export interface SurveyCandidate {
-  freqHz: number;
+export interface SurveyCandidate extends SignalReading {
   correctedHz: number | null;
   band: ScanRange | null;
+  /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
+  targetHz?: number | null;
+  /** A frequency looked for: the share of the time its carrier was up. */
+  up?: number | null;
+}
+
+/** What was made of a signal: a scan's candidate and a found signal both say it so (crates/trunk-app/src/found.rs). */
+export interface SignalReading {
+  /** Where it was heard (a candidate: by the radio's own reckoning; a found signal: its channel). */
+  freqHz: number;
   snrDb: number;
   widthHz: number;
   kind: SurveyKind;
@@ -1719,10 +1863,22 @@ export interface SurveyCandidate {
   nxdn?: { rate: "nxdn48" | "nxdn96"; ran: number | null; system: number | null; site: number | null } | null;
   /** TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet). */
   tetra?: { mainHz: number | null } | null;
-  /** The frequency looked for it was probed for (surveyStart's lookFor), if one. */
-  targetHz?: number | null;
-  /** A frequency looked for: the share of the time its carrier was up. */
-  up?: number | null;
+  /** FM: its CTCSS tone or DCS code, as a row's Code has it; null: none heard. */
+  tone?: string | null;
+}
+
+/** A signal found on the air, by any scan or while recording (the config's `findSignals`): kept between runs, a suggestion until it's set up or ignored. */
+export interface FoundSignal extends SignalReading {
+  /** Times heard: once a scan, once a pass of one kept going, and each transmission heard while recording. */
+  heard: number;
+  /** Unix ms. */
+  firstMs: number;
+  lastMs: number;
+  ignored: boolean;
+  /** Listens to it running, while recording, that told nothing new. */
+  dry: number;
+  /** A conventional channel's code, as a row's Code has it ("" none heard); null: not one's. Every code heard on it: the `heard` message. */
+  code: string | null;
 }
 
 /** What a site looked for showed: heard (`active`), another site's, something not confirmed as it, nothing, or not listened to. */
@@ -1852,7 +2008,8 @@ export type SurveyState =
       sites?: SurveySite[];
       message: string;
       error: string | null;
-      progress: { hop: number; hops: number; band: ScanRange | null; centerHz: number } | null;
+      /** Where it is; `pass`: which time round, from 1, for one kept going (surveyStart's `repeat`); null: it goes once. */
+      progress: { hop: number; hops: number; band: ScanRange | null; centerHz: number; pass: number | null } | null;
       candidates: SurveyCandidate[];
       monitor: SurveyMonitor | null;
       suggest: SurveySuggestion | null;
@@ -2008,7 +2165,17 @@ export type PluginState = (typeof PLUGIN_STATES)[number];
 /** What became of a call at a plugin: the SDK's `Outcome`. */
 export type PluginOutcome = "ok" | "skipped" | "declined" | "failed";
 
-/** How a plugin is doing while recording. */
+/** A setting a copy of a plugin requires and has left empty (`runtime.copies[].needs`). */
+export interface PluginNeed {
+  /** Its key in the plugin's settings, and its title. */
+  key: string;
+  title: string;
+  /** One of the settings for each system (`system_config`): the copy runs, without the systems it's empty for. Else one of its own: it isn't started. */
+  perSystem: boolean;
+  /** The systems it's empty for, by id (none: for no system, the copy's own settings decide). */
+  systems: number[];
+}
+
 /** One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's. */
 export interface PluginCopyRuntime {
   copy: number;
@@ -2021,8 +2188,13 @@ export interface PluginCopyRuntime {
   unreported: number;
   lastFailure: string;
   metrics?: PluginMetrics | null;
+  /** Its required settings left empty, its own and its systems': the recorder judges it, the copy on or off, recording or not. */
+  needs: PluginNeed[];
+  /** A change to its own settings is taken as it runs; false: it restarts with it (the plugin doesn't take them live, or a system has settings of its own for this copy). */
+  live: boolean;
 }
 
+/** How a plugin is doing while recording. */
 export interface PluginRuntime {
   state: PluginState;
   message: string;
@@ -2035,7 +2207,7 @@ export interface PluginRuntime {
   lastFailure: string;
   /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
   reasons?: { outcome: PluginOutcome; reason: string | null; rest?: boolean; calls: number }[];
-  /** The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in. */
+  /** The keys of its own required settings some copy that's on leaves empty: the recorder judges it, recording or not. That copy isn't started until they're filled in (which copy, and what its systems need: `copies[].needs`). */
   needs: string[];
   /** Its recent log lines, each with the copy that said it (its number). */
   log: { time: number; copy: number; level: LogLevel; text: string }[];
@@ -2056,7 +2228,7 @@ export interface PluginRuntime {
   minutes?: [number, [number, number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
   notices?: { state: PluginState; message: string }[];
-  /** Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to). */
+  /** Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to): every copy the config has, once the plugin can be asked what it is. */
   copies?: PluginCopyRuntime[];
 }
 
@@ -2076,18 +2248,6 @@ export const PER_SITE = "perSite";
 /** A system's settings for copy `copy` of a plugin (`plugins[id]`), if it has any. */
 export function copySettings(v: SystemPluginValues | undefined, copy: number): PluginValues | undefined {
   return v?.[String(copy)];
-}
-
-/** What a copy of plugin `id` goes by in delay rules, notes and its data folder: `id` for the first, `id#N` for copy N (crates/trunk-pro/src/plugins/mod.rs copy_label). */
-export function copyLabel(id: string, copy: number): string {
-  return copy === 1 ? id : `${id}#${copy}`;
-}
-
-/** A label's plugin id and copy number (copyLabel's other way). */
-export function parseLabel(label: string): { id: string; copy: number } {
-  const m = /^(.*)#(\d+)$/.exec(label);
-  const n = m ? Number(m[2]) : 1;
-  return m && n >= 2 ? { id: m[1], copy: n } : { id: label, copy: 1 };
 }
 
 /** A copy's own settings (without what it overrides, nor its sites'). */
@@ -2369,7 +2529,9 @@ export type ProblemWhat =
   | { kind: "pluginState"; message: string }
   /** A plugin failed more than 5% of its last hour's calls (10 or more). */
   | { kind: "callsFailing"; failed: number; tries: number }
-  | { kind: "callsUnreported"; calls: number };
+  | { kind: "callsUnreported"; calls: number }
+  /** What's done for a system in the background with `service` keeps failing, 3 times in a row or more, and what was last said of it: its daily update from RadioReference, or its share with the directory. A suggestion (`info`): it's tried again by itself, and recording goes on. Control access only. */
+  | { kind: "updateFailing"; service: "radioReference" | "directory"; error: string };
 
 /** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
 export interface Problem {
@@ -2827,8 +2989,11 @@ export interface RadioResultBody {
  * - `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
+ * - `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`
+ *
+ * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText";
 
 /** One of what a `listen` wants: a system's calls (its short name) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {
@@ -3163,6 +3328,8 @@ export type FromRecorder =
   /** A radio's talker alias, newly heard on system `system` (its short name). */
   | { type: "unitAlias"; system: string; unit: number; alias: string }
   | { type: "heard"; heard: Record<string, HeardCode[]> }
+  /** Every signal found (scans'): on connecting, and when it changes. */
+  | { type: "found"; signals: FoundSignal[] }
   | ({ type: "survey" } & SurveyState)
   | ({ type: "surveySpectrum" } & Spectrum)
   /** A radio's gain being tuned, to control connections; on connecting, the last. */
@@ -3171,6 +3338,16 @@ export type FromRecorder =
   | { type: "licenseResult"; id: number; results: LicenseResultRow[]; error: string | null }
   /** Answers callSignQuery: each active call sign's holder (unknown or lapsed ones left out), or why there are none. */
   | { type: "callSignResult"; id: number; results: CallSignHolder[]; error: string | null }
+  /** RadioReference as the recorder has it (whose login, each linked system's last update): on connecting and as it changes. Control only. */
+  | ({ type: "radioReference" } & RadioReferenceStatus)
+  /** Answers radioReferenceFind: the systems with that System ID, or why there are none. */
+  | { type: "radioReferenceFound"; id: number; systems: RadioReferenceFoundSystem[]; error: string | null }
+  /** Answers radioReferenceSignIn, radioReferenceSignOut, radioReferenceUpdate and radioReferenceChannels: done, or why not. */
+  | { type: "radioReferenceDone"; id: number; error: string | null }
+  /** Answers radioReferencePreview: what the update would do, or why it can't. */
+  | { type: "radioReferencePreview"; id: number; preview: RadioReferencePreview | null; error: string | null }
+  /** Answers radioReferenceSystem: the system, to add, or why not. */
+  | { type: "radioReferenceSystem"; id: number; system: RadioReferenceSystem | null; error: string | null }
   | ({ type: "sourceProfile" } & SourceProfile)
   /** A folder on the recorder's computer (answers listDir). */
   | ({ type: "dir" } & DirListing)
@@ -3195,7 +3372,7 @@ export type FromRecorder =
   | { type: "host"; t: number; values: Record<string, number>; platform: PlatformInfo; problems: Problem[] }
   /** Every 2 s (desktop app), to control access only: where the built-in interface can be reached. */
   | ({ type: "reach" } & Reach)
-  /** Topic rf:<source>, every second: the noise floor across the band (64 slices, dBFS per bin) and the channels on it. */
+  /** Topic rf:<source>, every second: the noise floor across the band (64 equal slices, fewer under 1.92 MS/s; dBFS per bin) and the channels on it. */
   | { type: "rfDetail"; source: number; profile: number[]; channels: ChannelSnapshot[] }
   /** Topic decode:<shortName>, every second: a system's decoding, for those watching its `decode:<short name>` topic: its channels, each running site's detail, the patches standing now (each once, however many sites hear it). */
   | { type: "decodeDetail"; system: string; channels: ChannelSnapshot[]; sites: SiteDetail[]; patches: Patch[] }
@@ -3220,8 +3397,7 @@ export type FromRecorder =
   /** Answers compactData: the store's size in bytes before and after (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't. */
   | { type: "dataCompacted"; id: number; beforeBytes: number; afterBytes: number; error?: string }
   /** Answers createToken, to that connection alone: the new user's access token's `secret`, shown this once (the config keeps its hash); `error`: it wasn't made. */
-  | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string }
-  | { type: "quit" };
+  | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string };
 
 /** A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts). */
 export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y";
@@ -3262,11 +3438,13 @@ export type ToRecorder =
   | { type: "lockKeys"; source: string }
   /** Link the conventional channels to a CSV (created from the list if new), reload it (same path), or unlink (""). */
   | { type: "channelFile"; index: number; path: string }
-  /** Find a system: scan what SurveyScan says with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. */
-  | ({ type: "surveyStart"; source: number; radio?: Source; findGain: boolean; lookFor?: SurveyLookFor } & SurveyScan)
+  /** Find a system: scan what SurveyScan says with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. `repeat`: go on scanning till `surveyStop`, for the signals that come and go (they go on `found`; no control channel is monitored, and `candidates` stays empty); not with `lookFor`. */
+  | ({ type: "surveyStart"; source: number; radio?: Source; findGain: boolean; lookFor?: SurveyLookFor; repeat?: boolean } & SurveyScan)
   /** Stop scanning and monitor this signal (as heard). */
   | { type: "surveyListen"; freqHz: number }
   | { type: "surveyRescan" }
+  /** Dismiss the found signal at `freqHz`, or (`ignore` false) take that back. */
+  | { type: "foundIgnore"; freqHz: number; ignore: boolean }
   | { type: "surveyStop" }
   | ({ type: "tuneGain" } & TuneRequest)
   /** Stop tuning: the radio goes back as it was. */
@@ -3280,6 +3458,20 @@ export type ToRecorder =
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */
   /** Who holds these call signs (heard on the air): sent to trunkrecorder.pro, no location; answered with callSignResult. */
   | { type: "callSignQuery"; id: number; callSigns: string[] }
+  /** Sign in to RadioReference with your own premium login (and an app key, for a build without one): checked with RadioReference, then kept by the recorder, never sent back. */
+  | { type: "radioReferenceSignIn"; id: number; username: string; password: string; appKey?: string }
+  /** Forget the RadioReference login. */
+  | { type: "radioReferenceSignOut"; id: number }
+  /** The RadioReference systems with System ID `sysId`: answered with radioReferenceFound. */
+  | { type: "radioReferenceFind"; id: number; sysId: number }
+  /** Link system `system` (its id) to RadioReference system `sid` and take its talkgroups (what you typed or loaded stays) and its sites' names now. */
+  | { type: "radioReferenceUpdate"; id: number; system: number; sid: number }
+  /** What radioReferenceUpdate would do, nothing linked or kept: answered with radioReferencePreview. An update within a few minutes takes what this showed. */
+  | { type: "radioReferencePreview"; id: number; system: number; sid: number }
+  /** Link conventional system `system` (its id) to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
+  | { type: "radioReferenceChannels"; id: number; system: number; subcats: number[] }
+  /** RadioReference system `sid` as it has it, to add: answered with radioReferenceSystem. */
+  | { type: "radioReferenceSystem"; id: number; sid: number }
   | { type: "licenseQuery"; id: number; lat: number; lon: number; radiusM: number; signals: { freqHz: number; widthHz?: number }[] }
   /** Look at source `source`'s band (tuned to `centerHz`; a capture keeps its own) for its roll-off; answered with sourceProfile. Not while recording. */
   | { type: "profileSource"; source: number; centerHz: number }

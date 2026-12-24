@@ -5,14 +5,14 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
+import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, sameSignal, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
   can,
   applySurvey,
-  addDmrSite,
-  addNxdnSite,
+  addFound,
   dismissError,
   findRadios,
+  heardHz,
   identifySurvey,
   licenseeName,
   licensees,
@@ -37,15 +37,18 @@ import {
 import { cleanShortName } from "./fieldText.ts";
 import { openImport, parseBundle, sitesFileBundle, type Bundle } from "./directoryImport.tsx";
 import { BiasT, CopyButton, FileInput, TextInput } from "./inputs.tsx";
-import { Fig, Figs, Info } from "./charts.tsx";
+import { Fig, Figs, Info, levelOf } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
-import { newPluginSetup } from "./pluginSettings.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
+import { addCopy, canListen, channelHz, newPluginSetup } from "./rules.ts";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
 import { savedWhere, takeWhere, WhereFields, WhyLocation, type Where } from "./Identify.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
+import { ZONES } from "./dash/data.ts";
+import { hex } from "./fmt.ts";
 
 // ── when to offer it ─────────────────────────────────────────────────────────
 
@@ -684,9 +687,8 @@ function Command(props: { cmd: string; label?: string }) {
 
 // ── find a system ────────────────────────────────────────────────────────────
 
-const isControl = (x: SurveyCandidate) => x.kind === "control" || x.kind === "smartnet";
-const hex = (v: number | null | undefined) => (v == null ? "?" : v.toString(16).toUpperCase());
-const raster = (hz: number) => Math.round(hz / 6250) * 6250;
+/** The channel a scan's candidate is on, as the found list has it. */
+const onChannel = (x: SurveyCandidate) => channelHz(heardHz(x));
 
 export function ScanStep(props: { s: AppState; c: Config; found: Found | null; onFound: (f: Found) => void; onBack: () => void; onNext: () => void }) {
   const { s, c, found } = props;
@@ -724,8 +726,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   };
   const useDmr = (cand: SurveyCandidate) => {
     const system = c.systems.length;
-    if (cand.kind === "nxdnControl") addNxdnSite(raster(cand.correctedHz ?? cand.freqHz), cand.nxdn?.rate ?? "nxdn48", cand.nxdn?.ran ?? null);
-    else addDmrSite(raster(cand.correctedHz ?? cand.freqHz), cand.dmr?.colorCode ?? null);
+    addFound({ ...cand, freqHz: onChannel(cand) });
     stopSurvey();
     props.onFound({ system, source, sug: null, voice: [] });
   };
@@ -802,7 +803,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   }
 
   const m = sv.monitor;
-  const controls = sv.candidates.filter(isControl);
+  const controls = sv.candidates.filter(canListen);
   // Trunked DMR and NXDN sites: added as they are (nothing to listen for).
   const dmr = sv.candidates.filter((x) => x.kind === "dmrControl" || x.kind === "nxdnControl");
 
@@ -833,7 +834,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
     const total = m.good + m.bad;
     const pct = total ? Math.round((100 * m.good) / total) : 0;
     const id = m.identity;
-    const others = controls.filter((x) => Math.abs(x.freqHz - (m.freqHz ?? m.heardHz)) > 6000);
+    const others = controls.filter((x) => !sameSignal(x.freqHz, m.freqHz ?? m.heardHz));
     return (
       <section className="ob-step">
         <Head
@@ -851,7 +852,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
         </div>
         <ul className="ob-checks">
           <Check ok={m.good >= 10} title="Decoded">
-            {total ? <Fig v={pct} u="%" level={pct < 50 ? "bad" : pct < 80 ? "warn" : "ok"} /> : "Waiting…"}
+            {total ? <Fig v={pct} u="%" level={levelOf(pct, ZONES.decoded)} /> : "Waiting…"}
           </Check>
           <Check ok={id.sysId != null} title="Identity">
             {id.sysId != null ? (
@@ -897,7 +898,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
             <div className="ob-chips">
               {others.map((x) => (
                 <button key={x.freqHz} className="ob-chip" onClick={() => surveyListen(x.freqHz)}>
-                  <span className="ob-mono">{formatMhz(x.correctedHz ?? x.freqHz, 4)}</span>
+                  <span className="ob-mono">{formatMhz(heardHz(x), 4)}</span>
                   <span className="ob-chip-sub">{x.identity.sysId != null ? `System ID ${hex(x.identity.sysId)}` : x.kind === "smartnet" ? "SmartNet" : "P25"}</span>
                 </button>
               ))}
@@ -934,7 +935,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
               <span className="ob-card-art">
                 <IconTower />
               </span>
-              <span className="ob-card-title ob-mono">{formatMhz(raster(x.correctedHz ?? x.freqHz), 4)} MHz</span>
+              <span className="ob-card-title ob-mono">{formatMhz(onChannel(x), 4)} MHz</span>
               {x.kind === "nxdnControl" ? (
                 <span className="ob-card-sub">
                   {x.nxdn?.rate.toUpperCase() ?? "NXDN"} Type-C
@@ -948,7 +949,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
                 </span>
               )}
               {(() => {
-                const top = licensedOn([raster(x.correctedHz ?? x.freqHz)]);
+                const top = licensedOn([onChannel(x)]);
                 return top && <span className="ob-card-sub">{`${licenseeName(top.licensee)} · ${top.callSign}`}</span>;
               })()}
             </button>
@@ -1488,7 +1489,7 @@ function TalkgroupsStep(props: { sys: System; index: number; onNext: () => void;
             <div>
               <b>Find your system</b>
               <p>
-                <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+                <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
                   RadioReference database
                 </a>{" "}
                 → state → county → system
@@ -1872,7 +1873,7 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
       const merged = new Set<string>();
       for (const p of result.plugins) {
         const had = plugins[p.id] ?? newPluginSetup();
-        const setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
+        let setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
         let n: number;
         if (!merged.has(p.id)) {
           merged.add(p.id);
@@ -1882,13 +1883,9 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
           if (Object.keys(p.config).length) first.settings = { ...first.settings, ...p.config };
           if (p.copyName && !first.name?.trim()) first.name = p.copyName;
         } else {
-          n = Math.max(setup.nextCopyId ?? 2, ...setup.copies.map((k) => k.id + 1));
-          const taken = new Set(setup.copies.map((k) => k.name?.trim().toLowerCase()));
-          let name = p.copyName ?? `${p.name} ${n}`;
-          for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${p.copyName ?? p.name} ${i}`;
+          ({ setup, copy: n } = addCopy(setup, p.copyName ?? p.name));
           const off = [...x.systems, ...x.conventional].filter((y) => !(y.shortName in p.systems)).flatMap((y) => (y.id === undefined ? [] : [y.id]));
-          setup.copies.push({ id: n, name, enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
-          setup.nextCopyId = n + 1;
+          Object.assign(setup.copies[setup.copies.length - 1], { enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
         }
         plugins[p.id] = setup;
         for (const [name, values] of Object.entries(p.systems)) {

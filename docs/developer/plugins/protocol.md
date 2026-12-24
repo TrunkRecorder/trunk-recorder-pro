@@ -360,8 +360,8 @@ Save some of the plugin's own settings, as if typed in on its form: each key of 
 replaces that setting (`null` removes it), and the rest stay. The recorder writes them to its
 config, sends them back as [`settings`](#settings), and answers with
 [`settings.saved`](#settingssaved). It refuses when the save would restart the plugin: the plugin
-has to have `live_settings`, run as one copy, have no per-system settings, and keep every setting
-it needs set. See [Saving its own settings](../../plugins/writing-plugins.md#saving-its-own-settings).
+has to have `live_settings`, no system may have settings of its own for it, and every setting it
+needs has to stay set. With several copies, the settings are those of the copy that saves them. See [Saving its own settings](../../plugins/writing-plugins.md#saving-its-own-settings).
 
 ### `action.result`
 

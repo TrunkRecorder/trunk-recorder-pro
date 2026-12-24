@@ -6,12 +6,12 @@
 //! channels, the voice channels granted (and of those grants, how many no
 //! source here covered: out of band), the talkgroups granted (their numbers,
 //! how often, where, whether encrypted), the neighbours announced, the call
-//! signs sent on the air. Of what people typed, only the names they gave its
-//! sites, unless the system's `shareSiteNames` is off; talkgroups' names,
-//! descriptions, tags and groups are built (see [`talkgroup_rows`]) but left
-//! out while [`SHARE_TALKGROUP_TEXT`] is off. Never: names given to
-//! neighbours (`siteNames`), keys, audio, radio IDs or
-//! aliases, a location.
+//! signs sent on the air. Of what people typed or loaded: the names given to
+//! its sites, each saying where it came from as a row does, unless the system's `shareSiteNames` is off; its name and its
+//! talkgroups' names, descriptions, tags, groups, modes and priorities, each
+//! row saying where it came from ([`source`]), unless its `shareTalkgroups`
+//! is off. Never: names given to neighbours (`siteNames`), keys, audio, radio
+//! IDs or aliases, a location.
 //!
 //! When: once there's something new (a talkgroup or voice channel heard the
 //! first time, a call sign), at most hourly; else daily, to say it's still
@@ -20,27 +20,25 @@
 //! system and its sites ([`crate::config::Config::link_shared`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
-use trunk_core::trunk::{Call, SiteStatus, Talkgroup, Talkgroups};
+use trunk_core::trunk::{Call, OriginKind, SiteStatus, SystemId, Talkgroup, Talkgroups};
+use crate::problems::{Problem, Service};
 
+use crate::backoff::Backoff;
 use crate::config::{FccFrom, System};
 
-/// Whether talkgroups' text (alpha tag, description, mode, tag, group,
-/// priority) is shared. Off for now: only what the recorder heard is. (On
-/// needs each talkgroup row's source, so RadioReference pastes stay out.)
-pub const SHARE_TALKGROUP_TEXT: bool = false;
 /// The first share: after this long decoding it (Unix ms).
 pub const FIRST_AFTER_MS: f64 = 5.0 * 60_000.0;
 /// At most this often (something new to say).
 pub const MIN_GAP_MS: f64 = 3600_000.0;
 /// At least this often while it's decoded (still heard).
 pub const HEARTBEAT_MS: f64 = 24.0 * 3600_000.0;
-/// After a failure: this, doubling each time, up to [`MAX_RETRY_MS`].
-pub const RETRY_MS: f64 = 5.0 * 60_000.0;
-pub const MAX_RETRY_MS: f64 = 6.0 * 3600_000.0;
+/// After a failure: 5 min, doubling each time, up to 6 h.
+const RETRY: Backoff = Backoff::doubling(Duration::from_secs(5 * 60), Duration::from_secs(6 * 3600));
 
 /// A system can be shared: the directory takes its kind, and its `share` is on.
 pub fn shareable(sys: &System) -> bool {
@@ -56,9 +54,12 @@ pub fn has_call_sign(sys: &System) -> bool {
 /// What sharing uses of a system's config (its switch, directory links and
 /// licenses), from `src` as it is now into `dst`.
 pub fn sync(dst: &mut System, src: &System) {
-    (dst.share, dst.share_site_names, dst.directory, dst.fcc) = (src.share, src.share_site_names, src.directory.clone(), src.fcc.clone());
+    (dst.share, dst.share_site_names, dst.share_talkgroups, dst.directory, dst.fcc) = (src.share, src.share_site_names, src.share_talkgroups, src.directory.clone(), src.fcc.clone());
     for (a, b) in dst.sites.iter_mut().zip(&src.sites) {
         a.directory_id = b.directory_id.clone();
+        if a.name == b.name {
+            a.name_origin = b.name_origin.clone();
+        }
     }
 }
 
@@ -114,8 +115,8 @@ pub struct Evidence {
     link: Option<(String, u64)>,
     /// Its config has an FCC call sign (or one is in [`Evidence::call_signs`]; neither: not shared yet).
     fcc_call_sign: bool,
-    failures: u32,
-    retry_at_ms: f64,
+    /// Failing: its waits, and when it's tried again (Unix ms).
+    retry: Option<(Backoff, f64)>,
     error: Option<String>,
 }
 
@@ -235,7 +236,7 @@ impl Ledger {
     pub fn due(&self, short_name: &str, now_ms: f64) -> bool {
         let Some(e) = self.systems.get(short_name) else { return false };
         let Some(since) = e.since_ms else { return false };
-        if !e.has_call_sign() || e.pending || now_ms < e.retry_at_ms || now_ms - since < self.first_after_ms.unwrap_or(FIRST_AFTER_MS) {
+        if !e.has_call_sign() || e.pending || e.retry.is_some_and(|(_, at)| now_ms < at) || now_ms - since < self.first_after_ms.unwrap_or(FIRST_AFTER_MS) {
             return false;
         }
         let gap = now_ms - e.last_ms;
@@ -263,15 +264,14 @@ impl Ledger {
                 }
                 e.last_ms = now_ms;
                 e.changed = false;
-                e.failures = 0;
-                e.retry_at_ms = 0.0;
+                e.retry = None;
                 e.error = None;
                 e.talkgroups.clear();
                 e.voice.clear();
             }
             Err(err) => {
-                e.failures += 1;
-                e.retry_at_ms = now_ms + (RETRY_MS * 2f64.powi(e.failures as i32 - 1)).min(MAX_RETRY_MS);
+                let (waits, at) = e.retry.get_or_insert((RETRY, 0.0));
+                *at = now_ms + waits.failed(Duration::ZERO).as_secs_f64() * 1000.0;
                 e.error = Some(err);
             }
         }
@@ -284,22 +284,44 @@ impl Ledger {
         json!({ "state": state, "lastShared": if e.last_ms > 0.0 { Some(e.last_ms) } else { None }, "error": e.error })
     }
 
+    /// The shares of `systems` (id, short name) that keep failing ([`crate::problems::update`]).
+    pub fn problems<'a>(&self, systems: impl IntoIterator<Item = (SystemId, &'a str)>) -> Vec<Problem> {
+        let failing = |(id, name): (SystemId, &str)| {
+            let e = self.systems.get(name)?;
+            crate::problems::update(id, Service::Directory, e.retry?.0.failures(), e.error.as_deref()?)
+        };
+        systems.into_iter().filter_map(failing).collect()
+    }
+
     pub fn evidence(&self, short_name: &str) -> Option<&Evidence> {
         self.systems.get(short_name)
     }
 }
 
-/// A talkgroup file's rows as the directory takes them: everything a row has.
-/// (Built always; shared only with [`SHARE_TALKGROUP_TEXT`].) `source` is
-/// "user" until rows carry where they came from.
-pub fn talkgroup_rows<'a>(talkgroups: impl IntoIterator<Item = &'a Talkgroup>) -> Vec<Value> {
-    talkgroups
-        .into_iter()
+/// Where a row's names, or a site's, came from, as the directory's format says it: typed
+/// (or not known), a file loaded (a talkgroup file, a Trunk Recorder config),
+/// RadioReference (a pasted table, its API), the directory (which backs nothing).
+pub fn source(origin: Option<OriginKind>) -> &'static str {
+    match origin {
+        None | Some(OriginKind::Edited) => "user",
+        Some(OriginKind::File | OriginKind::TrunkRecorder) => "file",
+        Some(OriginKind::RadioReference) => "radioReference",
+        Some(OriginKind::Directory) => "directory",
+    }
+}
+
+/// Each talkgroup's row as the directory takes it: its names and settings, and
+/// where they came from (`origin`: by number). Not Ignore, or what's
+/// only the recorder's (preferred NAC and site). In number order.
+pub fn talkgroup_rows(talkgroups: &Talkgroups, origin: &dyn Fn(u32) -> Option<OriginKind>) -> Vec<Value> {
+    let mut rows: Vec<&Talkgroup> = talkgroups.values().collect();
+    rows.sort_by_key(|r| r.number);
+    rows.into_iter()
         .map(|t| {
             json!({
                 "number": t.number, "alpha": t.alpha_tag, "description": t.description, "mode": t.mode,
                 "tag": t.tag, "category": t.group, "priority": if t.priority > 0 { t.priority.to_string() } else { String::new() },
-                "source": "user",
+                "source": source(origin(t.number)),
             })
         })
         .collect()
@@ -309,8 +331,8 @@ pub fn talkgroup_rows<'a>(talkgroups: impl IntoIterator<Item = &'a Talkgroup>) -
 /// (`sites`: its running sites' status), what this run heard of it, and its
 /// talkgroups' text if that's shared. With the site names in the order of the
 /// share's sites, for linking them to the directory's answer. None: nothing
-/// of it heard yet.
-pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus], ev: &Evidence, talkgroups: Option<&Talkgroups>) -> Option<(Value, Vec<String>)> {
+/// of it heard yet. `origin`: where each talkgroup's row came from, by number.
+pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus], ev: &Evidence, talkgroups: Option<&Talkgroups>, origin: &dyn Fn(u32) -> Option<OriginKind>) -> Option<(Value, Vec<String>)> {
     if !sys.kind.info().shareable {
         return None;
     }
@@ -353,6 +375,7 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
             });
             if let Some(name) = sys.given_site_name(cfg).filter(|_| sys.share_site_names) {
                 site["name"] = json!(name);
+                site["nameSource"] = json!(source(cfg.name_origin.as_ref().map(|o| o.kind)));
             }
             if !cfg.directory_id.is_empty() {
                 site["directoryId"] = json!(cfg.directory_id);
@@ -380,14 +403,12 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
     if let Some((id, rev)) = &ev.link {
         o["directory"] = json!({ "id": id, "rev": rev });
     }
-    if SHARE_TALKGROUP_TEXT {
-        if let Some(t) = talkgroups {
-            let mut rows: Vec<&Talkgroup> = t.values().collect();
-            rows.sort_by_key(|r| r.number);
-            o["talkgroups"] = json!(talkgroup_rows(rows));
-            if !sys.name.is_empty() {
-                o["system"]["name"] = json!(sys.name);
-            }
+    if sys.share_talkgroups {
+        if let Some(t) = talkgroups.filter(|t| !t.is_empty()) {
+            o["talkgroups"] = json!(talkgroup_rows(t, origin));
+        }
+        if !sys.name.is_empty() {
+            o["system"]["name"] = json!(sys.name);
         }
     }
     Some((o, order.iter().map(|(s, _)| sys.site_name(s).to_string()).collect()))
@@ -510,6 +531,7 @@ mod tests {
         granted(&mut l, &grant(Some(0), 101, 851_000_000, false));
         let t = NOW + 10.0 * MIN;
         l.sent("dcfd");
+        let told = |l: &Ledger| l.problems([(SystemId(4), "dcfd"), (SystemId(5), "other")]);
         l.done("dcfd", t, Err("down".into()));
         assert_eq!(l.status_json("dcfd")["error"], "down");
         assert!(!l.due("dcfd", t + 4.0 * MIN));
@@ -517,10 +539,15 @@ mod tests {
         l.done("dcfd", t + 5.0 * MIN, Err("down".into()));
         assert!(!l.due("dcfd", t + 14.0 * MIN), "twice as long");
         assert!(l.due("dcfd", t + 15.0 * MIN));
+        assert_eq!(told(&l), vec![], "a blip or two isn't told");
+        l.done("dcfd", t + 15.0 * MIN, Err("HTTP 500".into()));
+        assert_eq!(told(&l), vec![Problem { about: crate::problems::About::System(4), level: crate::problems::Level::Info, what: crate::problems::What::UpdateFailing { service: Service::Directory, error: "HTTP 500".into() }, since: 0.0 }]);
         for _ in 0..10 {
             l.done("dcfd", t, Err("down".into()));
         }
-        assert!(l.due("dcfd", t + MAX_RETRY_MS), "never longer than its cap");
+        assert!(l.due("dcfd", t + 6.0 * 60.0 * MIN), "never longer than its cap");
+        l.done("dcfd", t, Ok(None));
+        assert_eq!(told(&l), vec![], "taken: gone");
     }
 
     #[test]
@@ -563,11 +590,12 @@ mod tests {
         granted(&mut l, &Call { reason: Some(NotRecorded::NoSource), ..grant(Some(1), 202, 869_000_000, true) });
         let mut tgs = Talkgroups::default();
         tgs.insert(101, Talkgroup { number: 101, alpha_tag: "Dispatch".into(), description: "From a website".into(), ..Talkgroup::default() });
+        tgs.insert(102, Talkgroup { number: 102, alpha_tag: "Fire Tac".into(), priority: 2, ignore: true, preferred_nac: 0x293, ..Talkgroup::default() });
         let (north, mut south, unheard) = (site(0, "north", 50), site(1, "south", 9), site(2, "east", 0));
         // Its neighbours: its own system's, and another WACN's.
         let adj = |wacn, sys_id, site, freq_hz| trunk_core::trunk::AdjacentSite { identity: trunk_recorder_plugin::SiteIdentity { wacn: Some(wacn), sys_id: Some(sys_id), rfss: Some(1), site: Some(site), ..Default::default() }, freq_hz };
         south.adjacent = vec![adj(0xbee00, 0x3a9, 7, 853_000_000), adj(0xabcde, 0x97, 1, 854_000_000)];
-        let (o, names) = observation("r_0123456789abcdef", "trunk-pro/test", sys, &[&north, &south, &unheard], l.evidence("dcfd").unwrap(), Some(&tgs)).unwrap();
+        let (o, names) = observation("r_0123456789abcdef", "trunk-pro/test", sys, &[&north, &south, &unheard], l.evidence("dcfd").unwrap(), Some(&tgs), &|n| (n == 101).then_some(OriginKind::RadioReference)).unwrap();
         assert_eq!(names, ["north", "south"]);
         assert_eq!(o["v"], 1);
         assert_eq!(o["directory"], json!({ "id": "sys_1", "rev": 3 }));
@@ -587,18 +615,40 @@ mod tests {
             { "number": 101, "grants": 1, "sites": [0, 1], "encrypted": false },
             { "number": 202, "grants": 2, "sites": [1], "encrypted": true },
         ]));
-        // Nothing else anyone typed.
-        assert!(!SHARE_TALKGROUP_TEXT);
-        assert_eq!(o.get("talkgroups"), None);
-        assert_eq!(s.get("name"), None);
+        // Its name, its sites', and its talkgroups' rows, each with where it came from;
+        // not what's only this recorder's (Ignore, a preferred NAC).
+        assert_eq!(s["name"], "DC Fire");
+        assert_eq!(s["sites"][0]["name"], "north");
+        assert_eq!(o["talkgroups"], json!([
+            { "number": 101, "alpha": "Dispatch", "description": "From a website", "mode": "", "tag": "", "category": "", "priority": "", "source": "radioReference" },
+            { "number": 102, "alpha": "Fire Tac", "description": "", "mode": "", "tag": "", "category": "", "priority": "2", "source": "user" },
+        ]));
+        // Switched off: its name and talkgroups' are left out; what was heard isn't.
+        let mut off = sys.clone();
+        off.share_talkgroups = false;
+        let (o, _) = observation("r_0123456789abcdef", "t", &off, &[&north, &south], l.evidence("dcfd").unwrap(), Some(&tgs), &|_| None).unwrap();
+        assert_eq!((o.get("talkgroups"), o["system"].get("name")), (None, None));
         assert!(!o.to_string().contains("Dispatch"));
-        assert_eq!(s["sites"][0]["name"], "north", "but its sites' names");
-        // (What would be, with it on: every field of a row.)
-        let rows = talkgroup_rows(tgs.values());
-        assert_eq!(rows[0]["alpha"], "Dispatch");
-        for k in ["number", "alpha", "description", "mode", "tag", "category", "priority", "source"] {
-            assert!(rows[0].get(k).is_some(), "{k}");
-        }
+        assert_eq!(o["heardTalkgroups"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn each_row_says_where_it_came_from() {
+        let all = [None, Some(OriginKind::Edited), Some(OriginKind::File), Some(OriginKind::TrunkRecorder), Some(OriginKind::RadioReference), Some(OriginKind::Directory)];
+        assert_eq!(all.map(source), ["user", "user", "file", "file", "radioReference", "directory"], "as the directory's observation.ts reads them");
+    }
+
+    #[test]
+    fn talkgroups_are_shared_unless_switched_off() {
+        let mut c = config(true);
+        assert!(c.systems[0].share_talkgroups, "on when the config says nothing of it");
+        assert!(serde_json::to_value(&c.systems[0]).unwrap().get("shareTalkgroups").is_none());
+        c.systems[0].share_talkgroups = false;
+        let off = Config::from_json(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(!off.systems[0].share_talkgroups, "kept so in the file");
+        let mut run = config(true).systems.remove(0);
+        sync(&mut run, &off.systems[0]);
+        assert!(!run.share_talkgroups, "switched off while recording: the next share says none");
     }
 
     #[test]
@@ -607,12 +657,28 @@ mod tests {
         let shared = |sys: &System| {
             let l = Ledger::new([sys]);
             let sites: Vec<SiteStatus> = sys.sites.iter().enumerate().map(|(i, s)| site(i as u16, sys.site_name(s), 50)).collect();
-            let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None).unwrap();
+            let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None, &|_| None).unwrap();
             assert!(!o.to_string().contains("Private"), "a neighbour's name is never shared");
             o["system"]["sites"].as_array().unwrap().iter().map(|s| s["name"].as_str().map(str::to_string)).collect::<Vec<_>>()
         };
         c.systems[0].site_names = vec![crate::config::SiteName { name: "Private".into(), ..Default::default() }];
         assert_eq!(shared(&c.systems[0]), [Some("north".to_string()), Some("south".into())], "a config that says nothing of it shares them");
+        // Each says where it came from, as a talkgroup's row does.
+        let source = |sys: &System| {
+            let l = Ledger::new([sys]);
+            let sites: Vec<SiteStatus> = sys.sites.iter().enumerate().map(|(i, s)| site(i as u16, sys.site_name(s), 50)).collect();
+            let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None, &|_| None).unwrap();
+            o["system"]["sites"][0].get("nameSource").cloned()
+        };
+        for kind in [None, Some(OriginKind::Edited), Some(OriginKind::File), Some(OriginKind::TrunkRecorder), Some(OriginKind::RadioReference), Some(OriginKind::Directory)] {
+            c.systems[0].sites[0].name_origin = kind.map(|kind| trunk_core::trunk::Origin { kind, ..Default::default() });
+            assert_eq!(source(&c.systems[0]), Some(json!(super::source(kind))), "{kind:?}");
+            // (Said of a site while recording: the next share says it.)
+            let mut run = config(true).systems.remove(0);
+            sync(&mut run, &c.systems[0]);
+            assert_eq!(source(&run), Some(json!(super::source(kind))), "{kind:?}");
+        }
+        c.systems[0].sites[0].name_origin = None;
         assert!(serde_json::to_value(&c.systems[0]).unwrap().get("shareSiteNames").is_none());
         // Switched off: kept so in the file, and none are said.
         c.systems[0].share_site_names = false;
@@ -638,7 +704,7 @@ mod tests {
         let l = Ledger::new(&c.systems);
         let mut wrong = site(0, "north", 50);
         wrong.mismatch = Some("another system".into());
-        assert!(observation("r_0123456789abcdef", "t", &c.systems[0], &[&site(1, "south", 0), &wrong], l.evidence("dcfd").unwrap(), None).is_none());
+        assert!(observation("r_0123456789abcdef", "t", &c.systems[0], &[&site(1, "south", 0), &wrong], l.evidence("dcfd").unwrap(), None, &|_| None).is_none());
     }
 
     #[test]

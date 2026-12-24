@@ -116,9 +116,8 @@ struct GapFill {
 /// than this, as a gap's noise always has.
 const GAP_PERIOD_MIN: usize = 32768;
 
-/// Narrowest noise-floor slice ([`floor_slices`]), Hz: a 12.5 kHz channel
-/// fills under half of one, so a slice's median stays on the noise.
-const MIN_FLOOR_SLICE_HZ: f64 = 30_000.0;
+/// Lowest rate a channel's head puts out that every 12.5 kHz channel's receiver can take, Hz.
+pub const MIN_CHANNEL_RATE: f64 = 24_000.0;
 
 /// What a channel's head is made to: its filter's one-sided cutoff, Hz, and the lowest rate it
 /// may put out (0: the channelizer's own, which is enough for every 12.5 kHz channel's receiver).
@@ -135,31 +134,11 @@ impl ChannelWidth {
     }
 
     /// Half its width, when that may fill a noise-floor slice: more than half the narrowest
-    /// ([`MIN_FLOOR_SLICE_HZ`]), so the slice would read it as the floor (a 25 kHz channel; no
+    /// ([`super::floor::MIN_SLICE_HZ`]), so the slice would read it as the floor (a 25 kHz channel; no
     /// 12.5 kHz one). None: the slice under it is its floor.
     pub fn wide(self) -> Option<f64> {
-        (2.0 * self.cutoff_hz > MIN_FLOOR_SLICE_HZ / 2.0).then_some(self.cutoff_hz)
+        (2.0 * self.cutoff_hz > super::floor::MIN_SLICE_HZ / 2.0).then_some(self.cutoff_hz)
     }
-}
-
-/// How many slices to measure the noise floor of a band `fs` wide in
-/// ([`Channelizer::noise_profile`]): 64, or fewer (a power of two) where 64
-/// would make them narrower than [`MIN_FLOOR_SLICE_HZ`]. A slice filled by a
-/// signal reads the signal as the floor (64 slices at 480 kS/s are 7.5 kHz:
-/// no conventional channel ever opened).
-pub fn floor_slices(fs: f64) -> usize {
-    let mut n = 64;
-    while n > 1 && fs / (n as f64) < MIN_FLOOR_SLICE_HZ {
-        n /= 2;
-    }
-    n
-}
-
-/// Which of an `n`-slice noise profile's slices ([`Channelizer::noise_profile`],
-/// the first at −fs/2) a frequency `off_hz` from the centre falls in: the
-/// noise floor under it.
-pub fn floor_slice(n: usize, fs: f64, off_hz: f64) -> usize {
-    ((off_hz + fs / 2.0) / fs * n as f64).floor().clamp(0.0, n as f64 - 1.0) as usize
 }
 
 /// The most wideband rate per tap of the channel filter, Hz ([`filter_taps`]).
@@ -563,11 +542,10 @@ impl Channelizer {
         let s = self.latest();
         let per = n / out.len();
         for (c, o) in out.iter_mut().enumerate() {
-            let mut acc = 0.0f32;
-            for k in 0..per {
-                acc += s[(c * per + k + n / 2) % n].norm_sqr();
-            }
-            *o = acc / per as f32;
+            // (Its bins, on past the end from the start: only one cell of the whole band does.)
+            let from = (c * per + n / 2) % n;
+            let (a, b) = (&s[from..(from + per).min(n)], &s[..(from + per).saturating_sub(n)]);
+            *o = a.iter().chain(b).map(|x| x.norm_sqr()).sum::<f32>() / per as f32;
         }
     }
 
@@ -826,13 +804,6 @@ mod tests {
         };
         let Some((p, a)) = crate::dsp::simd::both(run) else { return };
         assert!(p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()));
-    }
-
-    #[test]
-    fn floor_slices_stay_wide_enough() {
-        for (fs, n) in [(3_200_000.0, 64), (2_400_000.0, 64), (2_048_000.0, 64), (1_024_000.0, 32), (960_000.0, 32), (480_000.0, 16), (240_000.0, 8), (20_000.0, 1)] {
-            assert_eq!(floor_slices(fs), n, "{fs}");
-        }
     }
 
     /// The filter is as sharp at any rate as at 2.4 MS/s: its taps double with the rate above 2.56 MS/s

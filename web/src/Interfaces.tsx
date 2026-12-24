@@ -14,9 +14,9 @@ import { useEffect, useState } from "react";
 import { addInterface, installFromStore, openSetup, removeInterface, setInterface, setSetupTab, updateConfig, useApp, type StoreTab } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { SubTabs, Switch } from "./SetupLayout.tsx";
-import { Author, InstallStage, newer, Screenshots, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
+import { Author, InstallStage, Screenshots, STAGES, StoreCard, StorePanel, TierChip, updateOf, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { useReach } from "./Reach.tsx";
-import type { ApiAccess, ApiFit, Config, InstallProgress, InterfaceInfo, InterfaceListing, InterfacesList } from "./protocol.ts";
+import type { ApiAccess, Config, InstallProgress, InterfaceInfo, InterfaceListing } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
 
 /** Where interface `port` is, from this browser. */
@@ -78,17 +78,12 @@ function PortInput(props: { id: string; value: number; c: Config; list: Interfac
   );
 }
 
-/** An interface written for an API this recorder no longer takes, or doesn't yet: a mark, the why on hover. */
-function ApiChip({ fit, api, list }: { fit: ApiFit; api: number; list: InterfacesList | null }) {
-  if (fit === "fits") return null;
-  const takes = list ? (list.apiOldest === list.api ? `${list.api}` : `${list.apiOldest}–${list.api}`) : "?";
-  return fit === "needsUpdate" ? (
-    <span className="chip warn" title={`Written for interface API ${api}; this recorder takes ${takes}. Its author has to release an update; until then parts of it may not work.`}>
-      Needs an update
-    </span>
-  ) : (
-    <span className="chip warn" title={`Written for interface API ${api}; this recorder takes ${takes}. Update Trunk Recorder Pro.`}>
-      Needs a newer recorder
+/** An interface written for an API this recorder no longer takes, or doesn't yet: a mark, the recorder's why on hover. */
+function ApiChip({ i }: { i: InterfaceInfo }) {
+  if (i.apiFit === "fits") return null;
+  return (
+    <span className="chip warn" title={i.apiWhy ?? undefined}>
+      {i.apiFit === "needsUpdate" ? "Needs an update" : "Needs a newer recorder"}
     </span>
   );
 }
@@ -111,7 +106,7 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
   const m = i.manifest;
   const name = m?.name ?? i.id;
   const st = stateOf(i, on);
-  const update = listing && m && i.installed && i.reviewed && !listing.unavailable && newer(listing.version, m.version) ? listing : null;
+  const update = updateOf(listing, m?.version, i.installed && i.reviewed);
   const setAccess = async (a: ApiAccess) => {
     if (a === "control" && !(await confirmed({ title: `Give ${name} control?`, question: CONTROL_WARNING, action: "Give control" }))) return;
     setInterface(i.id, { access: a });
@@ -143,7 +138,7 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
             ) : (
               <TierChip tier="unreviewed" title={i.repository ? `From ${i.repository}; unreviewed` : undefined} />
             )}
-            {m && <ApiChip fit={i.apiFit} api={m.api} list={s.interfaces} />}
+            <ApiChip i={i} />
             {update && <span className="chip warn">v{update.version} available</span>}
             <Author repository={i.repository ?? m?.repository} />
           </div>
@@ -450,7 +445,7 @@ function StoreListingCard(props: { l: InterfaceListing; installed?: InterfaceInf
   if (going) action = <InstallStage install={going} />;
   else if (installed && !installed.installed) action = <span className="small muted">Your folder is {l.id}</span>;
   else if (l.unavailable) action = <span className="small muted">{l.unavailable}</span>;
-  else if (installed && have && installed.reviewed && !newer(l.version, have)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;
+  else if (installed && have && installed.reviewed && !updateOf(l, have, true)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;
   else
     action = (
       <button className="btn primary" onClick={go}>
@@ -534,7 +529,7 @@ function InterfaceTile(props: { i: InterfaceInfo; c: Config }) {
             {m && <span>v{m.version}</span>}
             <Author repository={i.repository ?? m?.repository} />
             <span className={i.access === "control" ? "warn-text" : ""}>{i.access === "control" ? "Control" : "Listen only"}</span>
-            {m && <ApiChip fit={i.apiFit} api={m.api} list={s.interfaces} />}
+            <ApiChip i={i} />
           </span>
         </div>
         {on && openAt(i) ? (

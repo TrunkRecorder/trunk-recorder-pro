@@ -9,6 +9,9 @@
 // connection asked for after reconnecting, and plays live audio. The message
 // shapes are FromRecorder / ToRecorder in protocol.ts (/api/protocol.ts).
 
+/** What a binary message from the recorder is: its first byte. */
+export const FRAME = { pcm: 2, opus: 3, deflatedText: 4 };
+
 /** The short name of the system a call or live-audio chunk names by number (`status.systemNames`); "" if unknown. */
 export const systemName = (status, system) => status?.systemNames?.[system] ?? "";
 
@@ -18,7 +21,7 @@ export const systemName = (status, system) => status?.systemNames?.[system] ?? "
  */
 export function decodeAudioFrame(buf) {
   const v = new DataView(buf);
-  if (buf.byteLength < 11 || v.getUint8(0) !== 2) return null;
+  if (buf.byteLength < 11 || v.getUint8(0) !== FRAME.pcm) return null;
   const samples = new Float32Array((buf.byteLength - 11) >> 1);
   for (let i = 0; i < samples.length; i++) samples[i] = v.getInt16(11 + 2 * i, true) / 32768;
   return { system: v.getUint16(1, true), callId: v.getUint32(3, true), talkgroup: v.getUint32(7, true), samples };
@@ -30,7 +33,7 @@ export function decodeAudioFrame(buf) {
  */
 export function parseOpusFrame(buf) {
   const v = new DataView(buf);
-  if (buf.byteLength < 13 || v.getUint8(0) !== 3) return null;
+  if (buf.byteLength < 13 || v.getUint8(0) !== FRAME.opus) return null;
   const n = v.getUint16(11, true);
   const packets = [];
   let at = 13;
@@ -55,10 +58,11 @@ export function listenWants(filters, shortName, tg) {
 
 /**
  * A message as sent on a connection: a `listen` for audio asks for Opus (`codec: "opus"`) when
- * `opus` (the recorder offers it and this browser decodes it: opusOffered()); anything else as it is.
+ * `opus` (the recorder offers it and this browser decodes it: opusOffered()), unless it names a
+ * codec of its own (`"pcm"`); anything else as it is.
  */
 export function withOpus(msg, opus) {
-  return msg.type === "listen" && msg.on && opus && msg.audio !== false ? { ...msg, codec: "opus" } : msg;
+  return msg.type === "listen" && msg.on && opus && msg.audio !== false && msg.codec == null ? { ...msg, codec: "opus" } : msg;
 }
 
 const OPUS = { codec: "opus", sampleRate: 8000, numberOfChannels: 1 };
@@ -134,7 +138,7 @@ export class AudioReceiver {
     const type = new DataView(buf).getUint8(0);
     const now = Date.now();
     for (const [id, c] of this.calls) if (now - c.seen > this.idleMs) this._drop(id);
-    if (type === 2) {
+    if (type === FRAME.pcm) {
       const chunk = decodeAudioFrame(buf);
       if (!chunk) return false;
       const call = this.calls.get(chunk.callId);
@@ -146,7 +150,7 @@ export class AudioReceiver {
       }
       return true;
     }
-    if (type === 3) {
+    if (type === FRAME.opus) {
       const f = parseOpusFrame(buf);
       if (!f) return false;
       const call = this._call(f.callId, now);
@@ -228,6 +232,274 @@ export class AudioReceiver {
 }
 
 /**
+ * Whether to ask a recorder at `server` (host:port) for compressed text (`/api/ws?deflate=1`): when
+ * this browser (or Node) can inflate it, and the recorder isn't on this computer, where compressing
+ * would cost both ends time and save nothing.
+ */
+export function deflateWanted(server) {
+  if (typeof DecompressionStream !== "function") return false;
+  const host = server.replace(/\/.*$/, "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return !(host === "localhost" || host === "::1" || host.startsWith("127."));
+}
+
+/**
+ * The WebSocket address of a recorder at `server` (host:port): `/api/ws`, over TLS when `secure`, with an
+ * access token's secret (`token`) when signing in needs one, asking for long messages compressed
+ * (`deflate`; default deflateWanted(server): when the recorder is on another computer).
+ * @param {string} server
+ * @param {{ secure?: boolean, token?: string | null, deflate?: boolean }} [opts]
+ */
+export function socketUrl(server, { secure = false, token = null, deflate = deflateWanted(server) } = {}) {
+  const query = [token && `token=${encodeURIComponent(token)}`, deflate && "deflate=1"].filter(Boolean).join("&");
+  return `${secure ? "wss" : "ws"}://${server}/api/ws${query ? `?${query}` : ""}`;
+}
+
+/** A compressed text message (binary, type 4) → its text, as a Promise; null if it isn't one. */
+export function inflateText(buf) {
+  if (!buf.byteLength || new DataView(buf).getUint8(0) !== FRAME.deflatedText) return null;
+  const raw = new Blob([new Uint8Array(buf, 1)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(raw).text();
+}
+
+const UNREAD = Symbol("unread");
+
+/**
+ * A connection's messages, in the order they came: its text, compressed (type 4) or not, to
+ * `onText` as a string; any other binary message (live audio) to `onBinary`. Compressed text
+ * inflates asynchronously, and whatever came after it waits for it.
+ *
+ *   const inbox = new Inbox((text) => apply(JSON.parse(text)), (buf) => audio.handle(buf));
+ *   ws.onmessage = (ev) => inbox.handle(ev.data);
+ *   ws.onclose = (ev) => inbox.drain(() => closed(closedWhy(ev.code)));   // after the last of them
+ *
+ * Connection does all this, and reconnects.
+ */
+export class Inbox {
+  /**
+   * @param {(text: string) => void} onText
+   * @param {(buf: ArrayBuffer) => void} onBinary
+   */
+  constructor(onText, onBinary) {
+    this.onText = onText;
+    this.onBinary = onBinary;
+    this._last = null;
+    this._closed = false;
+  }
+
+  /** One message's data: a string, or an ArrayBuffer. */
+  handle(data) {
+    if (this._closed) return;
+    const text = typeof data === "string" ? data : inflateText(data);
+    if (!this._last && !(text instanceof Promise)) return this._give(data, text);
+    // Inflated now, given in turn. (Text that won't inflate is dropped.)
+    const ready = Promise.resolve(text).catch(() => UNREAD);
+    const last = (this._last ?? Promise.resolve())
+      .then(() => ready)
+      .then((t) => this._closed || this._give(data, t))
+      .catch((e) => console.error(e))
+      .finally(() => {
+        if (this._last === last) this._last = null;
+      });
+    this._last = last;
+  }
+
+  /**
+   * `then`, once every message handled so far has been given: at once with none waiting. For a
+   * connection that closed, whose last messages may still be behind a compressed one.
+   * @param {() => void} then
+   */
+  drain(then) {
+    if (!this._last) return then();
+    this._last.then(then).catch((e) => console.error(e));
+  }
+
+  /** Nothing more is given, not even what's still inflating: the connection is done with. */
+  close() {
+    this._closed = true;
+  }
+
+  _give(data, text) {
+    if (typeof text === "string") this.onText(text);
+    else if (text === null) this.onBinary(data);
+  }
+}
+
+/**
+ * Why the recorder closed a connection: the close's code (protocol.rs's `Closing`), its reason
+ * the name here. A close with any other code, or none, is the connection lost ("lost").
+ */
+export const CLOSING = {
+  /** The recorder is exiting (Quit, Ctrl-C, a service stop or restart); it may be back. */
+  quit: 4000,
+  /** It fell behind (missed messages, or a tab that wasn't running: Connection closes it too). */
+  behind: 4001,
+  /** Its access changed, or what it signed in with expired: greeted afresh with what it has now. */
+  access: 4002,
+  /** It may not connect: sign in (session() says how). */
+  refused: 4003,
+  /** The interface it came through isn't served on its port any more. */
+  unserved: 4004,
+};
+
+/** Why a connection closed: a name in CLOSING, or "lost".
+ *  @typedef {"quit" | "behind" | "access" | "refused" | "unserved" | "lost"} ClosedWhy */
+
+/** A close's code → why, a name in CLOSING; "lost" for any other.
+ *  @param {number | undefined} code @returns {ClosedWhy} */
+export const closedWhy = (code) => /** @type {ClosedWhy | undefined} */ (Object.keys(CLOSING).find((k) => CLOSING[k] === code)) ?? "lost";
+
+/** The recorder sends every connection its host status every 2 s (monitor.rs's `EVERY`): nothing
+ *  for this long, and the tab wasn't running (frozen in the background, the computer asleep).
+ *  What's queued for it then is old. ms. */
+const FROZEN_MS = 30_000;
+
+/** Whether a message at `now` comes too late after the last one (`last`, 0: none yet) to be live. ms. */
+export const frozen = (last, now) => last > 0 && now - last > FROZEN_MS;
+
+/** A host status this much later than the most timely one on its connection, and the tab is
+ *  taking in a backlog (slowed in the background, never quite stopped). ms. */
+const BEHIND_MS = 10_000;
+
+/** Whether a host status lagging the server's clock by `lag` is that far behind the least lag
+ *  seen on its connection (`least`: clock skew and latency). ms. */
+export const behind = (least, lag) => lag - least > BEHIND_MS;
+
+/**
+ * A WebSocket to the recorder that stays connected. Its messages come parsed, in the order they
+ * came (compressed ones inflated: Inbox), then the close, after the last of them, saying why
+ * (CLOSING's names, or "lost"). Then it reconnects: sooner at first, every 5 s at most, and 5 s
+ * after a quit (a restart takes a while). A tab that wasn't running isn't given the backlog it
+ * wakes to as if live: that connection closes ("behind") and the next is greeted afresh.
+ * A `listen` for audio goes as PCM, which any recorder sends, until the connection's `hello` says
+ * the recorder sends Opus and this browser can decode it (opusOffered()); then the last one is
+ * sent again as Opus (`codec: "pcm"` in it keeps it PCM). Each new connection starts as PCM again.
+ * TrunkClient is made on one; this is for a client of your own.
+ *
+ *   const conn = new Connection(url, {
+ *     open: () => …,          // connected: the greeting comes next
+ *     message: (m) => …,      // a message from the recorder
+ *     binary: (buf) => …,     // live audio (AudioReceiver)
+ *     closed: (why) => …,     // closed, after its last message: "quit", "refused", "lost", …
+ *   });
+ *   conn.send({ type: "listen", on: true });   // queued until it's open
+ *   conn.close();                              // for good: nothing more is given
+ */
+export class Connection {
+  /**
+   * @param {string} url
+   * @param {{ open?: () => void, message: (m: any) => void, binary?: (buf: ArrayBuffer) => void,
+   *   closed?: (why: ClosedWhy) => void }} on
+   */
+  constructor(url, on) {
+    this.url = url;
+    this.on = on;
+    this._ws = null;
+    this._inbox = null;
+    this._queue = [];
+    this._retryMs = 500;
+    this._closed = false;
+    /** The last `listen` sent, to send again as Opus once that's known. */
+    this._listen = null;
+    /** Whether this connection's recorder sends this browser Opus (known a moment after its hello). */
+    this._opus = false;
+    /** Hellos so far: an Opus probe answers for the connection that asked, not a later one. */
+    this._greetings = 0;
+    this._connect();
+  }
+
+  /** Whether it's open now. */
+  get open() {
+    return this._ws?.readyState === 1;
+  }
+
+  /** Send a command (an object, as JSON); queued while it isn't open. */
+  send(msg) {
+    if (msg.type === "listen") this._listen = msg;
+    if (this.open) this._write(this._ws, msg);
+    else this._queue.push(msg);
+  }
+
+  /** Stop for good: nothing more is given, not even what's still inflating, and no reconnecting. */
+  close() {
+    this._closed = true;
+    this._inbox?.close();
+    this._ws?.close();
+  }
+
+  /** `msg` on `ws`, as Opus when it's a listen for audio and this connection can (withOpus). */
+  _write(ws, msg) {
+    ws.send(JSON.stringify(withOpus(msg, this._opus)));
+  }
+
+  /** After a hello: if its recorder sends Opus and this browser decodes it, the last listen again, as Opus. */
+  _offerOpus(ws, capabilities) {
+    const greeted = ++this._greetings;
+    opusOffered(capabilities).then((ok) => {
+      if (!ok || greeted !== this._greetings || this._ws !== ws || !this.open) return;
+      this._opus = true;
+      const l = this._listen;
+      if (l && withOpus(l, true) !== l) this._write(ws, l);
+    });
+  }
+
+  _connect() {
+    const ws = new WebSocket(this.url);
+    ws.binaryType = "arraybuffer";
+    // When the last message came, ms; the least a host status has lagged the server's clock, ms.
+    let last = 0;
+    let leastLag = Infinity;
+    const inbox = new Inbox(
+      (text) => {
+        const m = JSON.parse(text);
+        if (m.type === "host") {
+          const lag = Date.now() - m.t * 1000;
+          leastLag = Math.min(leastLag, lag);
+          if (behind(leastLag, lag)) return this._drop(ws, inbox);
+        }
+        this.on.message(m);
+        if (m.type === "hello") this._offerOpus(ws, m.capabilities);
+      },
+      (buf) => this.on.binary?.(buf),
+    );
+    ws.onopen = () => {
+      this._retryMs = 500;
+      this._opus = false;
+      this.on.open?.();
+      for (const m of this._queue.splice(0)) this._write(ws, m);
+    };
+    ws.onmessage = (ev) => {
+      // A tab that wasn't running is handed everything it missed at once when it wakes, and one
+      // slowed in the background takes it in late: either way it'd be shown as if live.
+      const now = Date.now();
+      if (frozen(last, now)) return this._drop(ws, inbox);
+      last = now;
+      inbox.handle(ev.data);
+    };
+    // After its last messages (a reply may be behind one still inflating), saying why.
+    ws.onclose = (ev) => {
+      const why = closedWhy(ev?.code);
+      inbox.drain(() => {
+        if (this._ws === ws) this._ws = null;
+        this.on.closed?.(why);
+        if (this._closed) return;
+        const wait = why === "quit" ? 5000 : this._retryMs;
+        setTimeout(() => this._connect(), wait);
+        this._retryMs = Math.min(5000, wait * 2);
+      });
+    };
+    this._ws = ws;
+    this._inbox = inbox;
+  }
+
+  /** What's coming in on `ws` is old: none of it is given, and it reconnects. */
+  _drop(ws, inbox) {
+    ws.onmessage = null;
+    inbox.close();
+    ws.close(CLOSING.behind, "behind");
+  }
+}
+
+/**
  * The connection to a recorder.
  *
  *   const rec = new TrunkClient();                       // the page's own recorder
@@ -255,6 +527,8 @@ export class TrunkClient {
    * @param {string} [opts.token] an access token's secret ("trp_…"), for a recorder with signing
    *   in on: put on the WebSocket's and the call files' URLs as ?token=. Not needed by a page the
    *   recorder serves once its browser has signed in (the cookie does), nor with signing in off.
+   * @param {boolean} [opts.deflate] ask for long messages compressed (`?deflate=1`; default
+   *   deflateWanted(server): when the recorder is on another computer)
    */
   constructor(opts = {}) {
     const page = typeof location !== "undefined" && location.protocol.startsWith("http") ? location : null;
@@ -265,7 +539,7 @@ export class TrunkClient {
     this.httpBase = `${secure ? "https" : "http"}://${this.server}`;
     this.token = opts.token || null;
     this._auth = this.token ? `token=${encodeURIComponent(this.token)}` : "";
-    this.wsUrl = `${secure ? "wss" : "ws"}://${this.server}/api/ws${this._auth ? `?${this._auth}` : ""}`;
+    this.wsUrl = socketUrl(this.server, { secure, token: this.token, deflate: opts.deflate });
     this.historyLimit = opts.historyLimit ?? 500;
 
     this.connected = false;
@@ -299,20 +573,28 @@ export class TrunkClient {
     this._unitCache = new WeakMap();
     /** The latest `error` message from the recorder (a command that failed). */
     this.error = null;
-    /** The recorder said it was exiting (`quit`); cleared when it's back. */
+    /** The recorder quit (its connection closed saying so); cleared when it's back. */
     this.exited = false;
 
     this._handlers = new Map();
     this._listen = null;
-    // Whether this connection asks for the audio as Opus: the recorder has it and this browser can decode it.
-    this._opus = false;
     this._audio = new AudioReceiver((chunk) => this._emit("audio", chunk));
     this._topics = [];
-    this._ws = null;
-    this._queue = [];
-    this._retryMs = 500;
-    this._closed = false;
-    this._connect();
+    this._conn = new Connection(this.wsUrl, {
+      open: () => {
+        // The greeting says how things are, from nothing; "change" waits for its end (hello).
+        this._greeting = true;
+        Object.assign(this, { talkgroupRows: {}, talkgroupEdits: {}, aliases: {}, error: null, exited: false });
+      },
+      message: (m) => {
+        this._apply(m);
+        this._emit(m.type, m);
+        this._emit("message", m);
+        if (!this._greeting) this._emit("change", this);
+      },
+      binary: (buf) => this._audio.handle(buf),
+      closed: (why) => this._closedBy(why),
+    });
   }
 
   /**
@@ -329,8 +611,7 @@ export class TrunkClient {
 
   /** Send a command (ToRecorder in protocol.ts); queued while disconnected. */
   send(msg) {
-    if (this._ws?.readyState === 1) this._ws.send(JSON.stringify(msg));
-    else this._queue.push(msg);
+    this._conn.send(msg);
   }
 
   /**
@@ -407,11 +688,11 @@ export class TrunkClient {
     this._sendListen();
   }
 
-  /** The `listen` message as it stands: what's asked for, and Opus when this connection can. */
+  /** The `listen` message as it stands: what's asked for (as Opus when the connection can, unless `opus: false`). */
   _sendListen() {
     if (!this._listen) return this.send({ type: "listen", on: false });
     const { opus, ...want } = this._listen;
-    this.send(withOpus({ type: "listen", on: true, ...want }, opus && this._opus));
+    this.send({ type: "listen", on: true, ...want, ...(opus ? {} : { codec: "pcm" }) });
   }
 
   /**
@@ -433,8 +714,9 @@ export class TrunkClient {
   /**
    * A radio's name on system `shortName` (trunked or conventional), as the
    * system's `unitNames.mode` picks it: "user" (the default) its unit names
-   * (`unitNameRows`: a unit ID, or a regular expression between slashes,
-   * `/^1(\d{3})$/` named `Engine $1`; the first match) then the talker alias
+   * (`unitNameRows`: a unit ID, a range `47000-47999`, a pattern `55*` or a
+   * regular expression between slashes `/^1(\d{3})$/`, named `Engine $1`;
+   * a radio's own row, else the first match) then the talker alias
    * heard, "ota" the alias first, "user_only", "none". "" when there's none.
    */
   unitName(shortName, unit) {
@@ -522,8 +804,7 @@ export class TrunkClient {
 
   /** Stop for good. */
   close() {
-    this._closed = true;
-    this._ws?.close();
+    this._conn.close();
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
@@ -538,40 +819,18 @@ export class TrunkClient {
     }
   }
 
-  _connect() {
-    const ws = new WebSocket(this.wsUrl);
-    ws.binaryType = "arraybuffer";
-    ws.onopen = () => {
-      this._retryMs = 500;
-      // The greeting says how things are, from nothing; "change" waits for its end (hello).
-      this._greeting = true;
-      Object.assign(this, { talkgroupRows: {}, talkgroupEdits: {}, aliases: {}, error: null, exited: false });
-      for (const m of this._queue.splice(0)) ws.send(JSON.stringify(m));
-    };
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string") {
-        this._audio.handle(ev.data);
-        return;
-      }
-      const m = JSON.parse(ev.data);
-      this._apply(m);
-      this._emit(m.type, m);
-      this._emit("message", m);
-      if (!this._greeting) this._emit("change", this);
-    };
-    ws.onclose = () => {
-      this._ws = null;
-      this._audio.reset();
-      if (this.connected) {
-        this.connected = false;
-        this._emit("connection", false);
-        this._emit("change", this);
-      }
-      if (this._closed) return;
-      setTimeout(() => this._connect(), this._retryMs);
-      this._retryMs = Math.min(5000, this._retryMs * 2);
-    };
-    this._ws = ws;
+  /** The connection closed, after its last message: `why` as Connection says it. */
+  _closedBy(why) {
+    this._audio.reset();
+    // The recorder is exiting. It may well be restarted (a service, an update): Connection keeps
+    // trying, every 5 s.
+    if (why === "quit") this.exited = true;
+    this._emit("closed", why);
+    if (this.connected) {
+      this.connected = false;
+      this._emit("connection", false);
+    }
+    this._emit("change", this);
   }
 
   _apply(m) {
@@ -587,18 +846,8 @@ export class TrunkClient {
           this.connected = true;
           this._emit("connection", true);
         }
-        // Listening is per connection: ask again. As PCM first, which any recorder sends; then as
-        // Opus, once it's known that this recorder offers it and this browser can decode it.
-        this._opus = false;
+        // Listening is per connection: ask again (as Opus once Connection knows it can).
         if (this._listen) this._sendListen();
-        {
-          const ws = this._ws;
-          opusOffered(this.capabilities).then((ok) => {
-            if (!ok || this._ws !== ws) return;
-            this._opus = true;
-            if (this._listen) this._sendListen();
-          });
-        }
         if (this._topics.length) this.send({ type: "subscribe", topics: this._topics });
         break;
       case "state":
@@ -658,12 +907,6 @@ export class TrunkClient {
       case "error":
         this.error = m.message;
         break;
-      case "quit":
-        // The recorder is exiting. It may well be restarted (a service, an
-        // update): keep trying, every 5 s.
-        this.exited = true;
-        this._retryMs = 5000;
-        break;
     }
   }
 }
@@ -687,6 +930,7 @@ function splitCsv(line) {
 /**
  * Talker aliases as the recorder saves them (a `units` message: Trunk Recorder's
  * unitTagsOTA CSV, `unit,alias,source,time,wacn,sys,tg`) → { unit: alias }; the newest line wins.
+ * @param {string} csv @returns {Record<number, string>}
  */
 export function parseUnitAliases(csv) {
   const out = {};
@@ -703,35 +947,89 @@ export function parseUnitAliases(csv) {
   return out;
 }
 
-/** `rows` with radio `unit` named `name` by `origin`, as the recorder edits them: its own row (ahead of the patterns), or taken out when `name` is "". */
-function withUnitName(rows, unit, name, origin) {
-  const key = String(unit);
-  const rest = rows.filter((r) => r.unit !== key);
-  if (!name.trim()) return rest;
-  const had = rows.find((r) => r.unit === key);
-  const row = { unit: key, name: name.trim(), origin: had && had.name === name.trim() ? had.origin : origin };
-  const at = had ? rows.indexOf(had) : rest.findIndex((r) => r.unit.startsWith("/"));
-  const i = at < 0 ? rest.length : at;
-  return [...rest.slice(0, i), row, ...rest.slice(i)];
+/** `rows` with radio `unit` named `name` by `origin`, as the recorder edits them: its own row (put ahead of the patterns; it wins anyway), or taken out when `name` is "". */
+export function withUnitName(rows, unit, name, origin) {
+  name = name.trim();
+  const next = [...rows];
+  const at = rows.findIndex((r) => r.unit.trim() === String(unit));
+  if (at >= 0) {
+    if (!name) next.splice(at, 1);
+    else if (rows[at].name !== name) next[at] = { ...rows[at], name, origin };
+  } else if (name) {
+    const many = rows.findIndex((r) => idOf(r.unit.trim()) === undefined);
+    next.splice(many < 0 ? rows.length : many, 0, { unit: String(unit), name, origin });
+  }
+  return next;
 }
 
-/** The name `rows` (a system's unit names) give `unit` (first match; `$1` / `\1` take a pattern's groups), or undefined. */
-function userUnitName(cache, names, unit) {
-  if (!names.length) return undefined;
-  let rows = cache.get(names);
-  if (!rows) {
-    rows = [];
-    for (const { unit: pat, name } of names) {
-      try {
-        const re = pat.length > 1 && pat.startsWith("/") && pat.endsWith("/") ? new RegExp(pat.slice(1, -1)) : new RegExp(`^${pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-        rows.push([re, name.replace(/\\(\d+)/g, "$$$1")]);
-      } catch {}
-    }
-    cache.set(names, rows);
+/** A radio's ID as text → the ID; undefined for anything else, or one past the largest there can be. */
+const idOf = (s) => (/^\d+$/.test(s) && Number(s) <= 0xffffffff ? Number(s) : undefined);
+
+/**
+ * A regular expression as the recorder reads one (Rust's regex_lite): undefined for what it refuses and
+ * JavaScript takes (looking ahead or behind, back references, escapes that mean nothing), and its own
+ * spellings read (`(?P<name>…)`, `\-`). What JavaScript can't read (`(?i)`) names nothing here.
+ */
+function patternOf(src) {
+  let refused = false;
+  const js = src.replace(/\[(?:\\[^]|[^\\\]])*\]|\\([^])|\(\?(P<|<?[=!])/g, (m, escaped, group) => {
+    if (group === "P<") return "(?<";
+    if (group || (escaped && /[0-9k]/.test(escaped))) refused = true;
+    return escaped && /[-#&~]/.test(escaped) ? escaped : m;
+  });
+  try {
+    return refused ? undefined : new RegExp(js, "u");
+  } catch {
+    return undefined;
   }
+}
+
+/** The radios a row's unit names, as units.rs's `radios` reads it: { id }, { from, to } or { re }; undefined when it can't be read. */
+function radiosOf(unit) {
+  const u = unit.trim();
+  if (u.length > 1 && u.startsWith("/") && u.endsWith("/")) {
+    const re = patternOf(u.slice(1, -1));
+    return re && { re };
+  }
+  if (/^[\d?*]*[?*][\d?*]*$/.test(u)) return { re: new RegExp(`^${u.replace(/\*/g, "(\\d*)").replace(/\?+/g, (q) => `(\\d{${q.length}})`)}$`) };
+  const ends = u.split("-").map((s) => idOf(s.trim()));
+  if (ends.includes(undefined) || ends.length > 2) return undefined;
+  return ends.length === 1 ? { id: ends[0] } : { from: Math.min(...ends), to: Math.max(...ends) };
+}
+
+/**
+ * The name `rows` (a system's unit names) give `unit`, or undefined: its own
+ * row's, else the first row of many that takes it — a range (`47000-47999`),
+ * a pattern of digits (`55*`, `89?*`: `?` one digit, `*` any, each run of
+ * them a group) or a regular expression between slashes — the name taking a
+ * pattern's groups as `$1` or `\1`. The recorder's rule (units.rs), kept here because a page with only
+ * this file can't load it: `unit_names.json` beside units.rs holds both to the same answers.
+ * @param {WeakMap<object, any>} cache  what `names` came to, kept for the next unit
+ */
+export function userUnitName(cache, names, unit) {
+  if (!names.length) return undefined;
+  let t = cache.get(names);
+  if (!t) {
+    t = { ones: new Map(), many: [] };
+    for (const { unit: u, name } of names) {
+      const radios = radiosOf(u);
+      if (radios?.id === undefined) radios && t.many.push({ ...radios, name });
+      else if (!t.ones.has(radios.id)) t.ones.set(radios.id, name);
+    }
+    cache.set(names, t);
+  }
+  const own = t.ones.get(unit);
+  if (own !== undefined) return own;
   const id = String(unit);
-  const hit = rows.find(([re]) => re.test(id));
-  return hit ? id.replace(hit[0], hit[1]) : undefined;
+  for (const r of t.many) {
+    if (!r.re) {
+      if (unit >= r.from && unit <= r.to) return r.name;
+      continue;
+    }
+    const m = r.re.exec(id);
+    if (m) return r.name.replace(/\$\{(\d+)\}|[$\\](\d+)/g, (_, a, b) => m[Number(a ?? b)] ?? "");
+  }
+  return undefined;
 }
 
 /**

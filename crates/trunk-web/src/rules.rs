@@ -4,7 +4,7 @@
 //! Configs come and go as JSON. Used by the page in both builds (the desktop
 //! app's too), not by the engine worker.
 
-use trunk_app::config::usable_half_width;
+use trunk_app::config::{usable_half_width, CopyId, PluginSetup};
 use trunk_app::place::{place_sources, Placing, Targets};
 use trunk_app::protocol::Caps;
 use trunk_app::Config;
@@ -192,8 +192,6 @@ pub fn config_problem(json: &str) -> Option<String> {
     read(json).map_or_else(Some, |c| c.problem())
 }
 
-/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
-/// given; none when not above 0.
 /// What each conventional row (a JSON list) files a call under when neither it nor the air names
 /// a talkgroup ([`trunk_app::config::default_talkgroups`]), as JSON.
 #[wasm_bindgen(js_name = defaultTalkgroups)]
@@ -211,6 +209,15 @@ pub fn channels_share(a_json: &str, b_json: &str) -> bool {
     }
 }
 
+/// A talkgroup's mode from RadioReference's letter and its encryption (0 none, 1 some, 2 all), or
+/// none: not a mode ([`trunk_core::trunk::radioreference_mode`]).
+#[wasm_bindgen(js_name = radioReferenceMode)]
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    trunk_core::trunk::radioreference_mode(letter, enc)
+}
+
+/// A frequency as written ([`trunk_app::channels::hz_of`]): Hz, from MHz under 10 000, else as
+/// given; none when not above 0.
 #[wasm_bindgen(js_name = hzOf)]
 pub fn hz_of(v: f64) -> Option<f64> {
     trunk_app::channels::hz_of(v)
@@ -351,6 +358,185 @@ pub fn source_rates(kind: &str, found: &str) -> Vec<u32> {
 #[wasm_bindgen(js_name = sourceInputs)]
 pub fn source_inputs(kind: &str) -> Vec<String> {
     if kind == "hydrasdr" { trunk_app::config::HYDRASDR_INPUTS.map(String::from).to_vec() } else { vec![] }
+}
+
+/// The channel a carrier heard at `hz` is on, whole Hz ([`trunk_app::found::channel_hz`]).
+#[wasm_bindgen(js_name = channelHz)]
+pub fn channel_hz(hz: f64) -> f64 {
+    trunk_app::found::channel_hz(hz)
+}
+
+/// The key of the license on `hz` in a system's `fcc` ([`trunk_app::config::fcc_key`]).
+#[wasm_bindgen(js_name = fccKey)]
+pub fn fcc_key(hz: f64) -> String {
+    trunk_app::config::fcc_key(hz)
+}
+
+/// What to look licenses up for ([`trunk_app::licenses::of_signals`]): the monitored system's `controls`, Hz, then
+/// the signals found (JSON, the `found` message's): JSON `[{ freqHz, widthHz? }]`.
+#[wasm_bindgen(js_name = licenseSignals)]
+pub fn license_signals(controls: &[f64], found: &str) -> String {
+    serde_json::json!(trunk_app::licenses::of_signals(controls, serde_json::from_str::<Vec<trunk_app::found::Reading>>(found).unwrap_or_default())).to_string()
+}
+
+/// The kinds of signal the survey can listen to ([`trunk_core::identify::Kind::monitored`]), JSON.
+#[wasm_bindgen(js_name = monitoredKinds)]
+pub fn monitored_kinds() -> String {
+    use trunk_core::identify::Kind;
+    serde_json::json!(Kind::ALL.into_iter().filter(|k| k.monitored()).collect::<Vec<_>>()).to_string()
+}
+
+/// Whether a source of kind `from` (an [`trunk_core::trunk::OriginKind`]'s name) may name what is `named` already, by
+/// `was` (an `Origin`, JSON; "": not known): [`trunk_core::trunk::may_name`].
+#[wasm_bindgen(js_name = mayName)]
+pub fn may_name(named: bool, was: &str, from: &str) -> bool {
+    let was: Option<trunk_core::trunk::Origin> = serde_json::from_str(was).ok();
+    trunk_core::trunk::OriginKind::from_name(from).is_some_and(|from| trunk_core::trunk::may_name(named, was.as_ref(), from))
+}
+
+/// A site's name from somewhere else as a config keeps one ([`trunk_app::config::clean_site_name`]).
+#[wasm_bindgen(js_name = cleanSiteName)]
+pub fn clean_site_name(name: &str) -> String {
+    trunk_app::config::clean_site_name(name)
+}
+
+/// `want` as a name for a new site of system `system` (JSON, in config `json` or not yet) that Start takes
+/// ([`Config::free_site_name`]).
+#[wasm_bindgen(js_name = configFreeSiteName)]
+pub fn config_free_site_name(json: &str, system: &str, want: &str, sep: &str) -> String {
+    read(json).unwrap_or_default().free_site_name(&serde_json::from_str(system).unwrap_or_default(), None, want, sep)
+}
+
+/// Whether two identities (JSON) of one system may be one site ([`trunk_core::trunk::Identity::same_site`]).
+#[wasm_bindgen(js_name = siteAgrees)]
+pub fn site_agrees(a: &str, b: &str) -> bool {
+    let id = |x: &str| serde_json::from_str(x).map(|s| trunk_core::trunk::Identity::of_site(&s)).unwrap_or_default();
+    id(a).same_site(&id(b))
+}
+
+/// Which of system `system`'s (JSON) sites, by place, each of `listed` (JSON `[ListedSite]`) is, null: none of them
+/// ([`trunk_app::sites::sites_listed`]). `heard`: JSON `[[siteId, identity]]`, what the sites running say of themselves.
+#[wasm_bindgen(js_name = sitesListed)]
+pub fn sites_listed(system: &str, heard: &str, listed: &str) -> String {
+    let heard: Vec<(trunk_core::trunk::SiteId, trunk_recorder_plugin::SiteIdentity)> = serde_json::from_str(heard).unwrap_or_default();
+    let listed: Vec<trunk_app::sites::ListedSite> = serde_json::from_str(listed).unwrap_or_default();
+    serde_json::json!(trunk_app::sites::sites_listed(&serde_json::from_str(system).unwrap_or_default(), &heard.into_iter().collect(), &listed)).to_string()
+}
+
+/// SmartNet's fixed band plan for a site on control channels `ccs` (Hz), rebanded or a splinter one:
+/// [`trunk_core::smartnet::plan::fixed_plan`].
+#[wasm_bindgen(js_name = smartnetFixedPlan)]
+pub fn smartnet_fixed_plan(ccs: &[f64], rebanded: bool, splinter: bool) -> Option<String> {
+    trunk_core::smartnet::plan::fixed_plan(ccs, rebanded, splinter).map(str::to_string)
+}
+
+/// The systems' ids of config `json` as the recorder numbers them ([`Config::assign_system_ids`]): JSON
+/// `{ systems, conventional, next }`; none: it isn't a config.
+#[wasm_bindgen(js_name = configSystemIds)]
+pub fn config_system_ids(json: &str) -> Option<String> {
+    let c = read(json).ok()?;
+    let (systems, conventional): (Vec<_>, Vec<_>) = (c.systems.iter().map(|s| s.id).collect(), c.conventional.iter().map(|v| v.id).collect());
+    Some(serde_json::json!({ "systems": systems, "conventional": conventional, "next": c.next_system_id }).to_string())
+}
+
+/// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
+#[wasm_bindgen]
+pub struct Owners(Config);
+
+#[wasm_bindgen]
+impl Owners {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> Owners {
+        Owners(read(json).unwrap_or_default())
+    }
+    /// Whose `hz` is already ([`Config::owner_of`]): JSON `{ shortName, control }`, or none.
+    #[wasm_bindgen(js_name = ownerOf)]
+    pub fn owner_of(&self, hz: f64) -> Option<String> {
+        self.0.owner_of(hz).map(|o| serde_json::json!(o).to_string())
+    }
+    /// The trunked system signal `reading` (JSON) may be of ([`Config::maybe_of`]), its short name: `heard` JSON
+    /// `[[systemId, [identity]]]`, what each running system's sites said of themselves.
+    #[wasm_bindgen(js_name = maybeOf)]
+    pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
+        let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
+        self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+}
+
+/// What copy `copy` of plugin `id` goes by in delay rules, problems and its data folder ([`CopyId::label`]).
+#[wasm_bindgen(js_name = copyLabel)]
+pub fn copy_label(id: &str, copy: u32) -> String {
+    CopyId(copy).label(id)
+}
+
+/// A label's plugin and copy ([`CopyId::parse`]): JSON `{ id, copy }`.
+#[wasm_bindgen(js_name = parseLabel)]
+pub fn parse_label(label: &str) -> String {
+    let (id, copy) = CopyId::parse(label);
+    serde_json::json!({ "id": id, "copy": copy }).to_string()
+}
+
+/// A plugin as the config starts it, one copy, off ([`PluginSetup`]'s default), as JSON.
+#[wasm_bindgen(js_name = newPluginSetup)]
+pub fn new_plugin_setup() -> String {
+    serde_json::json!(PluginSetup::default()).to_string()
+}
+
+/// A plugin's setup (JSON) with another copy, named `name` ([`PluginSetup::add_copy`]): JSON `{ setup, copy }`, its number.
+#[wasm_bindgen(js_name = addCopy)]
+pub fn add_copy(setup_json: &str, name: &str) -> String {
+    let mut setup: PluginSetup = serde_json::from_str(setup_json).unwrap_or_default();
+    let copy = setup.add_copy(name);
+    serde_json::json!({ "setup": setup, "copy": copy }).to_string()
+}
+
+/// A config (JSON) without what names a copy of a plugin it no longer has ([`Config::drop_gone_copies`],
+/// as the recorder takes any edit), or none if it can't be read.
+#[wasm_bindgen(js_name = configDropGoneCopies)]
+pub fn config_drop_gone_copies(json: &str) -> Option<String> {
+    let mut c = read(json).ok()?;
+    c.drop_gone_copies();
+    serde_json::to_string(&c).ok()
+}
+
+/// Some system that records names encryption keys, so a call may be decrypted ([`Config::has_keys`]).
+#[wasm_bindgen(js_name = configHasKeys)]
+pub fn config_has_keys(json: &str) -> bool {
+    read(json).is_ok_and(|c| c.has_keys())
+}
+
+/// What a plugin subscribed to `topics` (JSON, their names) takes ([`trunk_app::plugins::Takes`]): JSON `{ decrypted, delayed }`.
+#[wasm_bindgen(js_name = pluginTakes)]
+pub fn plugin_takes(topics: &str) -> String {
+    let topics: Vec<trunk_recorder_plugin::Topic> = serde_json::from_str(topics).unwrap_or_default();
+    serde_json::json!(trunk_app::plugins::Takes::of(&topics)).to_string()
+}
+
+/// Whether version `a` is newer than `b` ([`trunk_app::versions::newer`]).
+#[wasm_bindgen(js_name = newerVersion)]
+pub fn newer_version(a: &str, b: &str) -> bool {
+    trunk_app::versions::newer(a, b)
+}
+
+/// A config's delay rules ([`trunk_app::delay::Delays`]), read once for every plugin and system asked of.
+#[wasm_bindgen]
+pub struct DelayRules(Config, trunk_app::delay::Delays);
+
+#[wasm_bindgen]
+impl DelayRules {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> DelayRules {
+        let c = read(json).unwrap_or_default();
+        let delays = trunk_app::delay::Delays::of(&c);
+        DelayRules(c, delays)
+    }
+    /// What they come to for the plugin copy `label` on `system` (its short name): JSON
+    /// [`trunk_app::delay::InEffect`]; none for a system the config hasn't.
+    #[wasm_bindgen(js_name = inEffect)]
+    pub fn in_effect(&self, label: &str, system: &str) -> Option<String> {
+        let id = self.0.id_of(system)?;
+        serde_json::to_string(&self.1.in_effect(label, id)).ok()
+    }
 }
 
 /// Whether the radio (`found`, its [`Caps`] JSON) runs at `hz`: true when it didn't say.

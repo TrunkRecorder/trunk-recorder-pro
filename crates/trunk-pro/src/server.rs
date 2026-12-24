@@ -35,13 +35,13 @@
 //! own that GET /api/apps lists and POST /api/app/revoke ends ([`crate::access::app`]);
 //! GET /api/session says who this request is, and may do.
 
-use trunk_app::protocol::{body, Body, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
+use trunk_app::protocol::{body, Body, Closing, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Extension, Path as UrlPath, Request, State};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Extension, Path as UrlPath, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -52,7 +52,8 @@ use serde_json::{json, Value};
 
 use crate::access::{self, passkey, Caller, Door, Who};
 use crate::config::{ApiAccess, Config};
-use crate::runtime::{self, publish, Ctx, Out};
+use crate::radioreference::Link;
+use crate::runtime::{self, publish, Ctx, Out, Said};
 
 #[derive(RustEmbed)]
 #[folder = "../../web/dist/"]
@@ -106,6 +107,16 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
             ctx3.interfaces_due.notified().await;
         }
     });
+    // Systems kept updated from RadioReference, each when it's due ([`crate::radioreference::keep_updated`]):
+    // looked at every minute, the first a minute after starting.
+    let ctx4 = ctx.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let ctx5 = ctx4.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::radioreference::keep_updated(&ctx5)).await;
+        }
+    });
     #[cfg(unix)]
     tokio::spawn(reopen_log_on_hangup());
     let ctx2 = ctx.clone();
@@ -117,8 +128,8 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
         }
         let ctx3 = ctx2.clone();
         let _ = tokio::task::spawn_blocking(move || ctx3.quit()).await;
-        publish(&ctx2.hub, ToClient::Quit);
-        // Let the sessions deliver it before the connections close.
+        let _ = ctx2.hub.send(Arc::new(Out::Quit));
+        // Let the sessions close theirs, saying why, before the server stops.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         crate::interfaces::serve::stop_all(&ctx2);
     };
@@ -630,7 +641,7 @@ fn app_asked(ctx: &Ctx, caller: &Caller, query: &str) -> Result<(access::app::As
 /// an app on the device the browser's on; "web": another site's page, at
 /// `host`; "paste": nowhere, the page shows it), and where the browser goes
 /// if the user says no. 400: no ask the recorder takes, and why.
-async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, axum::extract::RawQuery(query): axum::extract::RawQuery) -> Response {
+async fn app_ask(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery) -> Response {
     let (ask, user, role) = match app_asked(&ctx, &caller, query.as_deref().unwrap_or("")) {
         Ok(a) => a,
         Err(r) => return r,
@@ -1269,8 +1280,34 @@ async fn call_file(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Cal
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, up: WebSocketUpgrade) -> Response {
-    up.on_upgrade(move |socket| session(ctx, socket, caller))
+async fn ws(State(ctx): State<Arc<Ctx>>, Extension(caller): Extension<Caller>, RawQuery(query): RawQuery, up: WebSocketUpgrade) -> Response {
+    // Asked in the address, not by a command, so the greeting is compressed too (`Capability::DeflateText`).
+    let deflate = access::app::form(query.as_deref().unwrap_or("")).iter().any(|(k, v)| k == "deflate" && v == "1");
+    up.on_upgrade(move |socket| session(ctx, socket, caller, deflate))
+}
+
+/// `s` as this connection is sent it: compressed ([`trunk_app::protocol::Frame::DeflatedText`]) when it asked
+/// (`deflate`) and it's long, else as text.
+fn wire(s: &Said, deflate: bool) -> Message {
+    match deflate.then(|| s.deflated()).flatten() {
+        Some(packed) => Message::Binary(packed.clone()),
+        None => Message::Text(s.to_string().into()),
+    }
+}
+
+/// `s` with what [`wire`] sends this connection made off the async threads: for a greeting's
+/// and a reply's text, which is this connection's alone (a long one takes a while to compress).
+/// What the hub carries is compressed once for every connection, as it's sent.
+async fn compressed(s: Said, deflate: bool) -> Said {
+    if !deflate || s.deflate_made() {
+        return s;
+    }
+    tokio::task::spawn_blocking(move || {
+        s.deflated();
+        s
+    })
+    .await
+    .expect("compressing in memory")
 }
 
 /// The `dir` message, for the interface's folder picker: a folder on this
@@ -1406,17 +1443,11 @@ fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
 }
 
 /// The greeting's messages from what's kept between runs (the store, or
-/// files: so it blocks): each system's talker aliases, and the codes
-/// conventional frequencies carried as saved (if not told since).
+/// files: so it blocks): each system's talker aliases.
 fn kept_now(ctx: &Ctx) -> Vec<ToClient> {
     use crate::kept;
     let config = ctx.config.lock().unwrap().clone();
-    let mut m: Vec<ToClient> = config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect();
-    if ctx.heard_last.lock().unwrap().is_none() {
-        let saved = kept::read(&ctx.db, trunk_app::saving::Kind::Heard, "").and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        m.push(ToClient::Heard { heard: saved.unwrap_or(json!({})) });
-    }
-    m
+    config.system_ids().filter_map(|(id, n)| Some(ToClient::Units { system: n.to_string(), csv: kept::read_units(&ctx.db, id)? })).collect()
 }
 
 /// A browser's whole list of the system named `system` ([`runtime::set_names`]).
@@ -1441,9 +1472,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
         m.push(ToClient::Talkgroups { system: system.to_string(), talkgroups: n.talkgroups.clone() });
         m.push(ToClient::UnitNames { system: system.to_string(), unit_names: n.unit_names.clone() });
     }
-    // Each system's talker aliases; the codes conventional frequencies carried: as last told, else as saved.
-    let (heard, units): (Vec<ToClient>, Vec<ToClient>) = kept.into_iter().partition(|k| matches!(k, ToClient::Heard { .. }));
-    m.extend(units);
+    m.extend(kept);
     // Each system's MDC1200 radios, as the registry has them (their IDs shown in hex).
     {
         let radio = ctx.shared.radio.lock().unwrap();
@@ -1454,7 +1483,8 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
             }
         }
     }
-    m.extend(ctx.heard_last.lock().unwrap().clone().or_else(|| heard.into_iter().next()));
+    // The codes conventional frequencies carried, and the signals found.
+    m.extend(ctx.shared.lists());
     m.push(history);
     let control = radios.is_some();
     m.extend(radios);
@@ -1467,16 +1497,17 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
     // Key containers waiting for a password, and which are unlocked.
     if control {
         m.push(crate::unlock::status(ctx));
+        m.push(crate::radioreference::status(ctx));
     }
     m
 }
 
 /// A message as a connection with (or without) control access hears it, if it may.
-pub(crate) fn text_for(out: &Out, control: bool) -> Option<String> {
+pub(crate) fn text_for(out: &Out, control: bool) -> Option<&Said> {
     match out {
-        Out::Text(s) => Some(s.clone()),
-        Out::Control(s) => control.then(|| s.clone()),
-        Out::Split { full, listen } => Some(if control { full } else { listen }.clone()),
+        Out::Text(s) => Some(s),
+        Out::Control(s) => control.then_some(s),
+        Out::Split { full, listen } => Some(if control { full } else { listen }),
         Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
     }
 }
@@ -1571,20 +1602,27 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(m)).await, Ok(Ok(())))
 }
 
+/// Close a connection, saying why: the close frame's code and reason ([`Closing`]).
+async fn close(socket: &mut WebSocket, why: Closing) {
+    send(socket, Message::Close(Some(CloseFrame { code: why.code(), reason: why.reason().into() }))).await;
+}
+
 /// One WebSocket, with the access `caller` had when it connected. Once that
 /// changes (the config's interfaces or users did), or what it signed in
 /// with expires (a session's cookie, Cloudflare's token: [`Who::until`]),
 /// it's closed: it reconnects, and is greeted afresh with what it has now.
-async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
+async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: bool) {
     let mut rx = ctx.hub.subscribe();
     let Some(access) = caller.access(&ctx) else {
-        send(&mut socket, Message::Close(None)).await;
+        close(&mut socket, Closing::Refused).await;
         return;
     };
     let control = access == ApiAccess::Control;
     for m in greeting(&ctx, access, caller.who.user().map(str::to_string)).await {
-        let Some(text) = text_for(&Out::of(&m), control) else { continue };
-        if !send(&mut socket, Message::Text(text.into())).await {
+        let out = Out::of(&m);
+        let Some(text) = text_for(&out, control) else { continue };
+        let text = compressed(Said::from(text.to_string()), deflate).await;
+        if !send(&mut socket, wire(&text, deflate)).await {
             return;
         }
     }
@@ -1603,25 +1641,19 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
             msg = rx.recv() => match msg {
                 Ok(out) => {
                     let m = match &*out {
-                        Out::Text(s) => Message::Text(s.clone().into()),
-                        Out::Control(s) if control => Message::Text(s.clone().into()),
-                        Out::Control(_) => continue,
                         // The config changed: so may this connection's access.
-                        Out::Split { full, listen } => {
-                            if caller.access(&ctx) != Some(access) {
-                                send(&mut socket, Message::Close(None)).await;
-                                return;
-                            }
-                            Message::Text(if control { full } else { listen }.clone().into())
+                        Out::Split { .. } if caller.access(&ctx) != Some(access) => {
+                            close(&mut socket, Closing::Access).await;
+                            return;
                         }
-                        Out::Topic { topic, text } if subs.topics.contains(topic) => Message::Text(text.clone().into()),
+                        Out::Topic { topic, text } if subs.topics.contains(topic) => wire(text, deflate),
                         Out::Topic { .. } => continue,
                         Out::Audio { short_name, tg, frame, opus, voice } => match &listen {
                             Some(l) if l.wants(short_name, *tg) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
-                                    && !send(&mut socket, Message::Text(v.clone().into())).await
+                                    && !send(&mut socket, wire(v, deflate)).await
                                 {
-                                    send(&mut socket, Message::Close(None)).await;
+                                    close(&mut socket, Closing::Behind).await;
                                     return;
                                 }
                                 match l.audio_for(frame, opus.as_deref()) {
@@ -1631,18 +1663,25 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                             }
                             _ => continue,
                         },
-                        Out::Quit => Message::Text(ToClient::Quit.to_json().into()),
+                        // After whatever came before it: the close says why.
+                        Out::Quit => {
+                            close(&mut socket, Closing::Quit).await;
+                            return;
+                        }
+                        out => match text_for(out, control) {
+                            Some(text) => wire(text, deflate),
+                            None => continue,
+                        },
                     };
-                    let quit = matches!(&*out, Out::Quit);
-                    if !send(&mut socket, m).await || quit {
-                        send(&mut socket, Message::Close(None)).await;
+                    if !send(&mut socket, m).await {
+                        close(&mut socket, Closing::Behind).await;
                         return;
                     }
                 }
                 // It fell behind and missed messages: what it shows is no
                 // longer so. Closed, it reconnects and is greeted afresh.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Behind).await;
                     return;
                 }
                 Err(_) => return,
@@ -1653,16 +1692,16 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                     None => std::future::pending().await,
                 }
             } => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Unserved).await;
                 return;
             },
             _ = expiry(caller.who.until()) => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Access).await;
                 return;
             },
             Ok(()) = signed_out.changed() => {
                 if caller.access(&ctx) != Some(access) {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Access).await;
                     return;
                 }
             },
@@ -1670,7 +1709,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                 Some(Ok(Message::Text(t))) => {
                     // As it is now, not as the last config message this connection saw.
                     if caller.access(&ctx) != Some(access) {
-                        send(&mut socket, Message::Close(None)).await;
+                        close(&mut socket, Closing::Access).await;
                         return;
                     }
                     let reply = match Command::parse(&t) {
@@ -1702,7 +1741,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller) {
                         Err(e) => Some(ToClient::error(e)),
                     };
                     if let Some(reply) = reply {
-                        if !send(&mut socket, Message::Text(reply.to_json().into())).await {
+                        let reply = compressed(Said::from(reply.to_json()), deflate).await;
+                        if !send(&mut socket, wire(&reply, deflate)).await {
                             return;
                         }
                     }
@@ -1817,10 +1857,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     if old.keys != new.keys || old.systems != new.systems || old.conventional != new.conventional {
         crate::unlock::config_changed(ctx, new);
     }
-    // A new recordings folder: checked at once (made, if it isn't there), and said if it can't take calls.
-    if old.recording.capture_dir != new.recording.capture_dir {
-        ctx.folders.recordings.follow(std::path::Path::new(&new.recording.capture_dir));
-    }
+    // A new recordings folder, or new folders in it calls go to: checked at once (made, if not there), and said if they can't take calls.
+    ctx.folders.follow(new);
     // A radio on the network named anew: asked what it is (its model, rates and gains), in the background, and the
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
     let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
@@ -1828,6 +1866,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
         let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
         std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
     }
+    // What a system deleted had taken from RadioReference goes with it.
+    ctx.radioreference.forget_removed(&ctx.db, new);
     // Their delays apply at once, to what's waiting too (no restart).
     ctx.plugins.set_delays(new);
     // Sharing switched on or off (or what it uses changed, like licenses): at once too.
@@ -2126,6 +2166,14 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let _ = tokio::task::spawn_blocking(move || ctx2.survey_send(crate::survey::UserCmd::Rescan)).await;
             None
         }
+        Command::FoundIgnore { freq_hz, ignore } => {
+            if !ctx.shared.found.lock().unwrap().ignore(freq_hz, ignore) {
+                return Some(ToClient::error("That signal is no longer on the list."));
+            }
+            ctx.shared.changed_lists().for_each(|m| runtime::publish(&ctx.hub, m));
+            runtime::save_lists(ctx);
+            None
+        }
         // (The request takes up to 15 s: off the connection's task.)
         Command::LicenseQuery { id, lat, lon, radius_m, signals } => {
             let api_base = ctx.config.lock().unwrap().server.trp_api_base().to_string();
@@ -2151,6 +2199,46 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
                 Ok(v) => ToClient::CallSignResult { id, results: v["results"].as_array().cloned().unwrap_or_default(), error: None },
                 Err(e) => ToClient::CallSignResult { id, results: vec![], error: Some(e) },
             })
+        }
+        // RadioReference (radioreference.rs): its requests take seconds, off the connection's task.
+        // The password goes no further than the login file.
+        Command::RadioReferenceSignIn { id, username, password, app_key } => {
+            let (ctx2, password) = (ctx.clone(), zeroize::Zeroizing::new(password));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::sign_in(&ctx2, &username, &password, &app_key)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceSignOut { id } => Some(ToClient::RadioReferenceDone { id, error: crate::radioreference::sign_out(ctx).err() }),
+        Command::RadioReferenceFind { id, sys_id } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::find(sys_id)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(systems) => ToClient::RadioReferenceFound { id, systems, error: None },
+                Err(e) => ToClient::RadioReferenceFound { id, systems: vec![], error: Some(e) },
+            })
+        }
+        Command::RadioReferenceSystem { id, sid } => {
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::to_add(sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(s) => ToClient::RadioReferenceSystem { id, system: Some(Box::new(s)), error: None },
+                Err(e) => ToClient::RadioReferenceSystem { id, system: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferencePreview { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::preview(&ctx2, system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(match r {
+                Ok(p) => ToClient::RadioReferencePreview { id, preview: Some(Box::new(p)), error: None },
+                Err(e) => ToClient::RadioReferencePreview { id, preview: None, error: Some(e) },
+            })
+        }
+        Command::RadioReferenceUpdate { id, system, sid } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::System(sid))).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
+        }
+        Command::RadioReferenceChannels { id, system, subcats } => {
+            let ctx2 = ctx.clone();
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::Subcats(subcats))).await.unwrap_or_else(|e| Err(e.to_string()));
+            Some(ToClient::RadioReferenceDone { id, error: r.err() })
         }
         // (The plan asks the engine for its sites: off the async workers.)
         Command::TuneGain(req) => {
@@ -2265,7 +2353,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let r = tokio::task::spawn_blocking(move || {
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let id = ctx2.plugins.remove(&id, &cfg)?;
-                edit_config(&ctx2, |c| crate::plugins::forget(c, &id))
+                edit_config(&ctx2, |c| c.forget_plugin(&id))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -2753,6 +2841,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What the hub carries is compressed once for every connection that asked, and short text not at all.
+    #[test]
+    fn said_is_compressed_once() {
+        use std::io::Read;
+        let long = super::Said::from(format!("{{\"type\":\"status\",\"x\":\"{}\"}}", "a".repeat(4000)));
+        let first = super::wire(&long, true);
+        let again = super::wire(&long, true);
+        let (axum::extract::ws::Message::Binary(a), axum::extract::ws::Message::Binary(b)) = (&first, &again) else { panic!("{first:?}") };
+        assert_eq!(a.as_ptr(), b.as_ptr(), "made once, shared");
+        assert!(a.len() < 200, "{}", a.len());
+        let mut text = String::new();
+        flate2::read::DeflateDecoder::new(&a[1..]).read_to_string(&mut text).unwrap();
+        assert_eq!(text, &*long);
+        assert!(matches!(super::wire(&long, false), axum::extract::ws::Message::Text(_)), "not asked: text");
+        let short = super::Said::from(r#"{"type":"phase"}"#.to_string());
+        assert!(short.deflate_made() && matches!(super::wire(&short, true), axum::extract::ws::Message::Text(_)), "short: text");
+    }
+
+    /// `?deflate=1` compresses long text messages, the greeting's too; without it all is text.
+    #[tokio::test]
+    async fn text_is_compressed_only_when_asked() {
+        use futures_util::StreamExt;
+        use std::io::Read;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-deflate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        for (query, deflate) in [("", false), ("?deflate=1", true)] {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}{query}")).await.unwrap();
+            let mut compressed = 0;
+            let hello = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    let text = match m {
+                        Ws::Text(t) => t.to_string(),
+                        Ws::Binary(b) => {
+                            assert_eq!(b[0], trunk_app::protocol::Frame::DeflatedText as u8);
+                            let mut s = String::new();
+                            flate2::read::DeflateDecoder::new(&b[1..]).read_to_string(&mut s).unwrap();
+                            compressed += 1;
+                            s
+                        }
+                        _ => continue,
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["type"] == "hello" {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(hello, Ok(true));
+            assert_eq!(compressed > 0, deflate);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recorder that quits says so in the close itself (`Closing::Quit`), and with nothing else.
+    #[tokio::test]
+    async fn a_quit_closes_saying_so() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-close-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut seen = vec![];
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Ws::Text(t) => {
+                        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == "hello" {
+                            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Quit));
+                        }
+                        seen.push(v["type"].as_str().unwrap_or_default().to_string());
+                    }
+                    Ws::Close(f) => {
+                        let f = f.unwrap();
+                        seen.push(format!("{} {}", u16::from(f.code), f.reason));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.last().map(String::as_str), Some("4000 quit"), "{seen:?}");
+        assert!(seen.contains(&"hello".to_string()) && !seen.contains(&"quit".to_string()), "no quit message: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A connection subscribed to `unit` gets its `unitEvent`s, and the
     /// engine is told someone wants them; one that didn't subscribe gets none.
     /// (Test from PR #110, by auggiesoft.)
@@ -2804,7 +2988,7 @@ mod tests {
         assert!(ctx.topics().wants(&trunk_recorder_plugin::Topic::Unit), "the engine is told");
         let e = trunk_recorder_plugin::UnitEvent { short_name: "dcfd".into(), unit: 7, ..Default::default() };
         let msg = trunk_app::protocol::ToClient::UnitEvent { event: e };
-        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json() }));
+        let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: trunk_recorder_plugin::Topic::Unit.name(), text: msg.to_json().into() }));
         crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice("after".to_string()));
         assert_eq!(units_until(subscriber, "after").await, [7]);
         assert!(units_until(plain, "after").await.is_empty(), "not for a connection that didn't ask");
@@ -3800,21 +3984,24 @@ mod tests {
                 }
             }
         };
+        // Closed within `within` s, saying why: its close code (0: none).
         let closes = |mut ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, within: u64| async move {
             tokio::time::timeout(std::time::Duration::from_secs(within), async {
                 loop {
                     match ws.next().await {
-                        Some(Ok(Ws::Close(_))) | None | Some(Err(_)) => return,
+                        Some(Ok(Ws::Close(f))) => return f.map_or(0, |f| u16::from(f.code)),
+                        None | Some(Err(_)) => return 0,
                         _ => {}
                     }
                 }
             })
             .await
-            .is_ok()
+            .ok()
         };
+        let access = Some(trunk_app::protocol::Closing::Access.code());
         let t = std::time::Instant::now();
         let ws = socket(cookie("luke", crate::clock::unix_s() as u64 + 2)).await;
-        assert!(closes(ws, 6).await && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired");
+        assert!(closes(ws, 6).await == access && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired, saying so");
         // Signed out everywhere, by luke: this browser's cookie cleared, every session of theirs until now ended (an open socket too).
         let (_, h, _) = http(addr, "POST", "/api/login", &[], Some(&luke)).await;
         let signed = h["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
@@ -3830,7 +4017,7 @@ mod tests {
         assert_eq!(*ctx.config.lock().unwrap(), before, "beside the config: no config changed (nor its version: nobody's edit refused)");
         assert_eq!(user(vec![("cookie", signed.clone())]).await, serde_json::Value::Null, "signed out");
         assert_eq!(user(vec![("cookie", cookie("luke", now + 60))]).await, serde_json::Value::Null, "every session signed in before");
-        assert!(closes(ws, 5).await, "its socket closed");
+        assert_eq!(closes(ws, 5).await, access, "its socket closed, saying why");
         assert_eq!(user(vec![("cookie", cookie("luke", crate::clock::unix_s() as u64 + crate::access::SESSION_S + 2))]).await, "luke", "one signed in since");
         assert_eq!(user(vec![("authorization", format!("Bearer {luke}"))]).await, "luke", "the access token: made again, it wouldn't be");
         // Another user: by an Admin alone.
@@ -3999,6 +4186,7 @@ mod tests {
             (r#"{"type":"surveyListen","freqHz":1.0}"#, C),
             (r#"{"type":"surveyRescan"}"#, C),
             (r#"{"type":"surveyStop"}"#, C),
+            (r#"{"type":"foundIgnore","freqHz":1.0,"ignore":true}"#, C),
             (r#"{"type":"tuneGain","source":0}"#, C),
             (r#"{"type":"tuneStop"}"#, C),
             (r#"{"type":"releaseRadio","source":1}"#, C),
@@ -4032,6 +4220,13 @@ mod tests {
             (r#"{"type":"deleteData","id":1,"kinds":[]}"#, C),
             (r#"{"type":"compactData","id":1}"#, C),
             (r#"{"type":"createToken","id":1,"name":"intruder","access":"control"}"#, C),
+            (r#"{"type":"radioReferenceSignIn","id":1,"username":"u","password":"p"}"#, C),
+            (r#"{"type":"radioReferenceSignOut","id":1}"#, C),
+            (r#"{"type":"radioReferenceFind","id":1,"sysId":937}"#, C),
+            (r#"{"type":"radioReferenceUpdate","id":1,"system":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferenceChannels","id":1,"system":2,"subcats":[1234]}"#, C),
+            (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferencePreview","id":1,"system":1,"sid":6999}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }
@@ -4239,7 +4434,7 @@ mod tests {
             let ctx = ctx.clone();
             async move {
                 let m = super::greeting(&ctx, access, Some("kiosk".into())).await;
-                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control)).collect::<Vec<_>>().join("\n")
+                m.iter().filter_map(|m| super::text_for(&crate::runtime::Out::of(m), access == ApiAccess::Control).map(|t| t.to_string())).collect::<Vec<_>>().join("\n")
             }
         };
         let view = sent(ApiAccess::Listen).await;

@@ -57,7 +57,7 @@ pub use filter::{TalkgroupFilter, Talkgroups};
 pub use queue::{Attempt, CallQueue, QueueOptions};
 
 pub use multipart::Multipart;
-pub use problem::{About, Problem, What};
+pub use problem::{About, Problem, Service, What};
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
 pub use topic::Topic;

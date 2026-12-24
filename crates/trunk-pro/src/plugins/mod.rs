@@ -16,7 +16,7 @@
 //!
 //! Most plugins have one copy. Another is another server, say: a copy's
 //! number is its own for good, and its label (`openmhz#2`) names it in delay
-//! rules, notes and its data folder ([`copy_label`]). A system can set again
+//! rules, notes and its data folder ([`CopyId::label`]). A system can set again
 //! those of a copy's settings the plugin offers (`system_overrides` in its
 //! manifest; never its server: another server is another copy):
 //! `"openmhz": { "1": { "apiKey": "…", "override": { "minUploadS": 5 } } }`.
@@ -33,13 +33,13 @@
 
 mod archive;
 pub mod cli;
-pub mod delay;
 mod encode;
 pub mod hold;
 mod host;
 mod launch;
 pub mod manage;
 pub mod store;
+pub mod subject;
 mod timing;
 
 pub use archive::{plan, Archive, FileRules};
@@ -58,6 +58,11 @@ use trunk_recorder_plugin::{Manifest, API_VERSION};
 
 use crate::config::{Config, CopyId, PluginSetup};
 
+/// The plugin API, as what decides whether a plugin runs here. Plugins built for API 1 still do: 2
+/// changed how a plugin is set up (copies), not the messages, so one whose settings didn't move (no
+/// server or key per system) works as it did. Raise `oldest` once one can't.
+pub const API: crate::store::Api = crate::store::Api { of: "plugin", oldest: 1, version: API_VERSION };
+
 /// Whether a plugin with manifest `m` takes an .m4a of each call (made for it whether or not it's kept).
 pub fn takes_m4a(m: &Manifest) -> bool {
     m.subscribes(&trunk_recorder_plugin::Topic::CallConcluded) && m.wants_format(trunk_recorder_plugin::format::M4A)
@@ -72,27 +77,6 @@ pub fn system_settings(cfg: &Config, id: &str, copy: CopyId) -> BTreeMap<SystemI
     cfg.call_systems().into_iter().filter_map(|s| Some((s.id, s.plugins.get(id)?.get(&copy)?.clone()))).collect()
 }
 
-/// What a copy of plugin `id` goes by in its notes, process stats, delay rules and data folder:
-/// `id` for the first, `id#N` for copy N (its number, for good).
-pub fn copy_label(id: &str, copy: CopyId) -> String {
-    if copy == CopyId::FIRST {
-        id.to_string()
-    } else {
-        format!("{id}#{}", copy.0)
-    }
-}
-
-/// A label's plugin id and copy number ([`copy_label`]).
-pub fn parse_label(label: &str) -> (&str, CopyId) {
-    match label.rsplit_once('#') {
-        Some((id, n)) => match n.parse::<u32>() {
-            Ok(n) if n >= 2 => (id, CopyId(n)),
-            _ => (label, CopyId::FIRST),
-        },
-        None => (label, CopyId::FIRST),
-    }
-}
-
 /// What a copy is called where its plugin's notes say which copy (a card shows them all): its
 /// name, or "copy N"; none for a plugin's only copy.
 pub fn copy_title(cfg: &Config, id: &str, copy: CopyId) -> Option<String> {
@@ -101,29 +85,6 @@ pub fn copy_title(cfg: &Config, id: &str, copy: CopyId) -> Option<String> {
         return None;
     }
     Some(p.copy(copy).map(|c| c.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("copy {}", copy.0)))
-}
-
-/// Forget plugin `id`: its entry, its settings for every system, and its
-/// delays (a rule for it and others is for the others now; one for it alone
-/// goes, rather than coming to be for every plugin).
-pub fn forget(cfg: &mut Config, id: &str) {
-    cfg.plugins.remove(id);
-    let forget_delays = |rules: &mut Vec<crate::config::DelayRule>| {
-        rules.retain_mut(|r| {
-            let had = !r.plugins.is_empty();
-            r.plugins.retain(|p| parse_label(p).0 != id);
-            !had || !r.plugins.is_empty()
-        })
-    };
-    forget_delays(&mut cfg.plugin_delays);
-    for s in &mut cfg.systems {
-        s.plugins.remove(id);
-        forget_delays(&mut s.plugin_delays);
-    }
-    for c in &mut cfg.conventional {
-        c.plugins.remove(id);
-        forget_delays(&mut c.plugin_delays);
-    }
 }
 
 /// What going from one config to another changes for plugins ([`change`]).
@@ -142,7 +103,7 @@ pub enum Change {
 /// added or removed.
 #[derive(Debug, PartialEq)]
 pub struct Changed {
-    /// The copy's label ([`copy_label`]).
+    /// The copy's label ([`CopyId::label`]).
     pub label: String,
     /// Its own new settings, when they're all that changed (a copy that takes them as it runs
     /// needn't restart); None: it restarts (or starts, or stops).
@@ -166,7 +127,7 @@ pub fn change(a: &Config, b: &Config) -> Change {
             fn on(p: &PluginSetup, n: CopyId) -> Option<&crate::config::PluginCopy> {
                 p.copy(n).filter(|c| c.enabled)
             }
-            let label = copy_label(id, n);
+            let label = n.label(id);
             match (on(pa, n), on(pb, n)) {
                 // (Off: nothing of it runs either way.)
                 (None, None) => {}
@@ -258,17 +219,10 @@ pub fn try_describe(exe: &Path) -> Result<Manifest, DescribeError> {
     if m.id.is_empty() {
         return Err(fail(format!("{}: its manifest has no id", exe.display())));
     }
-    // Plugins built for API 1 still run: 2 changed how a plugin is set up
-    // (copies), not the messages, so one whose settings didn't move (no
-    // server or key per system) works as it did. Refuse older ones here once
-    // one can't.
-    if m.api == 0 {
-        return Err(fail(format!("{}: its manifest doesn't say which plugin API it speaks (\"api\"; this recorder has {API_VERSION})", m.id)));
+    match API.why(m.api) {
+        Some(why) => Err(fail(format!("{}: {why}", m.id))),
+        None => Ok(m),
     }
-    if m.api > API_VERSION {
-        return Err(fail(format!("{} needs plugin API {}; this recorder has {API_VERSION} — update Trunk Recorder Pro", m.id, m.api)));
-    }
-    Ok(m)
 }
 
 /// How one run of `--describe` went wrong.
@@ -358,12 +312,7 @@ fn machine_state() -> String {
         s += &format!(", load average {l}");
     }
     if let Some(u) = up {
-        let u = u as u64;
-        s += &match u {
-            0..=119 => format!(", the system up {u} s"),
-            120..=7199 => format!(", the system up {} min", u / 60),
-            _ => format!(", the system up {} h", u / 3600),
-        };
+        s += &format!(", the system up {}", trunk_app::log::span(Duration::from_secs_f64(u)));
     }
     s
 }
@@ -452,7 +401,7 @@ pub fn notes_to_log() -> host::Notes {
                 log(&plugin, true, &message);
             }
         }
-        Note::Notice { .. } => {}
+        Note::Notice { .. } | Note::Ended { .. } => {}
         Note::Result { plugin, path, outcome, message, .. } => {
             if outcome == Outcome::Failed {
                 log(&plugin, true, &format!("{path}: {message}"));
@@ -600,10 +549,10 @@ mod tests {
         assert_eq!(executable("mine", &c.plugins["mine"]), PathBuf::from("/builds/mine"));
         let mut with_delays = c.clone();
         with_delays.plugin_delays = serde_json::from_value(json!([{ "plugins": ["openmhz"], "delayS": 60 }, { "plugins": ["openmhz#2", "mine"], "delayS": 60 }, { "delayS": 5 }])).unwrap();
-        forget(&mut with_delays, "openmhz");
+        with_delays.forget_plugin("openmhz");
         assert_eq!(with_delays.plugin_delays, serde_json::from_value::<Vec<crate::config::DelayRule>>(json!([{ "plugins": ["mine"], "delayS": 60 }, { "delayS": 5 }])).unwrap(), "a rule for it alone goes; it leaves the others");
         let mut gone = c.clone();
-        forget(&mut gone, "openmhz");
+        gone.forget_plugin("openmhz");
         assert!(!gone.plugins.contains_key("openmhz") && gone.systems[0].plugins.is_empty() && gone.conventional[0].plugins.is_empty());
         assert_eq!((change(&c, &gone), change(&c, &c.clone())), (Change::Restart, Change::None));
     }
@@ -652,31 +601,10 @@ mod tests {
         assert_eq!(specs[0].systems, BTreeMap::from([(SystemId(1), json!({ "apiKey": "a" })), (SystemId(2), json!({ "apiKey": "w" }))]));
         assert_eq!((specs[1].systems.clone(), specs[1].off.clone()), (BTreeMap::from([(SystemId(1), json!({ "apiKey": "b" }))]), [SystemId(2)].into()));
         assert_eq!((&specs[0].config, &specs[1].config), (&json!({ "server": "s" }), &json!({ "server": "t" })), "each copy its own server");
-        assert_eq!(copy_label("openmhz", CopyId(3)), "openmhz#3");
-        assert_eq!(parse_label("openmhz#3"), ("openmhz", CopyId(3)));
-        assert_eq!(parse_label("openmhz"), ("openmhz", CopyId::FIRST));
         assert_eq!((copy_title(&c, "openmhz", CopyId(3)).as_deref(), copy_title(&c, "openmhz", CopyId(1)).as_deref()), (Some("Mine"), Some("Main")));
         // One off isn't run.
         copy(&mut c, "openmhz", 1).enabled = false;
         assert_eq!(Spec::enabled(&c).iter().map(Spec::label).collect::<Vec<_>>(), ["openmhz#3"]);
-    }
-
-    /// What names a removed copy goes: its systems' settings, and delay rules naming it (one for
-    /// it alone, entirely).
-    #[test]
-    fn a_removed_copy_leaves_nothing_naming_it() {
-        let mut c = cfg(json!({
-            "systems": [{ "id": 1, "shortName": "a", "plugins": { "o": { "1": { "k": 1 }, "2": { "k": 2 } }, "notInstalled": { "1": { "k": 3 } } },
-                          "pluginDelays": [{ "plugins": ["o#2"], "delayS": 60 }, { "plugins": ["o", "o#2"], "delayS": 30 }] }],
-            "plugins": { "o": { "nextCopyId": 3, "copies": [{ "id": 1, "name": "x" }, { "id": 2, "name": "y" }] } },
-            "pluginDelays": [{ "plugins": ["o#2"], "delayS": 5 }, { "delayS": 1 }]
-        }));
-        c.plugins.get_mut("o").unwrap().copies.retain(|x| x.id != CopyId(2));
-        c.drop_gone_copies();
-        assert_eq!(c.systems[0].plugins["o"].keys().collect::<Vec<_>>(), [&CopyId(1)]);
-        assert!(c.systems[0].plugins.contains_key("notInstalled"), "a plugin with no entry keeps its settings");
-        assert_eq!(c.systems[0].plugin_delays.iter().map(|r| r.plugins.clone()).collect::<Vec<_>>(), [vec!["o".to_string()]]);
-        assert_eq!(c.plugin_delays.len(), 1, "the rule for every plugin stays");
     }
 
     /// A plugin that hangs on `--describe` is killed at the limit, and the

@@ -48,7 +48,7 @@ message, and the developer pages cover the internals. Other pages link to them.
 - EDACS: [its keys](configuration/systems.md#edacs) (no guide yet)
 - LTR: [its keys](configuration/systems.md#ltr) (no guide yet)
 - [TETRA](guides/tetra.md)
-- [Conventional channels](guides/conventional.md)
+- [Conventional channels](guides/conventional.md), and [choosing a noise reduction value](guides/denoise.md)
 - [Tones, NACs and colour codes](guides/tones.md): splitting a shared frequency
 
 ### Using it

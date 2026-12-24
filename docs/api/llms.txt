@@ -338,6 +338,8 @@ Times
 Connect to ws://<host>/api/ws. Text messages are JSON with a "type".
 Binary messages are live audio:
   [u8 2][u16 system][u32 callId][u32 talkgroup][i16 samples…], little-endian, 8000/s.
+With ?deflate=1 (for a recorder on another computer), text over 1 KB comes binary instead:
+  [u8 4] then the JSON as raw deflate, each message by itself (client.js's Inbox inflates in order).
 From the recorder:
   On connecting you get how things are now as ordinary messages, then hello last
   ("caught up": draw the first screen then, and don't treat anything missing as
@@ -351,7 +353,7 @@ From the recorder:
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
-               "tuneGain", "releaseRadio", "calls" (the call store: callsQuery), "history" (statsQuery further back than a
+               "tuneGain", "releaseRadio", "audioOpus", "deflateText" (?deflate=1, below), "calls" (the call store: callsQuery), "history" (statsQuery further back than a
                week: 30d, 90d, 1y). The desktop app has all ("calls" and "history" while its
                call store is open); the browser build none. Show only what works.
   config       { config, version }: on connecting, and when someone changes it
@@ -394,8 +396,13 @@ From the recorder:
                drivers: each driver's { available, detail, searched } (null in the browser build)
   unitAlias    { system (short name), unit, alias }
   error / notice  { message }: about your command
-  quit         the recorder is exiting; keep reconnecting, slowly, in case it's restarted
   (more in protocol.ts; ignore types you don't use)
+When the recorder closes the connection, the close code says why (CloseEvent.code):
+  4000 quit (it's exiting: keep reconnecting, slowly, in case it's restarted), 4001 behind (you missed
+  messages) and 4002 access (what you may do changed, or your sign-in expired): reconnect, you're greeted
+  afresh; 4003 refused; 4004 unserved (your interface isn't on that port any more). Any other: the
+  connection was lost. One refused for not being signed in never opens (HTTP 401), which a browser also
+  sees as lost: GET /api/session says whether to sign in.
 To the recorder:
   { type: "start" }, { type: "stop" }
   { type: "listen", on: true, filters: [] }   (filters: [{ system, talkgroup }, …], a call is heard when any

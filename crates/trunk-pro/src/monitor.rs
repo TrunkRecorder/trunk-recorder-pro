@@ -16,11 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use trunk_app::backoff::{Backoff, Every};
 use trunk_app::problems::{self, DiskFacts, HostFacts, Problem, SpoolFacts};
 use trunk_app::stats::ring::Ring;
 use trunk_app::stats::{Aggregator, MonitorEvent, Named};
 use trunk_core::metrics::Sink;
 use trunk_core::trunk::SystemId;
+use trunk_recorder_plugin::About;
 
 use crate::platform::{Platform, Probes, Watched};
 use crate::runtime::{publish, Ctx};
@@ -35,9 +37,10 @@ pub const EVERY: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// How often Spotlight is asked again (and when the recordings folder changes).
 const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`).
+/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`): sooner
+/// when it got no answer (offline as it started, rate-limited).
 const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
-const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+const UPDATES: Every = Every::new(Duration::from_secs(24 * 3600), Backoff::fixed(Duration::from_secs(3600)));
 /// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
 const ENCODER_EVERY: Duration = Duration::from_secs(60);
 /// How often TETRA's codec tables are looked for again, with a TETRA system set up.
@@ -77,8 +80,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
     let mut spotlight_for: Option<(String, Instant)> = None;
-    let update: Arc<Mutex<Option<Value>>> = Default::default();
-    let mut update_checked: Option<Instant> = None;
+    let update: Arc<Mutex<UpdateCheck>> = Default::default();
     let mut codec: (Option<Instant>, Value) = (None, Value::Null);
     let sizes: Arc<Mutex<Option<crate::db::store::StoreSizes>>> = Default::default();
     // (PostgreSQL's server's write-ahead log, read with the sizes.)
@@ -103,9 +105,12 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         ctx.plugins.report(&mut agg);
         // (A call no plugin reported on within the hour is given up on now, not at the next call.)
         ctx.plugins.archive.give_up();
-        let capture = ctx.config.lock().unwrap().recording.capture_dir.clone();
-        // (Where the config has the folder now: checked when that's new, and its disk watched.)
-        ctx.folders.tick(Path::new(&capture));
+        let capture = {
+            let cfg = ctx.config.lock().unwrap();
+            // (Where the config has the folder now, and the folders calls go to in it: checked when that's new, and its disk watched.)
+            ctx.folders.follow(&cfg);
+            cfg.recording.capture_dir.clone()
+        };
         platform.watch("recordings", Path::new(&capture));
         p["folders"] = ctx.folders.report();
         if let Some(s) = ctx.spool.lock().unwrap().clone() {
@@ -117,22 +122,18 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             let _ = std::thread::Builder::new().name("spotlight".into()).spawn(move || *out.lock().unwrap() = crate::spotlight::check(Path::new(&capture)));
         }
         if ctx.config.lock().unwrap().monitor.check_updates {
-            if update_checked.is_none_or(|at| at.elapsed() >= UPDATE_EVERY) {
-                update_checked = Some(Instant::now());
+            if update.lock().unwrap().due(Instant::now()) {
                 let out = update.clone();
                 let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-                    // Not answered (offline, rate-limited): what was known stays, asked again tomorrow.
-                    if let Ok(latest) = crate::store::latest_release(APP_REPO) {
-                        *out.lock().unwrap() = newer_app(latest, env!("CARGO_PKG_VERSION"));
-                    }
+                    let latest = crate::store::latest_release(APP_REPO);
+                    out.lock().unwrap().answered(latest, env!("CARGO_PKG_VERSION"), Instant::now());
                 });
             }
         } else {
             // Turned off: nothing claimed, and asked at once when it's turned on again.
-            update_checked = None;
-            *update.lock().unwrap() = None;
+            *update.lock().unwrap() = UpdateCheck::default();
         }
-        p["update"] = update.lock().unwrap().clone().unwrap_or(Value::Null);
+        p["update"] = update.lock().unwrap().newer.clone().unwrap_or(Value::Null);
         // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
         // system's problem while they aren't; Setup says where). (Looking again is what puts tables
         // that appear in the recording's hands.)
@@ -207,9 +208,13 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         (facts.needs_codec, facts.codec_found) = (tetra, codec.1["found"] == true);
         (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
         let mut list = problems::host(&facts);
-        list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
+        let cfg = ctx.config.lock().unwrap().clone();
+        list.extend(ctx.plugins.problems(&cfg));
+        list.extend(ctx.radioreference.problems(&cfg));
         for e in problems.set(list, t) {
-            ctx.event(MonitorEvent::edge(e, Named::default()));
+            // (A system's is told with its name, as the recording's are.)
+            let system = cfg.system_ids().find(|(id, _)| About::System(id.0) == e.problem().about).map(|(_, n)| n.to_string());
+            ctx.event(MonitorEvent::edge(e, Named { system, ..Default::default() }));
         }
         ctx.problems.lock().unwrap().host = problems.problems().to_vec();
         let msg = message(t, &agg, p, problems.problems());
@@ -301,6 +306,38 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
     }
 }
 
+/// The look for a newer release: when to ask next (none: now), and what was found.
+struct UpdateCheck {
+    asks: Every,
+    next: Option<Instant>,
+    newer: Option<Value>,
+}
+
+impl Default for UpdateCheck {
+    fn default() -> UpdateCheck {
+        UpdateCheck { asks: UPDATES, next: None, newer: None }
+    }
+}
+
+impl UpdateCheck {
+    /// Whether to ask at `now`: if so, taken as not answered until it is ([`UpdateCheck::answered`]).
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.next.is_none_or(|t| now >= t);
+        if due {
+            self.next = Some(now + self.asks.asked(false));
+        }
+        due
+    }
+
+    /// GitHub's answer at `now`, for the version `running`. No answer: what was known stays, and it's
+    /// asked again when `due` said.
+    fn answered(&mut self, latest: Result<(String, String), String>, running: &str, now: Instant) {
+        if let Ok(latest) = latest {
+            (self.next, self.newer) = (Some(now + self.asks.asked(true)), newer_app(latest, running));
+        }
+    }
+}
+
 /// The app's latest release (tag, page) as the dashboard shows it, `{version, url}`: only when
 /// it's newer than `running` (so the dashboard needs no "up to date" of its own).
 fn newer_app((tag, url): (String, String), running: &str) -> Option<Value> {
@@ -319,6 +356,22 @@ mod tests {
         assert_eq!(newer_app(rel("v0.3.7"), "0.3.8"), None, "older");
         assert!(newer_app(rel("v0.4.0"), "0.4.0-rc1").is_some(), "a release after its prerelease");
         assert_eq!(newer_app(rel("nightly"), "0.3.8"), None, "not a version");
+    }
+
+    /// Asked at once, then a day after an answer; an hour after none, what was known staying.
+    #[test]
+    fn a_look_that_gets_no_answer_is_made_again_within_the_hour() {
+        let (mut u, t) = (UpdateCheck::default(), Instant::now());
+        let (hour, day) = (Duration::from_secs(3600), Duration::from_secs(24 * 3600));
+        let none = || Err("offline".to_string());
+        assert!(u.due(t) && !u.due(t), "at the start, once");
+        u.answered(none(), "0.3.8", t);
+        assert!(!u.due(t + hour / 2) && u.due(t + hour));
+        let t = t + hour;
+        u.answered(Ok(("v0.4.0".into(), "page".into())), "0.3.8", t);
+        assert!(!u.due(t + hour) && u.due(t + day));
+        u.answered(none(), "0.3.8", t + day);
+        assert_eq!(u.newer.as_ref().map(|n| &n["version"]), Some(&json!("0.4.0")), "still known");
     }
 
     /// Asks the real GitHub API (needs the network): `cargo test -p trunk-pro -- --ignored live`.

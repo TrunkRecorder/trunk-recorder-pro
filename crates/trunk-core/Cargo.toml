@@ -26,3 +26,5 @@ sdr_stream = { package = "sdr-stream", version = "1.9" }
 [dev-dependencies]
 # MimoSDR's own .sdr player (tests/mimosdr.rs): our files must play there as they do here.
 sdr_decode = { package = "sdr-decode", version = "0.10" }
+# The cases of unit names client.js is tested on too (src/trunk/unit_names.json).
+serde_json.workspace = true

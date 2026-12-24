@@ -225,7 +225,7 @@ fn uninstall(a: &Args) {
     if !custom && dir.is_dir() {
         trunk_app::files::remove_dir_all(&dir).unwrap_or_else(|p| die(&format!("Couldn't delete {}. {p}", dir.display())));
     }
-    super::forget(&mut cfg, id);
+    cfg.forget_plugin(id);
     cfg.save(&path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
     println!("{id} {}. Its data folder, {}, is kept.", if custom { "removed (your build isn't touched)" } else { "uninstalled" }, super::data_dir(id).display());
 }
@@ -349,11 +349,11 @@ fn print_note(n: Note) {
         Note::State { plugin, state, message } => {
             eprintln!("[{plugin}] status {}: {message}", state.key());
         }
-        Note::Notice { plugin, key: Some(key), state, message } => {
+        Note::Notice { plugin, key, state, message } => {
             let s = state.map_or("cleared", State::key);
             eprintln!("[{plugin}] notice {key} {s}: {message}");
         }
-        Note::Notice { .. } => {}
+        Note::Ended { .. } => {}
         Note::Result { plugin, path, outcome, message, url, .. } => {
             let mark = match outcome {
                 Outcome::Ok => "✓",

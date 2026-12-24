@@ -240,8 +240,8 @@ impl Host {
 
     /// Save some of its own settings, as if typed in on its form ([`PluginMessage::SettingsSave`]):
     /// each top-level key of `settings` replaces that setting, the others stay. Refused when it
-    /// would restart the plugin (it needs [`Manifest::live_settings`], one copy, no per-system
-    /// settings, and what it requires set). They come back to [`Plugin::settings`], and the answer to
+    /// would restart the plugin (it needs [`Manifest::live_settings`], no system with settings of
+    /// its own for it, and what it requires set); with several copies, it's this copy's settings. They come back to [`Plugin::settings`], and the answer to
     /// [`Plugin::settings_saved`] with the request number this gives. (Its `Config` type, whole,
     /// is fine; a value that isn't an object is answered as refused.)
     pub fn save_settings(&self, settings: &impl serde::Serialize) -> u64 {

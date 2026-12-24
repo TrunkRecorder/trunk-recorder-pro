@@ -9,6 +9,7 @@
 //! What's withheld is sent as its default.
 
 use trunk_app::config::{Channel, Config, Conventional, Diagnostics, LogSettings, MonitorSettings, RamSpool, Recording, Server, SignalDef, Site, Source, SourceKind, StorageSettings, System};
+use trunk_recorder_plugin::Problem;
 
 /// `$v` (a `$T`) with the fields listed first as they are and those
 /// `withheld` as their defaults; a field in neither list is a compile error.
@@ -27,7 +28,7 @@ macro_rules! shown {
 pub fn listen_config(c: &Config) -> Config {
     // Withheld: plugin settings (API keys) and what's sent when, key
     // sources, and what the config has that the recorder doesn't know.
-    let mut c = shown!(c.clone(), Config { config_version, sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, diagnostics }
+    let mut c = shown!(c.clone(), Config { config_version, sources, systems, conventional, next_system_id, next_site_id, next_source_id, recording, server, log, storage, monitor, find_signals, diagnostics }
         withheld { plugins, plugin_delays, keys, other, notes, numbered, fresh });
     c.sources = c.sources.into_iter().map(|s| shown!(s, Source { id, kind, center_hz, rate_hz, ppm, auto_tune, guard_hz, name })).map(source).collect();
     c.systems = c.systems.into_iter().map(system).collect();
@@ -80,10 +81,18 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
 }
 
 /// Whether a listen-only page or caller is told problem `p` (as JSON): not a plugin's (whose
-/// messages, like the plugins list, are control access's). A problem names no place on the
+/// messages, like the plugins list, are control access's), nor of an update from a service that keeps
+/// failing (what the service said of the owner's account there, as RadioReference's sign-in and
+/// updates are control access's). A problem names no place on the
 /// computer (a folder's detail and fix are its `host` row's, [`FOLDER_WITHHELD`]).
 fn listen_told(p: &serde_json::Value) -> bool {
-    p["about"]["of"] != "plugin"
+    p["about"]["of"] != "plugin" && p["what"]["kind"] != "updateFailing"
+}
+
+/// A `stats` message's `problems` as a listen-only page is sent them ([`listen_told`]); None: as they are.
+pub fn listen_stats(problems: &[Problem]) -> Option<Vec<Problem>> {
+    let told: Vec<Problem> = problems.iter().filter(|p| listen_told(&serde_json::json!(p))).cloned().collect();
+    (told.len() < problems.len()).then_some(told)
 }
 
 /// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a
@@ -106,18 +115,18 @@ fn source(mut s: Source) -> Source {
 }
 
 fn system(s: System) -> System {
-    let mut s = shown!(s, System { id, short_name, name, receive_on, fcc, share, share_site_names, site_names, directory, kind, enabled, unit_names, recording, record_talkgroups, default_mode, nxdn_type, signals, preferred_site, sites }
+    let mut s = shown!(s, System { id, short_name, name, receive_on, fcc, share, share_site_names, share_talkgroups, site_names, directory, radio_reference, kind, enabled, unit_names, recording, record_talkgroups, default_mode, nxdn_type, signals, preferred_site, sites }
         withheld { keys, plugins, plugin_delays, other });
     s.signals = s.signals.into_iter().map(signal).collect();
-    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
+    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, name_origin, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
         withheld { other })).collect();
     s
 }
 
 fn conventional(v: Conventional) -> Conventional {
-    let mut v = shown!(v, Conventional { id, short_name, name, fcc, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
+    let mut v = shown!(v, Conventional { id, short_name, name, fcc, radio_reference, enabled, squelch_db, auto_squelch, demod, channels, signals, recording, unit_names }
         withheld { channel_file, channel_file_status, plugins, plugin_delays, keys, other });
-    v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo })).collect();
+    v.channels = v.channels.into_iter().map(|x| shown!(x, Channel { freq_hz, mode, name, talkgroup, code, slot, match_talkgroup, description, tag, group, squelch_db, bandwidth_khz, enabled, receive_on, auto_tune, stereo, denoise_db })).collect();
     v.signals = v.signals.into_iter().map(signal).collect();
     v
 }
@@ -127,7 +136,7 @@ fn signal(d: SignalDef) -> SignalDef {
 }
 
 fn recording(r: Recording) -> Recording {
-    let mut r = shown!(r, Recording { call_timeout_s, conversation_mode, record_unknown, record_encrypted, record_unit_to_unit, keep_silent_calls, keep_noise_calls, min_call_s, max_call_s, min_transmission_s, normalize_audio, digital_level_db, analog_level_db, tone_steady_db, archive_wav, archive_m4a, call_log, archive_files_on_failure, data_only, filename_format, preroll_s, max_recorders, taps, drop_duplicate_calls, vocoder, m4a, ram_spool }
+    let mut r = shown!(r, Recording { call_timeout_s, conversation_mode, record_unknown, record_encrypted, record_unit_to_unit, keep_silent_calls, keep_noise_calls, min_call_s, max_call_s, min_transmission_s, normalize_audio, digital_level_db, analog_level_db, denoise_db, tone_steady_db, archive_wav, archive_m4a, call_log, archive_files_on_failure, data_only, filename_format, preroll_s, max_recorders, taps, drop_duplicate_calls, vocoder, m4a, ram_spool }
         withheld { capture_dir, other });
     r.ram_spool = shown!(r.ram_spool, RamSpool { enabled, size_mb } withheld { dir });
     r
@@ -187,13 +196,22 @@ mod tests {
             "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" },
             "tetraCodec": { "folder": "/Users/MARK-me/tetra-codec", "found": false, "problem": "/Users/MARK-me/tetra-codec: no CLSP_334.TAB" } },
             "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
-                         { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92 }, "since": 1 }] }));
+                         { "about": { "of": "system", "id": 1 }, "level": "info", "what": { "kind": "updateFailing", "service": "radioReference", "error": "RadioReference didn't take the login: MARK-user expired" }, "since": 1 },
+                         { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92.0 }, "since": 1.0 }] }));
         let sent = serde_json::Value::Object(listen_host(&full));
         assert!(!sent.to_string().contains("MARK-"), "{sent}");
         assert_eq!((&sent["t"], &sent["values"]["plat/cpu"], &sent["platform"]["os"]), (&json!(1.5), &json!(3), &json!("macOS")));
         assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
         assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
-        assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's");
+        assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's or the update's");
+        // The same of the same problems, whichever message has them.
+        let all: Vec<Problem> = serde_json::from_value(full["problems"].clone()).unwrap();
+        assert_eq!(listen_stats(&all).map(|told| json!(told)), Some(sent["problems"].clone()));
+        assert_eq!(listen_stats(&all[2..]), None, "nothing withheld");
+        let stats = crate::runtime::Out::of(&trunk_app::protocol::ToClient::Stats { t: 1.0, values: Default::default(), problems: all.clone() });
+        let heard = |control| crate::server::text_for(&stats, control).map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["problems"].clone());
+        assert_eq!((heard(true), heard(false)), (Some(json!(all)), Some(sent["problems"].clone())), "a stats message's");
+        assert_eq!(listen_event(&trunk_app::protocol::body(json!({ "kind": "problem", "problem": full["problems"][1] }))), None);
         assert_eq!(listen_host(&trunk_app::protocol::body(json!({ "t": 1 }))), trunk_app::protocol::body(json!({ "t": 1 })), "a host with no platform is as it was");
     }
 }

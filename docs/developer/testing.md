@@ -86,7 +86,12 @@ cargo test --release -p trunk-pro protocol_tests
 `crates/trunk-pro/src/protocol_tests.rs` checks the schema against what the recorder really sends
 and handles: the messages of a recording session, a survey and the server's replies, each against
 its type's shape, and protocol.ts's message types against the Rust enums `ToClient` and `Command`,
-both ways. A message or command added on one side and not the other fails here.
+both ways. A message or command added on one side and not the other fails here. So does a close code or a frame
+type in `docs/api/client.js` or the API README that isn't the recorder's, and a kind of problem the README leaves out.
+
+client.js names radios by a copy of the recorder's rule (a page with only that file can't load the rule itself):
+`crates/trunk-core/src/trunk/unit_names.json` is the cases both are tested on, by `units.rs` and
+`web/src/client.test.ts`. A change to the rule starts with a case there.
 
 ## Signing in, in a browser
 

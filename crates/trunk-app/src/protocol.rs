@@ -419,6 +419,14 @@ pub struct Drivers {
     pub soapy: SoapyState,
 }
 
+/// The interface API's version, as `hello` and `/api/version` say it: a promise about client.js
+/// (the calls it has, what they do) and the names in `hello.capabilities` (docs/interfaces).
+/// Raised when one of those is removed or changes meaning; a feature added is a capability, not a
+/// new version. It doesn't cover the messages themselves, nor `rec.on(<a message's type>)`, which
+/// passes them on: they change between releases (docs/developer/updating.md says how), as `quit`'s
+/// did when close codes took its place, client.js's `exited` staying as it was.
+pub const INTERFACE_API: u32 = 1;
+
 /// A message to an interface (protocol.ts's `FromRecorder`).
 #[derive(Clone, Debug, Serialize, strum::IntoStaticStr, strum::VariantNames)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -437,7 +445,7 @@ pub enum ToClient {
         /// When this recorder (its process) started, Unix s: Stop and Start don't change it (the browser build: none).
         #[serde(skip_serializing_if = "Option::is_none")]
         started_at: Option<u64>,
-        /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
+        /// The interface API version ([`INTERFACE_API`]).
         api: u32,
         /// The config file (control access only).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -469,6 +477,18 @@ pub enum ToClient {
     MdcUnits { system: String, units: Vec<u32> },
     /// Which key containers are unlocked.
     Keys { sources: Value },
+    /// RadioReference as the recorder has it: whose login is kept (never the login), and
+    /// each linked system's last update. On connecting, and as it changes.
+    RadioReference(crate::radioreference::Status),
+    /// Answers `radioReferenceFind`, to its sender: the systems with that System ID, or why there are none.
+    RadioReferenceFound { id: u64, systems: Vec<crate::radioreference::Found>, error: Option<String> },
+    /// Answers `radioReferenceSignIn`, `radioReferenceSignOut`, `radioReferenceUpdate` and
+    /// `radioReferenceChannels`, to their sender: done, or why not.
+    RadioReferenceDone { id: u64, error: Option<String> },
+    /// A RadioReference system (`radioReferenceSystem`'s answer), to add: none, and why not.
+    RadioReferenceSystem { id: u64, system: Option<Box<crate::radioreference::RrSystem>>, error: Option<String> },
+    /// What an update would do (`radioReferencePreview`'s answer): none, and why not.
+    RadioReferencePreview { id: u64, preview: Option<Box<crate::radioreference::Preview>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
     /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
@@ -528,6 +548,8 @@ pub enum ToClient {
     CallFiles { path: String, audio: bool, json: bool },
     UnitAlias { system: String, unit: u32, alias: String },
     Heard { heard: Value },
+    /// The signals found ([`crate::found`]), all of them: on connecting, and when they change.
+    Found { signals: Value },
     Survey(Body),
     SurveySpectrum { source: usize, center_hz: f64, rate_hz: f64, bins: Vec<f32> },
     /// A radio's gain being tuned ([`Command::TuneGain`]), each time it moves; on connecting, the last.
@@ -627,7 +649,6 @@ pub enum ToClient {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    Quit,
 }
 
 /// An access token's secret, on its way to whoever made it: written out as
@@ -877,11 +898,97 @@ pub enum Capability {
     ReleaseRadio,
     /// Live audio as Opus (binary frame type 3) on request: `listen`'s `codec: "opus"`.
     AudioOpus,
+    /// Long text messages compressed (binary frame type 4) for a connection
+    /// that asked in its address, `/api/ws?deflate=1`: [`Frame::DeflatedText`].
+    DeflateText,
 }
 
 impl Capability {
     /// All of them (the desktop app).
     pub const ALL: &'static [Capability] = <Self as strum::VariantArray>::VARIANTS;
+}
+
+/// What a binary message on `/api/ws` is: its first byte. (client.js has
+/// them as `FRAME`: `protocol_tests` compares the two.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
+#[repr(u8)]
+pub enum Frame {
+    /// Live audio as PCM: `[2][u16 system][u32 call][u32 talkgroup][i16…]` ([`crate::session::audio_frame`]).
+    Pcm = 2,
+    /// Live audio as Opus, for a `listen` with `codec: "opus"` (trunk-pro's `opus_live`).
+    Opus = 3,
+    /// A text message, compressed for a connection that asked (`?deflate=1`): `[4]`, then its
+    /// JSON as raw deflate (RFC 1951), each message by itself.
+    DeflatedText = 4,
+}
+
+impl Frame {
+    pub const ALL: &'static [Frame] = <Self as strum::VariantArray>::VARIANTS;
+
+    /// A live-audio message begun, its `body` (bytes) still to come: `[type][u16 system][u32 call]
+    /// [u32 talkgroup]`, little-endian, which every kind of audio starts with, so a client keeps its
+    /// per-call state whichever it is sent.
+    pub fn audio(self, system: u16, call_id: u32, talkgroup: u32, body: usize) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(11 + body);
+        frame.push(self as u8);
+        frame.extend_from_slice(&system.to_le_bytes());
+        frame.extend_from_slice(&call_id.to_le_bytes());
+        frame.extend_from_slice(&talkgroup.to_le_bytes());
+        frame
+    }
+
+    /// Text this short goes as it is: compressing it would save next to nothing.
+    pub const DEFLATE_OVER: usize = 1024;
+
+    /// `text` as a [`Frame::DeflatedText`] message; none when it's short enough to go as text.
+    pub fn deflated(text: &str) -> Option<Vec<u8>> {
+        use std::io::Write;
+        if text.len() <= Self::DEFLATE_OVER {
+            return None;
+        }
+        let mut z = flate2::write::DeflateEncoder::new(Vec::with_capacity(1 + text.len() / 4), flate2::Compression::default());
+        z.get_mut().push(Frame::DeflatedText as u8);
+        z.write_all(text.as_bytes()).expect("writing to memory");
+        Some(z.finish().expect("writing to memory"))
+    }
+}
+
+/// Why the recorder closed a connection on `/api/ws`: the close frame's code (private-use
+/// 4000s) and reason, so a client knows without the messages before it. (client.js has them
+/// as `CLOSING`: `protocol_tests` compares the two, and the README's table.) A close with any other code, or none, is the connection lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
+#[repr(u16)]
+pub enum Closing {
+    /// The recorder is exiting (Quit, Ctrl-C, a service stop or restart); it may be back.
+    Quit = 4000,
+    /// It fell behind (missed messages, or a send timed out): reconnect, greeted afresh.
+    Behind = 4001,
+    /// Its access changed (the config's users or interfaces, signed out everywhere) or what it
+    /// signed in with expired: reconnect, greeted with what it has now.
+    Access = 4002,
+    /// It may not connect: sign in (`GET /api/session` says how).
+    Refused = 4003,
+    /// The interface it came through isn't served on its port any more.
+    Unserved = 4004,
+}
+
+impl Closing {
+    pub const ALL: &'static [Closing] = <Self as strum::VariantArray>::VARIANTS;
+
+    pub fn code(self) -> u16 {
+        self as u16
+    }
+
+    /// The close frame's reason: client.js's name for it.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Closing::Quit => "quit",
+            Closing::Behind => "behind",
+            Closing::Access => "access",
+            Closing::Refused => "refused",
+            Closing::Unserved => "unserved",
+        }
+    }
 }
 
 /// Who may hear a message.
@@ -904,7 +1011,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | RadioReference(_) | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -1036,8 +1143,8 @@ pub enum Command {
         voice: bool,
         #[serde(default = "crate::config::yes")]
         audio: bool,
-        /// `"opus"`: the audio as Opus (frame type 3) when the recorder
-        /// advertises [`Capability::AudioOpus`]. Anything else, or none: PCM (type 2).
+        /// `"opus"`: the audio as Opus ([`Frame::Opus`]) when the recorder
+        /// advertises [`Capability::AudioOpus`]. Anything else, or none: PCM ([`Frame::Pcm`]).
         /// A text, not a list of what's known, so a codec a recorder has not heard of
         /// is PCM and not an error.
         #[serde(default)]
@@ -1050,6 +1157,8 @@ pub enum Command {
     SurveyListen { freq_hz: f64 },
     SurveyRescan,
     SurveyStop,
+    /// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back.
+    FoundIgnore { freq_hz: f64, ignore: bool },
     /// Tune a radio's gain by what its systems decode, while recording
     /// ([`crate::tune`]): each candidate is set on the radio as a trial, not
     /// saved; at the end it goes back, or, with `apply`, the best is saved.
@@ -1073,6 +1182,34 @@ pub enum Command {
     /// Who holds these call signs (heard on the air; sent to
     /// trunkrecorder.pro, no location): answered with `callSignResult`.
     CallSignQuery { id: u64, call_signs: Vec<String> },
+    /// Sign in to RadioReference with the user's own premium login (and an app key, for a
+    /// build without one): checked with RadioReference, then kept (never sent back).
+    RadioReferenceSignIn {
+        id: u64,
+        username: String,
+        password: String,
+        #[serde(default)]
+        app_key: String,
+    },
+    /// Forget the RadioReference login.
+    RadioReferenceSignOut { id: u64 },
+    /// The RadioReference systems with System ID `sys_id` (P25's, SmartNet's; sent to
+    /// RadioReference): answered with `radioReferenceFound`.
+    RadioReferenceFind { id: u64, sys_id: u16 },
+    /// Link system `system` to RadioReference system `sid`, and take its
+    /// talkgroups (merged: what's typed in or loaded stays) and its sites' names (those
+    /// without one given) now.
+    RadioReferenceUpdate { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
+    /// What [`Command::RadioReferenceUpdate`] would do, nothing linked or kept: answered with
+    /// `radioReferencePreview`. An update within a few minutes takes what this one showed.
+    RadioReferencePreview { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
+    /// Link conventional system `system` to RadioReference subcategories
+    /// `subcats` (a county's or agency's), and add their channels now (those it has already
+    /// stay as they are).
+    RadioReferenceChannels { id: u64, system: trunk_core::trunk::SystemId, subcats: Vec<u32> },
+    /// RadioReference system `sid` as it has it (its kind, System IDs, sites, talkgroups), to
+    /// add it: answered with `radioReferenceSystem`.
+    RadioReferenceSystem { id: u64, sid: u32 },
     ProfileSource(Body),
     Plugins,
     AddPlugin { path: String },
@@ -1253,7 +1390,6 @@ mod tests {
         assert_eq!(m.to_json(), r#"{"type":"unitAlias","system":"dcfd","unit":7,"alias":"E1"}"#);
         let m = ToClient::MdcUnits { system: "conv".into(), units: vec![1795, 7187] };
         assert_eq!(m.to_json(), r#"{"type":"mdcUnits","system":"conv","units":[1795,7187]}"#);
-        assert_eq!(ToClient::Quit.to_json(), r#"{"type":"quit"}"#);
         let s = ToClient::Spectrum { source: 1, center_hz: 2.0, rate_hz: 3.0, bins: vec![] };
         assert_eq!(s.to_json(), r#"{"type":"spectrum","source":1,"centerHz":2.0,"rateHz":3.0,"bins":[]}"#);
         // A body's own "type" never doubles the message's.
@@ -1354,6 +1490,7 @@ mod tests {
             ToClient::Store { kind: StoreKind::Plugin, list: Body::new() },
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
             ToClient::Keys { sources: Value::Null },
+            ToClient::RadioReference(Default::default()),
             ToClient::Tune(Default::default()),
             ToClient::Reach(Body::new()),
             ToClient::Radios { radios: Vec::new(), drivers: Drivers::default() },
@@ -1363,14 +1500,14 @@ mod tests {
         }
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
-            "unitAlias", "mdcUnits", "heard", "survey", "surveySpectrum", "licenseResult", "callSignResult", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
-            "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
+            "unitAlias", "mdcUnits", "heard", "found", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
+            "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();
         decided.sort();
         let mut all = ToClient::TYPES.to_vec();
         all.sort();
         assert_eq!(decided, all, "every message, once: a new one needs deciding here");
-        assert_eq!((ToClient::notice("x").audience(), ToClient::Quit.audience()), (Audience::Everyone, Audience::Everyone));
+        assert_eq!(ToClient::notice("x").audience(), Audience::Everyone);
     }
 }

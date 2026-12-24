@@ -3677,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-app"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aes",
  "des",
@@ -3710,13 +3710,14 @@ dependencies = [
  "sdr-decode",
  "sdr-stream",
  "serde",
+ "serde_json",
  "trunk-recorder-plugin",
  "zeroize",
 ]
 
 [[package]]
 name = "trunk-pro"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3739,6 +3740,7 @@ dependencies = [
  "percent-encoding",
  "postgres",
  "ring",
+ "roxmltree",
  "rtlsdr-nusb",
  "rusqlite",
  "rust-embed",
@@ -3779,7 +3781,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-web"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "js-sys",
  "rtlsdr-nusb",

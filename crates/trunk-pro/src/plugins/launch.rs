@@ -1,34 +1,33 @@
 //! What a plugin is started with, and kept going with: [`Launch`], worked out from its settings
 //! (a [`Spec`]), its manifest and the run's systems, the same way when it starts and when its
-//! settings are renewed ([`super::PluginHost::renew`]). It's also the one answer to "does it
-//! need setting up": the required settings it leaves empty ([`Launch::unset`]), which the plugin
-//! isn't started over, and which the interface shows ([`super::manage::Runtime::needs`]).
+//! settings are renewed ([`super::PluginHost::renew`]). It's also the one answer, for each copy, to
+//! "does it need setting up" (the required settings left empty, [`Launch::unset`]: its own, which
+//! it isn't started over, and a system's, which that system goes without) and to "does it take a
+//! change as it runs" ([`takes_live`]); the interface shows both ([`super::manage::CopyRuntime`]).
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use serde_json::Value;
-use trunk_core::trunk::SiteId;
+use trunk_core::trunk::{SiteId, SystemId};
 use trunk_recorder_plugin::{Level, Manifest, SiteInfo, SystemInfo};
 
 use super::host::{Note, Notes, Scope, Spec};
 use super::RunSystem;
+use crate::config::{OVERRIDE, PER_SITE};
 
-/// The key in a system's settings for a plugin that holds the plugin's own
-/// settings it overrides: `{ "apiKey": "…", "override": { "server": "…" } }`.
-pub const OVERRIDE: &str = "override";
-
-/// The key in a system's settings for a plugin that holds each of its sites'
-/// own (by site id): `{ "apiKey": "…", "perSite": { "3": { "systemId": 77 } } }`.
-pub const PER_SITE: &str = "perSite";
-
-/// A setting a plugin requires and has left empty.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A setting a copy of a plugin requires and has left empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Unset {
     /// Its key in the plugin's settings, and its title in the form.
     pub key: String,
     pub title: String,
-    /// The systems it's empty for ("": for none, the plugin's own settings decide).
-    pub systems: Vec<String>,
+    /// It's one of the settings for each system (`system_config`): the copy runs, and does without
+    /// the systems it's empty for. Else one of the copy's own, which it isn't started without.
+    pub per_system: bool,
+    /// The systems it's empty for (none: for no system, the copy's own settings decide).
+    pub systems: Vec<SystemId>,
 }
 
 /// What a plugin is told of the run, and what it's to be given: its settings, the systems it's on
@@ -41,7 +40,7 @@ pub struct Launch {
     pub told: Vec<SystemInfo>,
     /// What of the run it's given.
     pub scope: Scope,
-    /// Required settings left empty: it isn't started.
+    /// Required settings left empty: with one of its own ([`Launch::stops`]) it isn't started.
     pub unset: Vec<Unset>,
     /// Settings it can't take, which its notes say (system name, key, "system" or "site").
     ignored: Vec<(String, String, &'static str)>,
@@ -54,9 +53,9 @@ impl Launch {
     pub fn of(s: &Spec, m: &Manifest, systems: &[RunSystem]) -> Launch {
         let mut settings = BTreeMap::new();
         let mut unset: Vec<Unset> = Vec::new();
-        let mut note_unset = |(key, title): (String, String), system: &str| match unset.iter_mut().find(|u| u.key == key) {
-            Some(u) => u.systems.push(system.to_string()),
-            None => unset.push(Unset { key, title, systems: vec![system.to_string()] }),
+        let mut note_unset = |(key, title): (String, String), per_system: bool, system: Option<SystemId>| match unset.iter_mut().find(|u| u.key == key && u.per_system == per_system) {
+            Some(u) => u.systems.extend(system),
+            None => unset.push(Unset { key, title, per_system, systems: system.into_iter().collect() }),
         };
         let scope = Scope::of(s);
         let mut ignored_all = Vec::new();
@@ -70,7 +69,7 @@ impl Launch {
             ignored_all.extend(ignored.into_iter().map(|k| (name.clone(), k, "site")));
             site_settings.extend(sites);
             for f in unset_required(m.config.as_ref(), merged.as_ref().unwrap_or(&s.config)) {
-                note_unset(f, &name);
+                note_unset(f, false, Some(id));
             }
             if let Some(v) = merged {
                 settings.insert(id, v);
@@ -79,12 +78,22 @@ impl Launch {
         }
         // (Used by no system: its own settings decide.)
         if own_settings.is_empty() {
-            unset_required(m.config.as_ref(), &s.config).into_iter().for_each(|f| note_unset(f, ""));
+            unset_required(m.config.as_ref(), &s.config).into_iter().for_each(|f| note_unset(f, false, None));
+        }
+        // Each system it's on for, with settings for it or none yet: what it needs of each, unless
+        // the copy sets the same for all of them.
+        let own_unset: Vec<String> = unset_required(m.system_config.as_ref(), &s.config).into_iter().map(|(k, _)| k).collect();
+        for y in systems.iter().filter(|y| !scope.off(y.id, SiteId(0))) {
+            let own = own_settings.get(&y.id).unwrap_or(&Value::Null);
+            for f in unset_required(m.system_config.as_ref(), own).into_iter().filter(|(k, _)| own_unset.contains(k)) {
+                note_unset(f, true, Some(y.id));
+            }
         }
         let told = systems
             .iter()
             .filter(|y| !scope.off(y.id, SiteId(0)))
             .map(|y| SystemInfo {
+                id: y.id.0,
                 config: own_settings.get(&y.id).cloned().unwrap_or(Value::Null),
                 settings: settings.get(&y.id).cloned().unwrap_or(Value::Null),
                 // (Not those it's off for.)
@@ -108,12 +117,26 @@ impl Launch {
         for (system, key, what) in &self.ignored {
             notes(Note::Log { plugin: plugin.to_string(), level: Level::Warning, text: format!("{system}: \"{key}\" can't be set for one {what} (the plugin doesn't offer it); ignored") });
         }
-        if self.unset.is_empty() {
-            return Ok(self);
+        let name = |id: &SystemId| self.told.iter().find(|t| t.id == id.0).map_or_else(|| format!("system {id}"), |t| t.short_name.clone());
+        let what: Vec<String> = self.stops().map(|u| if u.systems.is_empty() { u.title.clone() } else { format!("{} (for {})", u.title, u.systems.iter().map(name).collect::<Vec<_>>().join(", ")) }).collect();
+        match what.len() {
+            0 => Ok(self),
+            n => Err(format!("not started: {} {} set", what.join(", "), if n == 1 { "isn't" } else { "aren't" })),
         }
-        let what: Vec<String> = self.unset.iter().map(|u| if u.systems.iter().all(|x| x.is_empty()) { u.title.clone() } else { format!("{} (for {})", u.title, u.systems.join(", ")) }).collect();
-        Err(format!("not started: {} {} set", what.join(", "), if self.unset.len() == 1 { "isn't" } else { "aren't" }))
     }
+
+    /// The settings left empty that it isn't started without: its own.
+    pub fn stops(&self) -> impl Iterator<Item = &Unset> {
+        self.unset.iter().filter(|u| !u.per_system)
+    }
+}
+
+/// Whether a copy of plugin `m`, told of `systems`, takes new settings of its own as it runs,
+/// rather than restart for them: the plugin does (`live_settings`), and no system has settings of
+/// its own for it (they're told only as it starts). The one rule for what's sent live
+/// ([`super::PluginHost::settle`]), a plugin's own `settings.save`, and what Setup says a change does.
+pub fn takes_live(m: &Manifest, systems: &[SystemInfo]) -> bool {
+    m.live_settings && systems.iter().all(|s| s.settings.is_null() && s.config.is_null())
 }
 
 /// Each site's settings for a plugin, from a system's own (`own`, which
@@ -174,8 +197,7 @@ fn resolve(schema: Option<&Value>, overridable: &[String], config: &Value, mut e
 }
 
 /// The fields `schema` (a plugin's settings) requires — its `required` list, or `"x-required":
-/// true` — that `values` leaves empty, as (key, title). Per-system settings don't count: a plugin
-/// skips a system that isn't set up.
+/// true` — that `values` leaves empty, as (key, title).
 pub fn unset_required(schema: Option<&Value>, values: &Value) -> Vec<(String, String)> {
     let Some(schema) = schema else { return Vec::new() };
     let props = schema.get("properties").and_then(Value::as_object);
@@ -201,7 +223,6 @@ pub fn unset_required(schema: Option<&Value>, values: &Value) -> Vec<(String, St
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use trunk_core::trunk::SystemId;
 
     #[test]
     fn a_required_setting_left_empty_is_named() {
@@ -258,7 +279,7 @@ mod tests {
         let systems = [run(1, "a"), run(2, "b")];
         // No server for the recorder, one for system a only: b needs it.
         let l = Launch::of(&spec(Value::Null, &[(1, json!({ "override": { "server": "https://a" } })), (2, json!({ "k": 2 }))]), &manifest(), &systems);
-        assert_eq!(l.unset, [Unset { key: "server".into(), title: "Server".into(), systems: vec!["b".into()] }]);
+        assert_eq!(l.unset, [Unset { key: "server".into(), title: "Server".into(), per_system: false, systems: vec![SystemId(2)] }]);
         let said: Notes = Arc::new(|_| {});
         assert_eq!(l.ready("x", &said).err().as_deref(), Some("not started: Server (for b) isn't set"));
         // Used by no system: its own settings decide.
@@ -270,5 +291,38 @@ mod tests {
         off.off.insert(SystemId(2));
         let l = Launch::of(&off, &manifest(), &systems);
         assert!(l.unset.is_empty() && l.told.iter().map(|s| s.id).collect::<Vec<_>>() == [1]);
+    }
+
+    /// What a system needs of its own is said for each system the copy is on for, with settings
+    /// for it or none yet, and doesn't keep the copy from starting; one the copy itself sets is
+    /// every system's.
+    #[test]
+    fn a_systems_own_needs_dont_stop_the_copy() {
+        use serde_json::json;
+        let mut m = manifest();
+        m.system_config = Some(json!({ "type": "object", "required": ["systemId"], "properties": { "systemId": { "type": "integer", "title": "System ID" } } }));
+        let systems = [run(1, "a"), run(2, "b"), run(3, "c")];
+        let mut s = spec(json!({ "server": "s" }), &[(1, json!({ "systemId": 7 }))]);
+        s.off.insert(SystemId(3));
+        let l = Launch::of(&s, &m, &systems);
+        assert_eq!(l.unset, [Unset { key: "systemId".into(), title: "System ID".into(), per_system: true, systems: vec![SystemId(2)] }], "b, which has nothing for it yet; not c, off");
+        assert_eq!(l.stops().count(), 0);
+        assert!(l.ready("x", &(Arc::new(|_| {}) as Notes)).is_ok());
+        s.config = json!({ "server": "s", "systemId": 9 });
+        assert!(Launch::of(&s, &m, &systems).unset.is_empty(), "the copy's own, for every system");
+    }
+
+    /// Settings go live only for a plugin that takes them so, and not once a system has its own.
+    #[test]
+    fn what_goes_live() {
+        use serde_json::json;
+        let systems = [run(1, "a")];
+        let mut m = manifest();
+        let live = |m: &Manifest, entries: &[(u32, Value)]| takes_live(m, &Launch::of(&spec(json!({ "server": "s" }), entries), m, &systems).told);
+        assert!(!live(&m, &[]), "it doesn't take them (live_settings)");
+        m.live_settings = true;
+        assert!(live(&m, &[]));
+        assert!(!live(&m, &[(1, json!({ "k": 1 }))]), "a system's own");
+        assert!(!live(&m, &[(1, json!({ "override": { "server": "t" } }))]), "a system that sets one again");
     }
 }

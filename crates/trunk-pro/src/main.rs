@@ -25,6 +25,7 @@
 //!     --keys keys.json|keys.ekc [--keys-password-file F] (P25 encryption keys for every system: see trunk-app's keys.rs)
 //!     --taps fm.discriminator,voice.air,voice.frames (signal taps saved beside the calls)
 //!     --messages (print every control channel message)
+//!     --find (find signals on other frequencies too, as findSignals does, and list them)
 //!     --summary FILE (each site's control channel blocks as JSON, over all of
 //!     it and, for one of our captures, over the part its live figures cover)
 //!     --min-call s  --max-call s  --min-transmission s (drop short calls, split long
@@ -58,7 +59,7 @@
 //! trunk-pro capture <out.cu8> --freq Hz --rate Hz [--gain dB] [--ppm 0] [--serial S | --index N] [--seconds 10]
 //!     Record raw u8 IQ, like rtl_sdr.
 //!
-//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+//! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
 //! trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
 //! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
 //!     either: [--identify lat,lon[,km]] [--api URL] (FCC licenses near there, from trunkrecorder.pro)
@@ -89,6 +90,8 @@
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
 //! trunk-pro tool tones <call.sdr | call.frames.jsonl | call.wav>… [--patterns] [--steady-db N]
 //!     The in-band tones (DTMF, KNOX, …) in saved calls, or (--patterns) the pages and alerts they make up.
+//! trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+//!     A saved call with its steady noise reduced, as a denoiseDb has its .m4a.
 //!
 //! trunk-pro plugin search | install | update | uninstall | list | describe | run …
 //!     Plugins (set up in the config's `plugins`, and each system's): find them in the registry,
@@ -115,10 +118,12 @@ mod iq_rules;
 mod iq_send;
 mod directory;
 mod folder;
+mod http;
 mod dmrtool;
 mod interfaces;
 mod kept;
 mod licenses;
+mod radioreference;
 mod logging;
 mod mdns;
 mod monitor;
@@ -126,6 +131,7 @@ mod nxdntool;
 mod opus_live;
 mod p25synth;
 mod paths;
+mod pause;
 mod perftool;
 mod platform;
 mod snrtool;
@@ -178,7 +184,7 @@ pub struct Args {
 /// value (`--quiet capture.cu8` is a flag and a positional). `--k=v` sets
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
-    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
+    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
     "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
 ];
 
@@ -270,9 +276,10 @@ usage:
       channels, or both). --format cu8|cs16|cf32 (else from the extension),
       --guard Hz (each band edge left unused; 75000), --auto-tune (correct
       the frequency error measured on the control channel), --messages
-      (print every control channel message), --summary file (each site's
+      (print every control channel message), --find (find signals on other
+      frequencies too, and list them), --summary file (each site's
       control channel blocks as JSON), --quiet.
-  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30]
+  trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
   trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
                    (just these frequencies, MHz: which of a system's sites are heard here)
@@ -281,6 +288,8 @@ usage:
       control channels, then listen to the best one and report its IDs,
       alternates, neighbours, voice channels and the dongle's frequency
       correction (ppm). --no-gain: don't search for the best gain.
+      --repeat: go on scanning, for channels only on the air now and then, till
+      --seconds or Ctrl-C; each signal is printed as it is found.
   trunk-pro rolloff [--serial S | --index N] --center Hz [--rate Hz] [--gain dB] [--full]
   trunk-pro rolloff <capture> --center Hz --rate Hz [--format cu8|cs16|cf32] [--full]
       How far in from each edge of the band the noise floor sags, and the
@@ -323,6 +332,9 @@ usage:
       The in-band tones (DTMF, KNOX, call progress, single tones) in saved calls, found as a
       call's are, or (--patterns) the pages, alert tones and digit strings they make up, as the
       call JSON's tone_patterns (JSON lines). --steady-db: as a system's toneSteadyDb.
+  trunk-pro tool denoise <call.wav> <out.wav> [--db N]
+      A saved call with its steady noise reduced by up to --db (12), as recording.denoiseDb does
+      for its .m4a, and how long that took.
   trunk-pro plugin search | install | update | uninstall | list | describe | run …
       Plugins: find them in the registry, install, update and uninstall them,
       list them, show one's manifest, or run one against calls already on
@@ -495,6 +507,8 @@ fn replay(a: &Args) {
     if let Some(ids) = a.get("taps") {
         cfg.recording.taps = ids.split(',').map(|id| config::TapRoute { tap: trunk_recorder_plugin::Tap::from_id(id.trim()).unwrap_or_else(|| die(&format!("--taps {id}: no such tap"))), systems: Vec::new() }).collect();
     }
+    // --find: signals on frequencies none of its systems use, as the config's findSignals.
+    cfg.find_signals |= a.flag("find");
     let tap_files = taps::TapFiles::default();
     let multi = cfg.active_systems().count() > 1;
     let plan_of = cfg.engine_config(0.0, &names);
@@ -720,6 +734,14 @@ fn replay(a: &Args) {
     for (i, t) in st.sources.iter().enumerate() {
         if let Some(e) = t.error_ppm {
             println!("  source {}: frequency error {e:+.2} ppm, corrected by {:+.2} ppm", i + 1, t.applied_ppm);
+        }
+    }
+    if cfg.find_signals {
+        let found = session.shared().found.lock().unwrap().items();
+        println!("  {} signal(s) found", found.len());
+        for x in &found {
+            let r = &x.reading;
+            println!("    {:.5} MHz  {}  {:.0} dB, {:.0} Hz wide  {}  heard {}", r.freq_hz / 1e6, r.kind.label(), r.snr_db, r.width_hz, r.code().unwrap_or_default(), x.heard);
         }
     }
     // --summary FILE: the sites' counts as JSON (tool submission's check).
@@ -956,7 +978,7 @@ fn write_calls(out: &mut Vec<Output>, session: &mut Session, out_dir: &str, mult
             }
             continue;
         }
-        let Output::File { rel, call, wav, record } = o else { continue };
+        let Output::File { rel, call, wav, record, .. } = o else { continue };
         let dir = dir_of(session.config().short_name_of(call.system).unwrap_or("conv"));
         // (Written: saved, as the recorder counts it.)
         session.saved(&call, record.call_num, &rel, wav.len() as u64);
@@ -994,7 +1016,8 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), c2, None, tx, s2, None));
+    let net = cfg.server.is_some();
+    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), net, c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
@@ -1129,6 +1152,7 @@ fn serve(a: &Args) {
         }
     }
     kept::load_registry(&db, &shared);
+    kept::load_lists(&db, &shared);
     let series = Arc::new(Mutex::new(trunk_app::stats::History::new(statstore::memory_minutes(&db))));
     let store = statstore::Store::start(series.clone(), db.clone(), opened_storage.stats_days, opened_storage.low_write);
     // (Each control channel's usual rate starts from it.)
@@ -1160,6 +1184,7 @@ fn serve(a: &Args) {
     }
     let names = kept::load_names(&db, &cfg);
     runtime::load_names(&shared, &cfg, &names, &db);
+    let radioreference = radioreference::Updates::load(&db, &cfg);
     let ctx = Arc::new(runtime::Ctx {
         config_path: config_path.clone(),
         config: Mutex::new(cfg),
@@ -1186,7 +1211,6 @@ fn serve(a: &Args) {
         shared,
         series,
         store,
-        heard_last: Mutex::new(None),
         topics: Mutex::new(Default::default()),
         opus: Default::default(),
         engine: Mutex::new(None),
@@ -1204,6 +1228,7 @@ fn serve(a: &Args) {
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
+        radioreference,
         tetra_codec: paths::tetra_codec(a),
     });
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());

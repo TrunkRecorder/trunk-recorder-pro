@@ -11,6 +11,7 @@ import { callsQuery, onRecorderMessage, setListen, shallowEqual, snapshot, subsc
 import { merge, nextPages, withPages, type Cursors } from "./callPages.ts";
 import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
+import { tell } from "./frame.ts";
 import { systemOf, type CallEntry } from "./protocol.ts";
 import { radioKey, type RadioRef } from "./units.ts";
 
@@ -106,6 +107,10 @@ let state: ListenState = {
 const listeners = new Set<() => void>();
 function set(patch: Partial<ListenState>): void {
   state = { ...state, ...patch };
+  tell(notifyListen);
+}
+
+function notifyListen(): void {
   for (const l of listeners) l();
 }
 

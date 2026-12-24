@@ -401,8 +401,15 @@ channel's audio is). What it records are the [conventional rows with no frequenc
 each takes its left channel, its right, or both mixed. Setup's **Add a stream** (in a conventional system's
 channel table) adds the stream and a row for it at once.
 
-A stream is a source like a radio: it connects when recording starts, connects again 2 s after it drops (or
-when nothing has come for 10 s), and its errors show on the RF page and in the log. Its clock is its audio, as
+Give the feed's permanent address, not the one it redirects to: the recorder follows redirects, each time it
+connects. Some services send each listener to one of several servers, and an address copied from a player or a
+playlist can name just one of them, which fails when that server is down or no longer has the feed.
+
+A stream is a source like a radio: it connects when recording starts, and its errors show on the RF page and in
+the log. When it drops, can't be reached, or sends nothing for 10 s, it connects again after 2 s, then 4 s, 8 s,
+16 s and every 30 s for as long as it fails; once it has played for a minute, the next wait is 2 s again (as for
+any source on the network: rtl_tcp, SpyServer, SoapyRemote). The log says how long it waits, the RF page how long
+it has been down, and the log when it's connected again ([Internet stream errors](../troubleshooting.md#internet-stream-errors)). Its clock is its audio, as
 a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. A feed's
 server sends its audio in bursts, a second or so apart: a pause is only that once it passes 5 s, and its rate
 on the RF page (in kS/s) is measured over 30 s. The RF page shows its **quiet floor** (its audio's level between
