@@ -166,7 +166,7 @@ an FC0012, FC0013 or FC2580 one, install SoapySDR and its RTL-SDR module and add
 
 USB trouble shows as `Source 0: <error>` (sources counted from 0) in the log and on the RF page (`open RTL-SDR …`,
 `USB: …`, `USB stream timed out`). The app reopens the dongle by itself after 2 seconds, so a
-dongle that was unplugged and plugged back in carries on. If it keeps happening, suspect the cable,
+dongle that was unplugged and plugged back in carries on, and the log says `connected again after 6 s`. If it keeps happening, suspect the cable,
 the hub or the power supply (a Raspberry Pi with a weak supply is a common one).
 
 An RTL-SDR can wedge: it stays plugged in but stops sending samples, and opening it again doesn't
@@ -189,6 +189,35 @@ reopened, with `keeps sending the same samples over and over (its USB stream is 
 waterfall stands still)` or `sends samples at N× its sample rate …`.
 
 A HackRF with firmware older than 2021.03 is refused when opened: update it with `hackrf_spiflash`.
+
+### Internet stream errors
+
+An [internet audio stream](configuration/sources.md#type-stream) that fails is tried again by itself, less often
+the longer it fails, and never given up. The log line ends with the wait (`; trying again in 8 s`), the RF page
+shows how long it has been down and when it's tried again, and when its audio is back the log says
+`connected again after 48 s`, counted from the first error:
+
+| Error | What it means |
+|---|---|
+| `couldn't connect: timeout: connect` | The server didn't take the connection within 15 s: it's down or overloaded, or a firewall or VPN is in the way |
+| `couldn't connect: nothing from the server for 10 s` | It took the connection, but never answered |
+| `the server answered 404 Not Found` | It doesn't have the feed now: the feed is offline, has moved, or its address is wrong |
+| `the server answered 401 …` or `403 …` | It wants a login (`https://user:password@host/feed`), or doesn't allow the recorder |
+| `nothing from the server for 10 s`, `the server closed the stream` | It was playing, and stopped |
+
+If they come and go:
+
+1. Check the address is the feed's [permanent one](configuration/sources.md#type-stream). One with a server's
+   number or a one-time value in it (`https://edge3.example.com/feed?t=…`) often isn't.
+2. Play the feed on its own site. If it's offline there too, there's nothing to fix: it comes back by itself.
+3. If it plays there, try it from the recorder's computer. `200`, then a timeout, is a feed that works (it never ends):
+
+   ```bash
+   curl -L -m 15 -o /dev/null -w '%{http_code} %{url_effective}\n' https://feeds.example.com/12345
+   ```
+
+4. If that fails only on your network, look at its firewall, VPN and DNS. Some services limit how many
+   connections one listener may have: close the others.
 
 ## The control channel isn't decoding
 

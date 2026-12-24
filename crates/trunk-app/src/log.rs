@@ -9,6 +9,8 @@
 //! `talkgroupDisplayFormat` (id / id_tag / tag_id), `statusAsString` and
 //! colour (ANSI, as Trunk Recorder's console has it).
 
+use std::time::Duration;
+
 use trunk_core::trunk::{CallEnd, NotRecorded, NotSaved};
 
 
@@ -24,6 +26,15 @@ pub fn syslog_severity(level: Level) -> u8 {
         Level::Warning => 4,
         Level::Error => 3,
         Level::Fatal => 2,
+    }
+}
+
+/// How long `d` is, as a line says it: `48 s`, `5 min`, `2 h`.
+pub fn span(d: Duration) -> String {
+    match d.as_secs() {
+        s @ ..120 => format!("{s} s"),
+        s @ ..7200 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
     }
 }
 
@@ -297,6 +308,11 @@ mod tests {
 
     fn call() -> CallTag {
         CallTag { num: 12, talkgroup: 3747, tag: "DCFD Disp".into(), encrypted: false, freq_hz: 857_987_500.0, ota: None }
+    }
+
+    #[test]
+    fn a_span_in_its_own_unit() {
+        assert_eq!([0, 119, 120, 7199, 7200].map(|s| span(Duration::from_secs(s))), ["0 s", "119 s", "2 min", "119 min", "2 h"]);
     }
 
     /// A call not saved says why, each reason in its own words.

@@ -139,7 +139,7 @@ fn a_recording_sessions_messages() {
         s.poll(1.75e12 + t * 1000.0, &mut out);
         texts(&mut out, &mut msgs);
     });
-    s.source_error(0, "a test error");
+    s.source_error(0, "a test error", Some(std::time::Duration::from_secs(4)));
     s.poll(1.75e12 + 5000.0, &mut out);
     s.finish(&mut out);
     texts(&mut out, &mut msgs);
@@ -174,7 +174,7 @@ fn a_systems_log_lines_come_on_its_own_topic() {
             s.poll(1.75e12 + t * 1000.0, &mut out);
             take(&mut out);
         });
-        s.source_error(0, "a test error");
+        s.source_error(0, "a test error", Some(std::time::Duration::from_secs(4)));
         s.poll(1.75e12 + 5000.0, &mut out);
         s.finish(&mut out);
         take(&mut out);

@@ -172,6 +172,9 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
               src.waitedMs != null && { k: "Waited", v: num(src.waitedMs, 0), u: "ms", title: "The longest a block took from its driver to its decoder, last few seconds" },
               n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
+              // Failed, no samples since: for how long, and when it's tried again.
+              src.downS != null && { k: "Down", v: dur(Date.now() / 1000 - src.downS), level: "bad" },
+              src.downS != null && src.retryS != null && { k: "Retry in", v: dur(src.retryS - Date.now() / 1000) },
             ]}
           />
           {n.errors > 0 && src.lastError && <span className="muted small">{src.lastError}</span>}

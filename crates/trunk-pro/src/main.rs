@@ -129,6 +129,7 @@ mod nxdntool;
 mod opus_live;
 mod p25synth;
 mod paths;
+mod pause;
 mod perftool;
 mod platform;
 mod snrtool;
@@ -1000,7 +1001,8 @@ fn capture(a: &Args) {
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     let c2 = cfg.clone();
-    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), c2, None, tx, s2, None));
+    let net = cfg.server.is_some();
+    let th = std::thread::spawn(move || sdr::run_with(0, Default::default(), net, c2, None, tx, s2, None));
     let mut f = std::io::BufWriter::new(fs::File::create(out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
     let (mut got, mut dropped) = (0u64, 0u64);
     let t0 = Instant::now();
