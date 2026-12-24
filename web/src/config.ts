@@ -26,7 +26,7 @@ import { hostOf } from "./pluginSettings.ts";
 import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSiteName, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, siteAgrees, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
-export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, numberSystems, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
+export { receivers, sourceInputs, sourceNames, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, numberSystems, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
 export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */

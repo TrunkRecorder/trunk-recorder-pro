@@ -128,7 +128,7 @@ import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
 import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { editedNow, nameSite } from "./origins.ts";
-import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
+import { folderProblem, parseAccess, sameAccess, sameChannel, systemLacks, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
 import { dateAt } from "./fmt.ts";
 
@@ -1827,21 +1827,14 @@ function SystemsTab(props: { c: Config }) {
       addCard(systemKeys(c), convKey(n, x.conventional.length - 1, x.conventional));
     });
   const fresh = newFound(c, useSelect((s) => s.found));
-  // The system last added from the discovered list, and what's next to fill in on its card.
-  const [added, setAdded] = useState<{ key: string; next: string } | null>(null);
   const plural = (n: number, what: string) => (n > 0 ? [`${n} ${what}${n === 1 ? "" : "s"}`] : []);
-  /** A system or site just added from the discovered list, by its control channel: its card open, the others as they were. */
-  const showAdded = (hz: number, next?: string) => {
-    const now = snapshot().config!;
-    const i = now.systems.findIndex((x) => x.sites.some((y) => y.controlChannelsHz.includes(hz)));
-    if (i < 0) return;
-    const sys = now.systems[i];
-    const k = sys.sites.findIndex((y) => y.controlChannelsHz.includes(hz));
-    const key = sysKey(sys, i, now.systems);
-    setAdded(next ? { key, next } : null);
-    addCard(systemKeys(c), key);
-    setCardOpen(siteKey(sys, sys.sites[k]), true);
-    showTodo(now.systems.length > c.systems.length ? `sys-${sys.shortName}` : `cc-${sys.shortName}-${k}`);
+  /** A site just added from the discovered list: its card open, and its system's; the others as they were. */
+  const showAdded = (at: { system: number; site: number }, own: boolean) => {
+    const { systems } = snapshot().config!;
+    const sys = systems[at.system];
+    addCard(systemKeys(c), sysKey(sys, at.system, systems));
+    setCardOpen(siteKey(sys, sys.sites[at.site]), true);
+    showTodo(own ? `sys-${sys.shortName}` : `cc-${sys.shortName}-${at.site}`);
   };
   return (
     <>
@@ -1856,8 +1849,8 @@ function SystemsTab(props: { c: Config }) {
               items={[
                 {
                   label: "Discovered",
-                  hint: [...plural(fresh.systems, "system"), ...plural(fresh.channels, "channel")].join(" · ") || "Nothing new yet: scan for some",
-                  onClick: () => document.getElementById(fresh.systems + fresh.channels ? "found" : "scan")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }),
+                  hint: [...plural(fresh.sites.length, "system"), ...plural(fresh.channels, "channel")].join(" · ") || "Nothing new yet: scan for some",
+                  onClick: () => document.getElementById("found")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }),
                 },
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
@@ -1870,7 +1863,7 @@ function SystemsTab(props: { c: Config }) {
         }
       >
         {c.systems.map((x, i) => (
-          <SystemCard key={sysKey(x, i, c.systems)} c={c} i={i} next={added?.key === sysKey(x, i, c.systems) ? added.next : undefined} />
+          <SystemCard key={sysKey(x, i, c.systems)} c={c} i={i} />
         ))}
         {c.conventional.map((x, k) => (
           <ConventionalPanel key={convKey(x, k, c.conventional)} c={c} k={k} />
@@ -2827,7 +2820,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
     });
   return (
     <>
-      <Field label="Band plan">
+      <Field label="Band plan" hint={custom ? undefined : "Not said on the air · a scan's Listen finds it"}>
         <select value={custom ? "400_custom" : (site.bandplan ?? "800_standard")} onChange={(e) => edit((x) => void (x.bandplan = e.target.value))}>
           <option value="800_standard">800 MHz standard</option>
           <option value="800_reband">800 MHz rebanded</option>
@@ -3161,8 +3154,7 @@ function TetraCodec({ sys }: { sys: System }) {
   );
 }
 
-/** `next`: just added from the discovered list, what's left to fill in. */
-export function SystemCard(props: { c: Config; i: number; next?: string }) {
+export function SystemCard(props: { c: Config; i: number }) {
   const { c, i } = props;
   const sys = c.systems[i];
   const need = useNeed();
@@ -3173,6 +3165,8 @@ export function SystemCard(props: { c: Config; i: number; next?: string }) {
   const dupName = c.systems.some((x, k) => k !== i && x.shortName === sys.shortName);
   // Its to-dos on this tab, its sites' among them.
   const todo = openTodos(app).filter((t) => "system" in t.item && t.item.system === sys.shortName && tabOf(t.target) === "systems").length;
+  // What it can't be recorded without.
+  const lacks = systemLacks(sys);
   // Systems set up apart that announce this one on the air.
   const same = sameOnTheAir(c, app.status?.systems ?? []).flatMap(([a, b]) => (a === sys ? [b] : b === sys ? [a] : []));
 
@@ -3271,12 +3265,12 @@ export function SystemCard(props: { c: Config; i: number; next?: string }) {
         </>
       }
       note={
-        (same.length > 0 || props.next) && (
+        (same.length > 0 || lacks) && (
           <div className="set-card-needs">
-            {props.next && (
+            {lacks && (
               <div className="banner same-system" role="status">
                 <span>
-                  <b>Next:</b> {props.next}
+                  <b>To finish:</b> {lacks} {sys.enabled ? "Recording can't start until then." : "Then turn on Record."}
                 </span>
               </div>
             )}
@@ -4017,8 +4011,8 @@ const tabOffered = (id: SetupTab) => (id !== "plugins" || can("plugins")) && (id
 function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNode }) {
   const s = useApp();
   const todos = waiting(s);
-  const { systems, channels } = newFound(props.c, s.found);
-  const fresh = systems + channels;
+  const { sites, channels } = newFound(props.c, s.found);
+  const fresh = sites.length + channels;
   const count: Record<SetupTab, number | null> = {
     systems: systemCount(props.c),
     radios: props.c.sources.length,

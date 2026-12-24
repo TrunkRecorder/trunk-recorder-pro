@@ -4,11 +4,11 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, normalizeConventional, normalizeSystem } from "./config.ts";
-import { addFound, foundPlace, foundSystems, ignoreFound, newFound, notAdded, snapshot, start, transport } from "./controller.ts";
+import { defaultConfig, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
+import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, newFound, siteHome, snapshot, start, transport } from "./controller.ts";
 import { FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
-import { channelHz, ownerOf } from "./rules.ts";
+import { channelHz, ownerOf, signalSystem, systemLacks } from "./rules.ts";
 import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
 
 const text = (h: string) => h.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -29,6 +29,11 @@ function connect(c: Config, signals: FoundSignal[], heard: Record<string, HeardC
   return text(renderToString(<FoundPanel c={snapshot().config!} onSetUp={() => {}} />));
 }
 const config = () => snapshot().config!;
+/** Added as its row's button does: a control channel with those of its site among `all`. */
+const addFound = (f: FoundSignal, all: FoundSignal[] = [f]) => {
+  const site = foundSites(all).find((x) => x.signals.includes(f));
+  return (site ? addFoundSite(site) : addFoundChannel(f)).name;
+};
 
 test("every kind of signal has an Add, or says why not", () => {
   const kinds: Record<SurveyKind, "system" | "channel" | "none"> = {
@@ -38,9 +43,10 @@ test("every kind of signal has an Add, or says why not", () => {
     connect(defaultConfig(), []);
     const f = foundSignal({ freqHz: 460_100_000, kind });
     const [systems, rows] = [config().systems.length, config().conventional.flatMap((v) => v.channels).length];
-    const name = addFound(f);
-    assert.equal(notAdded(f) === null, as !== "none", kind);
-    assert.equal(name === null, as === "none", kind);
+    if (as !== "none") addFound(f);
+    assert.equal(signalSystem(kind)?.control, { system: true, channel: false, none: undefined }[as], kind);
+    // Nothing added stops the rest from starting.
+    assert.doesNotMatch(startProblem({ ...config(), sources: [] }) ?? "", /channel list|band plan/, kind);
     assert.equal(config().systems.length - systems, as === "system" ? 1 : 0, kind);
     assert.equal(config().conventional.flatMap((v) => v.channels).length - rows, as === "channel" ? 1 : 0, kind);
     // Added, it's set up: not suggested again.
@@ -150,7 +156,7 @@ test("trunked systems come first, a site a row, each with Set up; one of a syste
   const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
   const cc = (freqHz: number, site: number) => foundSignal({ freqHz, kind: "control", identity: { ...id, site } });
   const all = [cc(857_987_500, 1), cc(858_987_500, 1), foundSignal({ freqHz: 155_752_500, kind: "fm" }), foundSignal({ freqHz: 855_012_500, kind: "smartnet" })];
-  assert.equal(foundSystems(all).length, 2);
+  assert.equal(foundSites(all).length, 2);
   const html = connect(defaultConfig(), all);
   assert.match(html, /Discovered.*Systems.*P25.*857\.9875\d*, 858\.9875\d*.*Set up.*SmartNet.*Set up.*Channels.*155\.7525.* Add /);
   addFound(all[0], all);
@@ -171,15 +177,53 @@ test("another control channel of a site set up goes on that site, not on a copy 
 test("SmartNet takes its band's usual plan; on a band whose plans are each system's own, it's left to fill in", () => {
   for (const [freqHz, plan] of [[855_012_500, "800_reband"], [936_012_500, "900"], [453_012_500, "400_custom"]] as const) {
     connect(defaultConfig(), []);
-    addFound(foundSignal({ freqHz, kind: "smartnet", identity: { sysId: 0x2d1b } }));
+    addFound(foundSignal({ freqHz, kind: "smartnet" }));
     const sys = config().systems.at(-1)!;
-    assert.deepEqual([sys.type, sys.shortName, sys.sites[0].bandplan], ["smartnet", "smartnet-2d1b", plan]);
+    assert.deepEqual([sys.type, sys.shortName, sys.sites[0].bandplan], ["smartnet", "smartnet", plan]);
   }
 });
 
 test("new ones are counted by their rows: a site is one, whatever its control channels", () => {
   const cc = (freqHz: number) => foundSignal({ freqHz, kind: "control", identity: { wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 } });
   const all = [cc(857_987_500), cc(858_987_500), foundSignal({ freqHz: 155_752_500, kind: "fm" })];
-  assert.deepEqual(newFound(defaultConfig(), all), { systems: 1, channels: 1 });
+  const fresh = newFound(defaultConfig(), all);
+  assert.deepEqual([fresh.sites.length, fresh.channels], [1, 1]);
   assert.match(connect(defaultConfig(), all), /New 2/);
+});
+
+test("a system that lacks what the air doesn't tell is added with Record off, so the others still start", () => {
+  const on = (f: FoundSignal) => {
+    connect(defaultConfig(), []);
+    addFound(f);
+    return config().systems.at(-1)!;
+  };
+  const edacs = on(foundSignal({ freqHz: 856_012_500, kind: "edacs" }));
+  assert.equal(edacs.enabled, false);
+  assert.match(systemLacks(edacs)!, /channel list/);
+  edacs.sites[0].lcnTableHz = { "1": 856_187_500 };
+  assert.equal(systemLacks(edacs), null, "filled in");
+  assert.equal(on(foundSignal({ freqHz: 453_012_500, kind: "smartnet" })).enabled, false, "a plan of its own");
+  assert.equal(on(foundSignal({ freqHz: 855_012_500, kind: "smartnet" })).enabled, true);
+});
+
+test("a site is known by all its control channels say between them, and takes only those listed", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  connect(defaultConfig(), []);
+  addFound(foundSignal({ freqHz: 857_987_500, kind: "control", identity: id }));
+  const strong = foundSignal({ freqHz: 852_012_500, kind: "control", snrDb: 40, identity: { nac: 0x443, sysId: 0x954, rfss: 1, site: 2 } });
+  const weak = foundSignal({ freqHz: 853_012_500, kind: "control", snrDb: 12, identity: { ...id, site: 2 } });
+  const html = connect(config(), [strong, weak, foundSignal({ freqHz: 854_012_500, kind: "control", identity: { ...id, site: 2 }, ignored: true })]);
+  assert.match(html, /site of p25-954-1-1.*Add site/);
+  addFoundSite(newFound(config(), snapshot().found).sites[0]);
+  assert.equal(config().systems.filter((x) => x.sites[0].expect.sysId === 0x954).length, 1);
+  assert.deepEqual(config().systems.at(-1)!.sites[1].controlChannelsHz, [852_012_500, 853_012_500], "not the one ignored");
+});
+
+test("the scan offers to update the site it hears, though on another of its control channels", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  connect(defaultConfig(), []);
+  addFound(foundSignal({ freqHz: 857_987_500, kind: "control", identity: id }));
+  const at = config().systems.length - 1;
+  assert.deepEqual(siteHome(config(), "p25", id, [858_987_500]), { system: at, site: 0 });
+  assert.deepEqual(siteHome(config(), "p25", { ...id, site: 2 }, [858_987_500]), { system: at, site: null });
 });

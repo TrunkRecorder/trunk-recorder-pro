@@ -9,7 +9,7 @@ import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type Driver
 import {
   can,
   applySurvey,
-  addFound,
+  addFoundSite,
   dismissError,
   findRadios,
   heardHz,
@@ -725,10 +725,9 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
     props.onFound({ system, source: sv.stage === "idle" ? source : (sv.source ?? source), sug, voice: m.voice });
   };
   const useDmr = (cand: SurveyCandidate) => {
-    const system = c.systems.length;
-    addFound({ ...cand, freqHz: onChannel(cand) });
+    const { at } = addFoundSite({ type: "dmr", signals: [{ ...cand, freqHz: onChannel(cand) }], identity: cand.identity });
     stopSurvey();
-    props.onFound({ system, source, sug: null, voice: [] });
+    if (at) props.onFound({ system: at.system, source, sug: null, voice: [] });
   };
 
   if (manual) return <ManualSystem c={c} target={target} onDone={(system) => props.onFound({ system, source, sug: null, voice: [] })} onBack={() => setManual(false)} />;

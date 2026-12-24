@@ -8,7 +8,7 @@ import { received, tell } from "./frame.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, newPluginSetup, ownerOf, smartnetFixedPlan } from "./rules.ts";
+import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, signalSystem, smartnetFixedPlan, systemLacks } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -104,7 +104,6 @@ import {
   reaches,
   sameSignal,
   sameSite,
-  sameSystem,
   shortNameFor,
   siteNameOf,
   receiverOf,
@@ -2269,17 +2268,11 @@ export interface SurveyApplied {
 /** Where a survey result goes: a new system, or system `system`'s site `site` (replaced) or a new site of it. */
 export type SurveyTarget = "new" | { system: number; site: number | "new" };
 
-/**
- * The system (index) a site with this identity is of, already set up: one
- * of its sites is locked to the same WACN and System ID, or the running
- * recorder hears one say so. -1: none.
- */
-export function systemOfSite(c: Config, id: SiteIdentity): number {
-  const live = state.status?.systems ?? [];
-  return c.systems.findIndex(
-    (sys) => sys.sites.some((x) => sameSystem(x.expect, id)) || !!live.find((y) => y.shortName === sys.shortName)?.sites.some((x) => sameSystem(x.identity, id)),
-  );
-}
+/** What the running sites say of themselves, by site id (none of one hearing another site). */
+export const heardSites = (): [number, SiteIdentity][] => (state.status?.systems ?? []).flatMap((y) => y.sites).filter((x) => !x.mismatch).map((x) => [x.siteId, x.identity]);
+
+/** Where a site heard belongs in `c`: its system and site, if they're set up (rules.ts, homeOf). The one answer for the scan, its neighbours and the discovered list. */
+export const siteHome = (c: Config, type: SystemKind, id: SiteIdentity, controlChannelsHz: number[] = []) => homeOf(c, heardSites(), type, id, controlChannelsHz);
 
 /** What `sys` says of itself on the air (its first site that's heard), else what its site locks do: the network its own sites are on. */
 export function systemIdentity(sys: System): SiteIdentity {
@@ -2382,18 +2375,25 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
   return applied;
 }
 
+/** Where what was added went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config (a conventional channel: null). */
+export interface Added {
+  name: string;
+  at: { system: number; site: number } | null;
+}
+
 /**
- * Add a site (a neighbour the control channel announced, or a scanned
- * control channel): to the system it is of, if that is set up, else as a new
- * system of its kind. What it went into ("dcfd-1-3, a site of dcfd").
+ * Add a site heard on the air (a neighbour the control channel announced, or
+ * control channels found): to the site it is, if that is set up; else to its
+ * system; else as a new system of its kind, with what `patch` says of it.
  * `from`: the system announcing it, and whether it's of that system (an
  * address may not say whose it is: TETRA's).
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity, type: SystemKind, from?: { shortName: string; same: boolean }): string {
-  let name = "";
+export function addSite(controlChannels: number[], expect: SiteIdentity, type: SystemKind, from?: { shortName: string; same: boolean } | null, patch: SystemInput = {}): Added {
+  let added: Added = { name: "", at: null };
   updateConfig((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
-    const k = from?.same ? by : systemOfSite(c, expect);
+    const home = siteHome(c, type, expect, controlChannels);
+    const k = from?.same ? by : (home?.system ?? -1);
     // Named already, as a neighbour: the site's own name from now on, whoever gave it.
     const announcing = c.systems[by >= 0 ? by : k];
     const own = announcing && systemIdentity(announcing);
@@ -2401,44 +2401,42 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
     if (announcing && named?.name) forgetSiteName(announcing, expect, own);
     if (k >= 0) {
       const sys = c.systems[k];
-      const site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
-      if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
-      sys.sites.push(site);
-      withLicenses(sys, site, false);
-      name = siteLabel(sys, site);
+      let j = home?.system === k ? home.site : null;
+      if (j === null) {
+        const site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
+        if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
+        j = sys.sites.push(site) - 1;
+      } else {
+        const has = sys.sites[j].controlChannelsHz;
+        has.push(...controlChannels.filter((x) => !has.some((y) => sameSignal(x, y))));
+      }
+      withLicenses(sys, sys.sites[j], false);
+      // (Added to be recorded, as a scan's is.)
+      if (!systemLacks(sys)) sys.enabled = sys.sites[j].enabled = true;
+      added = { name: siteLabel(sys, sys.sites[j]), at: { system: k, site: j } };
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect, ...patch });
+    // (Start refuses what lacks something, and every system with it: off until it's filled in.)
+    if (systemLacks(sys)) sys.enabled = false;
     if (named?.name) nameSite(sys.sites[0], freeSiteName(c, sys, named.name), named.origin);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
-    name = sys.shortName;
+    added = { name: sys.shortName, at: { system: c.systems.length - 1, site: 0 } };
   });
-  return name;
+  return added;
 }
 
-/** What a signal of each kind is added as, or why it isn't from the list. SmartNet and EDACS don't say all their site needs: the card says what's left (Found.tsx, NEXT). */
-const ADDED_AS: Record<SurveyKind, ((f: SignalReading) => { system: SystemInput } | { channel: Channel["mode"] }) | string> = {
-  control: () => ({ system: { type: "p25" } }),
-  dmrControl: (f) => ({ system: { ...named("dmr", "cc", f.dmr?.colorCode), type: "dmr", ...(f.dmr?.colorCode != null ? { colorCode: f.dmr.colorCode } : {}) } }),
-  tetra: (f) => ({ system: { ...named("tetra", "", f.identity.site), type: "tetra" } }),
-  nxdnControl: (f) => ({ system: { ...named("nxdn", "ran", f.nxdn?.ran), type: "nxdn", ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) } }),
-  p25: () => ({ channel: "p25" }),
-  dmr: () => ({ channel: "dmr" }),
-  nxdn: (f) => ({ channel: f.nxdn?.rate ?? "nxdn48" }),
-  fm: () => ({ channel: "fm" }),
-  am: () => ({ channel: "am" }),
-  // (Rebanded, as most 800 MHz ones are now: which it is isn't on the air. Off 800 and 900 MHz each has its own plan.)
-  smartnet: (f) => ({ system: { shortName: f.identity.sysId != null ? `smartnet-${f.identity.sysId.toString(16)}` : "smartnet", type: "smartnet", bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom", expect: { ...f.identity } } }),
-  edacs: () => ({ system: { shortName: "edacs", type: "edacs" } }),
-  other: "Not identified",
-};
 const named = (kind: string, of: string, n: number | null | undefined) => ({ shortName: n == null ? kind : `${kind}-${of}${n}` });
 
-/** Why found signal `f` can't be added from the list; null: it can. */
-export const notAdded = (f: SignalReading): string | null => {
-  const as = ADDED_AS[f.kind];
-  return typeof as === "string" ? as : null;
+/** What a control channel of each kind says of its system beyond its address. */
+const SAYS: Partial<Record<SurveyKind, (f: SignalReading) => SystemInput>> = {
+  dmrControl: (f) => ({ ...named("dmr", "cc", f.dmr?.colorCode), ...(f.dmr?.colorCode != null ? { colorCode: f.dmr.colorCode } : {}) }),
+  tetra: (f) => ({ ...named("tetra", "", f.identity.site), expect: {} }),
+  nxdnControl: (f) => ({ ...named("nxdn", "ran", f.nxdn?.ran), ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) }),
+  // (Rebanded, as most 800 MHz ones are now: which it is isn't on the air. Off 800 and 900 MHz each has its own plan.)
+  smartnet: (f) => ({ shortName: "smartnet", bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom" }),
+  edacs: () => ({ shortName: "edacs" }),
 };
 
 /** The channel a found signal is set up on: a TETRA carrier's is its cell's main one. */
@@ -2447,85 +2445,61 @@ export const foundHz = (f: SignalReading): number => f.tetra?.mainHz ?? f.freqHz
 /** Where a scan's candidate is: as heard, corrected once the radio's error is known. */
 export const heardHz = (x: SurveyCandidate): number => x.correctedHz ?? x.freqHz;
 
-/** What a P25 control channel found belongs to that is set up already: its site (another of its control channels), else its system (another site of it). */
-export function foundHome(c: Config, f: SignalReading): { system: number; site: number | null } | null {
-  if (f.kind !== "control") return null;
-  const id = f.identity;
-  // (A site lock that names no site is any of its system's.)
-  const its = (x: Site) => id.site != null && x.expect.site != null && sameSite(x.expect, id);
-  for (const [system, sys] of c.systems.entries()) {
-    const site = sys.type === "p25" ? sys.sites.findIndex(its) : -1;
-    if (site >= 0) return { system, site };
-  }
-  const system = systemOfSite(c, id);
-  return system >= 0 ? { system, site: null } : null;
+/** A trunked system's site found: its control channels, the best heard first, and all they say of it between them. */
+export interface FoundSite {
+  type: SystemKind;
+  signals: FoundSignal[];
+  identity: SiteIdentity;
 }
 
-/** The found signals `list` holds that are trunked systems' control channels, a site at a time: P25's others of one site with it. */
-export function foundSystems(list: FoundSignal[]): FoundSignal[][] {
-  const sites: FoundSignal[][] = [];
+/** The trunked systems' sites among the found signals `list`, in its order: P25's control channels of one site together, TETRA's carriers of one cell. */
+export function foundSites(list: FoundSignal[]): FoundSite[] {
+  const sites: FoundSite[] = [];
   for (const f of list) {
-    const as = ADDED_AS[f.kind];
-    if (typeof as === "string" || !("system" in as(f))) continue;
-    const one = sites.find(([x]) => (f.kind === "control" && x.kind === "control" ? sameSite(x.identity, f.identity) : f.kind === "tetra" && x.kind === "tetra" && foundHz(x) === foundHz(f)));
-    if (one) one.push(f);
-    else sites.push([f]);
+    const of = signalSystem(f.kind);
+    if (!of?.control) continue;
+    const one = sites.find((x) => x.type === of.type && (foundHz(x.signals[0]) === foundHz(f) || sameSite(x.identity, f.identity)));
+    if (!one) sites.push({ type: of.type, signals: [f], identity: { ...f.identity } });
+    else {
+      one.signals = [...one.signals, f].sort((a, b) => b.snrDb - a.snrDb);
+      one.identity = { ...f.identity, ...known(one.identity) };
+    }
   }
   return sites;
 }
+/** The fields of an address that are known. */
+const known = (id: SiteIdentity): SiteIdentity => Object.fromEntries(Object.entries(id).filter(([, v]) => v != null));
+
+/** The control channels a found site is set up with. */
+export const siteHz = (x: { signals: SignalReading[] }): number[] => [...new Set(x.signals.map(foundHz))];
 
 /** What of the found signals isn't set up, as they're listed: trunked systems, a site each, and the other signals. */
-export function newFound(c: Config, list: FoundSignal[]): { systems: number; channels: number } {
+export function newFound(c: Config, list: FoundSignal[]): { sites: FoundSite[]; channels: number } {
   const fresh = list.filter((f) => foundPlace(c, f) === "new");
-  const systems = foundSystems(fresh);
-  return { systems: systems.length, channels: fresh.length - systems.flat().length };
+  const sites = foundSites(fresh);
+  return { sites, channels: fresh.length - sites.flatMap((x) => x.signals).length };
 }
 
-/**
- * Add a signal found on the air: a control channel as a system (P25's as a
- * site of its system, or one more control channel of its site, if that is set
- * up, with the site's other control channels `among` those found), anything else as a conventional channel with
- * no code, so everyone on it is recorded. What it went into; null: it can't be
- * added from the list (`notAdded`).
- */
-export function addFound(f: SignalReading, among: SignalReading[] = []): string | null {
-  const as = ADDED_AS[f.kind];
-  if (typeof as === "string") return null;
-  const to = as(f);
-  const hz = foundHz(f);
-  if (f.kind === "control") {
-    const others = among.filter((x) => x.kind === "control" && x.freqHz !== hz && sameSite(x.identity, f.identity));
-    const all = [hz, ...others.map((x) => x.freqHz)];
-    const home = foundHome(state.config!, f);
-    if (home?.site == null) return addSite(all, { ...f.identity }, "p25");
-    let name = "";
-    updateConfig((c) => {
-      const sys = c.systems[home.system];
-      const site = sys.sites[home.site!];
-      site.controlChannelsHz.push(...all.filter((x) => !site.controlChannelsHz.some((y) => sameSignal(x, y))));
-      name = siteLabel(sys, site);
-    });
-    return name;
-  }
+/** Add a trunked site found, with all its control channels (`addSite`). */
+export function addFoundSite(x: Pick<FoundSite, "type" | "identity"> & { signals: SignalReading[] }): Added {
+  return addSite(siteHz(x), known(x.identity), x.type, null, SAYS[x.signals[0].kind]?.(x.signals[0]));
+}
+
+/** Add a signal found that isn't a site's control channel: as a conventional channel with no code, so everyone on it is recorded. */
+export function addFoundChannel(f: SignalReading): Added {
   let name = "";
   updateConfig((c) => {
-    if ("system" in to) {
-      const sys = newSystem(c, { ...to.system, controlChannelsHz: [hz] });
-      withLicenses(sys, sys.sites[0], true);
-      c.systems.push(sys);
-      name = sys.shortName;
-      return;
-    }
     // (One read from a linked file takes no rows here.)
     let conv = c.conventional.find((v) => !v.channelFile);
     if (!conv) {
       conv = newConventional(c);
       c.conventional.push(conv);
     }
-    conv.channels.push({ freqHz: hz, mode: to.channel, name: "", enabled: true });
+    const mode = f.kind === "nxdn" ? (f.nxdn?.rate ?? "nxdn48") : (f.kind as Channel["mode"]);
+    conv.channels.push({ freqHz: foundHz(f), mode, name: "", enabled: true });
     name = conv.shortName;
   });
-  return name;
+  return { name, at: null };
 }
 
 /** Dismiss a found signal, or take that back. */

@@ -31,7 +31,7 @@ import {
   stopSurvey,
   surveyListen,
   surveyRescan,
-  systemOfSite,
+  siteHome,
   updateConfig,
   useApp,
   type SurveyTarget,
@@ -126,13 +126,10 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
   const rtl = src?.type === "rtlsdr";
   const id = m.identity;
   const gainSteps = m.gain.steps.length;
-  // The site this is already (one of its control channels), else a site of the system it is of, else a new system.
-  const existing = sug
-    ? c.systems.flatMap((x, k) => x.sites.map((y, j) => ({ system: k, site: j, y }))).find(({ y }) => sug.controlChannels.some((f) => y.controlChannelsHz.some((g) => sameSignal(f, g))))
-    : undefined;
-  const of = sug ? systemOfSite(c, sug.identity) : -1;
+  // The site this is already, else a site of the system it is of, else a new system.
+  const home = sug && siteHome(c, sug.type, sug.identity, sug.controlChannels);
   const [picked, setTarget] = useState<SurveyTarget | null>(null);
-  const target: SurveyTarget = picked ?? (existing ? { system: existing.system, site: existing.site } : of >= 0 ? { system: of, site: "new" } : "new");
+  const target: SurveyTarget = picked ?? (home ? { system: home.system, site: home.site ?? "new" } : "new");
   const targetSys = target === "new" ? undefined : c.systems[target.system];
   const replacing = target !== "new" && target.site !== "new";
   const encode = (t: SurveyTarget) => (t === "new" ? "new" : `${t.system}:${t.site}`);
@@ -157,10 +154,10 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
     props.onDone();
   };
   // The system set up here that these neighbours' names are kept with, if it is.
-  const by = systemOfSite(c, id);
-  const announcing = by >= 0 ? { shortName: c.systems[by].shortName, identity: id } : undefined;
+  const by = siteHome(c, m.kind, id);
+  const announcing = by ? { shortName: c.systems[by.system].shortName, identity: id } : undefined;
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
-    const name = addSite([a.freqHz], a.identity, m.kind);
+    const { name } = addSite([a.freqHz], a.identity, m.kind);
     setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
   };
   return (
@@ -454,7 +451,7 @@ export function SurveyPanel(props: { c: Config }) {
   if (!s.surveyBands.length) return null;
   const freqs = lookingFor ? lookedFreqs(lookingFor).length : 0;
   return (
-    <section className="panel survey" id="scan">
+    <section className="panel survey">
       <header className="panel-head">
         <h2>Scan for systems</h2>
         <div className="row">

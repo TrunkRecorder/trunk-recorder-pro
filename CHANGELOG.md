@@ -9,7 +9,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **Set up a system from what was discovered.** Trunked systems a scan or the recorder found are listed first, a site a
   row with its control channels, each with **Set up**: it adds the system and opens its card. SmartNet and EDACS systems
-  can be set up from the list too; the card says what's left to fill in. **Add a system** has **Discovered**, with how
+  can be set up from the list too; the card says what's left to fill in, and Record is off until
+  then. **Add a system** has **Discovered**, with how
   many are new.
 
 ### Changed
@@ -32,7 +33,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
-- Adding another control channel of a P25 site you already have puts it on that site. It made a second copy of the site.
+- Adding another control channel of a P25 site you already have puts it on that site, from the list or a scan. It made a
+  second copy of the site.
 - The setup guide's first page: the step icons line up when a label takes two lines.
 
 ## [0.8.2] — 2026-12-24

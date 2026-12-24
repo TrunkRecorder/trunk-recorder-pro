@@ -735,8 +735,8 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .setup-tabs .on .tab-count { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 /* Signals discovered and not set up yet. */
 .found h3 { margin: 0; font-size: var(--fs-group); font-weight: 650; }
-#scan, #found, .set-card { scroll-margin-top: 152px; }
-@media (max-width: 900px) { #scan, #found, .set-card { scroll-margin-top: 64px; } }
+#found, .set-card { scroll-margin-top: 152px; }
+@media (max-width: 900px) { #found, .set-card { scroll-margin-top: 64px; } }
 .found .heard-code:first-child { margin-left: 0; }
 .tab-count.found { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }

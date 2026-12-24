@@ -122,8 +122,8 @@ What each candidate is called, from what decoded:
 | **SmartNet control channel** | at least 3 good SmartNet control words (OSWs) |
 | **DMR control / rest channel** | DMR bursts whose control blocks say which kind of trunking it is |
 | **NXDN control channel** | an NXDN Type-C control channel: at least 2 good control messages (CAC) |
-| **EDACS control channel** | at least 3 good EDACS control messages; it gets no **Listen** or **Add** |
-| **TETRA** | at least 2 good identity blocks (BSCH). **Add** adds the cell's main carrier, which may be another than the one heard |
+| **EDACS control channel** | at least 3 good EDACS control messages; it gets no **Listen** |
+| **TETRA** | at least 2 good identity blocks (BSCH). **Set up** adds the cell's main carrier, which may be another than the one heard |
 | **P25 (voice / data)** | P25 frames, but no control messages: a voice channel or conventional P25 |
 | **DMR (conventional / data)** | DMR bursts with no trunking control blocks |
 | **NXDN (conventional / voice)** | NXDN frames but no control channel |
@@ -296,7 +296,9 @@ What each row offers:
   system is one you have, the button is **Add site**; when the site is too, **Add to site** gives it the control channel.
 - **Set up** on a SmartNet system takes the band plan its band usually has (800 MHz: rebanded). That is a guess: check it, or
   use **Listen**. Off 800 and 900 MHz, fill in the [plan's numbers](smartnet.md#custom-obt-band-plans).
-- **Set up** on an EDACS system leaves its channel list (LCNs) to fill in: until then no call is recorded.
+- **Set up** on an EDACS system leaves its channel list (LCNs) to fill in.
+- What a system can't be recorded without is named on its card, and its **Record** is off so your other systems can still
+  start. Fill it in, then turn **Record** on.
 - **Set up** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
   Capacity Plus, add the site's other repeaters under **Site frequencies**; for the others, the
   voice channels under **Watched frequencies** or **Voice channels**. See [DMR](dmr.md).

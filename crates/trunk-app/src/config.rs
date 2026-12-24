@@ -2053,6 +2053,16 @@ impl Site {
         trunk_core::ltr::LtrConfig { lcn_table }
     }
 
+    /// What it, a site of `sys`, needs filled in that the air doesn't tell, before it can be recorded: Start refuses
+    /// it till then, and Setup says it on the system's card.
+    pub fn lacks(&self, sys: &System) -> Option<String> {
+        match sys.kind {
+            SystemKind::Smartnet => self.smartnet(sys).err(),
+            SystemKind::Edacs if self.edacs().lcns.is_empty() => Some("an EDACS site needs its channel list — each LCN (1–25) and its frequency.".into()),
+            _ => None,
+        }
+    }
+
     /// The SmartNet settings, or why they don't work.
     pub fn smartnet(&self, sys: &System) -> Result<trunk_core::trunk::SmartnetConfig, String> {
         let bandplan = trunk_core::smartnet::Bandplan::from_config(&self.bandplan, self.bandplan_base_hz, self.bandplan_spacing_hz, self.bandplan_offset, self.bandplan_high_hz)?;
@@ -4924,10 +4934,8 @@ impl Config {
             // "dcfd", or "dcfd (site south)" for a site with its own name.
             let key = trunk_core::trunk::SiteKey { system: &sys.short_name, site: sys.site_name(s) };
             let name = key.own_name().map_or_else(|| sys.short_name.clone(), |n| format!("{} (site {n})", sys.short_name));
-            if sys.is_smartnet() {
-                if let Err(e) = s.smartnet(sys) {
-                    return Some(format!("{name}: {e}"));
-                }
+            if let Some(e) = s.lacks(sys) {
+                return Some(format!("{name}: {e}"));
             }
             if sys.kind.info().watched {
                 let out: Vec<String> = g.need_missed.iter().map(|f| format!("{:.5}", f / 1e6)).collect();
@@ -4938,9 +4946,6 @@ impl Config {
             }
             if !s.control_channels_hz.iter().any(|f| !g.need_missed.contains(f)) {
                 return Some(format!("No control channel of {name} falls inside {} — move a center frequency or add a source.{}", if sys.receive_on.is_empty() { "any source's bandwidth" } else { sources }, self.advice_fix()));
-            }
-            if sys.is_edacs() && s.edacs().lcns.is_empty() {
-                return Some(format!("{name}: an EDACS site needs its channel list — each LCN (1–25) and its frequency."));
             }
         }
         // A frequency belongs to one conventional system (a stream's audio too: the engine's check).
