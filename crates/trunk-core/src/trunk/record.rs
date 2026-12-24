@@ -777,7 +777,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, steady, seams, .. } = rec;
+    let Recorded { mut audio, frames, inband, reception, steady, seams, filler, .. } = rec;
     let record_of = |call: &Call, audio_seconds: f64| {
         call_record(
             call,
@@ -806,7 +806,8 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
             },
         )
     };
-    let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
+    // (As long as it was on the air: what filled its end counts here, though it isn't saved.)
+    let short = ((audio.len() + filler) as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
     let noise = rules.drop_noise && steady == Some(true);
     if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
         let bad_frames = frames.errors.intervals.iter().map(|i| i.bad_frames as u64).sum();

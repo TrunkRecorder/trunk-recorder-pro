@@ -100,7 +100,7 @@ It is written on a single line.
 | `freq_error` | How far off the channel the voice was, Hz (0 when not measured). Conventional P25, DMR and NXDN calls have it too; conventional analog receivers don't measure one |
 | `signal`, `noise` | The channel's power during the call and the noise floor under it, dBFS, one decimal; `null` if not measured |
 | `snr` | `signal` minus `noise`, dB |
-| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls |
+| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls. On P25 Phase 1, what fills a transmission's last voice block after the radio unkeys isn't voice: it is left out of the audio and every frame count |
 | `source_num` | The radio it was heard on: its position in `sources`, counting from 0 |
 | `recorder_num` | Trunked: the recorder slot. Conventional: the index of the channel (frequency) it came on |
 | `tdma_slot`, `phase2_tdma` | The slot, and `1` for a P25 Phase 2 call |

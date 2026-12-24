@@ -197,6 +197,10 @@ pub enum TrackerOut {
     /// User): the site gave it to that talkgroup, by a grant not heard
     /// ([`reassigned`]).
     Talkgroup(u32),
+    /// The last so many vocoder frames put out were no voice: what filled the end of the last voice block after
+    /// the radio unkeyed, told by the terminator right after it, just before [`TrackerOut::Ended`]
+    /// ([`super::frames::CallFrames::filler`]).
+    Filler(usize),
     /// The transmission's terminator, after its voice (P25 Phase 1 TDU /
     /// TDULC; Phase 2 MAC_END_PTT, or hangtime or idle in its place; DMR its
     /// terminator's link control; NXDN TX_REL, DISC or Type-D's "go to
@@ -237,6 +241,7 @@ impl TrackerOut {
             | TrackerOut::Position(_)
             | TrackerOut::BaseStationId(_)
             | TrackerOut::Talkgroup(_)
+            | TrackerOut::Filler(_)
             | TrackerOut::Ended => Evidence::Checked,
         }
     }
