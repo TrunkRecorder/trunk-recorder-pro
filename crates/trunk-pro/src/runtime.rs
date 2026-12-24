@@ -114,6 +114,11 @@ impl Out {
                 Some(listen) => Out::Split { full: json(m), listen: json(&ToClient::MonitorEvent(listen)) },
                 None => Out::Control(json(m)),
             },
+            // (Each second: made twice only when there's something of theirs in it.)
+            ToClient::Stats { t, values, problems } => match crate::access::view::listen_stats(problems) {
+                Some(problems) => Out::Split { full: json(m), listen: json(&ToClient::Stats { t: *t, values: values.clone(), problems }) },
+                None => Out::Text(json(m)),
+            },
             _ if m.audience() == Audience::Control => Out::Control(json(m)),
             _ => Out::Text(json(m)),
         }
@@ -240,6 +245,8 @@ pub struct Ctx {
     pub tune: crate::tune::Slot,
     /// What plugins make of calls, on its way to the call each is of ([`crate::products`]).
     pub products: crate::products::Products,
+    /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
+    pub radioreference: crate::radioreference::Updates,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }
@@ -270,7 +277,7 @@ pub enum EngineCmd {
     /// A system's talkgroups changed (loaded, pasted, edited in Setup).
     Talkgroups { system: SystemId, rows: Vec<TalkgroupRow> },
     /// One talkgroup of a system's file changed (an Ignore flag set from the dashboard).
-    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup> },
+    Talkgroup { system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow> },
     /// A system's own names for its radios changed (loaded, or one named on its page).
     UnitNames { system: SystemId, rows: Vec<UnitNameRow> },
     /// A system's keys changed (a key container unlocked or locked): calls in progress take them too.
@@ -1026,9 +1033,9 @@ pub fn set_talkgroup(ctx: &Ctx, system: SystemId, number: u32, edit: TalkgroupEd
         if let Some(r) = &edited {
             kept::write_talkgroup(&ctx.db, system, r.clone(), order);
         }
-        edited.map(|r| r.tg)
+        edited
     });
-    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.clone());
+    ctx.shared.names.lock().unwrap().set_talkgroup(system, number, row.as_ref().map(|r| r.tg.clone()));
     ctx.tell_engine(EngineCmd::Talkgroup { system, number, row });
     publish(&ctx.hub, ToClient::TalkgroupEdited { system: short_name(ctx, system), talkgroup: number, edit, origin });
     Ok(())
@@ -1810,7 +1817,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     ctx.products.concluded(ctx, f.system_id.unwrap_or(SystemId(f.record.system_id)), &f.rel, &f.record, keep_json);
     ctx.iq.fact(crate::iq_rules::Fact { on: "call.end", facts: crate::iq_rules::call_facts(&f.record) });
     let _ = told.send(EngineCmd::Saved { call: Box::new(f.call.clone()), call_num: f.record.call_num, path: call.path.clone(), bytes });
-    ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), Some(wav_written), Some(f.record.stop_time_ms.max(0) as u64));
+    ctx.plugins.archive.expect(&f.rel, &to_plugins.takers, r, &base, spooled.as_deref(), wav_written, Some(f.record.stop_time_ms.max(0) as u64));
     if let Some(h) = host {
         // (A plugin that can't be given it after all has skipped it, its scope having changed since,
         // or failed on it, too far behind to take it.)
@@ -2101,7 +2108,7 @@ fn plugin_saves(ctx: &Arc<Ctx>) -> crate::plugins::Saves {
     let ctx = Arc::downgrade(ctx);
     Arc::new(move |label, given| {
         let ctx = ctx.upgrade().ok_or("TRP is stopping")?;
-        let (id, copy) = crate::plugins::parse_label(label);
+        let (id, copy) = trunk_app::config::CopyId::parse(label);
         let mut keys: Vec<String> = Vec::new();
         let mut there = false;
         crate::server::edit_config(&ctx, |cfg| {

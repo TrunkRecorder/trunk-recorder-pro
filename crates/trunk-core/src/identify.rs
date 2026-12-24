@@ -29,7 +29,16 @@ pub(crate) const CUTOFF_HZ: f64 = 7000.0;
 /// A signal this wide may be TETRA's (24 kHz occupied; P25's and DMR's are under 13).
 const TETRA_MIN_WIDTH_HZ: f64 = 15_000.0;
 
-/// What kind of signal it is, the less telling first: of two hearings of one, the greater stands.
+/// Two carriers heard this close together, Hz, are one signal: under the narrowest raster's step, over what a
+/// radio not yet corrected is off by. The one rule for it, here and in the interface (`signals.gen.ts`).
+pub const SAME_SIGNAL_HZ: f64 = 6_000.0;
+
+/// Whether carriers at `a` and `b`, Hz, are one signal ([`SAME_SIGNAL_HZ`]).
+pub fn same_signal(a: f64, b: f64) -> bool {
+    (a - b).abs() < SAME_SIGNAL_HZ
+}
+
+/// What kind of signal it is, the less telling first ([`Hearing`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -79,6 +88,12 @@ impl Kind {
             Kind::NxdnControl => (SystemKind::Nxdn, true),
             Kind::Nxdn => (SystemKind::Nxdn, false),
         })
+    }
+
+    /// Whether the survey's monitor can listen to one ([`crate::survey::Survey::listen`]): a control channel
+    /// that tells of its system, P25's or SmartNet's.
+    pub fn monitored(self) -> bool {
+        matches!(self, Kind::Control | Kind::SmartNet)
     }
 
     /// As a person reads it ("P25 control channel").
@@ -145,9 +160,48 @@ impl Signal {
         Signal { freq_hz, kind: Kind::Other, frames: 0, good: 0, bad: 0, modulation: "", identity: Identity::default(), dmr: None, nxdn: None, tetra: None, tone: None }
     }
 
-    /// The share of its messages that decoded.
-    pub fn ok_ratio(&self) -> f64 {
-        self.good as f64 / (self.good + self.bad).max(1) as f64
+    /// This hearing of it, `snr_db` over the noise, to set beside another.
+    pub fn hearing(&self, snr_db: f64) -> Hearing {
+        Hearing { kind: self.kind, good: self.good, bad: self.bad, snr_db }
+    }
+}
+
+/// One hearing of a signal, to set beside another of the same one: what was made of it, and how well it was read.
+#[derive(Clone, Copy, Debug)]
+pub struct Hearing {
+    pub kind: Kind,
+    pub good: u32,
+    pub bad: u32,
+    pub snr_db: f64,
+}
+
+impl Hearing {
+    /// How well it was read: dB over the noise, and up to 10 more for the share of its messages that decoded.
+    pub fn score(&self) -> f64 {
+        self.snr_db + 10.0 * self.good as f64 / (self.good + self.bad).max(1) as f64
+    }
+
+    /// Of two hearings in one scan, whether this one stands: the more telling kind, then the better read.
+    pub fn better(&self, than: &Hearing) -> bool {
+        (self.kind, self.score()) > (than.kind, than.score())
+    }
+
+    /// Whether another kind of system is there than when `old` was heard, however telling that was.
+    fn another(&self, old: &Hearing) -> bool {
+        let of = |k: Kind| k.system().map(|s| s.0);
+        self.kind != Kind::Other && of(self.kind) != of(old.kind)
+    }
+
+    /// Heard later than `old`, whether it stands in its place: another kind of system is there now, or `old`
+    /// isn't the [better](Hearing::better).
+    pub fn replaces(&self, old: &Hearing) -> bool {
+        self.another(old) || !old.better(self)
+    }
+
+    /// Heard later than `old`, whether it says what `old` didn't: another kind of system, or a more telling
+    /// kind of the same one.
+    pub fn is_news(&self, old: &Hearing) -> bool {
+        self.another(old) || self.kind > old.kind
     }
 }
 
@@ -681,6 +735,26 @@ const BANK: BankConfig = BankConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pair of kinds: what is news stands, and nothing stands in one order of a scan's hops and not the other.
+    #[test]
+    fn a_hearing_is_weighed_the_same_way_everywhere() {
+        let at = |kind, snr_db| Hearing { kind, good: 9, bad: 1, snr_db };
+        for a in Kind::ALL {
+            for b in Kind::ALL {
+                let (new, old) = (at(a, 10.0), at(b, 30.0));
+                assert!(!new.is_news(&old) || new.replaces(&old), "{a:?} after {b:?}");
+                assert_eq!(new.is_news(&old), a != b && new.replaces(&old), "{a:?} after {b:?}: another kind that stands is news");
+                assert_ne!(new.better(&old), old.better(&new), "{a:?}, {b:?}");
+            }
+        }
+        // Another system's there now, though what was there told more; a control channel's voice frames say less of it.
+        assert!(at(Kind::Fm, 9.0).is_news(&at(Kind::P25, 40.0)) && !at(Kind::P25, 40.0).is_news(&at(Kind::Control, 9.0)));
+        assert!(!at(Kind::Other, 40.0).replaces(&at(Kind::Fm, 9.0)));
+        // As telling: the better read, by its level and its messages.
+        assert!(at(Kind::P25, 20.0).better(&at(Kind::P25, 10.0)));
+        assert!(!Hearing { bad: 90, ..at(Kind::P25, 12.0) }.replaces(&at(Kind::P25, 10.0)));
+    }
 
     #[test]
     fn an_nxdn_control_channel_is_recognised() {

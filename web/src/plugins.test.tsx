@@ -10,10 +10,15 @@ import { transport } from "./controller.ts";
 import { PluginSetupPanel, SystemCallPath } from "./Plugins.tsx";
 import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { systemTarget } from "./todo.ts";
-import type { Config, PluginCopy, PluginInfo, PluginManifest, PluginSetup } from "./protocol.ts";
+import type { Config, PluginCopy, PluginCopyRuntime, PluginInfo, PluginManifest, PluginNeed, PluginSetup } from "./protocol.ts";
 
 /** A plugin with one copy (number 1). */
 const one = (enabled: boolean, more: Partial<PluginCopy> = {}): PluginSetup => ({ nextCopyId: 2, copies: [{ id: 1, enabled, ...more }] });
+
+/** A copy's runtime, idle: with what the recorder says it needs. */
+const copyOf = (copy: number, more: Partial<PluginCopyRuntime> = {}): PluginCopyRuntime => ({ copy, state: "off", message: "", ok: 0, skipped: 0, declined: 0, failed: 0, unreported: 0, lastFailure: "", needs: [], live: false, ...more });
+/** What each system (by id) leaves empty: a System ID. */
+const systemId = (...systems: number[]): PluginNeed[] => (systems.length ? [{ key: "systemId", title: "System ID", perSystem: true, systems }] : []);
 
 const plugin = (id: string, more: Partial<PluginInfo>): PluginInfo => ({
   id, path: `/plugins/${id}/${id}`, custom: false, problem: null,
@@ -58,18 +63,19 @@ const html = (n: React.ReactElement) => renderToString(n).replace(/<!-- -->/g, "
 
 const SYSTEM_CONFIG = { type: "object", properties: { systemId: { type: "integer", title: "System ID" }, label: { type: "string", title: "Label" } }, required: ["systemId"] };
 
-/** Two systems (ids 1 and 2) and an uploader with a server and an API key (one copy, on, unless `plugin` says otherwise). */
-function uploaderSetup(more: Partial<PluginManifest> = {}, plugin: PluginSetup = one(true, { settings: { server: "https://a", apiKey: "k" } })): Config {
+/** Two systems (ids 1 and 2) and an uploader with a server and an API key (one copy, on, unless `plugin` says otherwise);
+ * `needs`: what the recorder says each copy, by number, needs. */
+function uploaderSetup(more: Partial<PluginManifest> = {}, plugin: PluginSetup = one(true, { settings: { server: "https://a", apiKey: "k" } }), needs: Record<number, PluginNeed[]> = {}): Config {
   const c = defaultConfig();
   c.systems.push({ ...newSystem(c, { shortName: "east" }), id: 1 }, { ...newSystem(c, { shortName: "west" }), id: 2 });
   c.plugins = { up: plugin };
   const config = { type: "object", properties: { server: { type: "string", title: "Server", format: "uri" }, apiKey: { type: "string", title: "API key" }, label: { type: "string", title: "Label" } } };
   transport.onMessage({ type: "config", config: c, version: 1 });
-  transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin_("up", more, config)] });
+  transport.onMessage({ type: "plugins", encoderFound: null, plugins: [plugin_("up", more, config, plugin.copies.map((k) => copyOf(k.id, { needs: needs[k.id] ?? [] })))] });
   return c;
 }
-const plugin_ = (id: string, more: Partial<PluginManifest>, config: object) =>
-  plugin(id, { manifest: { id, name: "Up", version: "1.0.0", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [], config, ...more } as PluginManifest });
+const plugin_ = (id: string, more: Partial<PluginManifest>, config: object, copies: PluginCopyRuntime[]) =>
+  plugin(id, { runtime: { ...plugin(id, {}).runtime, copies }, manifest: { id, name: "Up", version: "1.0.0", description: "", api: 1, subscribe: ["call.concluded"], audio_formats: [], config, ...more } as PluginManifest });
 
 /** This browser's edits sent and saved, so the recorder's config is taken again. */
 async function settle(): Promise<void> {
@@ -95,7 +101,7 @@ test("Setup → Plugins: a copy is turned on and off system by system", () => {
 });
 
 test("Setup → Plugins: a plugin with two copies shows each by name, with its own systems and its own switch", () => {
-  uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies());
+  uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies(), { 1: systemId(1, 2) });
   const panel = html(<PluginSetupPanel />);
   // Each copy folds to its name, how it stands and its server: open while it needs something (these systems' IDs).
   assert.match(panel, /<div class="fold fold-panel plugin-copy" id="need-plugin-up-1" data-card="plugcopy:up:1"><div class="fold-head"><button type="button" class="fold-toggle" aria-expanded="true"[^>]*><svg[^]*?<\/svg><b class="fold-name">Home<\/b><span class="plugin-state tone-warn">Needs setup<\/span><span class="fold-line mono">a<\/span><\/button>/);
@@ -121,7 +127,7 @@ test("Setup → Plugins: a copy with nothing missing is folded to its name, stat
 });
 
 test("Setup → Plugins: a system missing what the plugin needs has its section open, saying what; one set up is folded with its values", () => {
-  const c = uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>);
+  const c = uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, undefined, { 1: systemId(2) });
   c.systems[0].plugins = { up: { "1": { systemId: 12 } } };
   transport.onMessage({ type: "config", config: c, version: 2 });
   const panel = html(<PluginSetupPanel />);
@@ -137,7 +143,7 @@ test("Setup → Plugins: a system missing what the plugin needs has its section 
 });
 
 test("A system's card says what happens to a call: its radio, what's kept, each copy it goes to (marked when it needs setup) and its delay", () => {
-  const c = uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies());
+  const c = uploaderSetup({ system_config: SYSTEM_CONFIG } as Partial<PluginManifest>, twoCopies(), { 1: systemId(2), 3: systemId(1) });
   c.systems[0].plugins = { up: { "1": { systemId: 12 } } };
   c.pluginDelays = [{ plugins: ["up"], delayS: 600 }];
   transport.onMessage({ type: "config", config: c, version: 2 });
@@ -259,12 +265,44 @@ test("Plugins page: each copy's state by its name, when there are several", () =
   c.plugins!.up.copies[1].enabled = false;
   transport.onMessage({ type: "config", config: c, version: 2 });
   transport.onMessage({ type: "state", phase: "running", error: null, ended: false, restartNeeded: false });
-  const runtime = { state: "warning" as const, message: "Home: key refused", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], copies: [{ copy: 1, state: "warning" as const, message: "key refused", ok: 12, skipped: 0, declined: 0, failed: 2, unreported: 0, lastFailure: "a.wav: 401", metrics: { queued: 3 } }] };
+  const runtime = { state: "warning" as const, message: "Home: key refused", ok: 0, skipped: 0, declined: 0, failed: 0, lastFailure: "", needs: [], log: [], copies: [copyOf(1, { state: "warning", message: "key refused", ok: 12, failed: 2, lastFailure: "a.wav: 401", metrics: { queued: 3 } }), copyOf(3)] };
   transport.onMessage({ type: "pluginRuntime", id: "up", runtime });
+  const problem = { about: { of: "plugin" as const, id: "up" }, level: "warning" as const, what: { kind: "pluginState" as const, message: "key refused" }, since: 1 };
+  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [problem] } as never);
   const page = html(<PluginHealthPage />).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   // Each copy's own figures beside its state.
   assert.match(page, /Home Needs attention 12 sent 2 failed 3 waiting key refused County Off/);
+  transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [] } as never);
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+});
+
+test("What a copy needs is the recorder's verdict, copy by copy: its own field, and none for the one beside it", () => {
+  uploaderSetup({}, twoCopies(), { 3: [{ key: "apiKey", title: "API key", perSystem: false, systems: [] }] });
+  const panel = html(<PluginSetupPanel />);
+  assert.equal((panel.match(/Needs setup/g) ?? []).length, 1);
+  assert.match(panel, /<b class="fold-name">County<\/b><span class="plugin-state tone-warn">Needs setup</);
+});
+
+test("Whether changes go live is what the recorder says of each copy that is on", () => {
+  uploaderSetup({ live_settings: true } as Partial<PluginManifest>, twoCopies());
+  transport.onMessage({ type: "state", phase: "running", error: null, ended: false, restartNeeded: false });
+  const note = (live: boolean[]) => {
+    const p = plugin_("up", { live_settings: true } as Partial<PluginManifest>, {}, [1, 3].map((n, i) => copyOf(n, { live: live[i] })));
+    transport.onMessage({ type: "plugins", encoderFound: null, plugins: [p] });
+    return /Changes apply live/.test(html(<PluginSetupPanel />));
+  };
+  assert.deepEqual([note([true, true]), note([true, false])], [true, false], "live_settings alone doesn't say: a system's own settings make it restart");
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+});
+
+test("Sharing decrypted calls is offered for any plugin that takes calls' voice, live voice alone too", () => {
+  for (const [subscribe, offered] of [[["voice"], true], [["tap.voice.frames"], true], [["tone_pattern"], true], [["call.concluded"], true], [["call.start", "status"], false]] as const) {
+    const c = uploaderSetup({ subscribe: [...subscribe] });
+    c.keys = { k: { file: "/k.json" } } as never;
+    Object.assign(c.systems[0], { keys: "k", ...newSystem(c, { shortName: "east", sites: [{ controlChannelsHz: [851e6] }] }), id: 1 }, { keys: "k" });
+    transport.onMessage({ type: "config", config: c, version: 2 });
+    assert.equal(/Share decrypted calls/.test(html(<PluginSetupPanel />)), offered, subscribe.join());
+  }
 });
 
 test("Delay rules: the plugin picker lists a plugin's copies by label, each by its name", async () => {
@@ -335,6 +373,13 @@ test("A copy's problem is about its label, and said to be that copy's: on the pl
   transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [problem] } as never);
   const p = snapshot().plugins!.plugins.find((x) => x.id === "up")!;
   assert.deepEqual(pluginHealth(snapshot(), p, true), { level: "bad", why: "County: Up isn't answering: timed out" });
+  // Its row and its card say so by the same list, whatever it says of itself; the other copy's don't.
+  assert.deepEqual([1, 3].map((n) => pluginHealth(snapshot(), p, true, n).level), ["idle", "bad"]);
+  const runtime = { ...p.runtime, state: "ok" as const, copies: [copyOf(1, { state: "ok", message: "running" }), copyOf(3, { state: "ok", message: "running" })] };
+  transport.onMessage({ type: "pluginRuntime", id: "up", runtime });
+  const health = html(<PluginHealthPage />).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(health, /Home Running County Not working Up isn(&#x27;|')t answering: timed out/);
+  assert.match(html(<PluginSetupPanel />), /<b class="fold-name">County<\/b><span class="plugin-state tone-bad">Not working</);
   assert.equal(eventText({ kind: "problem", t: 1, level: "error", problem } as never), "Up · County: Up isn't answering: timed out");
   transport.onMessage({ type: "host", t: Date.now() / 1000, values: {}, problems: [] } as never);
   transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
@@ -357,6 +402,20 @@ test("Delays are set in one table: each rule says its system, every system's fir
   const line = html(<SystemCallPath system={1} />);
   assert.match(line.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /Up 10 min \+1/);
   assert.doesNotMatch(line, /<select|<input/);
+});
+
+test("What the delays come to is what the recorder does with each talkgroup: one inside a range waits as long as the range when neither rule narrows the other", async () => {
+  const { DelaysSection } = await import("./Delays.tsx");
+  const c = uploaderSetup();
+  const only = (talkgroupAllow: string[], delayS: number) => ({ talkgroups: { talkgroupMode: "only" as const, talkgroupAllow }, delayS });
+  const said = (rules: typeof c.pluginDelays) => {
+    c.systems[0].pluginDelays = rules;
+    transport.onMessage({ type: "config", config: structuredClone(c), version: 2 });
+    return html(<DelaysSection />).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").split("In effect ")[1];
+  };
+  assert.match(said([only(["1000-1099"], 1800), only(["1001"], 300)]), /^east Up Other talkgroups none 1000-1099 30 min *$/);
+  assert.match(said([only(["1000-1099"], 300), only(["1001"], 1800)]), /^east Up Other talkgroups none 1000-1099 5 min 1001 30 min *$/);
+  assert.match(said([{ talkgroups: { talkgroupMode: "allBut", talkgroupDeny: ["1000-1099"] }, delayS: 600 }]), /^east Up Other talkgroups 10 min 1000-1099 none *$/);
 });
 
 test("Setup → Plugins has two halves: Settings (the cards, uninstalling) and Install (the store)", async () => {

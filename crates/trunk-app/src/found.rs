@@ -11,8 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::finder::Want;
-use trunk_core::identify::{Kind, Receivers, Signal};
-use trunk_core::survey::SAME_SIGNAL_HZ;
+use trunk_core::identify::{same_signal, Hearing, Kind, Receivers, Signal};
 use trunk_core::trunk::conventional::Access;
 use trunk_recorder_plugin::{SiteIdentity, SystemKind};
 
@@ -27,15 +26,16 @@ const DRY: u32 = 10;
 /// Mere counts are shown this often, ms: a busy band has one every moment.
 const COUNTS_MS: f64 = 10_000.0;
 
-/// The channel a carrier heard at `hz` is on: land mobile's rasters, 2.5 kHz on VHF, else 6.25 kHz; the
-/// air band's 8.33 kHz.
+/// The channel a carrier heard at `hz` is on, in whole Hz (as a config's frequencies are, and the heard codes' keys):
+/// land mobile's rasters, 2.5 kHz on VHF, else 6.25 kHz; the air band's 8.33 kHz. The one raster signals are put
+/// on, the interface's too (`channelHz` in rules.ts). (A license's key is another: [`crate::config::fcc_hz`].)
 pub fn channel_hz(hz: f64) -> f64 {
     let step = match hz {
         118e6..137e6 => 25_000.0 / 3.0,
         137e6..174e6 => 2_500.0,
         _ => 6_250.0,
     };
-    (hz / step).round() * step
+    ((hz / step).round() * step).round()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,19 +116,14 @@ impl Reading {
         Some(access.map_or(String::new(), |a| a.to_string()))
     }
 
-    fn ok_ratio(&self) -> f64 {
-        self.good as f64 / (self.good + self.bad).max(1) as f64
+    /// To set beside another reading of the same signal.
+    fn hearing(&self) -> Hearing {
+        Hearing { kind: self.kind, good: self.good, bad: self.bad, snr_db: self.snr_db }
     }
 
-    /// Whether this says more of the signal than `old`, an earlier reading of it: another kind of
-    /// system there now, a more telling kind of the same one, or as telling and read as well.
-    fn betters(&self, old: &Reading) -> bool {
-        let of = |r: &Reading| r.kind.system().map(|s| s.0);
-        if self.kind != Kind::Other && of(self) != of(old) {
-            return true;
-        }
-        let score = |r: &Reading| r.snr_db + 10.0 * r.ok_ratio();
-        (self.kind, score(self)) >= (old.kind, score(old))
+    /// Whether it is a site's control channel.
+    fn is_control(&self) -> bool {
+        self.kind.system().is_some_and(|(_, control)| control)
     }
 
     /// As it's sent: what it is in words with it.
@@ -155,6 +150,22 @@ pub struct Found {
     /// Listens to it running, while recording, that told nothing new.
     #[serde(default)]
     pub dry: u32,
+}
+
+impl Found {
+    /// Heard again as `r`, which takes the place of what was known of it when it [should](Hearing::replaces); whether
+    /// that is [news](Hearing::is_news), and so there is more to listen for.
+    fn heard_as(&mut self, r: Reading) -> bool {
+        let (new, old) = (r.hearing(), self.reading.hearing());
+        let news = new.is_news(&old);
+        if news {
+            self.dry = 0;
+        }
+        if new.replaces(&old) {
+            self.reading = r;
+        }
+        news
+    }
 }
 
 /// The list. A scan's signals show in it from the start, but a scan learns as it goes (a better
@@ -187,9 +198,7 @@ fn hear(items: &mut Vec<Found>, r: &Reading, at_ms: f64) {
     match nearest(items, r.freq_hz) {
         Some(i) => {
             let x = &mut items[i];
-            if r.betters(&x.reading) {
-                x.reading = r.clone();
-            }
+            x.heard_as(r.clone());
             x.heard += 1;
             x.last_ms = x.last_ms.max(at_ms);
         }
@@ -199,7 +208,7 @@ fn hear(items: &mut Vec<Found>, r: &Reading, at_ms: f64) {
 
 fn nearest(items: &[Found], hz: f64) -> Option<usize> {
     let off = |x: &Found| (x.reading.freq_hz - hz).abs();
-    (0..items.len()).filter(|&i| off(&items[i]) < SAME_SIGNAL_HZ).min_by(|&a, &b| off(&items[a]).total_cmp(&off(&items[b])))
+    (0..items.len()).filter(|&i| same_signal(items[i].reading.freq_hz, hz)).min_by(|&a, &b| off(&items[a]).total_cmp(&off(&items[b])))
 }
 
 impl FoundList {
@@ -232,14 +241,18 @@ impl FoundList {
     }
 
     /// What a scan has found so far, all of it, each where the radio heard it once its error is
-    /// taken off: in place of what it said before.
-    pub fn scan(&mut self, found: impl IntoIterator<Item = Reading>, at_ms: f64) {
+    /// taken off: in place of what it said before. The recorder's `own` aren't finds, as when it finds signals
+    /// itself ([`crate::stats::Shared::want`]), but for a control channel, and one that is on the list (set up since).
+    pub fn scan(&mut self, found: impl IntoIterator<Item = Reading>, own: impl Fn(f64) -> bool, at_ms: f64) {
         let mut scan: Vec<Reading> = Vec::new();
         for mut r in found {
+            if own(r.freq_hz) && !r.is_control() && !self.lists(r.freq_hz) {
+                continue;
+            }
             r.freq_hz = channel_hz(r.freq_hz);
             // (Two that turn out to be one channel are heard once.)
-            match scan.iter_mut().find(|x| (x.freq_hz - r.freq_hz).abs() < SAME_SIGNAL_HZ) {
-                Some(x) if r.betters(x) => *x = r,
+            match scan.iter_mut().find(|x| same_signal(x.freq_hz, r.freq_hz)) {
+                Some(x) if r.hearing().better(&x.hearing()) => *x = r,
                 Some(_) => {}
                 None => scan.push(r),
             }
@@ -293,12 +306,9 @@ impl FoundList {
                 let x = &mut self.kept[i];
                 (x.heard, x.last_ms) = (x.heard + u32::from(began), x.last_ms.max(at_ms));
                 r.is_some_and(|r| {
-                    let named = r.kind > x.reading.kind;
-                    x.dry = if named || new_code { 0 } else { x.dry + 1 };
-                    if r.betters(&x.reading) {
-                        x.reading = Reading { freq_hz: x.reading.freq_hz, ..r };
-                    }
-                    named || new_code
+                    let news = x.heard_as(Reading { freq_hz: x.reading.freq_hz, ..r }) || new_code;
+                    x.dry = if news { 0 } else { x.dry + 1 };
+                    news
                 })
             }
         };
@@ -308,12 +318,25 @@ impl FoundList {
         }
     }
 
-    /// `hz` turns out to be a set up system's own (a voice channel it granted): off the list, unless what was
-    /// found there is a control channel (a neighbouring site's, which may be added).
-    pub fn owned(&mut self, hz: f64) {
-        let Some(i) = nearest(&self.kept, hz).filter(|&i| !self.kept[i].reading.kind.system().is_some_and(|(_, control)| control)) else { return };
-        self.kept.remove(i);
-        (self.unsaved, self.unshown) = (true, true);
+    /// The frequencies that are `own` turn out to be a set up system's (voice channels it granted): off the list,
+    /// unless what was found there is a control channel (a neighbouring site's, which may be added).
+    pub fn owned(&mut self, own: impl Fn(f64) -> bool) {
+        let stays = |r: &Reading| r.is_control() || !own(r.freq_hz);
+        let n = (self.kept.len(), self.scan.len());
+        self.kept.retain(|x| stays(&x.reading));
+        self.scan.retain(stays);
+        self.unsaved |= self.kept.len() != n.0;
+        self.unshown |= (self.kept.len(), self.scan.len()) != n;
+    }
+
+    /// Whether a signal at `hz` is on the list, or found by the scan under way.
+    fn lists(&self, hz: f64) -> bool {
+        self.kept.iter().map(|x| x.reading.freq_hz).chain(self.scan.iter().map(|r| r.freq_hz)).any(|f| same_signal(f, hz))
+    }
+
+    /// The channel a signal heard at `hz` is on the list by (what its codes are kept by): one listed keeps its own.
+    pub fn channel(&self, hz: f64) -> f64 {
+        nearest(&self.kept, hz).map_or_else(|| channel_hz(hz), |i| self.kept[i].reading.freq_hz)
     }
 
     /// Dismiss the signal at `freq_hz`, or (`on` false) take that back. False: none there.
@@ -322,7 +345,7 @@ impl FoundList {
             Some(i) => i,
             // (Of the scan under way: on the list from now, heard when the scan ends.)
             None => {
-                let Some(r) = self.scan.iter().find(|r| (r.freq_hz - freq_hz).abs() < SAME_SIGNAL_HZ) else { return false };
+                let Some(r) = self.scan.iter().find(|r| same_signal(r.freq_hz, freq_hz)) else { return false };
                 self.kept.push(Found { reading: r.clone(), heard: 0, first_ms: self.scan_ms, last_ms: self.scan_ms, ignored: false, dry: 0 });
                 self.kept.len() - 1
             }
@@ -360,37 +383,37 @@ mod tests {
     fn a_scan_counts_a_signal_once_however_often_it_says_it() {
         let mut f = FoundList::default();
         // Heard, then read better, then the radio's error known: one signal, where it is.
-        f.scan([heard(851_016_000.0, Kind::Other, 20.0)], 1.0);
-        f.scan([heard(851_016_000.0, Kind::Control, 20.0)], 2.0);
-        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], 3.0);
+        f.scan([heard(851_016_000.0, Kind::Other, 20.0)], |_| false, 1.0);
+        f.scan([heard(851_016_000.0, Kind::Control, 20.0)], |_| false, 2.0);
+        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], |_| false, 3.0);
         assert_eq!(list(&f), [(851_012_500.0, Kind::Control, 1)]);
         assert!(f.take_unshown() && !f.take_unshown());
-        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], 4.0);
+        f.scan([heard(851_012_600.0, Kind::Control, 20.0)], |_| false, 4.0);
         assert!(!f.take_unshown(), "nothing new");
         assert!(f.take_unsaved().is_none(), "kept when it's over");
         assert_eq!(f.end_scan().0.len(), 1);
         assert!(f.end_scan().0.is_empty());
         // Another scan: heard twice, and a worse reading of it doesn't take its place.
-        f.scan([heard(851_012_400.0, Kind::P25, 30.0), heard(460_100_000.0, Kind::Dmr, 9.0)], 5.0);
+        f.scan([heard(851_012_400.0, Kind::P25, 30.0), heard(460_100_000.0, Kind::Dmr, 9.0)], |_| false, 5.0);
         f.end_scan();
         assert_eq!(list(&f), [(460_100_000.0, Kind::Dmr, 1), (851_012_500.0, Kind::Control, 2)]);
         assert_eq!(f.items()[1].last_ms, 5.0);
         // Another kind of system there now: it's that.
-        f.scan([heard(851_012_500.0, Kind::Dmr, 9.0)], 6.0);
+        f.scan([heard(851_012_500.0, Kind::Dmr, 9.0)], |_| false, 6.0);
         assert_eq!(list(&f)[1], (851_012_500.0, Kind::Dmr, 3));
     }
 
     #[test]
     fn ignored_stays_ignored_and_the_list_comes_back_as_saved() {
         let mut f = FoundList::default();
-        f.scan([heard(155_752_600.0, Kind::Nxdn, 20.0), heard(460_100_000.0, Kind::Dmr, 9.0)], 1.0);
+        f.scan([heard(155_752_600.0, Kind::Nxdn, 20.0), heard(460_100_000.0, Kind::Dmr, 9.0)], |_| false, 1.0);
         assert!(f.ignore(155_752_500.0, true), "one of the scan under way");
         assert!(!f.ignore(170_000_000.0, true));
         assert_eq!(list(&f), [(155_752_500.0, Kind::Nxdn, 1), (460_100_000.0, Kind::Dmr, 1)], "still heard once, on VHF's raster");
         f.end_scan();
         let mut back = FoundList::load(&f.take_unsaved().unwrap());
         assert_eq!(back.items(), f.items());
-        back.scan([heard(155_752_500.0, Kind::Nxdn, 40.0)], 2.0);
+        back.scan([heard(155_752_500.0, Kind::Nxdn, 40.0)], |_| false, 2.0);
         back.end_scan();
         assert!(back.items()[0].ignored);
         assert_eq!(back.items()[0].heard, 2);
@@ -402,12 +425,12 @@ mod tests {
     #[test]
     fn a_full_list_forgets_the_unidentified_first_and_the_ignored_last() {
         let mut f = FoundList::default();
-        f.scan([heard(400_000_000.0, Kind::Dmr, 9.0), heard(400_025_000.0, Kind::Dmr, 9.0)], 1.0);
+        f.scan([heard(400_000_000.0, Kind::Dmr, 9.0), heard(400_025_000.0, Kind::Dmr, 9.0)], |_| false, 1.0);
         f.ignore(400_000_000.0, true);
         f.end_scan();
-        f.scan([heard(400_050_000.0, Kind::Other, 9.0)], 2.0);
+        f.scan([heard(400_050_000.0, Kind::Other, 9.0)], |_| false, 2.0);
         f.end_scan();
-        f.scan((0..MAX_FOUND - 1).map(|i| heard(410_000_000.0 + 25_000.0 * i as f64, Kind::Dmr, 9.0)), 3.0);
+        f.scan((0..MAX_FOUND - 1).map(|i| heard(410_000_000.0 + 25_000.0 * i as f64, Kind::Dmr, 9.0)), |_| false, 3.0);
         let left: Vec<f64> = f.items().iter().map(|x| x.reading.freq_hz).take(2).collect();
         assert_eq!(left, [400_000_000.0, 410_000_000.0]);
         assert_eq!(f.items().len(), MAX_FOUND);
@@ -442,7 +465,7 @@ mod tests {
         }
         assert_eq!((f.want(hz), list(&f)), (Want::Count, vec![(hz, Kind::Other, TRIES)]));
         // A scan names it: its codes are wanted, by its own receiver.
-        f.scan([heard(hz, Kind::Dmr, 20.0)], 2.0);
+        f.scan([heard(hz, Kind::Dmr, 20.0)], |_| false, 2.0);
         f.end_scan();
         assert!(matches!(f.want(hz), Want::Listen(r) if r.dmr && !r.p25 && !r.analog));
         f.hear(hz, Some(heard(hz, Kind::Dmr, 20.0)), true, true, 3.0);
@@ -462,13 +485,36 @@ mod tests {
         assert_eq!(f.want(851_012_500.0), Want::Count);
     }
 
+    /// Known as one kind and heard as another since: told at once, on the raster it was, and its codes are listened for.
+    #[test]
+    fn another_kind_on_a_known_frequency_is_news() {
+        let hz = 460_100_000.0;
+        let mut f = FoundList::default();
+        f.hear(hz, Some(heard(hz, Kind::P25, 30.0)), true, true, 1.0);
+        for _ in 0..DRY {
+            f.hear(hz, Some(heard(hz, Kind::P25, 30.0)), false, true, 2.0);
+        }
+        assert!(f.take_unshown() && f.want(hz) == Want::Count);
+        f.hear(hz, Some(heard(hz + 400.0, Kind::Fm, 9.0)), false, true, 3.0);
+        assert!(f.take_unshown(), "a P25 frequency now FM");
+        assert_eq!((list(&f)[0].1, f.items()[0].reading.freq_hz), (Kind::Fm, hz));
+        assert!(matches!(f.want(hz), Want::Listen(_)));
+        // The same from a scan: there is more to listen for again.
+        for _ in 0..DRY {
+            f.hear(hz, Some(heard(hz, Kind::Fm, 9.0)), false, true, 4.0);
+        }
+        assert_eq!(f.want(hz), Want::Count);
+        f.scan([heard(hz, Kind::Dmr, 9.0)], |_| false, 5.0);
+        f.end_scan();
+        assert!(matches!(f.want(hz), Want::Listen(r) if r.dmr));
+    }
+
     #[test]
     fn a_channel_a_system_grants_leaves_the_list_and_a_neighbours_control_channel_doesnt() {
         let mut f = FoundList::default();
         f.hear(851_100_000.0, Some(heard(851_100_000.0, Kind::P25, 20.0)), true, true, 1.0);
         f.hear(851_200_000.0, Some(heard(851_200_000.0, Kind::Control, 20.0)), false, true, 1.0);
-        f.owned(851_100_000.0);
-        f.owned(851_200_000.0);
+        f.owned(|hz| hz < 852e6);
         assert_eq!(list(&f), [(851_200_000.0, Kind::Control, 1)]);
     }
 
@@ -487,7 +533,22 @@ mod tests {
 
     #[test]
     fn channels_are_on_their_bands_raster() {
-        assert_eq!([155_752_600.0, 460_103_000.0, 851_011_900.0].map(channel_hz), [155_752_500.0, 460_100_000.0, 851_012_500.0]);
-        assert_eq!(channel_hz(118_008_000.0).round(), 118_008_333.0);
+        assert_eq!([155_752_600.0, 460_103_000.0, 851_011_900.0, 118_008_000.0, 118_016_900.0].map(channel_hz), [155_752_500.0, 460_100_000.0, 851_012_500.0, 118_008_333.0, 118_016_667.0]);
+        // On any band a channel is whole Hz, and its own channel: what's added, listed and looked up is one number.
+        for hz in (25_000_000..1_300_000_000).step_by(1_234_567).chain((117_990_000..137_010_000).step_by(1_237)) {
+            let c = channel_hz(hz as f64);
+            assert_eq!((c.fract(), channel_hz(c)), (0.0, c), "{hz}");
+        }
+    }
+
+    /// The interface's distance between two frequencies of one signal is the recorder's.
+    #[test]
+    fn the_webs_same_signal_is_this() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/signals.gen.ts");
+        let ts = format!("// Written from the recorder's rule (trunk-core identify.rs, SAME_SIGNAL_HZ): don't edit.\n// `TRP_WRITE=1 cargo test -p trunk-app the_webs_same_signal_is_this` writes it again.\n\n/** Two carriers closer than this, Hz, are one signal: ask `sameSignal` (config.ts). */\nexport const SAME_SIGNAL_HZ = {};\n", trunk_core::identify::SAME_SIGNAL_HZ);
+        if std::env::var_os("TRP_WRITE").is_some() {
+            std::fs::write(&path, &ts).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/signals.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_same_signal_is_this");
     }
 }

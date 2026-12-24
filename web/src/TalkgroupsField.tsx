@@ -12,10 +12,12 @@ import { downloadText, mayReplaceNames, setNotice, setTalkgroups, setUnitNames, 
 import { Field, FileInput } from "./inputs.tsx";
 import { ORIGIN_SHORT, originCounts } from "./origins.ts";
 import type { Origin, OriginFrom, System, UnitName, UnitNames } from "./protocol.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
 import { unitNameOf, type TalkgroupFileReport, type UnitNamesFileReport } from "./rules.ts";
 import { isEncryptedMode, parseRadioReferencePaste, readTalkgroupFile, talkgroupFileText, type Talkgroup } from "./talkgroups.ts";
 import { isPattern, readUnitNamesFile, unitNamesFileText } from "./units.ts";
 import { TableWrap } from "./scrollRow.tsx";
+import { hex } from "./fmt.ts";
 
 /** A system with a talkgroup file: trunked (its first site's identity helps find it on RadioReference), or conventional. */
 type TalkgroupsOf = Pick<System, "shortName"> & Partial<Pick<System, "sites">>;
@@ -281,7 +283,6 @@ function RadioRanges(props: { system: string; rows: UnitName[] }) {
 function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUse: (list: Talkgroup[]) => void; onCancel: () => void }) {
   const [text, setText] = useState("");
   const { sysId, wacn } = props.sys.sites?.[0]?.expect ?? {};
-  const hex = (n: number) => n.toString(16).toUpperCase();
   const parsed = useMemo(() => parseRadioReferencePaste(text), [text]);
   const shown = 8;
   return (
@@ -289,7 +290,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
       <div className="row">
         <span className="small">
           Paste the talkgroup tables from{" "}
-          <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+          <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
             RadioReference
           </a>
         </span>

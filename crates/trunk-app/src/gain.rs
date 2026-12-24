@@ -714,10 +714,8 @@ impl GainPlan {
                 )
             }
             SourceKind::Bladerf { .. } | SourceKind::Usrp { .. } | SourceKind::Soapy { .. } => {
-                let top = match &src.kind {
-                    SourceKind::Usrp { .. } => 76,
-                    _ => 60,
-                };
+                // (A SoapySDR device's, unknown here: the usual 60.)
+                let top = src.kind.info().gain_db.map_or(60, |(_, top)| top as u16);
                 (
                     PlanKind::Overall,
                     vec![Axis::of(Knob::Db, range(0, top, 1))],

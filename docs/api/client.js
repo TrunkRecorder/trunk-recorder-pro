@@ -242,6 +242,18 @@ export function deflateWanted(server) {
   return !(host === "localhost" || host === "::1" || host.startsWith("127."));
 }
 
+/**
+ * The WebSocket address of a recorder at `server` (host:port): `/api/ws`, over TLS when `secure`, with an
+ * access token's secret (`token`) when signing in needs one, asking for long messages compressed
+ * (`deflate`; default deflateWanted(server): when the recorder is on another computer).
+ * @param {string} server
+ * @param {{ secure?: boolean, token?: string | null, deflate?: boolean }} [opts]
+ */
+export function socketUrl(server, { secure = false, token = null, deflate = deflateWanted(server) } = {}) {
+  const query = [token && `token=${encodeURIComponent(token)}`, deflate && "deflate=1"].filter(Boolean).join("&");
+  return `${secure ? "wss" : "ws"}://${server}/api/ws${query ? `?${query}` : ""}`;
+}
+
 /** A compressed text message (binary, type 4) → its text, as a Promise; null if it isn't one. */
 export function inflateText(buf) {
   if (!buf.byteLength || new DataView(buf).getUint8(0) !== FRAME.deflatedText) return null;
@@ -293,7 +305,7 @@ export class Inbox {
 
   /**
    * `then`, once every message handled so far has been given: at once with none waiting. For a
-   * connection that closed, whose last messages (a `quit`) may still be behind a compressed one.
+   * connection that closed, whose last messages may still be behind a compressed one.
    * @param {() => void} then
    */
   drain(then) {
@@ -524,8 +536,7 @@ export class TrunkClient {
     this.httpBase = `${secure ? "https" : "http"}://${this.server}`;
     this.token = opts.token || null;
     this._auth = this.token ? `token=${encodeURIComponent(this.token)}` : "";
-    const query = [this._auth, (opts.deflate ?? deflateWanted(this.server)) && "deflate=1"].filter(Boolean).join("&");
-    this.wsUrl = `${secure ? "wss" : "ws"}://${this.server}/api/ws${query ? `?${query}` : ""}`;
+    this.wsUrl = socketUrl(this.server, { secure, token: this.token, deflate: opts.deflate });
     this.historyLimit = opts.historyLimit ?? 500;
 
     this.connected = false;
@@ -916,6 +927,7 @@ function splitCsv(line) {
 /**
  * Talker aliases as the recorder saves them (a `units` message: Trunk Recorder's
  * unitTagsOTA CSV, `unit,alias,source,time,wacn,sys,tg`) → { unit: alias }; the newest line wins.
+ * @param {string} csv @returns {Record<number, string>}
  */
 export function parseUnitAliases(csv) {
   const out = {};
@@ -933,15 +945,53 @@ export function parseUnitAliases(csv) {
 }
 
 /** `rows` with radio `unit` named `name` by `origin`, as the recorder edits them: its own row (put ahead of the patterns; it wins anyway), or taken out when `name` is "". */
-function withUnitName(rows, unit, name, origin) {
-  const key = String(unit);
-  const rest = rows.filter((r) => r.unit !== key);
-  if (!name.trim()) return rest;
-  const had = rows.find((r) => r.unit === key);
-  const row = { unit: key, name: name.trim(), origin: had && had.name === name.trim() ? had.origin : origin };
-  const at = had ? rows.indexOf(had) : rest.findIndex((r) => !/^\d+$/.test(r.unit));
-  const i = at < 0 ? rest.length : at;
-  return [...rest.slice(0, i), row, ...rest.slice(i)];
+export function withUnitName(rows, unit, name, origin) {
+  name = name.trim();
+  const next = [...rows];
+  const at = rows.findIndex((r) => r.unit.trim() === String(unit));
+  if (at >= 0) {
+    if (!name) next.splice(at, 1);
+    else if (rows[at].name !== name) next[at] = { ...rows[at], name, origin };
+  } else if (name) {
+    const many = rows.findIndex((r) => idOf(r.unit.trim()) === undefined);
+    next.splice(many < 0 ? rows.length : many, 0, { unit: String(unit), name, origin });
+  }
+  return next;
+}
+
+/** A radio's ID as text → the ID; undefined for anything else, or one past the largest there can be. */
+const idOf = (s) => (/^\d+$/.test(s) && Number(s) <= 0xffffffff ? Number(s) : undefined);
+
+/**
+ * A regular expression as the recorder reads one (Rust's regex_lite): undefined for what it refuses and
+ * JavaScript takes (looking ahead or behind, back references, escapes that mean nothing), and its own
+ * spellings read (`(?P<name>…)`, `\-`). What JavaScript can't read (`(?i)`) names nothing here.
+ */
+function patternOf(src) {
+  let refused = false;
+  const js = src.replace(/\[(?:\\[^]|[^\\\]])*\]|\\([^])|\(\?(P<|<?[=!])/g, (m, escaped, group) => {
+    if (group === "P<") return "(?<";
+    if (group || (escaped && /[0-9k]/.test(escaped))) refused = true;
+    return escaped && /[-#&~]/.test(escaped) ? escaped : m;
+  });
+  try {
+    return refused ? undefined : new RegExp(js, "u");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The radios a row's unit names, as units.rs's `radios` reads it: { id }, { from, to } or { re }; undefined when it can't be read. */
+function radiosOf(unit) {
+  const u = unit.trim();
+  if (u.length > 1 && u.startsWith("/") && u.endsWith("/")) {
+    const re = patternOf(u.slice(1, -1));
+    return re && { re };
+  }
+  if (/^[\d?*]*[?*][\d?*]*$/.test(u)) return { re: new RegExp(`^${u.replace(/\*/g, "(\\d*)").replace(/\?+/g, (q) => `(\\d{${q.length}})`)}$`) };
+  const ends = u.split("-").map((s) => idOf(s.trim()));
+  if (ends.includes(undefined) || ends.length > 2) return undefined;
+  return ends.length === 1 ? { id: ends[0] } : { from: Math.min(...ends), to: Math.max(...ends) };
 }
 
 /**
@@ -949,27 +999,19 @@ function withUnitName(rows, unit, name, origin) {
  * row's, else the first row of many that takes it — a range (`47000-47999`),
  * a pattern of digits (`55*`, `89?*`: `?` one digit, `*` any, each run of
  * them a group) or a regular expression between slashes — the name taking a
- * pattern's groups as `$1` or `\1`.
+ * pattern's groups as `$1` or `\1`. The recorder's rule (units.rs), kept here because a page with only
+ * this file can't load it: `unit_names.json` beside units.rs holds both to the same answers.
+ * @param {WeakMap<object, any>} cache  what `names` came to, kept for the next unit
  */
-function userUnitName(cache, names, unit) {
+export function userUnitName(cache, names, unit) {
   if (!names.length) return undefined;
   let t = cache.get(names);
   if (!t) {
     t = { ones: new Map(), many: [] };
     for (const { unit: u, name } of names) {
-      const range = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(u);
-      try {
-        if (/^\d+$/.test(u)) {
-          if (!t.ones.has(Number(u))) t.ones.set(Number(u), name);
-        } else if (range) {
-          const [a, b] = [Number(range[1]), Number(range[2])];
-          t.many.push({ from: Math.min(a, b), to: Math.max(a, b), name });
-        } else if (/^[\d?*]+$/.test(u)) {
-          t.many.push({ re: new RegExp(`^${u.replace(/\*/g, "(\\d*)").replace(/\?+/g, (q) => `(\\d{${q.length}})`)}$`), name });
-        } else if (u.length > 1 && u.startsWith("/") && u.endsWith("/")) {
-          t.many.push({ re: new RegExp(u.slice(1, -1)), name });
-        }
-      } catch {}
+      const radios = radiosOf(u);
+      if (radios?.id === undefined) radios && t.many.push({ ...radios, name });
+      else if (!t.ones.has(radios.id)) t.ones.set(radios.id, name);
     }
     cache.set(names, t);
   }

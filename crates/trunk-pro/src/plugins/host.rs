@@ -31,8 +31,8 @@ use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 use crate::config::CopyId;
 use crate::pause::pause;
 
-use super::delay::Subject;
-use super::launch::{unset_required, Launch};
+use super::subject::Subject;
+use super::launch::{takes_live, unset_required, Launch};
 use super::hold::{Filed, Hold, Offer, Outlet};
 use super::{describe, executable, Encoder, RunSystem};
 
@@ -245,7 +245,7 @@ pub struct Spec {
     pub name: String,
     pub exe: PathBuf,
     pub config: Value,
-    /// Its settings for each system, by id; [`super::launch::OVERRIDE`] in one
+    /// Its settings for each system, by id; [`crate::config::OVERRIDE`] in one
     /// overrides some of `config` for that system.
     pub systems: BTreeMap<SystemId, Value>,
     /// Its data folder (None: the usual, in the config folder).
@@ -283,9 +283,9 @@ impl Spec {
             .collect()
     }
 
-    /// Its label ([`super::copy_label`]).
+    /// Its label ([`CopyId::label`]).
     pub fn label(&self) -> String {
-        super::copy_label(&self.id, self.copy)
+        self.copy.label(&self.id)
     }
 }
 
@@ -557,8 +557,8 @@ impl PluginHost {
         true
     }
 
-    /// Someone pressed one of plugin `id`'s buttons (its first copy's):
-    /// hand it `action` on `value`, and wait (`wait` at most) for its
+    /// Someone pressed one of a plugin's buttons (`id`: the label of the
+    /// copy whose form it's on): hand it `action` on `value`, and wait (`wait` at most) for its
     /// answer, ok or not and what it said. Err: there's none to give.
     pub fn action(&self, id: &str, action: String, value: Value, wait: Duration) -> Result<(bool, String), String> {
         let sh = &self.shared;
@@ -611,7 +611,7 @@ impl PluginHost {
         let sh = &self.shared;
         let t = product.data.topic();
         let mut l = None;
-        for p in sh.plugins.iter().filter(|p| super::parse_label(&p.id).0 != product.by) {
+        for p in sh.plugins.iter().filter(|p| CopyId::parse(&p.id).0 != product.by) {
             if p.manifest.subscribe.iter().any(|s| s.takes_product(product.kind())) {
                 let l = l.get_or_insert_with(|| line(&HostMessage::Product(product.clone())));
                 sh.offer(p, &t, l, about, Some(Filed::product(rel)), None);
@@ -942,7 +942,7 @@ impl Shared {
         if !unset.is_empty() {
             return Err(format!("{} would be unset", unset.into_iter().map(|(_, title)| title).collect::<Vec<_>>().join(", ")));
         }
-        if p.hello.lock().unwrap().systems.iter().any(|s| !s.settings.is_null() || !s.config.is_null()) {
+        if !takes_live(&p.manifest, &p.hello.lock().unwrap().systems) {
             return Err("its systems have settings of their own".into());
         }
         Ok(p)
@@ -1615,7 +1615,7 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hold = Hold::new(Arc::default());
         let cfg = json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["5"] }, "delayS": 3600 }] }] });
-        hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
+        hold.set_delays(trunk_app::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
         let spec = Spec { id: "taker".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let notes: Notes = Arc::new(|_| {});
@@ -1795,7 +1795,7 @@ mod tests {
         let spec = Spec { id: "logger".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
-        hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
+        hold.set_delays(trunk_app::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
         let sites = |ids: &[u32]| ids.iter().map(|&id| trunk_recorder_plugin::SiteInfo { id, ..Default::default() }).collect();
         let system = |id, index, name: &str, s: &[u32]| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, sites: sites(s), ..Default::default() } };
         let held = [system(1, 0, "held", &[9]), system(2, 1, "gone", &[5]), system(3, 2, "open", &[7, 8])];

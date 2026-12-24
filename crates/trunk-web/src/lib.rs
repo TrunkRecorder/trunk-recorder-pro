@@ -74,6 +74,12 @@ pub fn unsaved_lists() -> String {
     serde_json::Value::Array(items.collect()).to_string()
 }
 
+/// How often they're kept while a scan goes on, ms ([`trunk_app::saving::SCAN_MS`]).
+#[wasm_bindgen]
+pub fn scan_saved_every_ms() -> f64 {
+    trunk_app::saving::SCAN_MS
+}
+
 /// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back. False: none there.
 #[wasm_bindgen]
 pub fn found_ignore(freq_hz: f64, ignore: bool) -> bool {
@@ -369,6 +375,12 @@ pub fn calls_page(calls: &str, query: &str) -> String {
     let q: CallsQuery = serde_json::from_str(query).unwrap_or_default();
     let names: Vec<String> = q.system.iter().cloned().collect();
     serde_json::to_string(&page_of(&calls, &q, &names)).unwrap_or_default()
+}
+
+/// The interface API version this recorder's `hello` says ([`trunk_app::protocol::INTERFACE_API`]).
+#[wasm_bindgen]
+pub fn interface_api() -> u32 {
+    trunk_app::protocol::INTERFACE_API
 }
 
 #[wasm_bindgen]

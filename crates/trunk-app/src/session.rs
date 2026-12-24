@@ -228,11 +228,7 @@ impl PluginTopics {
 /// Live audio as the browsers take it, a binary frame ([`crate::protocol::Frame::Pcm`]):
 /// `[2][u16 system][u32 call][u32 tg][i16…]`.
 pub fn audio_frame(a: &LiveAudio) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(11 + a.samples.len() * 2);
-    frame.push(crate::protocol::Frame::Pcm as u8);
-    frame.extend_from_slice(&a.system.to_le_bytes());
-    frame.extend_from_slice(&a.call_id.to_le_bytes());
-    frame.extend_from_slice(&a.talkgroup.to_le_bytes());
+    let mut frame = crate::protocol::Frame::Pcm.audio(a.system, a.call_id, a.talkgroup, a.samples.len() * 2);
     frame.extend(trunk_core::wav::pcm16(&a.samples));
     frame
 }
@@ -541,10 +537,6 @@ struct Minute {
 /// How often each source's losses and decoding are summed up in the log, when there's something
 /// to say ([`minute_summary`]), ms.
 const MINUTE_MS: f64 = 60_000.0;
-/// Decoding busy this share of the time or more, or its queue this full or more, % ([`minute_summary`]):
-/// near the point where it can't keep up, though nothing was lost.
-const DECODING_NEAR_PCT: f64 = 80.0;
-const QUEUE_NEAR_PCT: f64 = 50.0;
 /// A radio over the network whose samples came this late or more in a minute, ms, has it said in
 /// the minute's summary ([`minute_summary`]): more than one TCP retransmit (Linux waits 200 ms at
 /// the least before one), a link or a server that held them up.
@@ -567,7 +559,7 @@ fn minute_summary(title: &str, rate_hz: f64, lost: Lost, decoding_pct: Option<f6
     let how = how.join(", ");
     let late = late_ms.filter(|&l| l >= LATE_TOLD_MS).map(|l| format!("its samples came up to {l:.0} ms late, the network or its server holding them up (late, not lost)"));
     if lost.total() == 0 {
-        let near = decoding_pct.is_some_and(|p| p >= DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= QUEUE_NEAR_PCT);
+        let near = decoding_pct.is_some_and(|p| p >= crate::problems::DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= crate::problems::QUEUE_NEAR_PCT);
         let said: Vec<String> = [near.then(|| format!("{how}: close to dropping samples")), late].into_iter().flatten().collect();
         return (!said.is_empty()).then(|| (Level::Info, format!("{title}: nothing lost in the last minute, but {}", said.join("; and "))));
     }
@@ -1204,18 +1196,18 @@ impl Session {
         set
     }
 
-    /// One talkgroup of system `system`, as it is now (none: not one of its talkgroups).
-    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::Talkgroup>) -> bool {
+    /// One talkgroup of system `system`, as its row is now (none: not one of its talkgroups).
+    pub fn set_talkgroup(&mut self, system: SystemId, number: u32, row: Option<trunk_core::trunk::TalkgroupRow>) -> bool {
         let Some(i) = self.index_of(system) else { return false };
-        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, row.clone());
-        // One row typed in (or taken out): edited.
         let origins = self.tg_origins.entry(system).or_default();
-        if row.is_some() {
-            origins.insert(number, trunk_core::trunk::OriginKind::Edited);
-        } else {
-            origins.remove(&number);
-        }
-        self.engine.set_talkgroup(i, number, row)
+        // (As the row says: what an edit makes of it is the list's to say, `edit_rows`.)
+        match row.as_ref().and_then(|r| r.origin.as_ref()) {
+            Some(o) => origins.insert(number, o.kind),
+            None => origins.remove(&number),
+        };
+        let tg = row.map(|r| r.tg);
+        self.meas.shared().names.lock().unwrap().set_talkgroup(system, number, tg.clone());
+        self.engine.set_talkgroup(i, number, tg)
     }
 
     /// System `system`'s own names for its radios are now `rows`: calls from now on are named by them.
@@ -1518,7 +1510,9 @@ impl Session {
                 (cfg.short_name_of(system).unwrap_or("conv").to_string(), site.and_then(|s| sites.get(s as usize)).map_or(String::new(), |s| s.1.clone()))
             };
             let facts = || source_facts(cfg, engine, stats, now_ms / 1000.0);
-            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, out);
+            let share = &self.share;
+            let updates = || share.problems(cfg.systems.iter().map(|s| (s.id, s.short_name.as_str())));
+            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, &updates, out);
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
@@ -3051,8 +3045,8 @@ mod loss_tests {
         assert_eq!(at, (190.0, 28.0, 10));
     }
 
-    /// A share says where each talkgroup row came from: as the list loaded said, and a row
-    /// typed in since is the user's.
+    /// A share says where each talkgroup row came from, as the list's row says, whatever is
+    /// done to it: one named by hand is the user's; one only ignored is still its source's.
     #[test]
     fn talkgroup_rows_keep_their_origins_for_shares() {
         use trunk_core::trunk::{Origin, OriginKind};
@@ -3071,8 +3065,20 @@ mod loss_tests {
         rows[1].origin = Some(Origin { kind: OriginKind::File, name: "dcfd.csv".into(), at: 2 });
         s.set_talkgroups(id, &rows);
         assert_eq!(origin(&s, 102), Some(OriginKind::File));
-        s.set_talkgroup(id, 101, Some(rows[0].tg.clone()));
-        assert_eq!(origin(&s, 101), Some(OriginKind::Edited));
+        let edits: [(u32, &[(&str, &str)], Option<OriginKind>); 6] = [
+            (101, &[("Ignore", "x")], Some(OriginKind::RadioReference)),
+            (101, &[("Alpha Tag", "Fire"), ("Ignore", "")], Some(OriginKind::RadioReference)),
+            (102, &[("Ignore", "x")], Some(OriginKind::File)),
+            (101, &[("Alpha Tag", "Fire Dispatch")], Some(OriginKind::Edited)),
+            (102, &[("Description", "Ambulances"), ("Ignore", "")], Some(OriginKind::Edited)),
+            (103, &[("Alpha Tag", "Police")], Some(OriginKind::Edited)),
+        ];
+        for (n, cells, want) in edits {
+            let row = trunk_core::trunk::edit_rows(&mut rows, n, cells, &Origin::edited(3));
+            assert_eq!(row.as_ref().and_then(|r| r.origin.as_ref()).map(|o| o.kind), want, "{n} {cells:?}: the list's row");
+            s.set_talkgroup(id, n, row);
+            assert_eq!(origin(&s, n), want, "{n} {cells:?}: the share's");
+        }
         s.set_talkgroup(id, 101, None);
         assert_eq!(origin(&s, 101), None);
     }
@@ -3759,7 +3765,7 @@ mod patch_tests {
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let named = |number: u32, tag: &str| trunk_core::trunk::Talkgroup { number, alpha_tag: tag.into(), ..Default::default() };
         let system = s.system_id(0);
-        s.set_talkgroup(system, 202, Some(named(202, "EMS")));
+        s.set_talkgroup(system, 202, Some(trunk_core::trunk::TalkgroupRow { tg: named(202, "EMS"), ..Default::default() }));
         let patched = Call { talkgroup: 101, talkgroup_info: Some(named(101, "Fire Dispatch")), patched_talkgroups: vec![101, 202, 303], ..Default::default() };
         let info = s.call_info(&patched);
         assert_eq!(info.patched_talkgroups, [101, 202, 303]);
@@ -4004,6 +4010,45 @@ mod tone_tests {
         assert_eq!((&status["sources"][1]["key"], &status["sources"][1]["device"]), (&json!("src/rtlsdr-00000300"), &json!({ "kind": "rtlsdr", "serial": "00000300" })));
     }
 
+    /// A share that keeps failing is a problem of its system's in the `stats` message, a suggestion, and an
+    /// event; taken, it's gone.
+    #[test]
+    fn a_share_that_keeps_failing_is_its_systems_problem() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 855000000, "rateHz": 2400000 }],
+            "systems": [{ "id": 4, "shortName": "dcfd", "type": "p25", "enabled": true, "share": true, "sites": [{ "enabled": true, "controlChannelsHz": [855200000] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let mut t = 1.75e12;
+        let mut told = |s: &mut Session| {
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                t += 1000.0;
+                s.poll(t, &mut out);
+            }
+            let (mut now, mut events) = (Value::Null, Vec::new());
+            for m in out.iter().filter_map(|o| if let Output::Message(m) = o { Some(m) } else { None }) {
+                match m {
+                    ToClient::Stats { problems, .. } => now = json!(problems.iter().filter(|p| p.what.kind() == "updateFailing").collect::<Vec<_>>()),
+                    ToClient::MonitorEvent(b) if b["problem"]["what"]["kind"] == "updateFailing" => events.push(format!("{} {}", b["kind"].as_str().unwrap(), b["system"].as_str().unwrap())),
+                    _ => {}
+                }
+            }
+            (now, events)
+        };
+        for _ in 0..2 {
+            s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        }
+        assert_eq!(told(&mut s), (json!([]), vec![]));
+        s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        let (now, events) = told(&mut s);
+        assert_eq!((&now[0]["about"], &now[0]["level"], &now[0]["what"]), (&json!({ "of": "system", "id": 4 }), &json!("info"), &json!({ "kind": "updateFailing", "service": "directory", "error": "HTTP 500" })));
+        assert_eq!(events, ["problem dcfd"]);
+        s.share_done("dcfd", 1.75e12, Ok(None));
+        assert_eq!(told(&mut s), (json!([]), vec!["problemGone dcfd".to_string()]));
+    }
+
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
     /// ±3 counts) has its `gainLow` problem after a minute, an event once it's news; turned up, it
     /// goes. Clipping is still its own. A gain the tuner vouches for is neither.
@@ -4028,7 +4073,7 @@ mod tone_tests {
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
-                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
+                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &Vec::new, &mut out);
                 kinds.extend(out.iter().filter_map(|o| match o {
                     Output::Message(ToClient::MonitorEvent(b)) => Some((format!("{}:{}", b["kind"].as_str().unwrap_or(""), b["problem"]["what"]["kind"].as_str().unwrap_or("")), b["problem"]["what"].get("peakDb").cloned())),
                     _ => None,

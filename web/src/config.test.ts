@@ -1,11 +1,12 @@
 // Systems with sites (config.ts): the sites recorded, their names, and
 // systems set up apart that are one on the air. `npm test`.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSignal, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
-import { filenameTokens } from "./rules.ts";
+import { filenameTokens, numberSystems, siteAgrees } from "./rules.ts";
 import { dongle, radio } from "./testRadios.ts";
 import { RADIO_NAMING } from "./radioNaming.gen.ts";
 
@@ -25,8 +26,9 @@ test("activeSites: the recorder's order; site names unique in a system; new site
   a.sites.push({ ...a.sites[0], name: "a-south" }, { ...a.sites[0], name: "off", enabled: false });
   c.systems.push(a, newSystem(c, { shortName: "b", controlChannelsHz: [2] }), newSystem(c, { shortName: "c" }));
   assert.deepEqual(activeSites(c).map(({ sys, site }) => `${sys.shortName}/${siteNameOf(sys, site)}`), ["a/a", "a/a-south", "b/b"]);
-  assert.equal(newSiteName(a), "a-4");
-  assert.equal(newSiteName(a, { rfss: 1, site: 3 }), "a-1-3");
+  assert.equal(newSiteName(c, a), "a-4");
+  assert.equal(newSiteName(c, a, { rfss: 1, site: 3 }), "a-1-3");
+  assert.equal(newSiteName({ ...c, systems: [...c.systems, newSystem(c, { shortName: "a-4" })] }, a), "a-4-2", "nor another system's short name: Start refuses it");
   assert.equal(nameProblem(c), null);
   a.sites[1].name = "a";
   assert.match(nameProblem(c) ?? "", /Two sites of a are named "a"/);
@@ -52,6 +54,24 @@ test("a neighbouring site: by the fields its protocol states, and how a radio ro
   assert.ok(sameSite({ ...cell, site: 402 }, tetra) && !sameSite(cell, tetra) && !sameSite({ ...cell, network: 7, site: 402 }, tetra) && !sameSite({ ...cell, mcc: 234, site: 402 }, tetra));
 });
 
+test("one site: what both state agrees, and its system is known", () => {
+  const id = { nac: 0x443, wacn: 0xbee00, sysId: 0x954, rfss: 1, site: 1 };
+  for (const k of ["nac", "wacn", "sysId", "rfss", "site"] as const) {
+    assert.ok(!sameSite(id, { ...id, [k]: 2 }) && !siteAgrees(id, { ...id, [k]: 2 }), `another ${k}`);
+    const { [k]: _, ...without } = id;
+    assert.equal(sameSite(id, without), k !== "sysId" && k !== "site", `no ${k}`);
+    assert.equal(siteAgrees(id, without), k !== "site", `no ${k}`);
+  }
+});
+
+test("no other copy of how near one signal is", () => {
+  const dir = new URL(".", import.meta.url);
+  const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/\.gen\.ts$|test/i.test(f) && !f.includes("pkg"));
+  const bare = files.filter((f) => /[<>]=? ?6_?000\b/.test(readFileSync(new URL(f, dir), "utf8")));
+  assert.deepEqual(bare, []);
+  assert.ok(sameSignal(1e6, 1e6 + 5_999) && !sameSignal(1e6, 1e6 + 6_000));
+});
+
 test("sameOnTheAir: systems set up apart whose sites announce one system", () => {
   const c: Config = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd" }), newSystem(c, { shortName: "dcfd2" }), newSystem(c, { shortName: "other", expect: { wacn: 0xbee00, sysId: 0x9 } }), newSystem(c, { shortName: "cm", type: "dmr" }));
@@ -62,6 +82,17 @@ test("sameOnTheAir: systems set up apart whose sites announce one system", () =>
   assert.deepEqual(sameOnTheAir(c, []), []);
   const live = [sys("dcfd", [site("dcfd", { wacn: 0xbee00, sysId: 0x1a2, site: 1 })]), sys("dcfd2", [site("dcfd2", { wacn: 0xbee00, sysId: 0x1a2, site: 2 })])];
   assert.deepEqual(sameOnTheAir(c, live).map(([a, b]) => [a.shortName, b.shortName]), [["dcfd", "dcfd2"]]);
+});
+
+test("numberSystems: ids as the recorder gives them, never one used before", () => {
+  const c = defaultConfig();
+  c.systems.push(newSystem(c, { shortName: "a" }), { ...newSystem(c, { shortName: "b" }), id: 4 }, { ...newSystem(c, { shortName: "c" }), id: 4 });
+  c.nextSystemId = 7;
+  numberSystems(c);
+  const ids = c.systems.map((x) => x.id!);
+  assert.equal(ids[1], 4, "one it has stays");
+  assert.ok(new Set(ids).size === 3 && ids.every((x) => x === 4 || x >= 7), ids.join());
+  assert.ok(c.nextSystemId > Math.max(...ids));
 });
 
 test("importTrunkRecorderConfig: multiSite systems of one multiSiteSystemName are one system, a site each", () => {

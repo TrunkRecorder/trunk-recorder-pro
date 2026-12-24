@@ -9,6 +9,7 @@
 //! What's withheld is sent as its default.
 
 use trunk_app::config::{Channel, Config, Conventional, Diagnostics, LogSettings, MonitorSettings, RamSpool, Recording, Server, SignalDef, Site, Source, SourceKind, StorageSettings, System};
+use trunk_recorder_plugin::Problem;
 
 /// `$v` (a `$T`) with the fields listed first as they are and those
 /// `withheld` as their defaults; a field in neither list is a compile error.
@@ -80,10 +81,18 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
 }
 
 /// Whether a listen-only page or caller is told problem `p` (as JSON): not a plugin's (whose
-/// messages, like the plugins list, are control access's). A problem names no place on the
+/// messages, like the plugins list, are control access's), nor of an update from a service that keeps
+/// failing (what the service said of the owner's account there, as RadioReference's sign-in and
+/// updates are control access's). A problem names no place on the
 /// computer (a folder's detail and fix are its `host` row's, [`FOLDER_WITHHELD`]).
 fn listen_told(p: &serde_json::Value) -> bool {
-    p["about"]["of"] != "plugin"
+    p["about"]["of"] != "plugin" && p["what"]["kind"] != "updateFailing"
+}
+
+/// A `stats` message's `problems` as a listen-only page is sent them ([`listen_told`]); None: as they are.
+pub fn listen_stats(problems: &[Problem]) -> Option<Vec<Problem>> {
+    let told: Vec<Problem> = problems.iter().filter(|p| listen_told(&serde_json::json!(p))).cloned().collect();
+    (told.len() < problems.len()).then_some(told)
 }
 
 /// A `monitorEvent` as a listen-only page is sent it, live and in the greeting's replay: a
@@ -109,7 +118,7 @@ fn system(s: System) -> System {
     let mut s = shown!(s, System { id, short_name, name, receive_on, fcc, share, share_site_names, share_talkgroups, site_names, directory, radio_reference, kind, enabled, unit_names, recording, record_talkgroups, default_mode, nxdn_type, signals, preferred_site, sites }
         withheld { keys, plugins, plugin_delays, other });
     s.signals = s.signals.into_iter().map(signal).collect();
-    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, radio_reference_name, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
+    s.sites = s.sites.into_iter().map(|x| shown!(x, Site { id, name, directory_id, name_origin, enabled, control_channels_hz, modulation, expect, voice_channels_hz, bandplan, bandplan_base_hz, bandplan_spacing_hz, bandplan_offset, bandplan_high_hz, lcn_table_hz, dmr_channels_hz, color_code, nxdn_rate, nxdn_channels_hz, ran, esk }
         withheld { other })).collect();
     s
 }
@@ -187,13 +196,22 @@ mod tests {
             "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" },
             "tetraCodec": { "folder": "/Users/MARK-me/tetra-codec", "found": false, "problem": "/Users/MARK-me/tetra-codec: no CLSP_334.TAB" } },
             "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
-                         { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92 }, "since": 1 }] }));
+                         { "about": { "of": "system", "id": 1 }, "level": "info", "what": { "kind": "updateFailing", "service": "radioReference", "error": "RadioReference didn't take the login: MARK-user expired" }, "since": 1 },
+                         { "about": { "of": "disk", "id": "recordings" }, "level": "warning", "what": { "kind": "diskFull", "usedPct": 92.0 }, "since": 1.0 }] }));
         let sent = serde_json::Value::Object(listen_host(&full));
         assert!(!sent.to_string().contains("MARK-"), "{sent}");
         assert_eq!((&sent["t"], &sent["values"]["plat/cpu"], &sent["platform"]["os"]), (&json!(1.5), &json!(3), &json!("macOS")));
         assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
         assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
-        assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's");
+        assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's or the update's");
+        // The same of the same problems, whichever message has them.
+        let all: Vec<Problem> = serde_json::from_value(full["problems"].clone()).unwrap();
+        assert_eq!(listen_stats(&all).map(|told| json!(told)), Some(sent["problems"].clone()));
+        assert_eq!(listen_stats(&all[2..]), None, "nothing withheld");
+        let stats = crate::runtime::Out::of(&trunk_app::protocol::ToClient::Stats { t: 1.0, values: Default::default(), problems: all.clone() });
+        let heard = |control| crate::server::text_for(&stats, control).map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["problems"].clone());
+        assert_eq!((heard(true), heard(false)), (Some(json!(all)), Some(sent["problems"].clone())), "a stats message's");
+        assert_eq!(listen_event(&trunk_app::protocol::body(json!({ "kind": "problem", "problem": full["problems"][1] }))), None);
         assert_eq!(listen_host(&trunk_app::protocol::body(json!({ "t": 1 }))), trunk_app::protocol::body(json!({ "t": 1 })), "a host with no platform is as it was");
     }
 }

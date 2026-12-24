@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::names::{stamp, NameRow, Origin};
+use super::names::{may_name, stamp, NameRow, Origin};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -200,7 +200,7 @@ pub struct RowChange {
 
 /// A list from somewhere else (`new`, all of it from `from`'s kind: a
 /// RadioReference system's talkgroups) taken into `old` without losing what
-/// was there. A row whose names came from that kind takes the list's names
+/// was there. A row whose names came from that kind ([`may_name`]) takes the list's names
 /// (mode, alpha tag, description, tag, group), keeping what's its own (Ignore,
 /// priority, preferred NAC and site, comment); one typed in or loaded from
 /// elsewhere (or of no known origin) keeps its names. A talkgroup only in
@@ -208,7 +208,7 @@ pub struct RowChange {
 /// is dropped, unless it's ignored (Ignore is the user's). Changed rows get
 /// `from` as their origin. The rows, and each that isn't as the other list has it.
 pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -> (Vec<TalkgroupRow>, Vec<RowChange>) {
-    let ours = |r: &TalkgroupRow| r.origin.as_ref().is_some_and(|o| o.kind == from.kind);
+    let ours = |r: &TalkgroupRow| may_name(true, r.origin.as_ref(), from.kind);
     let mut by_number: HashMap<u32, TalkgroupRow> = HashMap::new();
     for r in new {
         by_number.insert(r.tg.number, r);
@@ -408,6 +408,26 @@ pub fn rows_csv(rows: &[TalkgroupRow]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A talkgroup's mode from RadioReference's (`letter`: `D`, `T`, `A`, `M`…, `E` or `e` after it
+/// already, or not) and its encryption (`enc`: 0 none, 1 some, 2 all), which Trunk Recorder tells
+/// apart by the case: `TE` isn't recorded, `Te` is. A lone lower-case letter is the upper-case
+/// one. None: not a mode.
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    let m = letter.trim();
+    let m = if m.len() == 1 { m.to_ascii_uppercase() } else { m.to_string() };
+    if !["A", "D", "T", "E", "M", "DE", "TE", "De", "Te", "DM", "AE", "Ae"].contains(&m.as_str()) {
+        return None;
+    }
+    if enc == 0 || m.ends_with(['E', 'e']) {
+        return Some(m);
+    }
+    Some(match m.as_str() {
+        "D" | "T" | "A" => format!("{m}{}", if enc >= 2 { "E" } else { "e" }),
+        _ if enc >= 2 => "E".into(),
+        _ => m,
+    })
 }
 
 /// Talkgroup `number`'s row of `rows` with `cells` set, each (column,

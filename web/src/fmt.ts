@@ -79,6 +79,11 @@ export function formatMhz(hz: number, digits = 5): string {
   return (hz / 1e6).toFixed(digits);
 }
 
+/** An id written in hex, as the air's are (WACN, System ID, NAC): BEE00, at least `digits` digits; "—" for none. */
+export function hex(v: number | null | undefined, digits = 0): string {
+  return v === null || v === undefined ? "—" : v.toString(16).toUpperCase().padStart(digits, "0");
+}
+
 /** +1.25 (a signed number). */
 export function signed(v: number | null | undefined, d = 1): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";

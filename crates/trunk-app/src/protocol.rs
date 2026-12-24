@@ -419,6 +419,14 @@ pub struct Drivers {
     pub soapy: SoapyState,
 }
 
+/// The interface API's version, as `hello` and `/api/version` say it: a promise about client.js
+/// (the calls it has, what they do) and the names in `hello.capabilities` (docs/interfaces).
+/// Raised when one of those is removed or changes meaning; a feature added is a capability, not a
+/// new version. It doesn't cover the messages themselves, nor `rec.on(<a message's type>)`, which
+/// passes them on: they change between releases (docs/developer/updating.md says how), as `quit`'s
+/// did when close codes took its place, client.js's `exited` staying as it was.
+pub const INTERFACE_API: u32 = 1;
+
 /// A message to an interface (protocol.ts's `FromRecorder`).
 #[derive(Clone, Debug, Serialize, strum::IntoStaticStr, strum::VariantNames)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -437,7 +445,7 @@ pub enum ToClient {
         /// When this recorder (its process) started, Unix s: Stop and Start don't change it (the browser build: none).
         #[serde(skip_serializing_if = "Option::is_none")]
         started_at: Option<u64>,
-        /// The interface API version (trunk-pro's `interfaces::API_VERSION`).
+        /// The interface API version ([`INTERFACE_API`]).
         api: u32,
         /// The config file (control access only).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -901,8 +909,8 @@ impl Capability {
 }
 
 /// What a binary message on `/api/ws` is: its first byte. (client.js has
-/// them as `FRAME`.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// them as `FRAME`: `protocol_tests` compares the two.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
 #[repr(u8)]
 pub enum Frame {
     /// Live audio as PCM: `[2][u16 system][u32 call][u32 talkgroup][i16…]` ([`crate::session::audio_frame`]).
@@ -915,6 +923,20 @@ pub enum Frame {
 }
 
 impl Frame {
+    pub const ALL: &'static [Frame] = <Self as strum::VariantArray>::VARIANTS;
+
+    /// A live-audio message begun, its `body` (bytes) still to come: `[type][u16 system][u32 call]
+    /// [u32 talkgroup]`, little-endian, which every kind of audio starts with, so a client keeps its
+    /// per-call state whichever it is sent.
+    pub fn audio(self, system: u16, call_id: u32, talkgroup: u32, body: usize) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(11 + body);
+        frame.push(self as u8);
+        frame.extend_from_slice(&system.to_le_bytes());
+        frame.extend_from_slice(&call_id.to_le_bytes());
+        frame.extend_from_slice(&talkgroup.to_le_bytes());
+        frame
+    }
+
     /// Text this short goes as it is: compressing it would save next to nothing.
     pub const DEFLATE_OVER: usize = 1024;
 
@@ -933,7 +955,7 @@ impl Frame {
 
 /// Why the recorder closed a connection on `/api/ws`: the close frame's code (private-use
 /// 4000s) and reason, so a client knows without the messages before it. (client.js has them
-/// as `CLOSING`.) A close with any other code, or none, is the connection lost.
+/// as `CLOSING`: `protocol_tests` compares the two, and the README's table.) A close with any other code, or none, is the connection lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
 #[repr(u16)]
 pub enum Closing {
@@ -951,6 +973,8 @@ pub enum Closing {
 }
 
 impl Closing {
+    pub const ALL: &'static [Closing] = <Self as strum::VariantArray>::VARIANTS;
+
     pub fn code(self) -> u16 {
         self as u16
     }
@@ -1172,17 +1196,17 @@ pub enum Command {
     /// The RadioReference systems with System ID `sys_id` (P25's, SmartNet's; sent to
     /// RadioReference): answered with `radioReferenceFound`.
     RadioReferenceFind { id: u64, sys_id: u16 },
-    /// Link system `system` (its short name) to RadioReference system `sid`, and take its
+    /// Link system `system` to RadioReference system `sid`, and take its
     /// talkgroups (merged: what's typed in or loaded stays) and its sites' names (those
     /// without one given) now.
-    RadioReferenceUpdate { id: u64, system: String, sid: u32 },
+    RadioReferenceUpdate { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
     /// What [`Command::RadioReferenceUpdate`] would do, nothing linked or kept: answered with
     /// `radioReferencePreview`. An update within a few minutes takes what this one showed.
-    RadioReferencePreview { id: u64, system: String, sid: u32 },
-    /// Link conventional system `system` (its short name) to RadioReference subcategories
+    RadioReferencePreview { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
+    /// Link conventional system `system` to RadioReference subcategories
     /// `subcats` (a county's or agency's), and add their channels now (those it has already
     /// stay as they are).
-    RadioReferenceChannels { id: u64, system: String, subcats: Vec<u32> },
+    RadioReferenceChannels { id: u64, system: trunk_core::trunk::SystemId, subcats: Vec<u32> },
     /// RadioReference system `sid` as it has it (its kind, System IDs, sites, talkgroups), to
     /// add it: answered with `radioReferenceSystem`.
     RadioReferenceSystem { id: u64, sid: u32 },

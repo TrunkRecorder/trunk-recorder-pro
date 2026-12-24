@@ -526,7 +526,7 @@ impl ConvChannel {
     pub fn heard_on(&self, source: &SourceConfig) -> bool {
         match self.on_stream() {
             true => source.audio,
-            false => !source.audio && (self.freq_hz - source.center_hz).abs() <= source.usable_half_width(),
+            false => source.reaches(self.freq_hz),
         }
     }
 

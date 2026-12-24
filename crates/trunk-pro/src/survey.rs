@@ -19,9 +19,6 @@ use crate::config::{Config, Source, SourceKind};
 use crate::runtime::{self, Ctx};
 use crate::sdr::{Control, Gain, Inbox, SourceMsg};
 
-/// What a scan found is saved this often as it goes, and when it ends.
-const SAVE_EVERY: Duration = Duration::from_secs(60);
-
 /// What the interface asks of a running survey.
 pub enum UserCmd {
     Listen(f64),
@@ -154,7 +151,7 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     // (One kept going may run for days.)
-                    if saved.elapsed() >= SAVE_EVERY {
+                    if saved.elapsed().as_secs_f64() * 1000.0 >= trunk_app::saving::SCAN_MS {
                         saved = Instant::now();
                         runtime::save_lists(&ctx);
                     }
@@ -188,7 +185,7 @@ pub fn idle() -> ToClient {
 
 /// `trunk-pro survey`: scan with a dongle (`--radio '{…}'`: any radio, as
 /// a source in config.json; or look at a capture) and print what is found,
-/// then the monitored system, as JSON lines. `--freqs 851.0125,852.5` (MHz):
+/// then the monitored system, as JSON lines. `--freqs 851.0125,852.5` (MHz or Hz):
 /// just these frequencies, each probed (`--type p25`: with its receivers
 /// only; `--listen 5`: for so many seconds). `--repeat`: pass after pass, each
 /// signal printed when it is new or something new is learned of it, for
@@ -210,7 +207,10 @@ pub fn cli(a: &crate::Args) {
     if let Some(b) = bad.first() {
         crate::die(&format!("--ranges: not a range: \"{b}\" (write them as 420-450, MHz or Hz)"));
     }
-    let freqs: Vec<f64> = a.get("freqs").map(|f| f.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).map(|m| (m * 1e6).round()).collect()).unwrap_or_default();
+    let (freqs, bad) = trunk_app::channels::freqs_of(a.get("freqs").unwrap_or(""));
+    if let Some(b) = bad.first() {
+        crate::die(&format!("--freqs: not a frequency: \"{b}\" (write them as 851.0125,852.5, MHz or Hz)"));
+    }
     let look_for = (!freqs.is_empty()).then(|| json!({ "freqsHz": freqs, "type": a.get("type"), "listenS": a.get("listen").and_then(|s| s.parse::<f64>().ok()) }));
     let mut req = Request::from_json(&json!({ "source": 0, "bands": bands, "ranges": ranges, "findGain": a.get("gain").is_none() && !a.flag("no-gain"), "lookFor": look_for, "repeat": a.flag("repeat") }));
     req.threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);

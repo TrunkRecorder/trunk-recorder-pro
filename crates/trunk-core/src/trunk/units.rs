@@ -163,7 +163,7 @@ pub struct UnitNameRow {
 impl UnitNameRow {
     /// Many radios (a range or a pattern), not one radio's ID.
     pub fn is_pattern(&self) -> bool {
-        self.unit.parse::<u32>().is_err()
+        self.unit.trim().parse::<u32>().is_err()
     }
 }
 
@@ -232,7 +232,7 @@ pub fn unit_names_csv(rows: &[UnitNameRow]) -> String {
 /// none of its own).
 pub fn edit_unit_names(rows: &mut Vec<UnitNameRow>, unit: u32, name: &str, by: &Origin) -> Option<UnitNameRow> {
     let (key, name) = (unit.to_string(), name.trim());
-    let at = rows.iter().position(|r| r.unit == key);
+    let at = rows.iter().position(|r| r.unit.trim() == key);
     if name.is_empty() {
         if let Some(i) = at {
             rows.remove(i);
@@ -263,8 +263,10 @@ enum Radios {
 /// ID; a range or a pattern of digits, as a talkgroup list takes them
 /// ([`check_talkgroup`]), a pattern's `?` one digit and `*` any number, each
 /// run of them a group (`89?*` is `^89(\d)(\d*)$`); or a regular expression
-/// between slashes.
+/// between slashes. Spaces around it aren't part of it. (docs/api/client.js reads one too, for pages
+/// that have only it: `unit_names.json` holds both to the same answers.)
 fn radios(unit: &str) -> Option<Radios> {
+    let unit = unit.trim();
     if let Some(re) = unit.strip_prefix('/').and_then(|p| p.strip_suffix('/')) {
         return regex_lite::Regex::new(re).ok().map(Radios::Pattern);
     }
@@ -274,10 +276,10 @@ fn radios(unit: &str) -> Option<Radios> {
         return Some(Radios::Range(a.min(b), a.max(b)));
     }
     if !unit.contains(['*', '?']) {
-        return unit.trim().parse().ok().map(Radios::One);
+        return unit.parse().ok().map(Radios::One);
     }
     let mut re = String::from("^");
-    let mut chars = unit.trim().chars().peekable();
+    let mut chars = unit.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '*' => re.push_str(r"(\d*)"),
@@ -315,8 +317,9 @@ impl UnitTags {
                 Some(Radios::One(id)) => {
                     t.ones.entry(id).or_insert_with(|| r.name.clone());
                 }
+                Some(range @ Radios::Range(..)) => t.many.push((range, r.name.clone())),
                 // Trunk Recorder's (boost's) replacements: $1 and \1 alike.
-                Some(many) => t.many.push((many, sed_groups(&r.name))),
+                Some(pattern) => t.many.push((pattern, sed_groups(&r.name))),
                 None => {}
             }
         }
@@ -368,7 +371,8 @@ impl UnitTags {
     }
 }
 
-/// `\1` → `${1}` (and `$1` → `${1}`, so a letter after it isn't read as part of the group's name).
+/// `\1` → `${1}` (and `$1` → `${1}`, so a letter after it isn't read as part of the group's name). A
+/// group goes by its number: any other `$` is itself (`$$`, as the regex crate writes one).
 fn sed_groups(s: &str) -> String {
     let mut out = String::new();
     let mut chars = s.chars().peekable();
@@ -380,6 +384,8 @@ fn sed_groups(s: &str) -> String {
                 chars.next();
             }
             out.push_str(&format!("${{{n}}}"));
+        } else if c == '$' && !numbered(chars.clone()) {
+            out.push_str("$$");
         } else {
             out.push(c);
         }
@@ -387,9 +393,37 @@ fn sed_groups(s: &str) -> String {
     out
 }
 
+/// Whether what follows a `$` is a group's number in braces (`{1}`).
+fn numbered(after: impl Iterator<Item = char>) -> bool {
+    let after: String = after.take_while(|c| *c != '}').collect();
+    after.strip_prefix('{').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rules client.js keeps a copy of, by the cases its own test reads too (web/src/client.test.ts).
+    #[test]
+    fn unit_names_as_client_js_reads_them() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("unit_names.json")).unwrap();
+        let rows = |c: &serde_json::Value| -> Vec<UnitNameRow> {
+            c["rows"].as_array().unwrap().iter().map(|r| UnitNameRow { unit: r[0].as_str().unwrap().into(), name: r[1].as_str().unwrap().into(), origin: None }).collect()
+        };
+        for c in cases["names"].as_array().unwrap() {
+            let t = UnitTags::new(&rows(c), UnitTagsMode::UserFirst);
+            for (unit, name) in c["units"].as_object().unwrap() {
+                assert_eq!(t.user(unit.parse().unwrap()).as_deref(), name.as_str(), "{}: {unit}", c["why"]);
+            }
+        }
+        let by = Origin::edited(50);
+        for c in cases["edits"].as_array().unwrap() {
+            let mut r = rows(c);
+            edit_unit_names(&mut r, c["unit"].as_u64().unwrap() as u32, c["name"].as_str().unwrap(), &by);
+            let after: Vec<_> = r.iter().map(|r| serde_json::json!([r.unit, r.name, r.origin.as_ref().map(|o| { assert_eq!(*o, by); "by" })])).collect();
+            assert_eq!(serde_json::json!(after), c["after"], "{}", c["why"]);
+        }
+    }
 
     #[test]
     fn unit_names_file() {

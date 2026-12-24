@@ -45,9 +45,9 @@ use num_complex::Complex32;
 
 use crate::dsp::c4fm::SYMBOL_RATE;
 use crate::dsp::iq_slice::IqSlice;
-use crate::dsp::{Channelizer, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
+use crate::dsp::{ChannelWidth, Channelizer, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
 use crate::finder::{Finder, Heard, Wants};
-use crate::identify::{Decode, FreqEst, Identifier, Kind, Receivers, Signal, SnRx, CUTOFF_HZ};
+use crate::identify::{same_signal, Decode, FreqEst, Hearing, Identifier, Kind, Receivers, Signal, SnRx, CUTOFF_HZ};
 use crate::p25::diversity::{Bank, BankConfig, Group};
 use crate::trunk::engine::{SourceConfig, Tuning};
 use crate::trunk::identity::{IdField, Identity};
@@ -210,6 +210,7 @@ pub struct Candidate {
     pub signal: Signal,
     /// The band or range of the hop it was heard in (none: a frequency looked for outside every band).
     pub band: Option<ScanRange>,
+    /// Its power over the noise, the noise taken off ([`NoiseFloor::snr`]).
     pub snr_db: f64,
     pub width_hz: f64,
     /// The frequency looked for it was probed for ([`SurveyConfig::targets`]), if one.
@@ -219,8 +220,8 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    fn score(&self) -> f64 {
-        self.snr_db + 10.0 * self.signal.ok_ratio()
+    fn hearing(&self) -> Hearing {
+        self.signal.hearing(self.snr_db)
     }
 }
 
@@ -456,7 +457,9 @@ struct Probe {
     rx: Identifier,
     /// The frequency looked for that it probes ([`SurveyConfig::targets`]), if one.
     target: Option<f64>,
-    /// A target's carrier meter: looks it was up, and its strongest over the band's floor (dB).
+    /// A target's carrier meter: half its width, where that may fill a slice of the noise floor; the looks it was
+    /// up; and its strongest over the noise (dB).
+    wide: Option<f64>,
     up: u64,
     looks: u64,
     peak_db: f64,
@@ -502,21 +505,20 @@ struct ProbePart {
     blocks: u64,
     /// Blocks between looks at the targets' carriers (~20 ms).
     meter_stride: u64,
-    cells: Vec<f32>,
-    sorted: Vec<f32>,
+    noise: NoiseFloor,
 }
 
-/// A target's carrier is up when its band is this much over the floor (power ratio, 6 dB).
-const UP_RATIO: f64 = 4.0;
-/// Half the width a target's carrier is measured over, Hz.
+/// A target's carrier is up at this over the noise, dB, within ± this, Hz ([`NoiseFloor::snr`]). More of both than the
+/// finder asks of one it follows ([`crate::finder`]): each look is one block, not an average, and nobody has seen where
+/// the carrier is, only where it should be, which a radio's error moves it from.
+const UP_DB: f64 = 4.8;
 const METER_HALF_HZ: f64 = 5_000.0;
-/// A peak this close to a target is its signal, Hz.
-pub const SAME_SIGNAL_HZ: f64 = 6_000.0;
 
 impl ProbePart {
-    fn new(chz: Channelizer, cells: usize) -> Self {
+    fn new(chz: Channelizer) -> Self {
         let meter_stride = ((0.02 / chz.block_seconds()).round() as u64).max(1);
-        ProbePart { chz, probes: Vec::new(), blocks: 0, meter_stride, cells: vec![0.0; cells], sorted: Vec::with_capacity(cells) }
+        let noise = NoiseFloor::new(false, chz.fs());
+        ProbePart { chz, probes: Vec::new(), blocks: 0, meter_stride, noise }
     }
 
     /// Samples through the probes, until `until` blocks have run (the rest dropped).
@@ -535,7 +537,9 @@ impl ProbePart {
         // (A frequency looked for with no peak on it has no width.)
         let width = (peak.width_hz > 0.0).then_some(peak.width_hz);
         let rx = Identifier::new(&mut self.chz, center, peak.offset_hz, width, runs, 0.0);
-        self.probes.push(Probe { peak, rx, target, up: 0, looks: 0, peak_db: f64::NEG_INFINITY });
+        // (Nothing seen there yet: as wide as what it is probed for.)
+        let shape = width.map_or(if runs.tetra { crate::tetra::WIDTH } else { ChannelWidth::narrow(CUTOFF_HZ) }, |w| ChannelWidth::narrow(w / 2.0));
+        self.probes.push(Probe { peak, rx, target, wide: shape.wide(), up: 0, looks: 0, peak_db: f64::NEG_INFINITY });
     }
 
     fn on_block(&mut self, last: bool) {
@@ -545,18 +549,12 @@ impl ProbePart {
         if !self.blocks.is_multiple_of(self.meter_stride) || !self.probes.iter().any(|p| p.target.is_some()) {
             return;
         }
-        // The floor: the median cell of the band's middle (its edges roll off).
-        self.chz.cell_powers(&mut self.cells);
-        let n = self.cells.len();
-        self.sorted.clear();
-        self.sorted.extend_from_slice(&self.cells[n / 10..n - n / 10]);
-        let mid = self.sorted.len() / 2;
-        let floor = (*self.sorted.select_nth_unstable_by(mid, f32::total_cmp).1 as f64).max(1e-30);
+        self.noise.take(&self.chz);
         for p in self.probes.iter_mut().filter(|p| p.target.is_some()) {
-            let r = self.chz.band_power(p.peak.offset_hz, METER_HALF_HZ) / floor;
+            let db = self.noise.snr(&self.chz, p.peak.offset_hz, METER_HALF_HZ, p.wide).map_or(f64::NEG_INFINITY, |r| 10.0 * r.log10());
             p.looks += 1;
-            p.up += (r >= UP_RATIO) as u64;
-            p.peak_db = p.peak_db.max(10.0 * r.max(1e-9).log10());
+            p.up += (db >= UP_DB) as u64;
+            p.peak_db = p.peak_db.max(db);
         }
     }
 }
@@ -584,7 +582,7 @@ impl HopScan {
             held: Vec::new(),
             // Handed over every 50 ms of samples: starting the threads is nothing beside that.
             batch: ((rate * 0.05) as usize).max(4096),
-            parts: vec![ProbePart::new(chz, cells)],
+            parts: vec![ProbePart::new(chz)],
         }
     }
 
@@ -647,7 +645,7 @@ impl HopScan {
         // Each target is the carrier standing out there, else gets a probe of its own.
         for &t in &self.targets {
             let off = t - self.center;
-            match peaks.iter_mut().filter(|(p, x)| x.is_none() && (p.offset_hz - off).abs() < SAME_SIGNAL_HZ).min_by(|a, b| (a.0.offset_hz - off).abs().total_cmp(&(b.0.offset_hz - off).abs())) {
+            match peaks.iter_mut().filter(|(p, x)| x.is_none() && same_signal(p.offset_hz, off)).min_by(|a, b| (a.0.offset_hz - off).abs().total_cmp(&(b.0.offset_hz - off).abs())) {
                 Some(x) => x.1 = Some(t),
                 None => peaks.push((Peak { offset_hz: off, snr_db: 0.0, width_hz: 0.0, score: 0.0 }, Some(t))),
             }
@@ -657,11 +655,10 @@ impl HopScan {
         }
         let n = self.threads.clamp(1, peaks.len());
         let per = peaks.len().div_ceil(n);
-        let cells = self.row.len();
         let rate = self.parts[0].chz.fs();
         for (k, share) in peaks.chunks(per).enumerate() {
             if k > 0 {
-                self.parts.push(ProbePart::new(Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01), cells));
+                self.parts.push(ProbePart::new(Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01)));
             }
             let part = &mut self.parts[k];
             for &(p, target) in share {
@@ -731,7 +728,6 @@ struct SnMonitor {
     parser: sn::Parser,
     finder: PlanFinder,
     row: Vec<f32>,
-    sorted: Vec<f32>,
     cc_votes: BTreeMap<u16, u32>,
     /// System IDs: the OSW before a "this control channel" broadcast.
     sys_votes: BTreeMap<u16, u32>,
@@ -745,16 +741,12 @@ struct SnMonitor {
 
 impl SnMonitor {
     fn new(chz: &Channelizer, center: f64) -> Self {
-        let mut cells = chz.fft_size();
-        while cells > 16 && chz.fs() / (cells as f64) < 900.0 {
-            cells /= 2;
-        }
+        let cells = spectrum_cells(chz);
         SnMonitor {
             rx: SnRx::new(chz.output_rate()),
             parser: sn::Parser::new(sn::Bandplan::Raw),
             finder: PlanFinder::new(center, chz.fs(), cells, chz.fs() / 2.0 * USABLE),
             row: vec![0.0; cells],
-            sorted: vec![0.0; cells],
             cc_votes: BTreeMap::new(),
             sys_votes: BTreeMap::new(),
             prev: None,
@@ -789,14 +781,11 @@ impl SnMonitor {
         }
     }
 
-    /// One spectrum, scaled to its median (the noise floor), so gain steps don't count as carriers.
-    fn spectrum(&mut self, chz: &Channelizer, t: f64) {
+    /// One spectrum, scaled to the band's `noise` in the same block, so gain steps don't count as carriers.
+    fn spectrum(&mut self, chz: &Channelizer, noise: &NoiseFloor, t: f64) {
         chz.cell_powers(&mut self.row);
-        self.sorted.copy_from_slice(&self.row);
-        let mid = self.sorted.len() / 2;
-        let (_, m, _) = self.sorted.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-        let m = m.max(1e-20);
-        self.row.iter_mut().for_each(|v| *v /= m);
+        let floor = noise.typical().max(1e-20) as f32;
+        self.row.iter_mut().for_each(|v| *v /= floor);
         self.finder.spectrum(&self.row, t);
     }
 
@@ -941,12 +930,13 @@ impl Monitor {
                 self.message(&m);
             }
         }
-        if self.blocks % 4 == 0 {
+        // (The band plan's spectra: only once it's known to be SmartNet.)
+        let learning = self.sn.rx.framer.good > 0;
+        if self.blocks % if learning { 2 } else { 4 } == 0 {
             self.noise.take(&self.chz);
-            let off = self.head_hz - self.center;
-            let nb = self.noise.under(off, None, None);
-            if nb > 0.0 {
-                let r = ((self.chz.band_power(off, 5000.0) - nb) / nb).max(1e-3);
+        }
+        if self.blocks % 4 == 0 {
+            if let Some(r) = self.noise.snr(&self.chz, self.head_hz - self.center, METER_HALF_HZ, None) {
                 self.snr = Some(self.snr.map_or(r, |v| v + 0.05 * (r - v)));
                 if let GainPhase::Measuring { snr, n, .. } = &mut self.gain {
                     *snr += r;
@@ -954,9 +944,9 @@ impl Monitor {
                 }
             }
         }
-        if self.sn.rx.framer.good > 0 {
+        if learning {
             if self.blocks % 2 == 0 {
-                self.sn.spectrum(&self.chz, t);
+                self.sn.spectrum(&self.chz, &self.noise, t);
             }
             if self.blocks >= self.sn.next_fit || flush {
                 self.sn.next_fit = self.blocks + self.blocks_for(1.0);
@@ -1489,10 +1479,10 @@ impl Survey {
     fn merge(&mut self, found: Vec<Candidate>) {
         for c in found {
             // (Two targets close together are kept apart.)
-            match self.candidates.iter_mut().find(|x| (x.signal.freq_hz - c.signal.freq_hz).abs() < SAME_SIGNAL_HZ && (x.target.is_none() || c.target.is_none() || x.target == c.target)) {
+            match self.candidates.iter_mut().find(|x| same_signal(x.signal.freq_hz, c.signal.freq_hz) && (x.target.is_none() || c.target.is_none() || x.target == c.target)) {
                 Some(x) => {
                     let (target, up) = (x.target.or(c.target), match (x.up, c.up) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) });
-                    if (c.signal.kind, c.score()) > (x.signal.kind, x.score()) {
+                    if c.hearing().better(&x.hearing()) {
                         *x = c;
                     }
                     (x.target, x.up) = (target, up);
@@ -1541,8 +1531,8 @@ impl Survey {
     /// The control channel worth monitoring: one looked for first, then the
     /// best SNR among those decoding.
     pub fn best(&self) -> Option<f64> {
-        let rank = |c: &Candidate| (c.target.is_some(), c.score());
-        self.candidates.iter().filter(|c| matches!(c.signal.kind, Kind::Control | Kind::SmartNet)).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.signal.freq_hz)
+        let rank = |c: &Candidate| (c.target.is_some(), c.hearing().score());
+        self.candidates.iter().filter(|c| c.signal.kind.monitored()).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.signal.freq_hz)
     }
 
     /// The targets probed so far ([`SurveyConfig::targets`]; one out of the radio's range never is).
@@ -1803,6 +1793,8 @@ mod tests {
             s.push_iq(&iq);
             let c = s.candidates().iter().find(|c| c.signal.kind == Kind::Tetra).unwrap_or_else(|| panic!("{:?}", s.candidates()));
             assert!((c.signal.freq_hz - 851_100_000.0).abs() < 500.0, "{}", c.signal.freq_hz);
+            // (It fills a slice of the noise floor: not to be taken for the noise under itself.)
+            assert!(c.up.is_none_or(|up| up > 0.9) && c.snr_db > 10.0, "up {:?}, {:.1} dB", c.up, c.snr_db);
             assert_eq!((c.signal.identity.site(), c.signal.identity.get(IdField::ColorCode), c.signal.tetra), (Some(401), Some(17), Some(TetraFound { main_hz: Some(858_562_500.0) })));
         }
     }

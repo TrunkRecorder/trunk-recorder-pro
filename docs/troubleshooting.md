@@ -463,6 +463,17 @@ trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 
 See [Plugins](plugins/README.md).
 
+## "Updates from RadioReference keep failing"
+
+Or **Sharing with the directory keeps failing**. The Events page says so when it has failed 3 times in a row, with what
+the service answered. Recording isn't affected, and it is tried again by itself: after 5 minutes, then waiting longer
+each time, up to 6 hours. It goes from the list when it next works.
+
+- `RadioReference didn't take the login: …`: your premium subscription expired or your password changed. Setup → the
+  system's **RadioReference** → **Sign out**, then sign in again.
+- `Couldn't reach …`: check the internet connection (Platform page).
+- To stop it, turn off the system's **Keep updated**, or its **Share**.
+
 ## "reset after a panic"
 
 A bug in the recorder (a decoder reading past the end of its data on some unusual air, say) is a

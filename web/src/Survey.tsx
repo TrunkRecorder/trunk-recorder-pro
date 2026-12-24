@@ -15,12 +15,13 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { SiteNameText } from "./SiteNames.tsx";
 import { siteNamed } from "./siteNames.ts";
-import { siteNumber, deviceId, fccKey, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, siteAddress, systemWithChannel } from "./config.ts";
+import { siteNumber, deviceId, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, sameSignal, siteAddress } from "./config.ts";
 import {
   can,
   addSite,
   applySurvey,
   bandsHolding,
+  heardHz,
   licenseeName,
   lookFor,
   listRadios,
@@ -36,16 +37,17 @@ import {
   type SurveyTarget,
   holdsRadios,
 } from "./controller.ts";
+import { canListen, fccKey, ownerOf } from "./rules.ts";
 import { findExisting, openImport, toFind } from "./directoryImport.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
 import { defaultListenS, lookedFreqs, type LookingFor } from "./lookFor.ts";
 import type { Config, FccLicense, FccLicenses, SignalReading, SiteIdentity, Source, SurveyCandidate, SurveyMonitor, SurveySite, SurveySuggestion } from "./protocol.ts";
 import { BiasT } from "./inputs.tsx";
-import { Fig, Figs, Info } from "./charts.tsx";
+import { Fig, Figs, Info, levelOf } from "./charts.tsx";
 import { Waterfall } from "./Waterfall.tsx";
 import { TableWrap } from "./scrollRow.tsx";
-
-export const hex = (v: number | null | undefined) => (v === null || v === undefined ? "?" : v.toString(16).toUpperCase());
+import { ZONES } from "./dash/data.ts";
+import { hex } from "./fmt.ts";
 
 export function idText(id: SiteIdentity): string {
   const parts: string[] = [];
@@ -54,10 +56,6 @@ export function idText(id: SiteIdentity): string {
   if (id.rfss != null && id.site != null) parts.push(`site ${id.rfss}-${id.site}`);
   return parts.join(" · ");
 }
-
-export const isControl = (c: SignalReading) => c.kind === "control" || c.kind === "smartnet";
-/** As heard, corrected once the radio's error is known. */
-const heardHz = (c: SurveyCandidate) => c.correctedHz ?? c.freqHz;
 
 /** The license on `hz` of the system looked for (its licenses: `sought`), or undefined. */
 export const soughtOn = (sought: FccLicenses | null, hz: number | null | undefined) => (sought && hz != null ? sought[fccKey(hz)] : undefined);
@@ -129,9 +127,8 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
   const id = m.identity;
   const gainSteps = m.gain.steps.length;
   // The site this is already (one of its control channels), else a site of the system it is of, else a new system.
-  const near = (f: number, g: number) => Math.abs(f - g) < 6_000;
   const existing = sug
-    ? c.systems.flatMap((x, k) => x.sites.map((y, j) => ({ system: k, site: j, y }))).find(({ y }) => sug.controlChannels.some((f) => y.controlChannelsHz.some((g) => near(f, g))))
+    ? c.systems.flatMap((x, k) => x.sites.map((y, j) => ({ system: k, site: j, y }))).find(({ y }) => sug.controlChannels.some((f) => y.controlChannelsHz.some((g) => sameSignal(f, g))))
     : undefined;
   const of = sug ? systemOfSite(c, sug.identity) : -1;
   const [picked, setTarget] = useState<SurveyTarget | null>(null);
@@ -174,7 +171,7 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
             <Figs
               inline
               items={[
-                { k: "Decoded", v: pct, u: "%", level: pct < 50 ? "warn" : undefined, title: `Of ${total} messages` },
+                { k: "Decoded", v: pct, u: "%", level: levelOf(pct, ZONES.decoded), title: `Of ${total} messages` },
                 { k: "Messages", v: total },
                 air !== null && { k: "Coverage", v: air, u: "%" },
                 !!m.modulation && { k: "Mod", v: m.modulation },
@@ -285,7 +282,8 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
           {m.adjacent.length ? (
             <span className="row small">
               {m.adjacent.map((a) => {
-                const have = systemWithChannel(c, a.freqHz);
+                const own = ownerOf(c, a.freqHz);
+                const have = own?.control ? own : undefined;
                 return (
                   <span key={siteAddress(a.identity, m.kind)} className="chip">
                     <SiteNameText row={siteNamed(c, m.kind, a.identity, announcing)} />
@@ -441,7 +439,7 @@ export function SurveyPanel(props: { c: Config }) {
     if (sv.stage === "scanning") switched.current = false;
     if (!sought || sv.stage !== "monitoring" || !monitor || switched.current || monitor.ppm === null) return;
     if (soughtOn(sought, monitor.advertisedHz ?? monitor.heardHz)) return void (switched.current = true);
-    const own = sv.candidates.filter((x) => isControl(x) && soughtOn(sought, heardHz(x))).sort((a, b) => b.snrDb - a.snrDb)[0];
+    const own = sv.candidates.filter((x) => canListen(x) && soughtOn(sought, heardHz(x))).sort((a, b) => b.snrDb - a.snrDb)[0];
     if (!own) return;
     switched.current = true;
     surveyListen(own.freqHz);

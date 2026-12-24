@@ -15,7 +15,7 @@ import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
 import { InterfaceSetupPanel } from "./Interfaces.tsx";
-import { UserPasskeys } from "./Passkeys.tsx";
+import { day, UserPasskeys } from "./Passkeys.tsx";
 import type { ApiAccess, Config, EngineStatus, FromRecorder, Phase, PlatformInfo, Reach, TgRow, ToRecorder } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -176,7 +176,7 @@ test("Access: each user's passkeys by name, to remove; Add passkey for this brow
   const html = renderToString(<AccessSection c={c} />);
   assert.match(text(html), /luke .*Mac Safari .*iPhone .*Add passkey .*kiosk .*Wall tablet/);
   // Each passkey's day beside its name: one added unnoticed (a stolen session's) shows when.
-  const added = (t: number) => new Date(t * 1000).toLocaleDateString();
+  const added = day;
   for (const [name, t] of [["Mac Safari", 1_763_200_000], ["iPhone", 1_763_300_000], ["Wall tablet", 1_763_200_000]] as const) assert.ok(text(html).includes(`${name} ${added(t)}`), `${name}: ${added(t)}`);
   assert.equal(html.match(/>Add passkey</g)?.length, 1, "only for luke, signed in here");
   for (const l of ["Remove luke's passkey Mac Safari", "Remove luke's passkey iPhone", "Remove kiosk's passkey Wall tablet", "Remove luke's token", "Remove kiosk's token"]) assert.match(html, new RegExp(`aria-label="${l.replace("'", "&#x27;")}"`), l);
@@ -217,7 +217,7 @@ const NAME_BUTTON = /<button type="button" class="btn ghost small" title="Signed
 
 test("Top bar: the signed-in name opens their passkeys where passkeys work, any role, and Sign out everywhere; nothing passkey-related elsewhere or signed out", async () => {
   setView("overview");
-  const added = new Date(1_763_200_000_000).toLocaleDateString();
+  const added = day(1_763_200_000);
   // View, signed in, passkeys work here: the name opens them; Sign out beside it.
   await helloSession(redacted(), "listen", "kiosk", true, false, [{ id: "AQID", name: "Wall tablet", created: 1_763_200_000 }]);
   let html = renderToString(<App />);
@@ -412,17 +412,18 @@ test("Interfaces: one written for an API this recorder no longer takes says it n
   const c = full();
   c.server.interfaces = { old: { port: 8081, enabled: true, access: "listen", path: "" }, next: { port: 8082, enabled: true, access: "listen", path: "" }, ok: { port: 8083, enabled: true, access: "listen", path: "" } };
   hello(c, "control");
-  const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer") => ({
-    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit,
+  const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer", apiWhy: string | null = null) => ({
+    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit, apiWhy,
     manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
   });
-  transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate"), row("next", 3, "needsNewer"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
+  transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate", "Needs an update from its author (interface API 1)"), row("next", 3, "needsNewer", "Needs a newer Trunk Recorder Pro (interface API 3)"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
   const html = renderToString(<InterfaceSetupPanel />);
   const page = text(html);
   assert.match(page, /Iface old\s*v1\.0\.0\s*Not reviewed\s*Needs an update/);
   assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
   assert.doesNotMatch(page, /Iface ok\s*v1\.0\.0\s*Not reviewed\s*Needs/);
-  assert.match(html, /Written for interface API 1; this recorder takes 2\. Its author has to release an update/);
+  assert.match(html, /title="Needs an update from its author \(interface API 1\)">Needs an update</, "why, in the recorder's words");
+  assert.match(html, /title="Needs a newer Trunk Recorder Pro \(interface API 3\)">/);
 });
 
 test("Access: each user signed out everywhere from their row, signing in on; Unencrypted over plain HTTP from another computer", () => {

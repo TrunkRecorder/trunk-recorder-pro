@@ -2,7 +2,7 @@
 // local trunk-pro server (reconnecting). The web build: the recorder in a Web
 // Worker (web/src/web/workerTransport.ts).
 
-import { AudioReceiver, Connection, deflateWanted } from "../../docs/api/client.js";
+import { AudioReceiver, Connection, socketUrl } from "../../docs/api/client.js";
 import type { ClosedWhy } from "../../docs/api/client.js";
 import type { AudioChunk, FromRecorder, ToRecorder } from "./protocol.ts";
 
@@ -33,8 +33,7 @@ export class WsTransport implements Transport {
   /** The live audio, as the recorder sends it: PCM, or Opus decoded here (client.js, as every interface gets it). */
   private readonly audio = new AudioReceiver((chunk: AudioChunk) => this.onAudio(chunk));
 
-  /** Long messages come compressed when the recorder is on another computer (client.js's deflateWanted). */
-  constructor(url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws${deflateWanted(location.host) ? "?deflate=1" : ""}`) {
+  constructor(url = socketUrl(location.host, { secure: location.protocol === "https:" })) {
     this.conn = new Connection(url, {
       open: () => {
         this.audio.reset();

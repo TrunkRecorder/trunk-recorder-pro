@@ -142,7 +142,10 @@ where it was (`panics::note`), which the reset's message carries too.
 **Survey** (`trunk-pro/src/survey.rs`, `trunk-core/src/survey.rs`) has the same shape: one source
 thread (`runtime::spawn_source`) retuned on request, and one survey thread stepping through the
 bands. What each carrier found is, `identify::Identifier` says (`trunk-core/src/identify.rs`): every
-receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded).
+receiver run on one head, on any channelizer, giving a `Signal` (kind, identity, how well it decoded). Which of two
+readings of a carrier is better is said beside it, `identify::Hearing`, for two of one scan (`better`), for a later one
+(`replaces`) and for whether it's news (`is_news`); so is how near two carriers are one signal (`same_signal`, the
+web's `sameSignal` by the generated `signals.gen.ts`).
 
 **Finding signals while recording** (`findSignals`; `trunk-core/src/finder.rs`) runs in each source's decoding, on its
 channelizer, only while it's on: `SourceRx::finder` is none otherwise. Four times a second a `Finder` picks the
@@ -151,7 +154,12 @@ carriers out of the spectrum as the survey does (`survey::find_peaks`), asks wha
 (`Shared::want`): nothing (the config's own, a frequency a system granted or announced, an ignored one), a count, a
 listen by some receivers, or later (a decoding thread over 60 % busy). `Event::Found` brings what it heard to the same
 `FoundList` and `HeardCodes` a scan fills. A scan kept going (`Survey::repeating`, `surveyStart`'s `repeat`) is the same
-`Finder` and the same closure at each hop, six `Identifier`s at once, until `Finder::settled` or 10 s. Whether analog audio is a voice, `dsp::content::speech` says.
+`Finder` and the same closure at each hop, six `Identifier`s at once, until `Finder::settled` or 10 s. An ordinary scan's
+readings go through `Shared::scan_found`, by the same `Ours::has`: what the recorder has already isn't listed, but for a
+control channel (scans look for those) and what was on the list before. Whatever tells `Ours` of a frequency (a grant, an
+announcement, the store at the start: `Shared::recall_own`) takes it off the list too. A found signal is on its band's
+raster, whole Hz (`found::channel_hz`, one rule for the recorder and the page); a license is looked up by another, 6.25 kHz
+(`config::fcc_hz`). Whose a frequency is, `Config::owner_of` says, and which system a voice channel may be of, `Config::maybe_of`. Whether analog audio is a voice, `dsp::content::speech` says.
 
 ---
 
@@ -439,7 +447,9 @@ it: the one threshold the trunked analog squelch and conventional's carrier mete
 
 **The noise floor** (`dsp::NoiseFloor`) is a source's `noise_profile` in 64 slices, fewer where a slice would be
 under 30 kHz. Everything that needs the noise under a channel asks it (`NoiseFloor::under`, which looks beside a
-channel wide enough to fill its slice). A source with conventional channels has it kept up as blocks run, every
+channel wide enough to fill its slice), and a signal's ratio over it is `NoiseFloor::snr`, the noise taken off: the
+survey's probe and its monitor, and the finder, measure by it. (`survey::find_peaks` has a floor of its own, local to
+each carrier.) A source with conventional channels has it kept up as blocks run, every
 0.1 s (EMA 0.3), not during gap fill: detection watches the band all the time. On any other source nothing is
 measured until it's asked for (`Source::noise`): when a trunked voice channel opens (its analog squelch, its
 reception), and for the dashboard's levels and the history.
@@ -1252,26 +1262,27 @@ anything on stderr becomes a log line. Lines are read lossily (bytes that aren't
 U+FFFD), so a stray byte never stops the reading.
 
 - Location: `<data>/plugins/<id>/<id>[.exe]`, or `path` in the plugin's config entry.
-- Working folder: `<data>/plugin-data/<id>/` (its state, e.g. `queue.jsonl`).
+- Working folder: `<data>/plugin-data/<label>/`, each copy's own (`openmhz`, `openmhz#3`: 8.8); its state, e.g. `queue.jsonl`.
 - Own process group, so Ctrl-C reaches only the recorder, which then stops it.
 - **Manifest**: `exe --describe` prints `id`, `name`, `version`, `api`, `subscribe` (topics),
   `audio_formats`, and JSON Schemas for its recorder-wide `config` and per-system
   `system_config`. Setup's Plugins tab draws its forms from those schemas. Cached by path and mtime.
-  Rejected if `api` is 0 or above the host's `API_VERSION` (2; plugins built for 1 still run). A plugin with a required setting
-  left empty is not started.
+  Rejected if `api` isn't between the oldest the host takes (1) and its `API_VERSION` (2): `plugins::API`, by the one
+  rule interfaces are judged by too (`store::Api`, 8.7). A copy with a required setting of its own left empty is not started.
 
 ### 8.2 Host side (`trunk-pro/src/plugins/`)
 
 | File | Role |
 |---|---|
-| `mod.rs` | specs, copies, labels, `--describe` |
+| `mod.rs` | specs, what a changed config does to the copies running (`change`), `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
-| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "Needs setup" (`Runtime::needs`), which the interface shows |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty (`Unset`): the one answer to "Needs setup" (below). `takes_live`: whether a copy takes new settings as it runs |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
 | `encode.rs` | ffmpeg / afconvert / fdkaac M4A (the finish pool calls it) |
-| `delay.rs`, `hold.rs` | plugin delays (`pluginDelays`): what is held back from a plugin, and for how long |
+| `subject.rs` | `Subject`: what a message is about (its system, site, talkgroup, decrypted or not) |
+| `hold.rs` | what is held back from a plugin until it's due; how long is `trunk-app/src/delay.rs`'s |
 | `timing.rs` | `Totals`: a plugin's delivery timing (age, held, waiting, upload) as `plg/<id>/…` series; the archive keeps one per plugin |
 | `cli.rs` | `trunk-pro plugin …` commands |
 
@@ -1281,7 +1292,7 @@ plugin is handed a call's files as the finish pool wrote them (`CallFiles`); the
 encodes nothing itself. A call decrypted with the recorder's keys goes only to plugins with
 `shareDecrypted`.
 
-**Who may have what** (`delay.rs`, `host.rs`). Every message to a plugin carries its system's id (and
+**Who may have what** (`subject.rs`, `host.rs`). Every message to a plugin carries its system's id (and
 a site's, where it's of one), and `Subject::of(&HostMessage)` is the one place that reads what a
 message is about from them (its system, talkgroup, decrypted, and its site): a stored call's is
 `Subject::record`, and a problem in `status` is `Subject::problem` (its system, or its site and
@@ -1294,9 +1305,16 @@ alone, what `hello`, `status` and `totals` leave out of their systems and sites.
 audio, voice, taps and tone patterns, is of its system alone (a site off changes nothing for it):
 only a unit's event, a log line and a problem are of a site.
 
-**Delays** (`delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
+**Delays** (`trunk-app/src/delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
 hold instead of its queue, and is given to it when due (a finished call is kept on disk until
-then, across restarts).
+then, across restarts). `Delays::delay` is the one rule for how long, and `Delays::in_effect` says what the
+rules come to for a plugin on a system, by the same rule: Setup's Delays table asks it (13.3).
+
+**What Setup says of a copy** is the recorder's verdict, sent on its `CopyRuntime`, not the page's: `needs` (each
+required setting left empty, `Launch::unset`: the copy's own, which keep it from starting, and each system's it is on
+for, which don't) and `live` (`takes_live`). Every copy in the config has one, on or off, judged again as the config
+changes (`manage.rs`). The plugin's `needs` are those that keep a copy that's on from starting. Which topics carry
+calls, for "Share decrypted calls" and delays, is `trunk_app::plugins::Takes`.
 
 ### 8.3 Conversation
 
@@ -1318,8 +1336,12 @@ then, across restarts).
 
 - Restart with back-off 1 s doubling to 60 s (`Backoff`, reset as a source's is: §2).
 - Exit code 78 (config error): not restarted, and calls stop waiting on it.
-- Changed settings restart the plugins; new processes start once old ones have exited (they share
-  data folders); events wait meanwhile. The engine thread takes the host once a turn
+- `plugins::change` says what a changed config does, copy by copy. A copy whose own settings alone changed takes them as
+  it runs (`PluginHost::settle`, a `settings` message) when it can (`takes_live`). Else, as when a system's settings for
+  it, what it's on for, its name or Share decrypted calls changed, it restarts by itself (`PluginHost::renew`): it's told
+  to stop behind what's queued for it, what comes meanwhile waits, and the others run on.
+- A copy or a plugin added, removed, turned on or off, or a changed M4A encoding, restarts them all
+  (`Plugins::reload`); new processes start once old ones have exited (they share data folders); events wait meanwhile. The engine thread takes the host once a turn
   (`Plugins::host`, an `Arc` clone), so a reload never waits on it; an old host is shut down once
   nothing holds it.
 
@@ -1346,6 +1368,13 @@ go to `Plugins::card_notes`, not `notes`, which reports results to the archive: 
 holding a closure that holds the archive would be a reference cycle. A report from a label given up
 on in the last hour is logged and not counted again (`Archive::result` returns true). With no
 takers, `archive::plan` writes only what the Keep rules keep, and the call settles at once.
+
+**Across a restart** a call is what its `Ticket` says: its rules, its files, and whether a plugin has `failed` on it.
+Those a plugin still has are written to `plugin-waiting.json` as recording stops (`Archive::keep_in`); one held back
+by a delay has its ticket in its `plugin-hold/` file from the start, written again when another plugin fails on it
+(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. A held call's file is
+deleted once it's given; one that can't be is emptied, so the next run doesn't give the call again
+(`Hold::done_with`).
 
 Each `ok` times the delivery (`timing.rs`, #61): the call's age at delivery, split into held,
 waiting and the plugin's own upload (`took_ms`, when it says), per plugin as running totals
@@ -1410,22 +1439,27 @@ the recordings folder and removed.
   `plugins/<id>/`.
 - A GitHub release not in the registry can be installed if it has `SHA256SUMS` (tier
   "unlisted").
+- **API versions**: `store::Api` (the oldest and newest the recorder takes) is one rule for both kinds: `fit` is
+  `fits`, `needsUpdate` (older than the oldest, or none given: its author's to update) or `needsNewer` (needs a newer
+  recorder), and `why` says so. A plugin that doesn't fit isn't run or installed. An interface that needs a newer
+  recorder isn't installed; one older than the floor (`interfaces::API_OLDEST`) is still served, marked **Needs an
+  update**. `trunk_app::versions::newer` is the one rule for whether a release is an update, in the page too.
 
 ### 8.8 Copies of a plugin
 
 A plugin's config entry (`PluginSetup`) is its copies (`PluginCopy`: `id`, `name`, `enabled`,
 `settings`, `shareDecrypted`, `systemsOff`, `sitesOff`) and `nextCopyId`; a system's
 `plugins.<id>` is its settings by copy number (`SystemPlugins`). A copy's number (`CopyId`) is its
-own for good, given from `nextCopyId` (`PluginSetup::add_copy`), so its label (`openmhz`, `openmhz#3`:
-`plugins::copy_label`/`parse_label`) names the same copy in delay rules, notes, process stats and its
+own for good, given from `nextCopyId` with a name no other has (`PluginSetup::add_copy`, which the page runs too), so its
+label (`openmhz`, `openmhz#3`: `CopyId::label`/`parse`) names the same copy in delay rules, notes, process stats and its
 data folder (`plugin-data/openmhz#3/`) whatever is added or removed; `Config::drop_gone_copies`
-(on every config accepted) drops what names a removed one. `Spec::of` makes one `Spec` per copy, each
+(on every config accepted) drops what names a removed one, and `Config::forget_plugin` what names a removed plugin. `Spec::of` makes one `Spec` per copy, each
 with the copy's own settings, switches and systems' settings, and `hello.copy` (`CopyInfo`) tells the
 process which copy it is. `plugins::change` compares copies by number: a copy whose settings changed
-takes them live (`settle`) or restarts alone (`renew`); one added, removed or turned on or off
+takes them live or restarts alone (8.4); one added, removed or turned on or off
 restarts them all. The Archive waits for a result from every copy that takes a call. The card shows
 one row per plugin, its state the worst of its copies' (`Runtime::copies`, each also listed by
-number), messages prefixed with the copy's name when there are several (`plugins::copy_title`).
+number, with its own light: a problem names the copy it's about by label), messages prefixed with the copy's name when there are several (`plugins::copy_title`).
 
 ### 8.9 SDK (`trunk-recorder-plugin`, feature `sdk`)
 
@@ -1788,6 +1822,32 @@ off by default, and add the upgrade to `migrate.rs`. Version 1: plugins' copies
 (`migrate::plugin_copies`). A key an upgrade moves is listed in `retired::MOVED`, so the test that
 every key ever read is still read or refused knows where it went.
 
+A site's name is in the config, and carries an `Origin` as a talkgroup's row does: `Site.name_origin`, and
+`SiteName.origin` for the neighbours a system announces but doesn't record (`siteNames`; for the interface alone).
+`names::may_name` is the one rule for who may rename what, a site or a row (`merge_rows` uses it too): a source names
+what has no name, and renames what the same kind of source named; what was typed, or has no origin, is the user's. In
+the page `nameSite` (`web/src/origins.ts`) sets a recorded site's name and origin together. A share reports each through
+`share::source`.
+
+**RadioReference** (`trunk-app/src/radioreference.rs`: its types and what its answers mean;
+`trunk-pro/src/radioreference.rs`: asking it, the login, the daily update) gives a system's talkgroups and its sites'
+names. An update edits the config first (the link, `Config::name_sites`), and merges the talkgroups only once that's
+saved, so a refused edit changes nothing. Which of your sites one listed there, in the directory or in a sites file is:
+`trunk-app/src/sites.rs` `sites_listed` (the directory's id, then the address expected or heard, then a control channel
+the list marks; for a site it marks none of, any of its frequencies that's in one of yours alone), the import dialog's
+too. A site's new name is made one Start takes by `Config::free_site_name`.
+
+What each system last took is kept in the store (`Kind::RadioReference`, one document by system id: `Updates`), a system's
+gone with it as a config without it is applied. A failure is kept beside the last success, never in its place: the next
+try goes by `Every` (below), a day after a success, 5 minutes doubling to 6 hours after failures.
+
+**Asking a web service.** `trunk-pro/src/http.rs` is the one client (its user agent, a time limit, an error status read as an
+answer) and the one wording for no answer; `web/src/trpApi.ts` says the same in the page and the browser build. What's asked
+again and again (the release check, the time server, the registries' lists, RadioReference) says how often, and how much
+sooner after no answer, with `Every` (`trunk-app/src/backoff.rs`, over the same `Backoff`). What's done for a system in the
+background and keeps failing (3 times in a row, `problems::update`) is a problem of the system's, `updateFailing`, at
+`info`: listed, no light. It's control access's alone (`access/view.rs`), as what a service says of the owner's account is.
+
 ### 10.3 Per-system `recording`
 
 Any key marked per system in [Recording](../configuration/recording.md#per-system-rules) can be set in a system's or conventional system's own
@@ -1925,14 +1985,20 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
     (`trunk-core/src/trunk/names.rs`: where its names came from, the last change only), set by
     `replace_rows` and the edits, the same code in the browser build (through wasm);
     `read_rows` / `rows_csv` and `read_unit_names` / `unit_names_csv` are the import and export;
+    A list from RadioReference is merged instead (`names::merge_rows`): it adds, renames and drops only rows it named
+    itself, and never one typed or loaded. The page's `mergeTalkgroups` only adds, for a system an import has just made or
+    just linked; a linked one's rows are `merge_rows`' alone;
   - talker aliases in `units` (only those that changed are written);
   - band plans, the Heard list, AutoTune's scores and sharing's state in `kept`, written within
-    10 s of a change (`Session::due`) and at stop;
+    10 s of a change (`Session::due`) and at stop; what each system last took from RadioReference too, written as
+    it's taken;
   - the radio registry in one shape, `RegistryChanges`: trunk-app hands over each 15 minutes'
     changes (`Saved::Registry`), appended to `registry_changes`; once a day's have piled up
     (`COMPACT_AFTER`) the store makes them over the whole copy in `registry` and lets them go
     (the browser build writes each changed system whole instead);
-  - the dashboard's history in `stats_minutes` (2 days) and `stats_hours` (section 12.2).
+  - the dashboard's history in `stats_minutes` (2 days) and `stats_hours` (section 12.2). It's kept by short name, so
+    whose a name's series are, when a system was removed and added again under it, is one rule:
+    `db/store.rs` `history_owner` (the one of that name in the config, else the newest).
 - `trunk-pro.sqlite` (`trunk-pro/src/db/`) is the call store: one row per finished call, written
   in batches by the `db-writer` thread. The recording and its `.json` are still files; the row is
   how `callsQuery` finds them without reading the folder. The live list (`Ctx::recent`, the last
@@ -2203,7 +2269,14 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `bandplanProblem`. `web/src/rules.ts` loads them before
+`channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
+`Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
+`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
+(`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),
+`sitesListed` (`sites::sites_listed`), `smartnetFixedPlan` (`smartnet::plan::fixed_plan`) and `configSystemIds`
+(`Config::assign_system_ids`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
+`parseLabel` (`CopyId`), `newPluginSetup` and `addCopy` (`PluginSetup`), `configDropGoneCopies`, `configHasKeys`,
+`pluginTakes` (`plugins::Takes`) and `newerVersion` (`versions::newer`). `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced
 (`configReplaced`). So the dashboard needs a browser with WebAssembly SIMD (Safari 16.4,
 Chrome 91, Firefox 89 or later), and says so if it hasn't. Left in TypeScript on purpose: the
@@ -2216,7 +2289,7 @@ new cards and the Trunk Recorder import.
 
 One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio. A binary frame's
 first byte is its `trunk_app::protocol::Frame` (client.js's `FRAME`): 2 PCM, 3 Opus, 4 text
-compressed. A connection that asked (`?deflate=1`) is sent text over 1 KB as type 4: raw deflate,
+compressed. Both kinds of audio start with one header (`Frame::audio`). A connection that asked (`?deflate=1`) is sent text over 1 KB as type 4: raw deflate,
 each message by itself. The hub's messages are `runtime::Said`, compressed at most once for every
 connection that asked; a greeting's and a reply's, the connection's own, off the async threads
 (`wire` and `compressed` in `trunk-pro/src/server.rs`).
@@ -2224,7 +2297,8 @@ connection that asked; a greeting's and a reply's, the connection's own, off the
 (`npm run schema`). The Rust side is two enums in `trunk-app/src/protocol.rs`: `ToClient` (every
 message, serialized as `{"type": <variant>, …}`, with `audience()`) and `Command` (every command,
 read strictly by `Command::parse`, with `needs()`: the access it takes to send it). `trunk-pro/src/protocol_tests.rs`
-checks their variants against protocol.ts both ways and the messages against the schema. The
+checks their variants against protocol.ts both ways and the messages against the schema, and client.js's and the API
+README's close codes, frame types and kinds of problem against the enums. The
 full reference is `docs/api/README.md`.
 
 Every message to the browsers goes through `runtime::publish(hub, ToClient)`, which serializes it
@@ -2249,7 +2323,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
    `host` (every 2 s, desktop).
 4. Client → `subscribe {topics: ["spectrum:0", "log"]}` (replaces the last; up to 64); recorder →
    `subscribed`; then topic messages to this client only.
-5. Client → `listen {on, system, talkgroup, filters?, codec?}`; recorder → binary audio frames (PCM, or Opus when asked for and offered), filtered per client.
+5. Client → `listen {on, filters?, voice?, audio?, codec?}`; recorder → binary audio frames (PCM, or Opus when asked for and offered), filtered per client.
 6. Recorder → `concluded {entry}` for each call, once its files are on disk.
 7. Client → `statsQuery {id, series, range}`; recorder → `statsResult {id, …}` to the asker.
 8. Client → `setConfig {config, version}` (always the whole config, edited from that version);
@@ -2262,14 +2336,21 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | Delivery | Messages |
 |---|---|
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
-| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
+| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level) |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 
-Nothing is computed for a topic nobody watches. A client more than 4,096 messages behind on the
-hub skips the oldest without notice.
+Nothing is computed for a topic nobody watches.
+
+**Why a connection closed** is said by the close itself, not by a message before it: the close frame's code and
+reason (`protocol::Closing`; client.js's `CLOSING`). `4000` `quit`: the recorder is exiting. `4001` `behind`: it is
+more than 4,096 messages behind on the hub, or a send took over 10 s; it reconnects and is greeted afresh. `4002`
+`access`: its access changed, or what it signed in with expired. `4003` `refused`: its access went between the
+guard letting it in and its session starting; ordinarily the guard answers 401 before the upgrade, and there is no
+close code to read. `4004` `unserved`: its interface isn't served on that port any more. Any other code, or none, is
+the connection lost.
 
 ### 14.3 Commands (client → recorder)
 
@@ -2373,6 +2454,11 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | TETRA | `trunk-core/src/tetra/` |
 | Vocoders, loudness, noise reduction | `trunk-core/src/mbe/`, `loudness.rs`, `denoise.rs` |
 | Generated tables (IMBE / AMBE) | `trunk-core/src/tables.rs` (op25 / mbelib values, copied mechanically) |
+| A source's noise floor, a signal's ratio over it | `trunk-core/src/dsp/floor.rs` |
+| What kind of signal a carrier is, which reading of it is better, whether two are one | `trunk-core/src/identify.rs` |
+| Finding signals while recording | `trunk-core/src/finder.rs` |
+| Signals found on the air: the list, the channel each is on | `trunk-app/src/found.rs`; what's the recorder's own, `trunk-app/src/stats/mod.rs` (`Ours`) |
+| Whose a frequency is | `trunk-app/src/config.rs` (`owner_of`, `maybe_of`, `listed_hz`) |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |
 | Messages, P25 parsing (`P25Parser`) · typed P25 OSPs | `trunk-core/src/trunk/message.rs` · `trunk-core/src/p25/osp.rs` |
@@ -2384,12 +2470,19 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Call JSON (Trunk Recorder fields) | `trunk-core/src/trunk/record.rs` (`call_record`); the type, `CallRecord`: `trunk-recorder-plugin/src/protocol.rs` |
 | Multi-site | `trunk-core/src/trunk/multisite.rs` |
 | Conventional | `trunk-core/src/trunk/conventional.rs` |
-| Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs` |
-| Where a row's names came from (`Origin`, `replace_rows`) | `trunk-core/src/trunk/names.rs` |
+| Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs`; client.js's copy of who a unit names file names is held to it by `unit_names.json` beside it, which both sides' tests read |
+| What's wrong now, and the lines figures are coloured by | `trunk-app/src/problems.rs` (`THRESHOLDS` → `web/src/problems.gen.ts`); in the page, `ZONES` in `web/src/dash/data.ts` with `levelOf` in `charts.tsx` |
+| Where a row's or a site's name came from, who may rename it (`Origin`, `may_name`, `replace_rows`, `merge_rows`) | `trunk-core/src/trunk/names.rs` (`merge_rows`: `talkgroups.rs`); in the page, `web/src/origins.ts` |
+| Which of your sites a listed one is, naming them | `trunk-app/src/sites.rs`; a neighbour's name (`siteNames`), `web/src/siteNames.ts` |
+| RadioReference | `trunk-app/src/radioreference.rs`, `trunk-pro/src/radioreference.rs`, `web/src/RadioReference.tsx`, its pages' addresses `web/src/rrLinks.ts`; importing from it, the directory or a sites file, `web/src/directoryImport.tsx` |
 | Config schema, defaults, validation (`problem()`) | `trunk-app/src/config.rs` |
 | Source auto-centring, pins, advice | `trunk-app/src/place.rs` |
 | Older configs upgraded when read | `trunk-app/src/migrate.rs` |
 | Conventional channel CSV | `trunk-app/src/channels.rs` |
+| Plugin copies: numbers, labels, what names one | `trunk-app/src/config.rs` (`CopyId`, `PluginSetup::add_copy`, `drop_gone_copies`) |
+| How long a plugin waits (`pluginDelays`), and what Setup says of it | `trunk-app/src/delay.rs` |
+| What a plugin needs set, whether it takes settings live | `trunk-pro/src/plugins/launch.rs` |
+| Which versions fit (plugins, interfaces), which is newer | `trunk-pro/src/store.rs` (`Api`), `trunk-app/src/versions.rs` |
 | Codes conventional frequencies carried | `trunk-app/src/heard.rs` |
 | File names and folders | `trunk-app/src/filename.rs` |
 | Each system's names beside the config (`SystemNames`, `NameLists`) | `trunk-app/src/config.rs`, `trunk-pro/src/runtime.rs` (`set_names`, `set_talkgroup`, `set_unit_name`), `trunk-pro/src/kept.rs` (`load_names`); in the page, `web/src/controller.ts` (one list machinery for both) |
@@ -2399,11 +2492,13 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Who may hear and send what (listen / control access, signing in) | `trunk-app/src/protocol.rs` (`audience`, `needs`), `trunk-pro/src/access.rs`, `access/cli.rs`, `server.rs` (`guard`) |
 | Threads, lifecycle, deliver, finish | `trunk-pro/src/runtime.rs` |
 | SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/`; waits before trying again: `trunk-app/src/backoff.rs` (and `trunk-pro/src/pause.rs`) |
+| Asking web services (GitHub, the registries, the directory, licenses, RadioReference, the corpus), and why there's no answer | `trunk-pro/src/http.rs`; in the page and the browser build, `web/src/trpApi.ts` |
+| Asked every so often, sooner after no answer | `trunk-app/src/backoff.rs` (`Every`) |
 | Web server | `trunk-pro/src/server.rs` |
-| Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
+| Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/protocol.rs` (`Frame::audio`, their header), `session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
-| What's kept between runs, the call store | `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
+| What's kept between runs, by kind, and when it's written; the call store | `trunk-app/src/saving.rs` (`Kind`), `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |
 | Log format | `trunk-app/src/log.rs`, `trunk-pro/src/logging.rs` |
 | Analysis tools (`trunk-pro tool` cc / voice / frames / p2 / snr / dmr / nxdn …) | `trunk-pro/src/tool.rs`, `toolkit.rs` (what they share), `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` |

@@ -1,10 +1,11 @@
 // Config helpers for the setup form (the recorder validates again).
 
-import { ago, formatMhz } from "./fmt.ts";
+import { ago, formatMhz, hex } from "./fmt.ts";
 import type { Channel, Config, Conventional, DirectoryLink, Drivers, RadioReferenceLink, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
+import { SAME_SIGNAL_HZ } from "./signals.gen.ts";
 
 export { SYSTEM_KINDS };
 
@@ -20,12 +21,12 @@ void sameSourceKinds;
 /** What a kind of system is called ("SmartNet"; P25 when none is said). */
 export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type ?? "p25"].label;
 import { readUnitNamesFile } from "./units.ts";
-import { fromNow } from "./origins.ts";
+import { fromNow, nameSite } from "./origins.ts";
 import { hostOf } from "./pluginSettings.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSiteName, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, siteAgrees, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
-export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
+export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, numberSystems, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
 export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */
@@ -132,6 +133,8 @@ export interface SourceInfo {
   liveAgc: boolean;
   /** It powers an LNA through the antenna cable when `biasTee` is on (switched as the radio opens). */
   biasT: boolean;
+  /** The range of its gain in dB (`gainDb`), as Setup's slider spans it; none: set some other way, or it has none. */
+  gainDb: readonly [number, number] | undefined;
   /** Its ppm is set in whole numbers. */
   wholePpm: boolean;
   /** A radio may be named by its place among those of its kind plugged in (an RTL-SDR's `deviceIndex`). */
@@ -436,10 +439,7 @@ const SYSTEM_KEYS: (keyof System)[] = [
 ];
 
 /** Every key of Site this version knows. */
-export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "radioReferenceName", "enabled", ...SITE_KEYS];
-
-/** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
-export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);
+export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "nameOrigin", "enabled", ...SITE_KEYS];
 
 /** FCC licenses as the config keeps them: keys on the raster, call signs upper case, empty ones and names left out; absent when there are none. */
 function fccMap(x: unknown): { fcc?: FccLicenses } {
@@ -492,7 +492,7 @@ export function normalizeSite(x: Partial<Site>, sys: Pick<System, "type">): Site
     ...unknownKeys(x, SITE_FIELDS),
     ...(x.name?.trim() ? { name: x.name } : {}),
     ...(x.directoryId ? { directoryId: x.directoryId } : {}),
-    ...(x.radioReferenceName ? { radioReferenceName: x.radioReferenceName } : {}),
+    ...(x.name?.trim() && plain(x.nameOrigin) ? { nameOrigin: x.nameOrigin } : {}),
     enabled: x.enabled ?? true,
     controlChannelsHz: Array.isArray(x.controlChannelsHz) ? x.controlChannelsHz : [],
     modulation: x.modulation ?? "auto",
@@ -591,12 +591,9 @@ export function activeSites(c: Config): { sys: System; site: Site }[] {
 /** A site's name: its own, else its system's short name. */
 export const siteNameOf = (sys: System, x: Site) => x.name?.trim() || sys.shortName;
 
-/** A name for a new site of `sys` none of its sites has: from what its control channel says ("dcfd-1-3"), else "dcfd-2"…. */
-export function newSiteName(sys: System, id: SiteIdentity = {}): string {
-  const taken = new Set(sys.sites.map((x) => siteNameOf(sys, x)));
-  const base = id.site != null ? `${sys.shortName}-${id.rfss != null ? `${id.rfss}-` : ""}${id.site}` : `${sys.shortName}-${sys.sites.length + 1}`;
-  if (!taken.has(base)) return base;
-  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+/** A name for a new site of `sys` that Start takes: from what its control channel says ("dcfd-1-3"), else "dcfd-2"…. */
+export function newSiteName(c: Config, sys: System, id: SiteIdentity = {}): string {
+  return freeSiteName(c, sys, id.site != null ? `${sys.shortName}-${id.rfss != null ? `${id.rfss}-` : ""}${id.site}` : `${sys.shortName}-${sys.sites.length + 1}`, "-");
 }
 
 /**
@@ -656,18 +653,20 @@ export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
 }
 
-/** One site: the same System ID (TETRA: network) and site, and no WACN, RFSS or MCC that both state and disagree on. */
+/** Whether two carriers, Hz, are one signal: the recorder's rule (identify.rs, same_signal). */
+export const sameSignal = (a: number, b: number): boolean => Math.abs(a - b) < SAME_SIGNAL_HZ;
+
+/** One site, whatever its system: both state the same System ID (TETRA, DMR: network), and they agree on the rest (`siteAgrees`). */
 export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
-  const agree = (x: number | null | undefined, y: number | null | undefined) => x == null || y == null || x === y;
-  const of = (x: SiteIdentity) => (x.sysId != null ? `system ${x.sysId}` : x.network != null ? `network ${x.network}` : null);
-  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss) && agree(a.mcc, b.mcc);
+  const both = (k: "sysId" | "network") => a[k] != null && b[k] != null;
+  return (both("sysId") || both("network")) && siteAgrees(a, b);
 }
 
 /** A site by its address: each field a site of `type` states that `id` has, as the recorder's table names it ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7"). */
 export function siteAddress(id: SiteIdentity, type: SystemKind): string {
   const shown = SYSTEM_KINDS[type].siteFields.flatMap((f) => {
     const v = id[f.key];
-    return v == null ? [] : [`${f.label} ${f.hex ? v.toString(16).toUpperCase() : v}`];
+    return v == null ? [] : [`${f.label} ${f.hex ? hex(v) : v}`];
   });
   return shown.length ? shown.join(" · ") : "?";
 }
@@ -717,35 +716,11 @@ export function siteLabel(id: SiteIdentity): string | null {
   return id.network != null && id.rfss == null ? `net ${id.network} · site ${n}` : `site ${n}`;
 }
 
-/** The system (and its site) a control channel is already configured on, if any. */
-export function systemWithChannel(c: Config, hz: number): System | undefined {
-  return c.systems.find((sys) => sys.sites.some((x) => [...x.controlChannelsHz, ...watchedChannels(sys, x)].some((f) => Math.abs(f - hz) < 6_000)));
-}
-
-/** The system (trunked or conventional) that has `hz` already: a control or voice channel of its sites, or a row. */
-export function ownerOf(c: Config, hz: number): System | Conventional | undefined {
-  const near = (f: number) => Math.abs(f - hz) < 6_000;
-  return systemWithChannel(c, hz) ?? c.systems.find((x) => x.sites.some((y) => y.voiceChannelsHz.some(near))) ?? c.conventional.find((v) => v.channels.some((ch) => near(ch.freqHz)));
-}
-
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
 export const autoTuneOn = (x: Source | undefined): boolean => !!x && "autoTune" in x && !!x.autoTune;
 
 /** Where in the config the source numbered `id` is (Config::source_at), or -1: Setup may have added, removed or moved sources since Start, so a running source is found by its id, not its place. */
 export const sourceIndex = (c: Config, id: number): number => c.sources.findIndex((x) => x.id === id);
-
-/** Give every system (trunked or conventional) without an id one, as the recorder does when it's saved
- * (Config::assign_ids_of_systems): above every id given and `nextSystemId`. Changes `c`. */
-export function numberSystems(c: Config): void {
-  const all: { id?: number }[] = [...c.systems, ...c.conventional];
-  let next = Math.max(c.nextSystemId ?? 0, ...all.map((x) => (x.id ?? 0) + 1), 1);
-  const seen = new Set<number>();
-  for (const x of all) {
-    if (!x.id || seen.has(x.id)) x.id = next++;
-    seen.add(x.id);
-  }
-  c.nextSystemId = next;
-}
 
 /** Number source `s`, just added to `c.sources`, as the recorder numbers one (Config::free_source_id): its id is what a system's receiveOn names it by, and its status and series. */
 export function numberSource(c: Config, s: Source): void {
@@ -1349,7 +1324,7 @@ export function importTrunkRecorderConfig(
         ...(sys.type === "smartnet" && j.defaultMode === "analog" ? { defaultMode: "analog" as const } : {}),
         ...(sys.type === "dmr" ? dmrImport(sys) : {}),
       });
-      if (group && ownName) one.sites[0].name = ownName.replace(/[^\w.-]/g, "");
+      if (group && ownName) nameSite(one.sites[0], ownName.replace(/[^\w.-]/g, ""), fromNow({ kind: "trunkRecorder" }));
       // A later site of a system already made here joins it.
       const x = (group && made.get(group)) || one;
       if (x === one) {

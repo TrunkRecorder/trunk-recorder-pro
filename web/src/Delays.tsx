@@ -2,19 +2,18 @@
 // plugins wait for calls. They're set in one place, Setup → Plugins → Delays:
 // one table of rules, each for every system or one, some talkgroups or all,
 // one plugin or all. A system's card says what they come to there, and links
-// to the table. Which rule wins is decided by the recorder
-// (crates/trunk-pro/src/plugins/delay.rs); `inEffect` here follows the same
-// rules, to show what they come to.
+// to the table. Which rule wins, and so what they come to, is the recorder's
+// rule (crates/trunk-app/src/delay.rs, over rules.ts).
 
 import { Fig, Figs, Info } from "./charts.tsx";
 import { editList, pluginOn, systemAt, updateConfig, useApp, type SystemRef } from "./controller.ts";
 import { copiesOf, copyLabels, copyTitle, offFor } from "./pluginSettings.ts";
-import { copyLabel, parseLabel } from "./protocol.ts";
+import { copyLabel, delaysInEffect, parseLabel, pluginTakes } from "./rules.ts";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import { SliderNumber } from "./inputs.tsx";
 import { Section } from "./SetupLayout.tsx";
 import { showTodo } from "./Setup.tsx";
-import type { Config, DelayRule, PluginInfo, TalkgroupPick } from "./protocol.ts";
+import type { Config, DelayRule, PluginInfo } from "./protocol.ts";
 import { TableWrap } from "./scrollRow.tsx";
 
 /** Where a list of rules is: every system's (the top of the config), or one system's. */
@@ -35,65 +34,9 @@ export function delayText(s: number): string {
   return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 }
 
-// ── what's in effect: the recorder's rules ───────────────────────────────────
-
-interface Rule {
-  system: string | null;
-  plugins: string[];
-  talkgroups: string[];
-  /** Not picked, of those. */
-  except: string[];
-  delayS: number;
-}
-
-const clean = (v: string[] | undefined) => [...new Set((v ?? []).map((x) => x.trim()).filter(Boolean))].sort();
-/** The lists a pick goes by, as the SDK's `Talkgroups::filter` takes them: a list its mode doesn't use is left out. */
-const lists = (p: TalkgroupPick | undefined) => {
-  const mode = p?.talkgroupMode ?? "all";
-  return { talkgroups: clean(mode === "only" ? p?.talkgroupAllow : []), except: clean(mode === "all" ? [] : p?.talkgroupDeny) };
-};
-const rule = (system: string | null, r: DelayRule): Rule => ({ system, plugins: clean(r.plugins), ...lists(r.talkgroups), delayS: r.delayS > 0 ? r.delayS : 0 });
-
-function allRules(c: Config): Rule[] {
-  return [
-    ...(c.pluginDelays ?? []).map((r) => rule(null, r)),
-    ...[...c.systems, ...c.conventional].flatMap((s) => (s.pluginDelays ?? []).map((r) => rule(s.shortName, r))),
-  ];
-}
-
-/** A rule's plugin `p` (an id, or a copy's label) covers `label`. */
-const covers = (p: string, label: string) => p === label || label.replace(/#\d+$/, "") === p;
-
-/** `a` picks only what `b` picks (talkgroups as written: within one that excepts some only when excepting those too). */
-function within(a: Rule, b: Rule): boolean {
-  return (
-    (b.system === null || a.system === b.system) &&
-    (!b.plugins.length || (a.plugins.length > 0 && a.plugins.every((p) => b.plugins.some((o) => covers(o, p))))) &&
-    (!b.talkgroups.length || (a.talkgroups.length > 0 && a.talkgroups.every((t) => b.talkgroups.includes(t)))) &&
-    b.except.every((t) => a.except.includes(t))
-  );
-}
-
-/**
- * How long plugin `id` waits on system `system` for the talkgroups `tgs` (a
- * rule's list, as written), or (null) for those no rule names: a narrower
- * rule replaces what it narrows, then the longest wins.
- */
-export function inEffect(c: Config, id: string, system: string, tgs: string[] | null): number {
-  const picked = allRules(c).filter(
-    (r) =>
-      (r.system === null || r.system === system) &&
-      (!r.plugins.length || r.plugins.some((p) => covers(p, id))) &&
-      (!r.talkgroups.length || (tgs !== null && tgs.every((t) => r.talkgroups.includes(t)))) &&
-      !(tgs !== null && tgs.some((t) => r.except.includes(t))),
-  );
-  const narrows = (a: Rule, b: Rule) => within(a, b) && !within(b, a);
-  return Math.max(0, ...picked.filter((r) => !picked.some((o) => narrows(o, r))).map((r) => r.delayS));
-}
-
-/** The plugins on that take calls (what delays are for). */
+/** The plugins on that take something a delay holds back. */
 function takers(c: Config, list: PluginInfo[]): PluginInfo[] {
-  return list.filter((p) => pluginOn(c, p.id) && p.manifest && (p.manifest.subscribe.includes("call.concluded") || p.manifest.subscribe.includes("audio")));
+  return list.filter((p) => pluginOn(c, p.id) && p.manifest && pluginTakes(p.manifest).delayed);
 }
 
 /** What a rule's plugin (an id, or a copy's label) is called: the plugin's name, and the copy's when it names one. */
@@ -236,31 +179,20 @@ export function RuleTable(props: { rows: Row[]; plugins: PluginInfo[] }) {
   );
 }
 
-/** What the rules come to on one system, for each copy that takes calls: null when nothing is delayed there. */
+/** What the rules come to on one system, for each copy that takes something they hold back: null when nothing is delayed there. */
 export function effectOn(c: Config, system: string, plugins: PluginInfo[]) {
   // (A copy turned off for this system gets none of its calls: nothing to delay.)
   const id = [...c.systems, ...c.conventional].find((x) => x.shortName === system)?.id;
-  // Each list of talkgroups a rule for this system (or every system) names, or excepts.
-  const named = [
-    ...new Map(
-      allRules(c)
-        .filter((r) => r.system === null || r.system === system)
-        .flatMap((r) => [r.talkgroups, r.except].filter((l) => l.length))
-        .map((l) => [l.join(","), l]),
-    ).values(),
-  ];
   // Each copy on, by its label.
-  const rows = plugins.flatMap((p) =>
+  const rows = takers(c, plugins).flatMap((p) =>
     copiesOf(c, p.id)
       .filter((k) => k.enabled && !offFor(c, p.id, k.id, id))
       .map((k) => {
         const label = copyLabel(p.id, k.id);
-        const rest = inEffect(c, label, system, null);
-        const own = named.map((tgs) => ({ tgs, s: inEffect(c, label, system, tgs) })).filter((x) => x.s !== rest);
-        return { label, title: copyTitle(c, p.id, p.manifest!.name, k.id), rest, own };
+        return { label, title: copyTitle(c, p.id, p.manifest!.name, k.id), ...delaysInEffect(c, label, system) };
       }),
   );
-  return rows.every((r) => !r.rest && !r.own.length) ? null : rows;
+  return rows.every((r) => !r.restS && !r.own.length) ? null : rows;
 }
 
 /** What the rules come to, system by system. */
@@ -278,10 +210,10 @@ function InEffect(props: { c: Config; plugins: PluginInfo[] }) {
         <div key={name} className="delay-effect-system">
           <b>{name}</b>
           <ul>
-            {rows.map(({ label, title, rest, own }) => (
+            {rows.map(({ label, title, restS, own }) => (
               <li key={label}>
                 <span className="muted">{title}</span>{" "}
-                <Figs inline items={[{ k: own.length ? "Other talkgroups" : "Every talkgroup", v: delayText(rest) }, ...own.map((x) => ({ k: x.tgs.join(", "), v: delayText(x.s) }))]} />
+                <Figs inline items={[{ k: own.length ? "Other talkgroups" : "Every talkgroup", v: delayText(restS) }, ...own.map((x) => ({ k: x.talkgroups.join(", "), v: delayText(x.delayS) }))]} />
               </li>
             ))}
           </ul>

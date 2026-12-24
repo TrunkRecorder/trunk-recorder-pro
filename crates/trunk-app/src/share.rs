@@ -7,7 +7,7 @@
 //! source here covered: out of band), the talkgroups granted (their numbers,
 //! how often, where, whether encrypted), the neighbours announced, the call
 //! signs sent on the air. Of what people typed or loaded: the names given to
-//! its sites, unless the system's `shareSiteNames` is off; its name and its
+//! its sites, each saying where it came from as a row does, unless the system's `shareSiteNames` is off; its name and its
 //! talkgroups' names, descriptions, tags, groups, modes and priorities, each
 //! row saying where it came from ([`source`]), unless its `shareTalkgroups`
 //! is off. Never: names given to neighbours (`siteNames`), keys, audio, radio
@@ -25,7 +25,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
-use trunk_core::trunk::{Call, OriginKind, SiteStatus, Talkgroup, Talkgroups};
+use trunk_core::trunk::{Call, OriginKind, SiteStatus, SystemId, Talkgroup, Talkgroups};
+use crate::problems::{Problem, Service};
 
 use crate::backoff::Backoff;
 use crate::config::{FccFrom, System};
@@ -56,6 +57,9 @@ pub fn sync(dst: &mut System, src: &System) {
     (dst.share, dst.share_site_names, dst.share_talkgroups, dst.directory, dst.fcc) = (src.share, src.share_site_names, src.share_talkgroups, src.directory.clone(), src.fcc.clone());
     for (a, b) in dst.sites.iter_mut().zip(&src.sites) {
         a.directory_id = b.directory_id.clone();
+        if a.name == b.name {
+            a.name_origin = b.name_origin.clone();
+        }
     }
 }
 
@@ -280,12 +284,21 @@ impl Ledger {
         json!({ "state": state, "lastShared": if e.last_ms > 0.0 { Some(e.last_ms) } else { None }, "error": e.error })
     }
 
+    /// The shares of `systems` (id, short name) that keep failing ([`crate::problems::update`]).
+    pub fn problems<'a>(&self, systems: impl IntoIterator<Item = (SystemId, &'a str)>) -> Vec<Problem> {
+        let failing = |(id, name): (SystemId, &str)| {
+            let e = self.systems.get(name)?;
+            crate::problems::update(id, Service::Directory, e.retry?.0.failures(), e.error.as_deref()?)
+        };
+        systems.into_iter().filter_map(failing).collect()
+    }
+
     pub fn evidence(&self, short_name: &str) -> Option<&Evidence> {
         self.systems.get(short_name)
     }
 }
 
-/// Where a row's names came from, as the directory's format says it: typed
+/// Where a row's names, or a site's, came from, as the directory's format says it: typed
 /// (or not known), a file loaded (a talkgroup file, a Trunk Recorder config),
 /// RadioReference (a pasted table, its API), the directory (which backs nothing).
 pub fn source(origin: Option<OriginKind>) -> &'static str {
@@ -362,9 +375,7 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
             });
             if let Some(name) = sys.given_site_name(cfg).filter(|_| sys.share_site_names) {
                 site["name"] = json!(name);
-                if sys.site_named_by_radio_reference(cfg) {
-                    site["nameSource"] = json!("radioReference");
-                }
+                site["nameSource"] = json!(source(cfg.name_origin.as_ref().map(|o| o.kind)));
             }
             if !cfg.directory_id.is_empty() {
                 site["directoryId"] = json!(cfg.directory_id);
@@ -520,6 +531,7 @@ mod tests {
         granted(&mut l, &grant(Some(0), 101, 851_000_000, false));
         let t = NOW + 10.0 * MIN;
         l.sent("dcfd");
+        let told = |l: &Ledger| l.problems([(SystemId(4), "dcfd"), (SystemId(5), "other")]);
         l.done("dcfd", t, Err("down".into()));
         assert_eq!(l.status_json("dcfd")["error"], "down");
         assert!(!l.due("dcfd", t + 4.0 * MIN));
@@ -527,10 +539,15 @@ mod tests {
         l.done("dcfd", t + 5.0 * MIN, Err("down".into()));
         assert!(!l.due("dcfd", t + 14.0 * MIN), "twice as long");
         assert!(l.due("dcfd", t + 15.0 * MIN));
+        assert_eq!(told(&l), vec![], "a blip or two isn't told");
+        l.done("dcfd", t + 15.0 * MIN, Err("HTTP 500".into()));
+        assert_eq!(told(&l), vec![Problem { about: crate::problems::About::System(4), level: crate::problems::Level::Info, what: crate::problems::What::UpdateFailing { service: Service::Directory, error: "HTTP 500".into() }, since: 0.0 }]);
         for _ in 0..10 {
             l.done("dcfd", t, Err("down".into()));
         }
         assert!(l.due("dcfd", t + 6.0 * 60.0 * MIN), "never longer than its cap");
+        l.done("dcfd", t, Ok(None));
+        assert_eq!(told(&l), vec![], "taken: gone");
     }
 
     #[test]
@@ -646,18 +663,22 @@ mod tests {
         };
         c.systems[0].site_names = vec![crate::config::SiteName { name: "Private".into(), ..Default::default() }];
         assert_eq!(shared(&c.systems[0]), [Some("north".to_string()), Some("south".into())], "a config that says nothing of it shares them");
-        // A name taken from RadioReference says so, until it's renamed.
+        // Each says where it came from, as a talkgroup's row does.
         let source = |sys: &System| {
             let l = Ledger::new([sys]);
             let sites: Vec<SiteStatus> = sys.sites.iter().enumerate().map(|(i, s)| site(i as u16, sys.site_name(s), 50)).collect();
             let (o, _) = observation("r_0123456789abcdef", "t", sys, &sites.iter().collect::<Vec<_>>(), l.evidence("dcfd").unwrap(), None, &|_| None).unwrap();
             o["system"]["sites"][0].get("nameSource").cloned()
         };
-        c.systems[0].sites[0].radio_reference_name = "north".into();
-        assert_eq!(source(&c.systems[0]), Some(json!("radioReference")));
-        c.systems[0].sites[0].radio_reference_name = "North Simulcast".into();
-        assert_eq!(source(&c.systems[0]), None, "renamed since: yours");
-        c.systems[0].sites[0].radio_reference_name.clear();
+        for kind in [None, Some(OriginKind::Edited), Some(OriginKind::File), Some(OriginKind::TrunkRecorder), Some(OriginKind::RadioReference), Some(OriginKind::Directory)] {
+            c.systems[0].sites[0].name_origin = kind.map(|kind| trunk_core::trunk::Origin { kind, ..Default::default() });
+            assert_eq!(source(&c.systems[0]), Some(json!(super::source(kind))), "{kind:?}");
+            // (Said of a site while recording: the next share says it.)
+            let mut run = config(true).systems.remove(0);
+            sync(&mut run, &c.systems[0]);
+            assert_eq!(source(&run), Some(json!(super::source(kind))), "{kind:?}");
+        }
+        c.systems[0].sites[0].name_origin = None;
         assert!(serde_json::to_value(&c.systems[0]).unwrap().get("shareSiteNames").is_none());
         // Switched off: kept so in the file, and none are said.
         c.systems[0].share_site_names = false;

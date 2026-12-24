@@ -118,6 +118,7 @@ mod iq_rules;
 mod iq_send;
 mod directory;
 mod folder;
+mod http;
 mod dmrtool;
 mod interfaces;
 mod kept;
@@ -1183,6 +1184,7 @@ fn serve(a: &Args) {
     }
     let names = kept::load_names(&db, &cfg);
     runtime::load_names(&shared, &cfg, &names, &db);
+    let radioreference = radioreference::Updates::load(&db, &cfg);
     let ctx = Arc::new(runtime::Ctx {
         config_path: config_path.clone(),
         config: Mutex::new(cfg),
@@ -1226,6 +1228,7 @@ fn serve(a: &Args) {
         cloudflare: Default::default(),
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
+        radioreference,
         tetra_codec: paths::tetra_codec(a),
     });
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());

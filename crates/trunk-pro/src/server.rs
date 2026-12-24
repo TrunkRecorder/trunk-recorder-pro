@@ -50,6 +50,7 @@ use serde_json::{json, Value};
 
 use crate::access::{self, passkey, Caller, Door, Who};
 use crate::config::{ApiAccess, Config};
+use crate::radioreference::Link;
 use crate::runtime::{self, publish, Ctx, Out, Said};
 
 #[derive(RustEmbed)]
@@ -104,15 +105,14 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
             ctx3.interfaces_due.notified().await;
         }
     });
-    // Systems kept updated from RadioReference: each once a day, looked at every 10 minutes
-    // (the first a minute after starting).
+    // Systems kept updated from RadioReference, each when it's due ([`crate::radioreference::keep_updated`]):
+    // looked at every minute, the first a minute after starting.
     let ctx4 = ctx.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let ctx5 = ctx4.clone();
             let _ = tokio::task::spawn_blocking(move || crate::radioreference::keep_updated(&ctx5)).await;
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         }
     });
     #[cfg(unix)]
@@ -1837,6 +1837,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
         let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
         std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
     }
+    // What a system deleted had taken from RadioReference goes with it.
+    ctx.radioreference.forget_removed(&ctx.db, new);
     // Their delays apply at once, to what's waiting too (no restart).
     ctx.plugins.set_delays(new);
     // Sharing switched on or off (or what it uses changed, like licenses): at once too.
@@ -2193,7 +2195,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         }
         Command::RadioReferencePreview { id, system, sid } => {
             let ctx2 = ctx.clone();
-            let r = tokio::task::spawn_blocking(move || crate::radioreference::preview(&ctx2, &system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::preview(&ctx2, system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
             Some(match r {
                 Ok(p) => ToClient::RadioReferencePreview { id, preview: Some(Box::new(p)), error: None },
                 Err(e) => ToClient::RadioReferencePreview { id, preview: None, error: Some(e) },
@@ -2201,12 +2203,12 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
         }
         Command::RadioReferenceUpdate { id, system, sid } => {
             let ctx2 = ctx.clone();
-            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, &system, sid)).await.unwrap_or_else(|e| Err(e.to_string()));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::System(sid))).await.unwrap_or_else(|e| Err(e.to_string()));
             Some(ToClient::RadioReferenceDone { id, error: r.err() })
         }
         Command::RadioReferenceChannels { id, system, subcats } => {
             let ctx2 = ctx.clone();
-            let r = tokio::task::spawn_blocking(move || crate::radioreference::update_channels(&ctx2, &system, &subcats)).await.unwrap_or_else(|e| Err(e.to_string()));
+            let r = tokio::task::spawn_blocking(move || crate::radioreference::update(&ctx2, system, &Link::Subcats(subcats))).await.unwrap_or_else(|e| Err(e.to_string()));
             Some(ToClient::RadioReferenceDone { id, error: r.err() })
         }
         // (The plan asks the engine for its sites: off the async workers.)
@@ -2322,7 +2324,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let r = tokio::task::spawn_blocking(move || {
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let id = ctx2.plugins.remove(&id, &cfg)?;
-                edit_config(&ctx2, |c| crate::plugins::forget(c, &id))
+                edit_config(&ctx2, |c| c.forget_plugin(&id))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -4129,10 +4131,10 @@ mod tests {
             (r#"{"type":"radioReferenceSignIn","id":1,"username":"u","password":"p"}"#, C),
             (r#"{"type":"radioReferenceSignOut","id":1}"#, C),
             (r#"{"type":"radioReferenceFind","id":1,"sysId":937}"#, C),
-            (r#"{"type":"radioReferenceUpdate","id":1,"system":"dcfd","sid":6999}"#, C),
-            (r#"{"type":"radioReferenceChannels","id":1,"system":"conv","subcats":[1234]}"#, C),
+            (r#"{"type":"radioReferenceUpdate","id":1,"system":1,"sid":6999}"#, C),
+            (r#"{"type":"radioReferenceChannels","id":1,"system":2,"subcats":[1234]}"#, C),
             (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
-            (r#"{"type":"radioReferencePreview","id":1,"system":"dcfd","sid":6999}"#, C),
+            (r#"{"type":"radioReferencePreview","id":1,"system":1,"sid":6999}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }

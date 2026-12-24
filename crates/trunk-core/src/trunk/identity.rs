@@ -208,6 +208,13 @@ impl Identity {
         (!d.is_empty()).then(|| d.join(", "))
     }
 
+    /// Whether this and `other` may be one site, for two known to be of one system: the same site number, and nothing
+    /// of its address or NAC that both state and disagree on.
+    pub fn same_site(&self, other: &Identity) -> bool {
+        const TOLD: [IdField; 7] = [IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site, IdField::Mcc, IdField::Network];
+        self.site().is_some() && other.site().is_some() && self.conflict(other, &TOLD).is_none()
+    }
+
     /// Each of `fields` with its value, "?" when not heard: "SysID 50 site 14".
     pub fn describe(&self, fields: &[IdField]) -> String {
         let shown = |f: IdField| self.get(f).map_or("?".into(), |v| f.show(v));

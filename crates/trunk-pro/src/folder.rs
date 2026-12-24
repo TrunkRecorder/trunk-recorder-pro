@@ -83,7 +83,8 @@ fn present(dir: &Path, make: bool) -> Result<(), Problem> {
 pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
     present(dir, make)?;
     let file = dir.join(format!(".trunk-pro-write-check-{}", std::process::id()));
-    let written = fs::File::create(&file).and_then(|mut f| f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all()));
+    let mut f = files::create(&file)?;
+    let written = f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all());
     if let Err(e) = written {
         let _ = fs::remove_file(&file);
         return Err(Problem::of(Doing::Write, &file, &e));

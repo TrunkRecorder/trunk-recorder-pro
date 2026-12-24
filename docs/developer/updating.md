@@ -16,7 +16,62 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 `denoiseDb` set (its system's recording, or its conventional channel's). They are as long as each other, so positions in the call's JSON fit both. Nothing to change; take the
 WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 
+**`status` problems have a new kind, `What::UpdateFailing { service, error }`** (`service`: `Service::RadioReference` or
+`Service::Directory`), at `Level::Info`: a system's update in the background keeps failing. A plugin built with an earlier SDK reads
+it as `What::Other`. Nothing to change, unless yours matches every `What` with no `_` arm.
+
 ### Interfaces and apps
+
+**The `quit` message is gone: a connection's close code says why it closed.** Every close by the recorder has a code
+and a reason.
+
+| Code | Reason | What to do |
+|---|---|---|
+| `4000` | `quit` | The recorder is exiting. Where you handled `{"type": "quit"}`, handle this. Try again, slowly |
+| `4001` | `behind` | You missed messages: reconnect, you're greeted afresh |
+| `4002` | `access` | What you may do changed, or your sign-in expired: reconnect |
+| `4003` | `refused` | Your access went as you connected: sign in |
+| `4004` | `unserved` | Your interface isn't served on that port any more |
+
+- With client.js: `rec.on("quit", …)` no longer fires. Use `rec.on("closed", (why) => …)`, where `why` is `"quit"`, the
+  other reasons, or `"lost"` (any other code). `rec.exited` is set as before.
+- A connection refused for not being signed in is still answered 401 before it opens, so it has no code
+  ([why a connection closed](../api/README.md#why-a-connection-closed)).
+- The `quit` command, which stops the recorder, is as it was.
+
+**A new kind of problem: `updateFailing`.** `{ "kind": "updateFailing", "service": "radioReference" | "directory",
+"error": "…" }`, about a system: what the recorder does for it in the background with that service (its daily update from
+RadioReference, its share with the directory) has failed 3 times in a row or more. It comes and goes as every problem does
+(`stats` and `host` `problems`, `GET /api/v1/problems`, `problem` / `problemGone` events).
+
+- Its level is always `info`: list it, but don't turn a light or count a warning for it, as for `gainLow`.
+- One system can have both services' at once: tell two apart by `service` too, not by `about` and `kind` alone.
+- Control access only: a listen-only connection isn't sent it.
+
+**New messages and fields (optional).** Nothing has to change for them.
+
+- `sources[].downS` in `status`: since when a source is down (it failed, and has sent nothing since), Unix seconds;
+  `retryS`: when it's opened again. A source on the network waits longer each time, up to 30 s.
+- RadioReference, with control access only: `radioReference` (the sign-in and each system's last update), on
+  connecting and when it changes; and the commands `radioReferenceSignIn`, `radioReferenceSignOut`,
+  `radioReferenceFind`, `radioReferenceUpdate`, `radioReferencePreview`, `radioReferenceChannels` and
+  `radioReferenceSystem`, answered by `radioReferenceDone`, `radioReferenceFound`, `radioReferencePreview` and
+  `radioReferenceSystem` with the `id` you sent. `system` in them is a system's `id`, and so are the keys of the status' `updates`. In the config: a system's `radioReference`, a site's
+  `nameOrigin`. A preview's `sites` are `{ site, was, name }`, `site` the site's `id`.
+
+**A site's name says where it came from.** New config fields, both optional: a site's `nameOrigin` and a `siteNames`
+row's `origin`, each `{ kind, name, at }` as a talkgroup's `origin` is. An app that renames a site sets it to
+`{ "kind": "edited", "at": <now, Unix seconds> }`, or takes it out: left as it was, the next update from that source may
+replace the name.
+
+**client.js: the address is `socketUrl(host, { secure, token, deflate })` (optional).** For a `Connection` of your own, in place
+of putting `/api/ws?deflate=1` together. `rec.unitName` now names radios exactly as the recorder does: spaces around a
+row's unit don't matter, and a regular expression the recorder refuses (a lookahead, a back reference) names nothing.
+
+**`found` lists less of your own, in whole Hz.** Nothing has to change. An ordinary scan no longer lists a voice or
+conventional channel the config has, or one its systems granted or announced (control channels still are). `freqHz` is
+always whole Hz, an air-band channel's too (`118008333`), so it is the key its codes have in `heard`. A frequency heard
+as another kind of system counts as news: its `dry` starts over.
 
 **Recording rules have `denoiseDb`** (a whole number, 0–30; 0: off), the top level's and each system's. **A
 conventional channel has one too**, over its system's (0: off on it; absent: the system's). An app that writes them
@@ -52,6 +107,18 @@ default), `found` also grows while recording, with no scan.
 
 **`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
 (32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
+
+**A plugin's copies say what they need, and whether they take settings as they run (optional).** In
+`pluginRuntime.runtime.copies[]` (and `plugins`):
+
+- `needs`: the required settings left empty, each `{ key, title, perSystem, systems }`. One that isn't `perSystem` keeps
+  the copy from starting. `perSystem` ones are what each of `systems` (ids) still needs; the copy runs without. If you
+  worked this out from the plugin's schemas, read it here instead.
+- `live`: a change to the copy's own settings reaches it as it runs. False: it restarts for it.
+- Every copy in the config is listed, off or on, before anything is recorded too. Before, none were until plugins started.
+- `runtime.needs` is now of the copies that are **on**: a plugin isn't said to need setup for a copy that's off.
+
+**An interface says why it doesn't fit (optional).** `interfaces[].apiWhy`, beside `apiFit`, in words; null when it fits.
 
 ## SDK 0.24.0 and the recorder released with it
 

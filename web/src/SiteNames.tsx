@@ -6,6 +6,7 @@ import { networkFields, siteAddress, SYSTEM_KINDS } from "./config.ts";
 import { lookUpSiteNames, setNotice, systemIdentity, updateConfig, useApp } from "./controller.ts";
 import { Info } from "./charts.tsx";
 import { runningSites } from "./dash/data.ts";
+import { ORIGIN_SHORT, originText } from "./origins.ts";
 import { NumberInput, TextInput } from "./inputs.tsx";
 import type { Config, SiteIdentity, SiteName } from "./protocol.ts";
 import { canLookUp, forgetSiteName, setSiteName, SITE_NAME_MAX, siteNameRow } from "./siteNames.ts";
@@ -16,7 +17,7 @@ export function SiteNameText({ row }: { row: SiteName | undefined }) {
   if (!row?.name && !row?.near) return null;
   return (
     <>
-      {row.name && <b title={row.from === "directory" ? "As the directory names it" : undefined}>{row.name}</b>}
+      {row.name && <b title={originText(row.origin)}>{row.name}</b>}
       {row.near && (
         <span className="muted" title="Its licensed tower, as the directory places it">
           near {row.near}
@@ -112,7 +113,7 @@ export function NeighbourNames(props: { c: Config; i: number; foldKey: string })
               <TextInput aria-label={`Name of ${siteAddress(r.site, sys.type)}`} maxLength={SITE_NAME_MAX} value={r.name ?? ""} placeholder="No name" onChange={(v) => edit((x) => setSiteName(x, r.site, v, own))} />
               <span className="muted small">
                 {r.near && `near ${r.near} `}
-                {r.from === "directory" && <span className="chip">Directory</span>}
+                {r.origin && r.origin.kind !== "edited" && <span className="chip" title={originText(r.origin)}>{ORIGIN_SHORT[r.origin.kind]}</span>}
               </span>
               <button className="btn ghost small" onClick={() => edit((x) => forgetSiteName(x, r.site, own))}>
                 Remove

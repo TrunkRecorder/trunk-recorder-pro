@@ -7,14 +7,14 @@
 import { useState } from "react";
 import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState } from "../controller.ts";
-import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
+import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, levelOf, type Line } from "../charts.tsx";
 import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus, StatsRange } from "../protocol.ts";
 import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useHeard, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
+import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val, ZONES } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
 import { channelWhat, quality } from "./Decode.tsx";
@@ -168,8 +168,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
               !audio && { k: "Gain", v: gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet) },
               { k: "Rate", v: rate.v, u: rate.u, level: rateOff && PROBLEM_LIGHT[rateOff.level] },
               // How its decoding keeps up: busy nearly all the time, it can't; with its queue full, blocks are dropped.
-              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: src.decodingPct >= 95 ? "bad" : src.decodingPct >= 80 ? "warn" : undefined, title: "The share of the time its decoding thread was busy, last few seconds" },
-              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
+              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: levelOf(src.decodingPct, ZONES.decoding), title: "The share of the time its decoding thread was busy, last few seconds" },
+              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: levelOf(src.queuePct, ZONES.queue), title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
               src.waitedMs != null && { k: "Waited", v: num(src.waitedMs, 0), u: "ms", title: "The longest a block took from its driver to its decoder, last few seconds" },
               n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
               // Failed, no samples since: for how long, and when it's tried again.
@@ -545,7 +545,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
                     <td className="mono">{num(c.powerDb)}</td>
                     <td className="mono">{num(c.noiseDb)}</td>
                     <td className="mono">
-                      <span className={`snr ${c.snrDb >= 15 ? "ok" : c.snrDb >= 8 ? "warn" : "bad"}`}>{num(c.snrDb, 0)} dB</span>
+                      <span className={`snr ${levelOf(c.snrDb, ZONES.snr) ?? ""}`}>{num(c.snrDb, 0)} dB</span>
                     </td>
                     <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
                     <td className="mono">{quality(c)}</td>

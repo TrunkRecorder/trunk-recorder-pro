@@ -17,10 +17,12 @@ use trunk_core::trunk::{
 pub use trunk_core::trunk::{usable_half_width, SiteId, SourceId, SystemId, DEFAULT_GUARD_HZ};
 use crate::protocol::FoundRadio;
 use trunk_core::trunk::identity::site_fields;
-use trunk_core::trunk::{IdField, Tap, TapSet};
+use trunk_core::trunk::{may_name, IdField, Origin, OriginKind, Tap, TapSet};
 use crate::limits;
 use crate::place::{advise, coverage, place_sources, receiver, Advice, Choices, Coverage, Group, Placing, Targets, Weighted};
 use trunk_core::trunk::Pins;
+use trunk_core::identify::same_signal;
+use crate::found::Reading;
 use trunk_core::metrics::{self, DeviceId};
 
 /// A source: the radio or capture it reads ([`SourceKind`]), where and how fast.
@@ -457,6 +459,16 @@ pub struct Receiving {
     pub source: Option<usize>,
 }
 
+/// Whose a frequency is ([`Config::owner_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner<'a> {
+    /// Its system's (trunked or conventional).
+    pub short_name: &'a str,
+    /// It's one a site listens to all the time ([`Site::followed_hz`]): a control channel, or one watched as one is.
+    pub control: bool,
+}
+
 /// What each system was heard on, by short name: each frequency and how many
 /// calls it carried (out of band too), as the radio registry counts them
 /// ([`Config::targets_with`]).
@@ -541,6 +553,10 @@ pub struct SourceInfo {
     pub live_agc: bool,
     /// It powers an LNA through the antenna cable when `bias_tee` is on.
     pub bias_t: bool,
+    /// The range of its gain in dB (`gain_db`), lowest and highest: what Setup's slider spans. An
+    /// RTL-SDR's is all it can be ([`Config::problem`]); another's is the usual models', and its driver holds what it's given to
+    /// what the radio has. None: it's set some other way (in steps, by stage), or has none.
+    pub gain_db: Option<(i16, i16)>,
     /// Its ppm is set in whole numbers (an RTL-SDR's driver takes no fractions).
     pub whole_ppm: bool,
     /// A radio may be named by its place among those of its kind plugged in (an RTL-SDR's
@@ -570,6 +586,7 @@ impl SourceInfo {
         soapy_driver: None,
         live_agc: false,
         bias_t: false,
+        gain_db: None,
         whole_ppm: false,
         by_place: false,
         audio: false,
@@ -585,6 +602,8 @@ impl SourceInfo {
         soapy_driver: Some("rtlsdr"),
         live_agc: true,
         bias_t: true,
+        // (Most tuners' steps end at 49.6; the nearest is used.)
+        gain_db: Some((0, 50)),
         whole_ppm: true,
         by_place: true,
         ..Self::RADIO
@@ -597,6 +616,8 @@ impl SourceInfo {
         free_rate: true,
         library: true,
         soapy_driver: Some("uhd"),
+        // (A B200's and a B210's.)
+        gain_db: Some((0, 76)),
         ..Self::RADIO
     };
     pub const AIRSPY: SourceInfo = SourceInfo {
@@ -634,6 +655,8 @@ impl SourceInfo {
         library: true,
         soapy_driver: Some("bladerf"),
         bias_t: true,
+        // (A bladeRF 2.0's, about: it goes by the frequency.)
+        gain_db: Some((-15, 60)),
         ..Self::RADIO
     };
     pub const HACKRF: SourceInfo = SourceInfo {
@@ -1443,10 +1466,10 @@ pub struct Site {
     /// The directory's ID for this site, once shared (or added from the directory).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub directory_id: String,
-    /// The name RadioReference gives this site, as it was taken: while it's the site's
-    /// name, the name is RadioReference's (a share says so); renamed since, it's yours.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub radio_reference_name: String,
+    /// Where its name came from, as a talkgroup's row says it (typed, a directory, RadioReference …): who may rename
+    /// it ([`System::may_name_site`]), and what a share says of it. None: not known (yours), or no name was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_origin: Option<Origin>,
     pub enabled: bool,
     pub control_channels_hz: Vec<f64>,
     pub modulation: Modulation,
@@ -1568,8 +1591,9 @@ impl<'de, T: Serialize + serde::de::DeserializeOwned> Deserialize<'de> for Kept<
 /// it's never shared):
 ///
 /// ```json
-/// "siteNames": [{ "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower" },
-///               { "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV", "from": "directory" }]
+/// "siteNames": [{ "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 7 }, "name": "North Tower",
+///                 "origin": { "kind": "directory", "name": "trunkrecorder.pro", "at": 1798000000 } },
+///               { "site": { "wacn": 781824, "sysId": 1111, "rfss": 1, "site": 8 }, "near": "Huntington, WV" }]
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -1583,8 +1607,9 @@ pub struct SiteName {
     /// The city or county of its licensed tower, as the directory places it (empty: not known). Not a name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub near: String,
-    #[serde(skip_serializing_if = "is_default")]
-    pub from: SiteNameFrom,
+    /// Where its name came from ([`Site::name_origin`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// A system's record in the community directory: its ID there. (What
@@ -1614,13 +1639,6 @@ pub struct RadioReferenceChannels {
     pub subcats: Vec<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_updated: bool,
-}
-
-impl System {
-    /// Whether site `site`'s name is the one RadioReference gave it.
-    pub fn site_named_by_radio_reference(&self, site: &Site) -> bool {
-        !site.radio_reference_name.is_empty() && site.name.trim() == site.radio_reference_name
-    }
 }
 
 /// A system's FCC licenses, by frequency (Hz on the 6.25 kHz raster, as a
@@ -1654,9 +1672,15 @@ impl From<FccLicense> for trunk_recorder_plugin::FccLicense {
     }
 }
 
-/// A frequency's key in [`FccLicenses`]: Hz on the 6.25 kHz raster.
+/// The frequency a license is looked up and kept by: Hz on the 6.25 kHz raster, on any band. A key, not the channel a
+/// signal is on ([`crate::found::channel_hz`]).
+pub fn fcc_hz(freq_hz: f64) -> f64 {
+    (freq_hz / 6250.0).round() * 6250.0
+}
+
+/// A frequency's key in [`FccLicenses`] ([`fcc_hz`]).
 pub fn fcc_key(freq_hz: f64) -> String {
-    (((freq_hz / 6250.0).round() * 6250.0) as u64).to_string()
+    (fcc_hz(freq_hz) as u64).to_string()
 }
 
 /// The license that names a system: its control channels' (in order), else
@@ -1691,16 +1715,6 @@ choice! {
         User = "user",
         Air = "air",
         Lookup = "lookup",
-    }
-}
-
-
-choice! {
-    /// Where a [`SiteName`]'s name came from: the user (never replaced), or the directory.
-    pub enum SiteNameFrom {
-        #[default]
-        User = "user",
-        Directory = "directory",
     }
 }
 
@@ -1948,6 +1962,11 @@ impl System {
         (!name.is_empty() && !made).then_some(name)
     }
 
+    /// Whether a source of this kind may name `site` ([`may_name`]): it has no name given, or that source's own.
+    pub fn may_name_site(&self, site: &Site, from: OriginKind) -> bool {
+        may_name(self.given_site_name(site).is_some(), site.name_origin.as_ref(), from)
+    }
+
     /// A system of one site, for code (and tests) that has only those fields.
     pub fn one_site(short_name: &str, site: Site) -> System {
         System { short_name: short_name.into(), sites: vec![site], ..Default::default() }
@@ -1986,6 +2005,11 @@ impl Site {
         } else {
             vec![]
         }
+    }
+
+    /// The frequencies it listens to all the time: its control channels, and those it [watches](Site::watched_channels).
+    pub fn followed_hz(&self, sys: &System) -> Vec<f64> {
+        self.control_channels_hz.iter().copied().chain(self.watched_channels(sys)).collect()
     }
 
     /// Frequencies its calls may be granted on that it doesn't watch, for
@@ -2058,6 +2082,11 @@ impl Site {
     }
 }
 
+/// A site's name from somewhere else as a config keeps one: on one line, without what a folder's name can't hold.
+pub fn clean_site_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-")
+}
+
 impl Default for System {
     fn default() -> Self {
         System {
@@ -2096,7 +2125,7 @@ impl Default for Site {
             id: SiteId::default(),
             name: String::new(),
             directory_id: String::new(),
-            radio_reference_name: String::new(),
+            name_origin: None,
             enabled: true,
             control_channels_hz: vec![],
             modulation: Modulation::Auto,
@@ -2734,10 +2763,15 @@ impl PluginSetup {
     }
 
     /// Add a copy named `name`, off, with no settings: it gets the next number, which it returns.
+    /// The one way a copy is added, whoever adds it (Setup, an import: rules.rs). A name another
+    /// copy has already gets a number after it ("Home 2"): each has its own ([`Self::problem`]).
     pub fn add_copy(&mut self, name: &str) -> CopyId {
         let id = CopyId(self.next_copy_id.max(self.copies.iter().map(|c| c.id.0 + 1).max().unwrap_or(1)).max(1));
         self.next_copy_id = id.0 + 1;
-        self.copies.push(PluginCopy { id, name: name.to_string(), ..Default::default() });
+        let name = name.trim();
+        let taken = |n: &str| !n.is_empty() && self.copies.iter().any(|c| same_name(&c.name, n));
+        let name = if taken(name) { (2..).map(|k| format!("{name} {k}")).find(|n| !taken(n)).unwrap_or_default() } else { name.to_string() };
+        self.copies.push(PluginCopy { id, name, ..Default::default() });
         id
     }
 
@@ -2772,6 +2806,11 @@ impl PluginSetup {
     }
 }
 
+/// Two copies' names are one: written alike but for spaces around and case.
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 /// A copy of a plugin's number: 1 for the first. It's the copy's for good,
 /// never another's once it's removed ([`PluginSetup::next_copy_id`]), so
 /// what names a copy (a system's settings for it, a delay rule, its data
@@ -2783,6 +2822,24 @@ pub struct CopyId(pub u32);
 impl CopyId {
     /// The first copy's.
     pub const FIRST: CopyId = CopyId(1);
+
+    /// What this copy of plugin `id` goes by in its notes, process stats, delay rules, problems and
+    /// data folder, its label: `id` for the first, `id#N` for copy N.
+    pub fn label(self, id: &str) -> String {
+        if self == CopyId::FIRST {
+            id.to_string()
+        } else {
+            format!("{id}#{}", self.0)
+        }
+    }
+
+    /// A label's plugin id and copy number ([`CopyId::label`]).
+    pub fn parse(label: &str) -> (&str, CopyId) {
+        match label.rsplit_once('#').and_then(|(id, n)| Some((id, n.parse::<u32>().ok().filter(|&n| n >= 2)?))) {
+            Some((id, n)) => (id, CopyId(n)),
+            None => (label, CopyId::FIRST),
+        }
+    }
 }
 
 /// One copy of a plugin: a process of its own, with its own settings (its own
@@ -2823,6 +2880,14 @@ pub struct PluginCopy {
 /// ```
 pub type SystemPlugins = BTreeMap<String, BTreeMap<CopyId, serde_json::Value>>;
 
+/// The key in a system's settings for a plugin ([`SystemPlugins`]) that holds the copy's own
+/// settings it sets again: `{ "apiKey": "…", "override": { "minUploadS": 5 } }`.
+pub const OVERRIDE: &str = "override";
+
+/// The key in a system's settings for a plugin that holds each of its sites'
+/// own (by site id): `{ "apiKey": "…", "perSite": { "3": { "systemId": 77 } } }`.
+pub const PER_SITE: &str = "perSite";
+
 /// Plugins wait this long for some calls: those its fields pick, each left
 /// out picking all. In the config's `pluginDelays` (every system) and in a
 /// system's (that system).
@@ -2837,8 +2902,8 @@ pub type SystemPlugins = BTreeMap<String, BTreeMap<CopyId, serde_json::Value>>;
 ///
 /// When several apply, one that narrows another (picks only what it picks:
 /// a system's over every system's, one talkgroup's over its system's)
-/// replaces it, and of the rest the longest wins (trunk-pro's
-/// `plugins::delay` has the rules and examples).
+/// replaces it, and of the rest the longest wins ([`crate::delay`] has the
+/// rules and examples).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DelayRule {
@@ -4361,7 +4426,7 @@ impl Config {
         };
         let mut groups: Vec<Group> = self
             .active_sites()
-            .map(|(sys, s)| group(s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).collect(), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on))
+            .map(|(sys, s)| group(s.followed_hz(sys), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on))
             .collect();
         for v in self.conventional.iter().filter(|v| v.enabled) {
             let rows: Vec<&Channel> = v.channels.iter().filter(|c| c.enabled && c.freq_hz > 0.0).collect();
@@ -4383,11 +4448,54 @@ impl Config {
         Pins::only(self.sources.iter().enumerate().filter(|(_, s)| receive_on.contains(&s.id)).map(|(i, _)| i).collect())
     }
 
-    /// Every frequency set up, switched on or not: each site's control, watched and voice channels
-    /// ([`Site::voice_hz`]), and the conventional rows'. What the interface calls set up (config.ts's `ownerOf`).
+    /// Every frequency set up, switched on or not, and whose it is: each site's control and watched channels
+    /// ([`Site::followed_hz`]), its voice channels ([`Site::voice_hz`]), then the conventional rows'.
+    fn listed(&self) -> impl Iterator<Item = (f64, Owner<'_>)> {
+        let trunked = self.systems.iter().flat_map(|sys| {
+            sys.sites.iter().flat_map(move |s| {
+                let of = move |control| move |hz| (hz, Owner { short_name: &sys.short_name, control });
+                s.followed_hz(sys).into_iter().map(of(true)).chain(s.voice_hz(sys).into_iter().map(of(false)))
+            })
+        });
+        let rows = self.conventional.iter().flat_map(|v| v.channels.iter().map(|c| (c.freq_hz, Owner { short_name: &v.short_name, control: false })));
+        trunked.chain(rows).filter(|x| x.0 > 0.0)
+    }
+
+    /// Every frequency set up, switched on or not.
     pub fn listed_hz(&self) -> Vec<f64> {
-        let trunked = self.systems.iter().flat_map(|sys| sys.sites.iter().flat_map(move |s| s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).chain(s.voice_hz(sys))));
-        trunked.chain(self.conventional.iter().flat_map(|v| v.channels.iter().map(|c| c.freq_hz))).filter(|&f| f > 0.0).collect()
+        self.listed().map(|x| x.0).collect()
+    }
+
+    /// Whose the signal at `hz` is already: a control channel's before a voice channel's or a row's, then the
+    /// nearest's. None: it isn't set up. The interface asks this too (`ownerOf` in rules.ts), of the config as it is
+    /// being edited.
+    pub fn owner_of(&self, hz: f64) -> Option<Owner<'_>> {
+        let near = self.listed().filter(|x| same_signal(x.0, hz));
+        near.min_by(|a, b| b.1.control.cmp(&a.1.control).then((a.0 - hz).abs().total_cmp(&(b.0 - hz).abs()))).map(|x| x.1)
+    }
+
+    /// The trunked system a voice channel found on the air may be one of (`ours` says whose it is when it's set up):
+    /// of its kind, in its band, with the code one of its sites sends (its NAC, colour code or RAN), as set or as
+    /// `heard` by the running recorder.
+    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SystemId, Vec<SiteIdentity>>) -> Option<&System> {
+        /// Near enough to one of a system's frequencies to be in its band, Hz.
+        const BAND_HZ: f64 = 15e6;
+        let (kind, false) = r.kind.system()? else { return None };
+        use trunk_recorder_plugin::SystemKind as Sdk;
+        let of = |x: &SiteIdentity| match kind {
+            Sdk::P25 => x.nac,
+            Sdk::Dmr => x.color_code.map(u16::from),
+            Sdk::Nxdn => x.ran.map(u16::from),
+            _ => None,
+        };
+        // (A DMR site's colour code and an NXDN one's RAN are set apart from what else it is expected to say.)
+        let set = |s: &Site| [of(&s.expect), of(&SiteIdentity { color_code: s.color_code, ran: s.ran, ..Default::default() })];
+        let its = of(&SiteIdentity { nac: r.identity.nac, color_code: r.dmr.as_ref().and_then(|d| d.color_code), ran: r.nxdn.as_ref().and_then(|n| n.ran), ..Default::default() });
+        its?;
+        self.systems.iter().filter(|sys| Sdk::from(sys.kind) == kind).find(|sys| {
+            let near = sys.sites.iter().any(|s| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).any(|f| (f - r.freq_hz).abs() < BAND_HZ));
+            near && (sys.sites.iter().any(|s| set(s).contains(&its)) || heard.get(&sys.id).is_some_and(|ids| ids.iter().any(|x| of(x) == its)))
+        })
     }
 
     /// The source each frequency the config lists is received on, as the
@@ -4397,7 +4505,7 @@ impl Config {
     pub fn receivers(&self) -> Vec<Receiving> {
         let rx = self.receiving(&self.resolved_centers());
         let on = |system: &str, receive_on: &[SourceId], hz: f64| Receiving { system: system.to_string(), hz, source: rx(receive_on, hz) };
-        let trunked = self.active_sites().flat_map(|(sys, s)| s.control_channels_hz.iter().copied().chain(s.watched_channels(sys)).chain(s.voice_hz(sys)).map(move |hz| (sys, hz))).map(|(sys, hz)| on(&sys.short_name, &sys.receive_on, hz));
+        let trunked = self.active_sites().flat_map(|(sys, s)| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).map(move |hz| (sys, hz))).map(|(sys, hz)| on(&sys.short_name, &sys.receive_on, hz));
         let conv = self.active_conventional().flat_map(|v| v.channels.iter().filter(|c| c.enabled).map(move |c| (v, c))).map(|(v, c)| on(&v.short_name, &c.receive_on, c.freq_hz));
         trunked.chain(conv).collect()
     }
@@ -4442,6 +4550,10 @@ impl Config {
                     for site in &mut s.sites {
                         if let Some(n) = now.sites.iter().find(|x| if site.id.0 != 0 { x.id == site.id } else { x.name == site.name }) {
                             site.directory_id = n.directory_id.clone();
+                            // (The name itself waits for the next Start: until then the one running came from where it did.)
+                            if n.name == site.name {
+                                site.name_origin = n.name_origin.clone();
+                            }
                         }
                     }
                 }
@@ -4537,44 +4649,45 @@ impl Config {
         RadioPicks { radios, free_serial, own: i.and_then(|i| opens(Some(i), self.sources.get(i)?)) }
     }
 
-    /// What names a copy of a plugin that's gone (removed, by any client): a system's settings
-    /// for it, and a delay rule's naming it (`id#N`; a rule for it alone goes, rather than come
-    /// to be for every plugin). A plugin the config has no entry for keeps its settings (it may
+    /// What names a copy of a plugin that's gone (removed, by any client) goes
+    /// ([`Self::forget_copies`]). A plugin the config has no entry for keeps its settings (it may
     /// be installed again).
     pub fn drop_gone_copies(&mut self) {
-        let plugins = &self.plugins;
-        let gone = |label: &str| {
-            let (id, n) = match label.rsplit_once('#') {
-                Some((id, n)) => (id, n.parse::<u32>().ok().filter(|&n| n >= 2).map(CopyId)),
-                None => (label, None),
-            };
-            let (id, n) = match n {
-                Some(n) => (id, n),
-                None => (label, CopyId::FIRST),
-            };
-            plugins.get(id).is_some_and(|p| p.copy(n).is_none())
-        };
+        let plugins = std::mem::take(&mut self.plugins);
+        self.forget_copies(|id, n| plugins.get(id).is_some_and(|p| p.copy(n).is_none()));
+        self.plugins = plugins;
+    }
+
+    /// Forget plugin `id`, uninstalled: its entry, and what names any copy of it.
+    pub fn forget_plugin(&mut self, id: &str) {
+        self.plugins.remove(id);
+        self.forget_copies(|p, _| p == id);
+    }
+
+    /// Take out what names the copies of plugins that are `gone` (by plugin id and copy number):
+    /// each system's settings for one, and its label in a delay rule (a rule for it and others is
+    /// for the others now; one for it alone goes, rather than come to be for every plugin). The
+    /// one place that knows where a copy is named.
+    fn forget_copies(&mut self, gone: impl Fn(&str, CopyId) -> bool) {
         let tidy = |rules: &mut Vec<DelayRule>| {
             rules.retain_mut(|r| {
                 let had = !r.plugins.is_empty();
-                r.plugins.retain(|l| !gone(l));
+                r.plugins.retain(|l| {
+                    let (id, n) = CopyId::parse(l);
+                    !gone(id, n)
+                });
                 !had || !r.plugins.is_empty()
             })
         };
-        let mut delays = std::mem::take(&mut self.plugin_delays);
-        tidy(&mut delays);
-        let mut systems = std::mem::take(&mut self.systems);
-        let mut conventional = std::mem::take(&mut self.conventional);
-        for (settings, rules) in systems.iter_mut().map(|s| (&mut s.plugins, &mut s.plugin_delays)).chain(conventional.iter_mut().map(|c| (&mut c.plugins, &mut c.plugin_delays))) {
+        tidy(&mut self.plugin_delays);
+        let systems = self.systems.iter_mut().map(|s| (&mut s.plugins, &mut s.plugin_delays));
+        for (settings, rules) in systems.chain(self.conventional.iter_mut().map(|c| (&mut c.plugins, &mut c.plugin_delays))) {
             tidy(rules);
             settings.retain(|id, copies| {
-                if let Some(p) = plugins.get(id) {
-                    copies.retain(|n, _| p.copy(*n).is_some());
-                }
+                copies.retain(|n, _| !gone(id, *n));
                 !copies.is_empty()
             });
         }
-        (self.plugin_delays, self.systems, self.conventional) = (delays, systems, conventional);
     }
 
     /// A short name is a system's identity — its folder, its band plan and
@@ -4604,6 +4717,20 @@ impl Config {
         }
         // A plugin's copies: each its own number, and its own name when there are several.
         self.plugins.iter().find_map(|(id, p)| p.problem(id))
+    }
+
+    /// `want` as a name for a site of `sys` that [`Config::name_problem`] takes: cleaned ([`clean_site_name`]), and when
+    /// another site of it has it (an unnamed one its short name), or another system has it as its short name, with
+    /// `sep` and a number after it ("North 2"). `except`: the site it's for, when `sys` has it already. "": nothing
+    /// was left of it.
+    pub fn free_site_name(&self, sys: &System, except: Option<usize>, want: &str, sep: &str) -> String {
+        let want = clean_site_name(want);
+        let sites = sys.sites.iter().enumerate().filter(|(j, _)| Some(*j) != except).map(|(_, x)| sys.site_name(x));
+        let taken: BTreeSet<&str> = sites.chain(self.system_ids().map(|(_, n)| n).filter(|n| *n != sys.short_name)).collect();
+        if want.is_empty() || !taken.contains(want.as_str()) {
+            return want;
+        }
+        (2..).map(|n| format!("{want}{sep}{n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default()
     }
 
     /// The first of `on` that isn't a source's id (one removed, or a hand-edited one), if any.
@@ -4728,8 +4855,8 @@ impl Config {
                     if !((225_001.0..=300_000.0).contains(&s.rate_hz) || (900_001.0..=3_200_000.0).contains(&s.rate_hz)) {
                         return Some(format!("{}: an RTL-SDR runs at 0.225–0.3 or 0.9–3.2 MSPS.", s.title(i)));
                     }
-                    if !(0.0..=50.0).contains(gain_db) {
-                        return Some(format!("{}: an RTL-SDR's gain is 0–50 dB.", s.title(i)));
+                    if let Some((lo, hi)) = SourceInfo::RTLSDR.gain_db.filter(|&(lo, hi)| !(f64::from(lo)..=f64::from(hi)).contains(gain_db)) {
+                        return Some(format!("{}: an RTL-SDR's gain is {lo}–{hi} dB.", s.title(i)));
                     }
                     if buf_len % 512 != 0 || *buf_len > 16 << 20 {
                         return Some(format!("{}: the USB transfer size must be a multiple of 512 bytes, at most 16 MiB.", s.title(i)));
@@ -5154,9 +5281,10 @@ fn source_kinds_ts() -> String {
         let rates: Vec<String> = i.rates.iter().map(u32::to_string).collect();
         let device = i.device.map_or("undefined".to_string(), |d| format!("\"{}\"", d.key()));
         let soapy = i.soapy_driver.map_or("undefined".to_string(), |d| format!("\"{d}\""));
+        let gain = i.gain_db.map_or("undefined".to_string(), |(lo, hi)| format!("[{lo}, {hi}]"));
         let (steady, port) = (i.steady_max.map_or("undefined".to_string(), |m| m.to_string()), i.port.map_or("undefined".to_string(), |p| p.to_string()));
         ts += &format!(
-            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, idPrefix: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
+            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, idPrefix: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, gainDb: {gain}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
             i.key, i.label, i.hex_id, i.id_prefix, rates.join(", "), i.free_rate, i.radio, i.network, i.native, i.library, i.live_agc, i.bias_t, i.whole_ppm, i.by_place, i.audio
         );
     }
@@ -5167,6 +5295,48 @@ fn source_kinds_ts() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whose a frequency is has one walk: what's listed has an owner, whichever way its system lists it, and what
+    /// has an owner is listed.
+    #[test]
+    fn every_listed_frequency_has_its_owner() {
+        let mut c: Config = serde_json::from_value(serde_json::json!({
+            "systems": [
+                { "shortName": "p25", "type": "p25", "sites": [{ "controlChannelsHz": [851012500], "voiceChannelsHz": [852012500, 460100000] }] },
+                { "shortName": "dmr", "type": "dmr", "enabled": false, "sites": [{ "controlChannelsHz": [452000000], "dmrChannelsHz": [452100000], "lcnTableHz": { "1": 452200000 }, "colorCode": 3 }] },
+                { "shortName": "nxdn", "type": "nxdn", "sites": [{ "controlChannelsHz": [155002500], "nxdnChannelsHz": [155102500], "lcnTableHz": { "7": 155202500 }, "expect": { "ran": 5 } }] },
+                { "shortName": "edacs", "type": "edacs", "sites": [{ "lcnTableHz": { "1": 866012500, "2": 866037500 } }] },
+                { "shortName": "ltr", "type": "ltr", "sites": [{ "lcnTableHz": { "1": 461000000 } }] },
+            ],
+            "conventional": [{ "shortName": "rows", "channels": [{ "freqHz": 460105000, "mode": "fm" }, { "freqHz": 118008333, "mode": "am" }, { "freqHz": 851012500, "mode": "p25" }] }],
+        }))
+        .unwrap();
+        c.assign_system_ids();
+        let own = |hz: f64| c.owner_of(hz).map(|o| (o.short_name, o.control));
+        for (hz, x) in [(851_012_500.0, ("p25", true)), (852_012_500.0, ("p25", false)), (452e6, ("dmr", true)), (452_100_000.0, ("dmr", true)), (452_200_000.0, ("dmr", false)), (155_102_500.0, ("nxdn", true)), (155_202_500.0, ("nxdn", false)), (866_037_500.0, ("edacs", true)), (461e6, ("ltr", true)), (118_008_333.0, ("rows", false))] {
+            assert_eq!(own(hz), Some(x), "{hz}");
+        }
+        for hz in c.listed_hz() {
+            assert!(own(hz).is_some() && own(hz + 5_999.0).is_some(), "{hz}");
+        }
+        assert_eq!((own(118_014_333.0), own(300e6)), (None, None));
+        assert_eq!([460_100_000.0, 460_105_000.0].map(|hz| own(hz).unwrap().0), ["p25", "rows"], "two within reach: the nearest's");
+        // A voice channel with a system's code, near its frequencies: as its site is set, or as it was heard.
+        let read = |hz: f64, kind: &str, more: serde_json::Value| -> Reading {
+            let mut v = serde_json::json!({ "freqHz": hz, "snrDb": 20.0, "widthHz": 12500.0, "kind": kind, "frames": 9, "good": 0, "bad": 0, "modulation": "", "identity": {} });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let maybe = |r: &Reading, heard: &BTreeMap<_, _>| c.maybe_of(r, heard).map(|s| s.short_name.clone());
+        let none = BTreeMap::new();
+        let dmr = |hz, cc: u8| read(hz, "dmr", serde_json::json!({ "dmr": { "variant": null, "colorCode": cc } }));
+        assert_eq!([dmr(453e6, 3), dmr(453e6, 4), dmr(158e6, 3)].map(|r| maybe(&r, &none)), [Some("dmr".into()), None, None]);
+        assert_eq!(maybe(&read(154e6, "nxdn", serde_json::json!({ "nxdn": { "rate": "nxdn96", "ran": 5, "system": null, "site": null } })), &none).as_deref(), Some("nxdn"));
+        let p25 = |kind| read(853e6, kind, serde_json::json!({ "identity": { "nac": 0x293 } }));
+        assert_eq!(maybe(&p25("p25"), &none), None);
+        let heard = BTreeMap::from([(c.systems[0].id, vec![SiteIdentity { nac: Some(0x293), ..Default::default() }])]);
+        assert_eq!([p25("p25"), p25("control"), p25("fm")].map(|r| maybe(&r, &heard)), [Some("p25".into()), None, None]);
+    }
 
     /// A stream source and its row: one config, run as any other. Its address is shown without
     /// its login or query; it places nothing and stays where it is; the engine is told it's audio,
@@ -5311,6 +5481,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/sourceKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these");
     }
 
+    /// The keys the interface writes a system's own settings for a plugin under are those read here.
+    #[test]
+    fn the_webs_plugin_keys_are_these() {
+        let ts = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/protocol.ts")).unwrap();
+        for (name, key) in [("OVERRIDE", OVERRIDE), ("PER_SITE", PER_SITE)] {
+            assert!(ts.contains(&format!("export const {name} = \"{key}\";")), "protocol.ts's {name} isn't {key:?}");
+        }
+    }
+
     #[test]
     fn the_webs_pattern_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/patternKinds.gen.ts");
@@ -5376,6 +5555,45 @@ mod tests {
         let (b, c) = (p.add_copy("b"), p.add_copy("c"));
         p.copies.retain(|x| x.id != c);
         assert_eq!((b, p.add_copy("d")), (CopyId(2), CopyId(4)), "a removed copy's number isn't given again");
+        let (e, f) = (p.add_copy(" B "), p.add_copy("b"));
+        assert_eq!([e, f].map(|n| p.copy(n).unwrap().name.clone()), ["B 2", "b 3"], "a name that's taken is numbered");
+    }
+
+    /// A copy's label and back; one that isn't a copy's is a plugin's id.
+    #[test]
+    fn a_copys_label_reads_back() {
+        for (n, label) in [(CopyId::FIRST, "o"), (CopyId(2), "o#2"), (CopyId(31), "o#31")] {
+            assert_eq!((n.label("o"), CopyId::parse(label)), (label.to_string(), ("o", n)));
+        }
+        for id in ["o#1", "o#0", "o#x", "o#"] {
+            assert_eq!(CopyId::parse(id), (id, CopyId::FIRST));
+        }
+    }
+
+    /// What names a copy that goes, goes: a copy removed (its plugin's others stay), and a plugin
+    /// uninstalled (all of its), in every system, trunked or conventional, and at the top.
+    #[test]
+    fn what_names_a_gone_copy_goes() {
+        let cfg = Config::from_value(serde_json::json!({
+            "configVersion": 1,
+            "plugins": { "o": { "nextCopyId": 3, "copies": [{ "id": 1, "name": "a" }] }, "r": { "nextCopyId": 2, "copies": [{ "id": 1 }] } },
+            "pluginDelays": [{ "delayS": 1 }, { "plugins": ["o#2"], "delayS": 2 }, { "plugins": ["o", "o#2"], "delayS": 3 }],
+            "systems": [{ "shortName": "t", "plugins": { "o": { "1": { "k": 1 }, "2": { "k": 2 } }, "gone": { "1": { "k": 3 } } }, "pluginDelays": [{ "plugins": ["o#2", "r"], "delayS": 4 }] }],
+            "conventional": [{ "shortName": "c", "channels": [], "plugins": { "o": { "2": { "k": 2 } } }, "pluginDelays": [{ "plugins": ["o"], "delayS": 5 }] }]
+        }))
+        .unwrap();
+        let left = |c: &Config| {
+            let rules = |d: &[DelayRule]| d.iter().map(|r| r.plugins.join("+")).collect::<Vec<_>>().join(" ");
+            let settings = |p: &SystemPlugins| p.iter().flat_map(|(id, x)| x.keys().map(|n| n.label(id))).collect::<Vec<_>>().join(" ");
+            [rules(&c.plugin_delays), settings(&c.systems[0].plugins), rules(&c.systems[0].plugin_delays), settings(&c.conventional[0].plugins), rules(&c.conventional[0].plugin_delays)]
+        };
+        let mut c = cfg.clone();
+        c.drop_gone_copies();
+        assert_eq!(left(&c), [" o", "gone o", "r", "", "o"], "copy 2's go, the first's stay, and those of a plugin with no entry");
+        let mut c = cfg;
+        c.forget_plugin("o");
+        assert_eq!(left(&c), ["", "gone", "r", "", ""], "the rule for every plugin stays");
+        assert!(!c.plugins.contains_key("o") && c.plugin_delays.len() == 1);
     }
 
     /// A config restored from before a system was removed: the systems it numbered as it was read are numbered again

@@ -13,10 +13,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use trunk_app::protocol::IqCaptureSend;
 
+use crate::http;
 use crate::runtime::Ctx;
 use crate::toolkit::hex;
 
-const API: &str = "https://trunkrecorder.pro/corpus/api/v1";
 /// The service is up. Off, only a test's `TRP_CORPUS_API` makes the Send button appear.
 const SERVICE_LIVE: bool = true;
 const PART_BYTES: u64 = 32 << 20;
@@ -60,11 +60,11 @@ pub fn available() -> bool {
 }
 
 fn api() -> String {
-    std::env::var("TRP_CORPUS_API").unwrap_or_else(|_| API.to_string())
+    std::env::var("TRP_CORPUS_API").unwrap_or_else(|_| crate::corpus::API.to_string())
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(300))).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into()
+    http::agent(Duration::from_secs(300))
 }
 
 fn read_state(dir: &Path) -> Option<SendState> {
@@ -84,13 +84,8 @@ pub fn status(dir: &Path) -> Option<IqCaptureSend> {
 
 /// The answer to `r`, or why there isn't one.
 fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-    let mut r = r.map_err(|e| format!("Couldn't reach the corpus service ({e})."))?;
-    let code = r.status().as_u16();
-    let text = r.body_mut().read_to_string().unwrap_or_default();
-    if !(200..300).contains(&code) {
-        return Err(serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| format!("The corpus service said {code}.")));
-    }
-    Ok(serde_json::from_str(&text).unwrap_or(json!({})))
+    let a = http::Answer::read("the corpus service", 10 << 20, r)?;
+    if a.ok() { Ok(a.json()) } else { Err(a.refused("The corpus service didn't take it")) }
 }
 
 /// This install's token, asked for once.
@@ -145,17 +140,22 @@ fn protocol_of(meta: &Value) -> String {
 }
 
 /// `f`, tried up to [`TRIES`] times: 1 s after the first failure, twice as long after each.
-fn with_retries<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+fn with_retries<T>(f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    tried(f, std::thread::sleep)
+}
+
+/// [`with_retries`], waiting by `wait` before each try but the first.
+fn tried<T>(mut f: impl FnMut() -> Result<T, String>, mut wait: impl FnMut(Duration)) -> Result<T, String> {
     let mut waits = trunk_app::backoff::Backoff::doubling(Duration::from_secs(1), Duration::MAX);
-    let mut last = String::new();
-    for _ in 0..TRIES {
-        match f() {
-            Ok(v) => return Ok(v),
-            Err(e) => last = e,
+    let mut answer = f();
+    for _ in 1..TRIES {
+        if answer.is_ok() {
+            break;
         }
-        std::thread::sleep(waits.failed(Duration::ZERO));
+        wait(waits.failed(Duration::ZERO));
+        answer = f();
     }
-    Err(last)
+    answer
 }
 
 fn send(dir: &Path, s: &mut SendState) -> Result<(), String> {
@@ -265,6 +265,17 @@ mod tests {
     fn progress_counts_parts_and_whole_files() {
         let s = SendState { files: vec![SendFile { bytes: PART_BYTES * 2 + 5, parts: 1, ..Default::default() }, SendFile { bytes: 100, done: true, ..Default::default() }], ..Default::default() };
         assert_eq!(s.progress(), (PART_BYTES + 100, PART_BYTES * 2 + 105));
+    }
+
+    /// A wait is always before another try: none after the last failure, or once it works.
+    #[test]
+    fn a_wait_is_always_before_another_try() {
+        for works_at in 1..=TRIES + 1 {
+            let (mut n, mut waited) = (0, Vec::new());
+            let got = tried(|| { n += 1; if n == works_at { Ok(n) } else { Err(format!("failure {n}")) } }, |d| waited.push(d.as_secs()));
+            assert_eq!(got, if works_at <= TRIES { Ok(works_at) } else { Err(format!("failure {TRIES}")) });
+            assert_eq!(waited, (0..works_at.min(TRIES) - 1).map(|k| 1 << k).collect::<Vec<u64>>(), "works at try {works_at}");
+        }
     }
 
     #[test]

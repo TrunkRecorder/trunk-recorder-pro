@@ -6,7 +6,7 @@
 
 import { systemOf, type CallEntry, type Origin, type UnitName } from "./protocol.ts";
 import { unitNamesEdit, unitNamesFromCsv, unitNamesToCsv, type UnitNamesFileReport } from "./rules.ts";
-import { splitCsvLine } from "./talkgroups.ts";
+import { hex } from "./fmt.ts";
 
 /** Unit ID → alias. */
 export type UnitAliases = Record<number, string>;
@@ -30,7 +30,7 @@ export function mdcHeard(mdc: MdcUnits, calls: CallEntry[]): MdcUnits {
 
 /** A radio's ID as shown: an MDC1200 one in hex, 4 digits, as radios are programmed (7187 → "1C13"); any other in decimal. */
 export function unitIdText(mdc: Record<number, true> | undefined, id: number): string {
-  return mdc?.[id] ? id.toString(16).toUpperCase().padStart(4, "0") : String(id);
+  return mdc?.[id] ? hex(id, 4) : String(id);
 }
 
 /** Whether a radio's ID matches `filter` (lower case) as typed: its decimal, or the hex it's shown in (with or without 0x). */
@@ -60,8 +60,8 @@ export function radiosNamed(f: string, names: Record<string, UnitName[]>, aliase
   const out = new Map<string, RadioRef>();
   const add = (r: RadioRef) => out.set(radioKey(r), r);
   if (/^\d+$/.test(f)) add({ unit: Number(f) });
-  const hex = /^(0x)?([0-9a-f]+)$/.exec(f);
-  if (hex) for (const [system, heard] of Object.entries(mdc)) if (heard[parseInt(hex[2], 16)]) add({ system, unit: parseInt(hex[2], 16) });
+  const inHex = /^(0x)?([0-9a-f]+)$/.exec(f);
+  if (inHex) for (const [system, heard] of Object.entries(mdc)) if (heard[parseInt(inHex[2], 16)]) add({ system, unit: parseInt(inHex[2], 16) });
   if (f.length >= 3) {
     for (const [system, rows] of Object.entries(names)) for (const r of rows) if (!isPattern(r) && r.name.toLowerCase().includes(f)) add({ system, unit: Number(r.unit) });
     for (const [system, heard] of Object.entries(aliases)) for (const [unit, alias] of Object.entries(heard)) if (alias.toLowerCase().includes(f)) add({ system, unit: Number(unit) });
@@ -87,23 +87,8 @@ export function withUnitName(rows: UnitName[], unit: number, name: string, origi
 
 /** Radio `unit`'s own row of `rows` (not a pattern's). */
 export function ownUnitName(rows: UnitName[] | undefined, unit: number): UnitName | undefined {
-  return rows?.find((r) => r.unit === String(unit));
+  return rows?.find((r) => r.unit.trim() === String(unit));
 }
 
 /** A row naming many radios (a range, a pattern of digits or a regular expression), not one radio's ID (UnitNameRow::is_pattern). */
-export const isPattern = (r: UnitName) => !/^\d+$/.test(r.unit);
-
-export function parseUnitsCsv(text: string): UnitAliases {
-  const out: UnitAliases = {};
-  const when: Record<number, number> = {};
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim() || line.trim().startsWith("#")) continue;
-    const [id, alias, , ts] = splitCsvLine(line);
-    const unit = Number.parseInt(id ?? "", 10);
-    const t = Number.parseInt(ts ?? "", 10) || 0;
-    if (!Number.isFinite(unit) || !alias || (when[unit] ?? -1) > t) continue;
-    out[unit] = alias;
-    when[unit] = t;
-  }
-  return out;
-}
+export const isPattern = (r: UnitName) => !/^\d+$/.test(r.unit.trim());

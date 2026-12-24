@@ -3710,6 +3710,7 @@ dependencies = [
  "sdr-decode",
  "sdr-stream",
  "serde",
+ "serde_json",
  "trunk-recorder-plugin",
  "zeroize",
 ]

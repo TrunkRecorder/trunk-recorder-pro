@@ -3,10 +3,11 @@
 // server, so the interface is identical. Calls are stored in OPFS.
 
 import { withEdit } from "../talkgroups.ts";
+import { askTrp } from "../trpApi.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, learn_call_sign, link_shared, lists, load_lists, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, interface_api, learn_call_sign, link_shared, lists, load_lists, scan_saved_every_ms, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
@@ -185,8 +186,8 @@ let surveySavedMs = 0;
 function surveyPoll(): void {
   if (!survey) return;
   deliver(survey.poll(wallMs()));
-  // (One kept going may run for days: what it found is saved each minute, and at the end.)
-  if (wallMs() - surveySavedMs < 60_000) return;
+  // (One kept going may run for days: what it found is saved as it goes, and at the end.)
+  if (wallMs() - surveySavedMs < scan_saved_every_ms()) return;
   surveySavedMs = wallMs();
   void saveLists();
 }
@@ -227,21 +228,19 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
 /** Who is licensed on some frequencies near the location the user gave:
  *  asked of the trunkrecorder.pro API (as the desktop app does). */
 async function licenseQuery(m: Extract<ToRecorder, { type: "licenseQuery" }>): Promise<void> {
-  const base = trpBase(config);
   const answer = (results: unknown[], error: string | null) => post({ type: "licenseResult", id: m.id, results: results as never, error });
   const body = JSON.stringify({ lat: m.lat, lon: m.lon, radiusM: m.radiusM, signals: m.signals.slice(0, 64) });
-  try {
-    const r = await fetch(`${base}/api/v1/fcc/identify`, { method: "POST", headers: { "content-type": "application/json" }, body });
-    const v = await r.json().catch(() => null);
-    if (r.ok && Array.isArray(v?.results)) answer(v.results, null);
-    else if (r.status === 429) answer([], "Too many license lookups for now: try again in a minute.");
-    else answer([], `The license lookup failed: ${v?.error ?? `HTTP ${r.status}`}`);
-  } catch (e) {
-    answer([], `Couldn't reach ${base} to look up licenses (${e instanceof Error ? e.message : String(e)}).`);
-  }
+  await licenses("identify", body).then((v) => answer(v, null), (e: Error) => answer([], e.message));
 }
 
-/** Who holds some call signs heard on the air (no location): asked of the trunkrecorder.pro API. */
+/** The licenses the trunkrecorder.pro API answers `what` with; throws why there are none. */
+async function licenses(what: "identify" | "callsigns", body: string): Promise<unknown[]> {
+  const url = `${trpBase(config)}/api/v1/fcc/${what}`;
+  const v = await askTrp<{ results?: unknown[] }>(url, "The license lookup failed", { post: body });
+  if (!Array.isArray(v?.results)) throw new Error(`${url} answered with something other than licenses.`);
+  return v.results;
+}
+
 const RECORDER_ID_FILE = "directory-recorder-id";
 
 /** This browser's directory recorder ID, made the first time (crates/trunk-pro directory.rs). */
@@ -255,16 +254,12 @@ async function recorderId(): Promise<string> {
 
 /** A system's share, to the directory: its answer links the system in the config (the page stores it). */
 async function share(shortName: string, observation: string, siteNames: string): Promise<void> {
-  const base = trpBase(config);
   let error: string | null = null;
   let id: string | undefined;
   let rev = 0;
   try {
-    const r = await fetch(`${base}/directory/api/v1/observations`, { method: "POST", headers: { "content-type": "application/json" }, body: observation });
-    const v = (await r.json().catch(() => null)) as { system?: string; rev?: number; sites?: string[]; error?: string } | null;
-    if (r.status === 429) error = "Too many shares from this address for now: it tries again later.";
-    else if (r.status !== 201 && r.status !== 202) error = `The directory didn't take it: ${v?.error ?? `HTTP ${r.status}`}`;
-    else if (v?.system && config) {
+    const v = await askTrp<{ system?: string; rev?: number; sites?: string[] }>(`${trpBase(config)}/directory/api/v1/observations`, "The directory didn't take it", { post: observation });
+    if (v?.system && config) {
       // The config gets the link only when it's new (a first share, a new site); the version and time are kept apart.
       const linked = link_shared(JSON.stringify(config), shortName, v.system, siteNames, JSON.stringify(v.sites ?? []));
       if (linked) {
@@ -276,23 +271,16 @@ async function share(shortName: string, observation: string, siteNames: string):
       rev = v.rev ?? 0;
     }
   } catch (e) {
-    error = `Couldn't reach ${base} (${e instanceof Error ? e.message : String(e)}).`;
+    error = (e as Error).message;
   }
   // (Kept with the rest of what's due: saveDue.)
   session?.share_done(shortName, wallMs(), id, rev, error ?? undefined);
 }
 
+/** Who holds some call signs heard on the air (no location): asked of the trunkrecorder.pro API. */
 async function callSignQuery(m: Extract<ToRecorder, { type: "callSignQuery" }>): Promise<void> {
-  const base = trpBase(config);
   const answer = (results: unknown[], error: string | null) => post({ type: "callSignResult", id: m.id, results: results as never, error });
-  try {
-    const r = await fetch(`${base}/api/v1/fcc/callsigns`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ callSigns: m.callSigns.slice(0, 64) }) });
-    const v = await r.json().catch(() => null);
-    if (r.ok && Array.isArray(v?.results)) answer(v.results, null);
-    else answer([], r.status === 429 ? "Too many license lookups for now: try again in a minute." : `The license lookup failed: ${v?.error ?? `HTTP ${r.status}`}`);
-  } catch (e) {
-    answer([], `Couldn't reach ${base} to look up licenses (${e instanceof Error ? e.message : String(e)}).`);
-  }
+  await licenses("callsigns", JSON.stringify({ callSigns: m.callSigns.slice(0, 64) })).then((v) => answer(v, null), (e: Error) => answer([], e.message));
 }
 
 async function pumpSurveyRtl(s: WebSurvey, rtl: WebRtl): Promise<void> {
@@ -539,7 +527,7 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
         type: "hello",
         version: __APP_VERSION__,
         platform: "web",
-        api: 1,
+        api: await ready.then(interface_api).catch(() => 0),
         configPath: "this browser",
         surveyBands: await ready.then(() => JSON.parse(survey_bands())).catch(() => []),
         // The page is the recorder: no program of its own, no drivers but WebUSB's RTL-SDR, no plugins.

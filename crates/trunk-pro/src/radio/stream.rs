@@ -60,6 +60,8 @@ impl StreamConfig {
     /// the server may send nothing, its answer waited for or its audio.
     fn play(&self, sink: &mut Sink, stop: &Arc<AtomicBool>, limit: Duration) -> Result<(), String> {
         let (url, authorization) = request_url(self.url.trim())?;
+        // (Not [`crate::http::agent`]: that gives up a while after it asked, however it goes. A stream is
+        // one answer that lasts for days, so its limits are on connecting and on each silence.)
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT))
             .timeout_per_read(Some(limit))

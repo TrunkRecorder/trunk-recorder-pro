@@ -19,7 +19,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use trunk_core::identify::{Kind, Receivers};
 use trunk_core::sitecheck::{self, Site};
-use trunk_core::survey::{Command, GainState, HzRange, ScanRange, Stage, Survey, SurveyConfig, BANDS, SAME_SIGNAL_HZ};
+use trunk_core::survey::{Command, GainState, HzRange, ScanRange, Stage, Survey, SurveyConfig, BANDS};
 
 use crate::config::{Config, SiteIdentity, Source, SourceKind};
 use crate::found::Reading;
@@ -245,8 +245,6 @@ pub struct SurveySession {
     survey: Survey,
     /// Where what it finds goes ([`crate::found`], [`crate::heard`]).
     shared: Arc<Shared>,
-    /// The conventional channels set up: what they carry, their own calls count.
-    conventional_hz: Vec<f64>,
     source: usize,
     /// The spare radio scanned with, for the interface ("RTL-SDR SN 200"); None: source `source`.
     spare: Option<String>,
@@ -270,8 +268,8 @@ impl SurveySession {
     pub fn on(shared: Arc<Shared>, cfg: &Config, req: &Request) -> Result<SurveySession, String> {
         let sc = survey_config(cfg, req)?;
         let src = req.radio(cfg)?;
+        shared.recall_own(cfg);
         let survey = if req.repeat && req.look_for.is_none() {
-            shared.recall_own(cfg);
             let of = shared.clone();
             Survey::repeating(sc, Arc::new(move |hz| of.want(hz)))
         } else {
@@ -280,7 +278,6 @@ impl SurveySession {
         Ok(SurveySession {
             survey,
             shared,
-            conventional_hz: cfg.conventional.iter().flat_map(|v| v.channels.iter().map(|c| c.freq_hz)).collect(),
             source: req.source,
             spare: req.radio.as_ref().map(Source::label),
             look_for: req.look_for.clone(),
@@ -301,7 +298,7 @@ impl SurveySession {
 
     /// Scan again from the start: what's found so far is kept.
     pub fn rescan(&mut self) {
-        self.keep_found();
+        self.shared.end_scan();
         self.survey().rescan();
     }
 
@@ -309,7 +306,7 @@ impl SurveySession {
     pub fn end(&mut self, now_ms: f64, out: &mut Vec<Output>) {
         self.tell_heard(now_ms);
         self.tell_found(now_ms);
-        self.keep_found();
+        self.shared.end_scan();
         out.extend(self.shared.changed_lists().map(Output::Message));
     }
 
@@ -320,24 +317,18 @@ impl SurveySession {
         }
     }
 
-    /// What it has found so far, to the list.
-    fn tell_found(&self, now_ms: f64) {
+    /// What it has found so far, each where it is once the radio's error is taken off.
+    fn readings(&self) -> impl Iterator<Item = Reading> + '_ {
         let s = &self.survey;
-        let found = s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB).map(|c| {
+        s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= SHOWN_DB).map(|c| {
             let r = Reading::new(&c.signal, c.snr_db, c.width_hz);
             Reading { freq_hz: s.corrected(c.signal.freq_hz).unwrap_or(c.signal.freq_hz), ..r }
-        });
-        self.shared.found.lock().unwrap().scan(found, now_ms);
+        })
     }
 
-    /// The scan's finds join the list for good, and the codes of the conventional channels among them.
-    fn keep_found(&self) {
-        let (found, at_ms) = self.shared.found.lock().unwrap().end_scan();
-        for r in found {
-            if !self.conventional_hz.iter().any(|f| (f - r.freq_hz).abs() < SAME_SIGNAL_HZ) {
-                self.shared.note_code(&r, at_ms);
-            }
-        }
+    /// What it has found so far, to the list.
+    fn tell_found(&self, now_ms: f64) {
+        self.shared.scan_found(self.readings(), now_ms);
     }
 
     /// Take the survey's next radio command.
@@ -350,19 +341,10 @@ impl SurveySession {
         self.changed = true;
     }
 
-    /// What to look licenses up for: the monitored system's control
-    /// channels first (the ones that name it), then the signals found, the
-    /// strongest first (not the weak unknown ones).
+    /// What to look licenses up for ([`crate::licenses::of_signals`]).
     pub fn heard(&self) -> Vec<crate::licenses::Signal> {
-        let s = &self.survey;
-        let mut out: Vec<crate::licenses::Signal> = Vec::new();
-        if let Some(m) = s.system() {
-            out.extend(m.advertised_hz.into_iter().chain(m.secondary.iter().copied()).map(|f| crate::licenses::Signal { freq_hz: f as f64, width_hz: None }));
-        }
-        let mut cands: Vec<_> = s.candidates().iter().filter(|c| c.signal.kind != Kind::Other || c.snr_db >= 10.0).collect();
-        cands.sort_by(|a, b| (a.signal.kind == Kind::Other).cmp(&(b.signal.kind == Kind::Other)).then(b.snr_db.total_cmp(&a.snr_db)));
-        out.extend(cands.iter().map(|c| crate::licenses::Signal { freq_hz: s.corrected(c.signal.freq_hz).unwrap_or(c.signal.freq_hz), width_hz: Some(c.width_hz) }));
-        out
+        let controls: Vec<f64> = self.survey.system().map_or_else(Vec::new, |m| m.advertised_hz.iter().chain(&m.secondary).map(|&f| f as f64).collect());
+        crate::licenses::of_signals(&controls, self.readings())
     }
 
     /// A snapshot every 400 ms (at once after a stage change), with the found list when it

@@ -6,7 +6,11 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_core::trunk::{Merged, RowChange, Talkgroup, TalkgroupRow};
+use trunk_core::trunk::{Merged, RowChange, SiteId, SystemId, Talkgroup, TalkgroupRow};
+use trunk_recorder_plugin::SiteIdentity;
+
+use crate::config::SystemKind;
+use crate::sites::ListedSite;
 
 /// Whose a login is, and until when it's premium (as RadioReference writes the date).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,7 +32,7 @@ pub struct Found {
     pub updated: String,
 }
 
-/// How a system's last update from RadioReference went.
+/// What a system has taken from RadioReference, and how its last try went.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Updated {
@@ -37,28 +41,30 @@ pub struct Updated {
     /// The subcategories a conventional system's channels were taken from.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subcats: Vec<u32>,
-    /// When (Unix s).
+    /// When it was last tried (Unix s).
     pub at: u64,
-    /// What it did to the talkgroups (a conventional system's: to its channels; none are
-    /// renamed or dropped, only added).
+    /// When it was last taken (Unix s; 0: never): `at`, unless that one failed.
+    pub succeeded_at: u64,
+    /// What it did, when it was last taken, to the talkgroups (a conventional system's: to its
+    /// channels; none are renamed or dropped, only added).
     pub merged: Merged,
     /// Sites given RadioReference's names (or renamed as it renamed them).
     pub sites_named: usize,
-    /// Why it didn't (the list is as it was).
+    /// Why the last try didn't (the talkgroups, the sites and the link are as they were).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 /// RadioReference as the recorder has it now: the login's account (none: signed out),
 /// whether this build has an app key (else a sign-in gives one), and each linked
-/// system's last update, by short name.
+/// system's last update, by its id.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
     pub app_key: bool,
-    pub updates: BTreeMap<String, Updated>,
+    pub updates: BTreeMap<SystemId, Updated>,
 }
 
 /// One of a RadioReference site's frequencies.
@@ -95,9 +101,18 @@ pub struct RrSite {
 }
 
 impl RrSite {
-    /// Whether one of its frequencies is `hz` (to 100 Hz).
-    pub fn has_freq(&self, hz: f64) -> bool {
-        self.freqs.iter().any(|f| (f.hz as f64 - hz).abs() < 100.0)
+    /// It as a site of a system of `kind` to find among yours ([`crate::sites::sites_listed`]): the control channels it
+    /// marks, its other frequencies, and its numbers where they're what the site says of itself on the air (P25's; the other kinds' are
+    /// RadioReference's own).
+    pub fn listed(&self, kind: SystemKind) -> ListedSite {
+        let expect = SiteIdentity { rfss: self.rfss.map(u32::from), site: self.site.map(u32::from), nac: self.nac, ..Default::default() };
+        let hz = |control| self.freqs.iter().filter(|f| f.control == control).map(|f| f.hz as f64).collect();
+        ListedSite {
+            directory_id: String::new(),
+            expect: if kind == SystemKind::P25 { expect } else { Default::default() },
+            control_channels_hz: hz(true),
+            unmarked_hz: hz(false),
+        }
     }
 }
 
@@ -132,11 +147,11 @@ pub struct RrSystem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteNamed {
-    /// Its place in the system's `sites`.
-    pub index: usize,
-    /// Its name now ("": none given).
+    /// Its id in the config.
+    pub site: SiteId,
+    /// What it's called now (its system's short name, when it has no name of its own).
     pub was: String,
-    /// RadioReference's.
+    /// What it would be: RadioReference's name, numbered when another site or system has it.
     pub name: String,
 }
 
