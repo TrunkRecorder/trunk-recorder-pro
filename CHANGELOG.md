@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
+  has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
+  instead, in both or in neither (`server.macIcon`).
+
 ### Changed
 
 - **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`

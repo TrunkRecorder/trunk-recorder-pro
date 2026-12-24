@@ -32,6 +32,7 @@ below; the rest (HTTPS's files too) on the
 | `hostname` | | `""` | string | The name this computer is reached by over HTTPS, the one its certificate is for (`"radiobox.tail1234.ts.net"`). The log and the browser the app opens use it; [passkeys](../guides/remote-access.md#passkeys) work on it (besides `localhost`); bound to `127.0.0.1`, the recorder answers to it too (a proxy in front, `tailscale serve`, [Cloudflare Tunnel](../guides/remote-access.md#cloudflare-tunnel-and-access)). A port after it (`"radio.example.com:8443"`) says where the dashboard is reached when a proxy in front serves it on a port other than 443: passkeys work at that address alone |
 | `advertise` | | `true` | bool | Announce the recorder on the local network (Bonjour / mDNS, service type `_trunk-pro._tcp`), so apps there list it without an address typed in. Only while `bind` lets other devices connect, and not inside a container. **Setup → Access → Direct connections**. See [Found on the local network](#found-on-the-local-network) |
 | `name` | | `""` (this computer's name) | string | What this recorder is called: the browser tab's title (*name · Trunk Recorder Pro*), the top left of the page, and what apps on the local network list it as. Two recorders on one computer with one name: the second is listed as *name (2)* |
+| `macIcon` | | `"menuBar"` | string | Where the Mac app shows its icon while it runs: `"menuBar"`, `"dock"`, `"both"` or `"none"`. In Setup: **Mac app** on the **Recording** tab. Nothing on other systems, or for the program run from a terminal |
 | `trpApi` | | `""` (https://trunkrecorder.pro) | string | Where the trunkrecorder.pro API is, for **Identify** and [sharing with the directory](systems.md#sharing-with-the-directory). Only for testing another copy of it (`"http://localhost:8788"`). Config only |
 
 `bind`, `port` and `tls` are read when the app starts; the rest apply at once.
@@ -128,7 +129,7 @@ show. Everything else comes as its default or is left out:
 | Radios (`sources`) | Plugin settings and `pluginDelays`, the recorder's and each system's |
 | Systems, sites, channels, signals, names | Key sources (`keys`), and which a system uses |
 | Recording rules, vocoder, file name format | Users, proxy and Cloudflare settings (`server.auth`) |
-| `server.port`, `hostname`, `name`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls`, `advertise` |
+| `server.port`, `hostname`, `name`, `trpApi`, `autoStart` | `server.bind`, `allowedOrigins`, `interfaces`, `tls`, `advertise`, `macIcon` |
 | [`storage`](storage.md) but its `url` | `storage.url` (it can hold a password) |
 | `log` but its `dir`, `monitor`, capture rules | Folders and files: `recording.captureDir`, `ramSpool.dir`, `log.dir`, `diagnostics.captureDir`, a conventional system's `channelFile` |
 | | Keys the recorder doesn't know (a typo, another program's) |

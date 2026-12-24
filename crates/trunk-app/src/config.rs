@@ -3019,6 +3019,27 @@ impl Recording {
     }
 }
 
+choice! {
+    /// Where the Mac app has an icon while it runs (its menu: how the recording is, Start / Stop, Quit).
+    pub enum MacIcon {
+        #[default]
+        MenuBar = "menuBar",
+        Dock = "dock",
+        Both = "both",
+        None = "none",
+    }
+}
+
+impl MacIcon {
+    pub fn in_menu_bar(self) -> bool {
+        matches!(self, MacIcon::MenuBar | MacIcon::Both)
+    }
+
+    pub fn in_dock(self) -> bool {
+        matches!(self, MacIcon::Dock | MacIcon::Both)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Server {
@@ -3062,6 +3083,9 @@ pub struct Server {
     /// Two recorders here with one name: the second is "<name> (2)".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// The Mac app's icon: menu bar, Dock, both or none. Applies at once; nothing elsewhere.
+    #[serde(skip_serializing_if = "is_default")]
+    pub mac_icon: MacIcon,
     /// Keys this version doesn't know (a newer version's, a hand edit's):
     /// kept, and saved back as they were.
     #[serde(flatten)]
@@ -3070,7 +3094,7 @@ pub struct Server {
 
 impl Default for Server {
     fn default() -> Self {
-        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), advertise: true, name: String::new(), other: BTreeMap::new() }
+        Server { bind: "127.0.0.1".into(), port: 8080, auto_start: false, allowed_origins: vec![], interfaces: BTreeMap::new(), trp_api: String::new(), auth: Auth::default(), tls: None, hostname: String::new(), advertise: true, name: String::new(), mac_icon: MacIcon::default(), other: BTreeMap::new() }
     }
 }
 
@@ -7139,7 +7163,8 @@ mod tests {
         let e = Config::from_json(r#"{ "systems": [{ "shortName": "a", "type": "p26" }] }"#).unwrap_err().to_string();
         assert!(e.contains("p26") && e.contains("smartnet"), "names the value and the choices: {e}");
         let c = Config::from_json(r#"{ "sources": [{ "type": "RTLSDR", "serial": "", "centerHz": 0, "rateHz": 2.4e6, "ppm": 0 }], "log": { "level": "Warn", "frequencyFormat": "MHz", "talkgroupDisplayFormat": "ID_TAG" },
-            "server": { "interfaces": { "city": { "port": 8090, "access": "Control" } } } }"#).unwrap();
+            "server": { "macIcon": "Dock", "interfaces": { "city": { "port": 8090, "access": "Control" } } } }"#).unwrap();
+        assert_eq!((c.server.mac_icon, c.server.mac_icon.in_dock(), c.server.mac_icon.in_menu_bar()), (MacIcon::Dock, true, false));
         assert!(matches!(c.sources[0].kind, SourceKind::Rtlsdr { .. }));
         assert_eq!((c.log.level, c.log.frequency_format, c.log.talkgroup_display_format), (crate::log::Level::Warning, crate::log::FrequencyFormat::Mhz, crate::log::TalkgroupFormat::IdTag));
         assert_eq!(c.server.interfaces["city"].access, ApiAccess::Control);

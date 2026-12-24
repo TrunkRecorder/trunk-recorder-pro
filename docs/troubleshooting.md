@@ -61,8 +61,8 @@ once, give each its own config and port (`--config`, `--port`).
 ### macOS says it can't be opened
 
 Until releases are signed with an Apple Developer ID, macOS blocks the first launch. Open the app
-once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app has no
-Dock icon: it opens its interface in your browser.
+once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app opens
+its interface in your browser, and its icon is in the menu bar.
 
 ### Windows warns about an unrecognised app
 
