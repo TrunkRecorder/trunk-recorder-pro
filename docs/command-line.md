@@ -319,7 +319,7 @@ settings (`suggest`) and how long it took.
 | `--rate Hz` | 2400000 | Sample rate |
 | `--buflen n` `--buffers n` | 0 (the driver's) | The RTL-SDR's USB transfer size and transfers in flight, as for [`capture`](#capture) |
 | `--radio json` | | Survey this radio instead of an RTL-SDR: a source as in the config (`'{"type":"bladerf",…}'`) |
-| `--freqs MHz,…` | | Don't scan: listen to just these frequencies, each probed, and say which of a system's sites are heard here |
+| `--freqs list` | | Don't scan: listen to just these frequencies, commas between, each in MHz (under 10 000) or Hz, each probed, and say which of a system's sites are heard here |
 | `--type t` | | With `--freqs`: look for only this protocol (`p25`, `smartnet`, `edacs`, `dmr` or `nxdn`), with its receivers only |
 | `--listen s` | by `--type` | With `--freqs`: how many seconds to listen to each |
 | `<capture>` `--center` `--format` | format from the extension | Look at a capture instead of scanning with a dongle. `--center` is required, and `--rate` is the capture's. An unknown `--format` is refused |

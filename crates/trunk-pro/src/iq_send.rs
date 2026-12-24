@@ -145,17 +145,22 @@ fn protocol_of(meta: &Value) -> String {
 }
 
 /// `f`, tried up to [`TRIES`] times: 1 s after the first failure, twice as long after each.
-fn with_retries<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+fn with_retries<T>(f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    tried(f, std::thread::sleep)
+}
+
+/// [`with_retries`], waiting by `wait` before each try but the first.
+fn tried<T>(mut f: impl FnMut() -> Result<T, String>, mut wait: impl FnMut(Duration)) -> Result<T, String> {
     let mut waits = trunk_app::backoff::Backoff::doubling(Duration::from_secs(1), Duration::MAX);
-    let mut last = String::new();
-    for _ in 0..TRIES {
-        match f() {
-            Ok(v) => return Ok(v),
-            Err(e) => last = e,
+    let mut answer = f();
+    for _ in 1..TRIES {
+        if answer.is_ok() {
+            break;
         }
-        std::thread::sleep(waits.failed(Duration::ZERO));
+        wait(waits.failed(Duration::ZERO));
+        answer = f();
     }
-    Err(last)
+    answer
 }
 
 fn send(dir: &Path, s: &mut SendState) -> Result<(), String> {
@@ -265,6 +270,17 @@ mod tests {
     fn progress_counts_parts_and_whole_files() {
         let s = SendState { files: vec![SendFile { bytes: PART_BYTES * 2 + 5, parts: 1, ..Default::default() }, SendFile { bytes: 100, done: true, ..Default::default() }], ..Default::default() };
         assert_eq!(s.progress(), (PART_BYTES + 100, PART_BYTES * 2 + 105));
+    }
+
+    /// A wait is always before another try: none after the last failure, or once it works.
+    #[test]
+    fn a_wait_is_always_before_another_try() {
+        for works_at in 1..=TRIES + 1 {
+            let (mut n, mut waited) = (0, Vec::new());
+            let got = tried(|| { n += 1; if n == works_at { Ok(n) } else { Err(format!("failure {n}")) } }, |d| waited.push(d.as_secs()));
+            assert_eq!(got, if works_at <= TRIES { Ok(works_at) } else { Err(format!("failure {TRIES}")) });
+            assert_eq!(waited, (0..works_at.min(TRIES) - 1).map(|k| 1 << k).collect::<Vec<u64>>(), "works at try {works_at}");
+        }
     }
 
     #[test]

@@ -114,15 +114,27 @@ pub fn range_of(text: &str) -> Option<HzRange> {
 /// Ranges as typed, commas between ([`range_of`]): the ranges, in order and each once, and the
 /// parts that aren't one, as typed.
 pub fn ranges_of(text: &str) -> (Vec<HzRange>, Vec<String>) {
-    let (mut ranges, mut bad) = (Vec::new(), Vec::new());
+    listed(text, range_of)
+}
+
+/// Frequencies as typed, commas between, each as [`hz_of`] reads it (`851.0125,852500000`): in Hz,
+/// in order and each once, and the parts that aren't one, as typed.
+pub fn freqs_of(text: &str) -> (Vec<f64>, Vec<String>) {
+    listed(text, |f| hz_of(f.parse().ok()?))
+}
+
+/// What's typed with commas between, each part as `read` reads it: in order and each once, and the
+/// parts it can't, as typed.
+fn listed<T: PartialEq>(text: &str, read: impl Fn(&str) -> Option<T>) -> (Vec<T>, Vec<String>) {
+    let (mut out, mut bad) = (Vec::new(), Vec::new());
     for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        match range_of(part) {
-            Some(r) if !ranges.contains(&r) => ranges.push(r),
+        match read(part) {
+            Some(x) if !out.contains(&x) => out.push(x),
             Some(_) => {}
             None => bad.push(part.to_string()),
         }
     }
-    (ranges, bad)
+    (out, bad)
 }
 
 /// A cell's number.
@@ -372,6 +384,14 @@ mod tests {
     fn a_frequency_is_mhz_under_ten_thousand() {
         assert_eq!([hz_of(147.0), hz_of(452.275), hz_of(9_999.0), hz_of(154_430_000.0)], [Some(147e6), Some(452_275_000.0), Some(9_999e6), Some(154_430_000.0)]);
         assert_eq!([hz_of(0.0), hz_of(-1.0), hz_of(f64::NAN)], [None, None, None]);
+        // A list of them (`survey --freqs`), and the ends of a range (`--ranges`), are read the same.
+        for (typed, hz) in [("851.0125", 851_012_500.0), ("851012500", 851_012_500.0), ("9999", 9_999e6), ("0.53", 530_000.0)] {
+            assert_eq!(freqs_of(typed), (vec![hz], vec![]), "{typed}");
+            assert_eq!(range_of(&format!("{typed}-99999999999")).map(|r| r.lo_hz), Some(hz), "{typed}");
+        }
+        let bad = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(freqs_of("851.0125, 852500000,,851012500"), (vec![851_012_500.0, 852_500_000.0], vec![]));
+        assert_eq!(freqs_of("851.0125,85l.5,-3,NaN"), (vec![851_012_500.0], bad(&["85l.5", "-3", "NaN"])));
     }
 
     #[test]
