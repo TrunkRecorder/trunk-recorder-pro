@@ -310,13 +310,18 @@ in the store.
 
 ## EDACS
 
-EDACS Standard and Networked sites (GE / Ericsson / Harris), with analog FM and ProVoice voice.
-Extended Addressing (EA) sites aren't decoded yet.
+EDACS Standard, Networked and Extended Addressing (EA) sites (GE / Ericsson / Harris), with analog FM
+and ProVoice voice. EA is new and hasn't been tried on a live site yet.
 
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `lcnTableHz` | ✓ | `{}` | object | The site's channel list: LCN (1–25) → frequency, Hz, `{ "1": 856187500, "3": 857712500 }`. RadioReference lists each site's channels with their LCNs |
 | `esk` | | `false` | boolean | The system scrambles its control channel with ESK 0xA0 (some Harris systems): its messages don't decode without it |
+| `extendedAddressing` | | `false` | boolean | The site uses Extended Addressing (EA): 16-bit talkgroups, 20-bit radio IDs, and control channel messages laid out another way |
+
+An EA site read as a Standard one still shows calls, but they're all analog and on the wrong channels. The
+control channel doesn't say outright which it is, so it's a setting. When a site looks like an EA one the
+log says so, once. LCNs learned from the air with the setting the other way are not used.
 
 The control channel grants each call a channel number (LCN) and says whether its voice is analog
 or ProVoice; `lcnTableHz` turns the number into a frequency. Every frequency of the site (its
@@ -341,7 +346,7 @@ says which carrier and slot each call is on. Its calls are recorded when the spe
 set up, else followed: see [TETRA](../guides/tetra.md#recording-voice-the-codecs-tables).
 
 Groups are AFS numbers, written in decimal in the talkgroup file (RadioReference's DEC column:
-AFS 03-091 is 457); radios are logical IDs (LIDs). A talkgroup marked `DE` (digital, encrypted) is
+AFS 03-091 is 457); radios are logical IDs (LIDs). An EA site's are plain numbers. A talkgroup marked `DE` (digital, encrypted) is
 skipped as encrypted. ProVoice is decoded with the same vocoder as P25 Phase 1 (IMBE); the call JSON
 says `"audio_type": "digital"`, analog calls `"analog"`.
 

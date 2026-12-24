@@ -11,6 +11,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
   instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
   recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
+- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
+  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
+  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
+  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Made
+  from the published message layouts and tested on synthesized signals, not on a live site yet.
 
 ### Changed
 

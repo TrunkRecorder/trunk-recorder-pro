@@ -3903,7 +3903,7 @@
                             "ltr",
                             "tetra"
                           ],
-                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
+                          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard, Networked or Extended Addressing site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
                         },
                         {
                           "type": "null"
@@ -10504,6 +10504,10 @@
         "esk": {
           "type": "boolean",
           "description": "EDACS: the system scrambles its control channel with ESK 0xA0."
+        },
+        "extendedAddressing": {
+          "type": "boolean",
+          "description": "EDACS: the site uses Extended Addressing (EA): its control channel's messages are laid out another way."
         }
       },
       "required": [
@@ -12371,7 +12375,7 @@
             "ltr",
             "tetra"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard, Networked or Extended Addressing site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
         },
         "listenS": {
           "type": "number"
@@ -12852,7 +12856,7 @@
             "ltr",
             "tetra"
           ],
-          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
+          "description": "\"smartnet\": a Motorola SmartNet / SmartZone control channel (voice P25 or analog FM). \"dmr\": a trunked DMR site (Capacity Plus, Capacity Max, Connect Plus, Tier III); every control channel and `dmrChannelsHz` frequency is watched. \"nxdn\": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed); every control channel and `nxdnChannelsHz` frequency is watched. \"edacs\": an EDACS Standard, Networked or Extended Addressing site (voice analog FM or ProVoice); `lcnTableHz` is its channel list. \"ltr\": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a control channel is watched; `lcnTableHz` names their LCNs (else learned from the air). \"tetra\": a TETRA trunked mode site; its calls are recorded when the speech codec's tables are set up, else followed."
         },
         "nxdnType": {
           "type": "string",

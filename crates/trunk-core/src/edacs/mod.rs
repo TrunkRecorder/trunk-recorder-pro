@@ -1,5 +1,6 @@
 //! EDACS (Enhanced Digital Access Communications System: GE, then Ericsson,
-//! then Harris) Standard and Networked sites, and their ProVoice digital voice.
+//! then Harris) Standard, Networked and Extended Addressing sites, and their ProVoice
+//! digital voice.
 //!
 //! ```text
 //! control channel IQ → 9600 baud 2FSK → framer (sync, 3× vote, BCH) → Parser → trunk::Message
@@ -171,7 +172,7 @@ pub(crate) mod tests {
 
     #[test]
     fn iq_to_grant() {
-        let cfg = EdacsConfig { lcns: [(1, 856_187_500), (3, 857_712_500)].into_iter().collect(), esk: false };
+        let cfg = EdacsConfig { lcns: [(1, 856_187_500), (3, 857_712_500)].into_iter().collect(), ..Default::default() };
         let mut bits = Vec::new();
         for k in 0..12 {
             let (m1, m2) = match k {
@@ -261,16 +262,20 @@ pub(crate) mod tests {
 
     /// Wideband IQ: an EDACS control channel granting a call on LCN 3, and
     /// the call's voice there — ProVoice, or analog FM (a 1 kHz tone) — makes
-    /// a recorded call of that kind. `seed`: the noise's.
-    fn engine_call(digital: bool, seed: u64) -> crate::trunk::Concluded {
+    /// a recorded call of that kind. `extended`: an EA site's messages; `seed`: the noise's.
+    fn engine_call(digital: bool, extended: bool, seed: u64) -> crate::trunk::Concluded {
         use crate::trunk::{Engine, EngineConfig, Event, SiteConfig, SourceConfig, SystemConfig};
         let (fs, center) = (240_000.0, 857_025_000.0);
         let (cc_hz, vc_hz) = (857_000_000.0, 857_062_500.0);
-        let cfg = EdacsConfig { lcns: [(1, cc_hz as u64), (3, vc_hz as u64)].into_iter().collect(), esk: false };
+        let cfg = EdacsConfig { lcns: [(1, cc_hz as u64), (3, vc_hz as u64)].into_iter().collect(), extended, ..Default::default() };
         // 2.4 s of control channel: the site, then the grant and updates while the call goes on.
         let mut cc_bits = Vec::new();
         for k in 0..80 {
             let (m1, m2) = match k {
+                10 if extended => parser::ea_group_call(457, 4321, 3, digital, false, false),
+                11..=60 if extended && k % 2 == 0 => parser::ea_group_call(457, 4321, 3, digital, false, true),
+                _ if extended && k % 2 == 0 => parser::ea_system(0x1234, 1),
+                _ if extended => parser::ea_site_id(2, 1),
                 0..=9 => parser::site_id(2, 1),
                 10 => parser::group_grant(457, 4321, 3, digital, false),
                 11..=60 if k % 2 == 0 => parser::group_update(457, 3, digital),
@@ -325,8 +330,8 @@ pub(crate) mod tests {
 
     #[test]
     fn engine_records_a_provoice_call() {
-        for seed in SEEDS {
-            let k = engine_call(true, seed);
+        for (seed, extended) in SEEDS.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let k = engine_call(true, extended, seed);
             assert!(k.call.voice == crate::trunk::Voice::ProVoice && k.call.talkgroup == 457 && k.call.freq_hz == 857_062_500, "seed {seed}: {:?}", k.call);
             assert_eq!(k.call.sources.first().map(|s| s.src), Some(4321), "seed {seed}");
             let secs = k.audio.len() as f64 / 8000.0;
@@ -337,7 +342,7 @@ pub(crate) mod tests {
     #[test]
     fn engine_records_an_analog_call() {
         for seed in SEEDS {
-            let k = engine_call(false, seed);
+            let k = engine_call(false, false, seed);
             assert!(k.call.voice == crate::trunk::Voice::Fm && k.call.talkgroup == 457, "seed {seed}: {:?}", k.call);
             let secs = k.audio.len() as f64 / 8000.0;
             assert!(secs > 1.0, "seed {seed}: {secs:.2} s of audio");

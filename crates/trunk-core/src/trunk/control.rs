@@ -55,7 +55,7 @@ pub enum Protocol {
     Dmr(dmr::DmrConfig),
     /// Every control channel (and [`nxdn::trunking::NxdnConfig::channels`]) is watched.
     Nxdn(nxdn::trunking::NxdnConfig),
-    /// EDACS Standard / Networked: the site's channel list.
+    /// EDACS Standard, Networked or Extended Addressing: the site's channel list.
     Edacs(edacs::EdacsConfig),
     /// LTR Standard, LTR-Net or Passport: every repeater (and [`ltr::LtrConfig::lcn_table`]'s) is watched.
     Ltr(ltr::LtrConfig),

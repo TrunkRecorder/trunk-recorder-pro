@@ -214,6 +214,7 @@ Site.dmrChannelsHz array
 Site.enabled boolean
 Site.esk boolean
 Site.expect object
+Site.extendedAddressing boolean
 Site.id number
 Site.lcnTableHz object
 Site.modulation string

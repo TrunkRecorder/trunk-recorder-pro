@@ -1519,6 +1519,9 @@ pub struct Site {
     /// EDACS: the system scrambles its control channel with ESK 0xA0.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub esk: bool,
+    /// EDACS: the site uses Extended Addressing (EA): its control channel's messages are laid out another way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub extended_addressing: bool,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -1726,7 +1729,7 @@ choice! {
         Smartnet = "smartnet",
         Dmr = "dmr",
         Nxdn = "nxdn",
-        /// EDACS Standard or Networked (analog and ProVoice voice).
+        /// EDACS Standard, Networked or Extended Addressing (analog and ProVoice voice).
         Edacs = "edacs",
         /// LTR Standard, LTR-Net or Passport (analog voice; every repeater listed).
         Ltr = "ltr",
@@ -2042,7 +2045,7 @@ impl Site {
     pub fn edacs(&self) -> trunk_core::edacs::EdacsConfig {
         let mut lcns = self.lcn_table::<u8>();
         lcns.retain(|l, &mut f| (1..=25).contains(l) && f > 0);
-        trunk_core::edacs::EdacsConfig { lcns, esk: self.esk }
+        trunk_core::edacs::EdacsConfig { lcns, esk: self.esk, extended: self.extended_addressing }
     }
 
     /// The LTR settings: `lcnTableHz` is the site's channel list (LCNs 1–20; Passport's up to 2047),
@@ -2143,6 +2146,7 @@ impl Default for Site {
             nxdn_channels_hz: vec![],
             ran: None,
             esk: false,
+            extended_addressing: false,
             other: BTreeMap::new(),
         }
     }
@@ -6027,13 +6031,16 @@ mod tests {
         assert!(s.is_edacs());
         let e = s.sites[0].edacs();
         assert_eq!(e.lcns.into_iter().collect::<Vec<_>>(), [(1, 856_187_500), (3, 857_712_500), (4, 854_137_500)], "LCN 30 isn't a channel");
-        assert!(!e.esk);
+        assert!(!e.esk && !e.extended);
         assert!(s.sites[0].watched_channels(s).contains(&857_712_500.0));
         let back: System = serde_json::from_str(&serde_json::to_string(s).unwrap()).unwrap();
         assert_eq!(&back, s);
         assert_eq!(c.problem(), None);
         let ec = c.engine_config(0.0, &Default::default());
         assert!(matches!(ec.systems[0].sites[0].protocol, trunk_core::trunk::Protocol::Edacs(_)));
+        c.systems[0].sites[0].extended_addressing = true;
+        assert!(c.systems[0].sites[0].edacs().extended);
+        assert_eq!(serde_json::to_value(&c.systems[0]).unwrap()["sites"][0]["extendedAddressing"], true);
         // No channel list: nothing to follow calls with.
         c.systems[0].sites[0].lcn_table_hz.clear();
         assert!(c.problem().unwrap().contains("channel list"), "{:?}", c.problem());
