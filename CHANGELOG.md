@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Changed
+
+- **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
+  long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
+
 ## [0.8.3] — 2026-12-24
 
 What a scan or the recorder discovers can be set up as a system from the list, a site at a time. The Mac app has a menu
@@ -52,8 +57,6 @@ doesn't work, and all systems at once does. **For app makers:** what to change i
 - **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
   after that, in place of a plain folder. The README, license and third-party notices are now inside the app
   (`Contents/Resources`).
-- **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
-  long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
 
 ### Fixed
 
