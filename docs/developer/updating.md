@@ -64,6 +64,10 @@ row's `origin`, each `{ kind, name, at }` as a talkgroup's `origin` is. An app t
 `{ "kind": "edited", "at": <now, Unix seconds> }`, or takes it out: left as it was, the next update from that source may
 replace the name.
 
+**client.js: the address is `socketUrl(host, { secure, token, deflate })` (optional).** For a `Connection` of your own, in place
+of putting `/api/ws?deflate=1` together. `rec.unitName` now names radios exactly as the recorder does: spaces around a
+row's unit don't matter, and a regular expression the recorder refuses (a lookahead, a back reference) names nothing.
+
 **`found` lists less of your own, in whole Hz.** Nothing has to change. An ordinary scan no longer lists a voice or
 conventional channel the config has, or one its systems granted or announced (control channels still are). `freqHz` is
 always whole Hz, an air-band channel's too (`118008333`), so it is the key its codes have in `heard`. A frequency heard

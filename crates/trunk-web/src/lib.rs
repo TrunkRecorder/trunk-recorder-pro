@@ -377,6 +377,12 @@ pub fn calls_page(calls: &str, query: &str) -> String {
     serde_json::to_string(&page_of(&calls, &q, &names)).unwrap_or_default()
 }
 
+/// The interface API version this recorder's `hello` says ([`trunk_app::protocol::INTERFACE_API`]).
+#[wasm_bindgen]
+pub fn interface_api() -> u32 {
+    trunk_app::protocol::INTERFACE_API
+}
+
 #[wasm_bindgen]
 pub fn survey_bands() -> String {
     trunk_app::survey::bands_json().to_string()

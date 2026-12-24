@@ -15,7 +15,7 @@ import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
 import { InterfaceSetupPanel } from "./Interfaces.tsx";
-import { UserPasskeys } from "./Passkeys.tsx";
+import { day, UserPasskeys } from "./Passkeys.tsx";
 import type { ApiAccess, Config, EngineStatus, FromRecorder, Phase, PlatformInfo, Reach, TgRow, ToRecorder } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -176,7 +176,7 @@ test("Access: each user's passkeys by name, to remove; Add passkey for this brow
   const html = renderToString(<AccessSection c={c} />);
   assert.match(text(html), /luke .*Mac Safari .*iPhone .*Add passkey .*kiosk .*Wall tablet/);
   // Each passkey's day beside its name: one added unnoticed (a stolen session's) shows when.
-  const added = (t: number) => new Date(t * 1000).toLocaleDateString();
+  const added = day;
   for (const [name, t] of [["Mac Safari", 1_763_200_000], ["iPhone", 1_763_300_000], ["Wall tablet", 1_763_200_000]] as const) assert.ok(text(html).includes(`${name} ${added(t)}`), `${name}: ${added(t)}`);
   assert.equal(html.match(/>Add passkey</g)?.length, 1, "only for luke, signed in here");
   for (const l of ["Remove luke's passkey Mac Safari", "Remove luke's passkey iPhone", "Remove kiosk's passkey Wall tablet", "Remove luke's token", "Remove kiosk's token"]) assert.match(html, new RegExp(`aria-label="${l.replace("'", "&#x27;")}"`), l);
@@ -217,7 +217,7 @@ const NAME_BUTTON = /<button type="button" class="btn ghost small" title="Signed
 
 test("Top bar: the signed-in name opens their passkeys where passkeys work, any role, and Sign out everywhere; nothing passkey-related elsewhere or signed out", async () => {
   setView("overview");
-  const added = new Date(1_763_200_000_000).toLocaleDateString();
+  const added = day(1_763_200_000);
   // View, signed in, passkeys work here: the name opens them; Sign out beside it.
   await helloSession(redacted(), "listen", "kiosk", true, false, [{ id: "AQID", name: "Wall tablet", created: 1_763_200_000 }]);
   let html = renderToString(<App />);

@@ -130,6 +130,7 @@ import { allModes, modeInfo } from "./modes.ts";
 import { editedNow, nameSite } from "./origins.ts";
 import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
+import { dateAt } from "./fmt.ts";
 
 /** A slider's step for a range: tenths for a short one, whole numbers, half minutes for a long one. */
 const stepFor = (min: number, max: number) => (max - min <= 10 ? 0.1 : max - min <= 300 ? 1 : max - min <= 1200 ? 10 : 30);
@@ -138,6 +139,16 @@ const stepFor = (min: number, max: number) => (max - min <= 10 ? 0.1 : max - min
 function LimitSlider(props: { at: Limited; label: string; value: number | undefined; fallback?: number; placeholder?: string; disabled?: boolean; onChange: (v: number | undefined) => void }) {
   const [min, max] = range(props.at);
   return <SliderNumber min={min} max={max} step={stepFor(min, max)} label={props.label} value={props.value} fallback={props.fallback} placeholder={props.placeholder} disabled={props.disabled} onChange={props.onChange} />;
+}
+
+/** The ends of a kind of radio's gain in dB, as the recorder's table has them (SOURCE_KINDS), for its slider; and in words. */
+function gainEnds(kind: "rtlsdr" | "usrp" | "bladerf"): { min: number; max: number } {
+  const [min, max] = SOURCE_KINDS[kind].gainDb!;
+  return { min, max };
+}
+function gainText(kind: "rtlsdr" | "usrp" | "bladerf"): string {
+  const { min, max } = gainEnds(kind);
+  return min < 0 ? `−${-min} to ${max}` : `${min}–${max}`;
 }
 
 /** What an import left to do at a setup field (see todo.ts), or undefined. */
@@ -652,7 +663,7 @@ function HeardRow(props: { rows: Channel[]; heard: HeardCode[]; linked: boolean;
       <td colSpan={props.span}>
         <span className="muted small">Heard:</span>
         {shown.map((h) => (
-          <span key={h.code} className="heard-code" title={`Last heard ${new Date(h.lastMs).toLocaleString()}`}>
+          <span key={h.code} className="heard-code" title={`Last heard ${dateAt(h.lastMs / 1000, true, true)}`}>
             <span className="mono">{mode === "fm" && h.code ? <ToneName code={h.code} freqHz={props.rows[0].freqHz} /> : label(h.code)}</span>
             {h.calls > 0 && <Fig v={h.calls} u={h.calls === 1 ? "call" : "calls"} />}
             {h.skipped > 0 && <Fig v={h.skipped} u="not recorded" level="warn" />}
@@ -1668,9 +1679,9 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           }
         >
           {src.type === "rtlsdr" && (
-            <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : "0–49.6"} info="Most dongles: 0–49.6 in steps (0.9, 1.4, 2.7 … 49.6); the nearest is used.">
+            <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : gainText("rtlsdr")} info="Most dongles: 0–49.6 in steps (0.9, 1.4, 2.7 … 49.6); the nearest is used.">
               <div className="row">
-                <SliderNumber gain min={0} max={49.6} step={0.1} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => v !== undefined && edit((x) => x.type === "rtlsdr" && void (x.gainDb = v))} />
+                <SliderNumber gain {...gainEnds("rtlsdr")} step={0.1} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => v !== undefined && edit((x) => x.type === "rtlsdr" && void (x.gainDb = v))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "rtlsdr" && void (x.agc = v))} />
               </div>
             </Field>
@@ -1686,17 +1697,17 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
             </>
           )}
           {src.type === "usrp" && (
-            <Field label="Gain, dB" hint={src.agc ? "AGC: B2xx and E3xx only" : "B200/B210: 0–76"}>
+            <Field label="Gain, dB" hint={src.agc ? "AGC: B2xx and E3xx only" : `B200/B210: ${gainText("usrp")}`}>
               <div className="row">
-                <SliderNumber gain min={0} max={76} step={0.5} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.gainDb = v || 0))} />
+                <SliderNumber gain {...gainEnds("usrp")} step={0.5} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.gainDb = v || 0))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "usrp" && void (x.agc = v))} />
               </div>
             </Field>
           )}
           {src.type === "bladerf" && (
-            <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : "bladeRF 2.0: about −15 to 60"}>
+            <Field label="Gain, dB" hint={src.agc ? "Fixed usually works better" : `bladeRF 2.0: about ${gainText("bladerf")}`}>
               <div className="row">
-                <SliderNumber gain min={-15} max={60} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.gainDb = v ?? 0))} />
+                <SliderNumber gain {...gainEnds("bladerf")} label="Gain, dB" value={src.gainDb} disabled={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.gainDb = v ?? 0))} />
                 <Toggle label="AGC" checked={src.agc} onChange={(v) => edit((x) => x.type === "bladerf" && void (x.agc = v))} />
               </div>
             </Field>

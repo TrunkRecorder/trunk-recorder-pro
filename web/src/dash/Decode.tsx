@@ -6,12 +6,12 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState } from "../controller.ts";
-import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, type Line } from "../charts.tsx";
-import { compact, num, signed } from "../fmt.ts";
+import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, levelOf, type Line } from "../charts.tsx";
+import { compact, num, signed, hex } from "../fmt.ts";
 import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
 import { modeInfo } from "../modes.ts";
-import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, type DashSite, type DashSystem, type Usual } from "./data.ts";
-import { hex, Neighbours, Patches, WatchedSites } from "./Systems.tsx";
+import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, ZONES, type DashSite, type DashSystem, type Usual } from "./data.ts";
+import { Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
 import { TableWrap } from "../scrollRow.tsx";
 
@@ -34,9 +34,6 @@ export function voiceBadPct(scopes: string[], sinceS = 600): number | null {
   const n = recentSum(voiceKeys(scopes, "frames"), sinceS) ?? 0;
   return n > 0 ? (100 * (recentSum(voiceKeys(scopes, "bad"), sinceS) ?? 0)) / n : null;
 }
-
-/** How a bad-frame share reads. */
-export const badLevel = (p: number | null) => (p === null ? "" : p < 2 ? "ok" : p < 8 ? "warn" : "bad");
 
 /** The voice quality strip's scale: 20% bad frames is the darkest. */
 export const BAD_MAX = 20;
@@ -206,9 +203,9 @@ function DecodeCard({ s, x, site, usual, freqs, opens }: { s: AppState; x: DashS
           label="Voice lost"
           value={vbad === null ? "—" : num(vbad, 1)}
           unit={vbad === null ? undefined : "%"}
-          level={vbad === null ? undefined : vbad >= 8 ? "bad" : vbad >= 2 ? "warn" : undefined}
+          level={levelOf(vbad, ZONES.voiceLost)}
           sub={vf > 0 ? <Figs inline items={[{ k: "Bits fixed", v: num(ve / vf, 1), u: "/frame", title: "Bit errors corrected per voice frame" }]} /> : undefined}
-          hint={vf > 0 ? "Unusable voice frames, 10 min; under 2% is clean" : "No digital voice in the last 10 min"}
+          hint={vf > 0 ? `Unusable voice frames, 10 min; under ${ZONES.voiceLost[0]}% is clean` : "No digital voice in the last 10 min"}
         />}
       </div>
       {freqs && freqs.length > 0 && (
@@ -291,7 +288,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                     <td className="mono">{placeText(c.freqHz)}</td>
                     <td>{channelWhat(c)}</td>
                     <td className="mono">
-                      <span className={`snr ${c.snrDb >= 15 ? "ok" : c.snrDb >= 8 ? "warn" : "bad"}`}>{num(c.snrDb, 0)} dB</span>
+                      <span className={`snr ${levelOf(c.snrDb, ZONES.snr) ?? ""}`}>{num(c.snrDb, 0)} dB</span>
                     </td>
                     {squelch && (
                       <td className="mono">
@@ -405,7 +402,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
                       <td className="mono">{r.freqError !== null ? `${signed(r.freqError, 0)} Hz` : "—"}</td>
                       <td className="mono">{r.clean !== null ? `${num(r.clean, 0)}%` : "—"}</td>
                       <td className="mono">
-                        <span className={`snr ${badLevel(r.badPct)}`} title={`${num(r.errPerFrame, 1)} bit errors fixed per frame`}>{r.badPct === null ? "—" : `${num(r.badPct, 1)}%`}</span>
+                        <span className={`snr ${levelOf(r.badPct, ZONES.voiceLost) ?? ""}`} title={`${num(r.errPerFrame, 1)} bit errors fixed per frame`}>{r.badPct === null ? "—" : `${num(r.badPct, 1)}%`}</span>
                       </td>
                       <td className="spark-cell">
                         <HeatStrip v={r.hourly} ramp="hot" max={BAD_MAX} title={(i) => `${r.hourly.length - i} h ago: ${r.hourly[i] === null ? "no calls" : `${r.hourly[i]}% lost`}`} />
@@ -467,7 +464,7 @@ export function SiteIdentityLine(props: { kind: DashSystem["kind"]; st: SiteStat
             .map((f): [string, ReactNode] => [f.label, f.key === "site" && kind === "p25" ? siteNumber(id) : f.hex ? (id[f.key] == null ? null : hex(id[f.key])) : id[f.key]]),
           ...(code
             ? ([
-                ["Sys code", code.code.toString(16).toUpperCase().padStart(4, "0"), "System Identity Code, from the control channel"],
+                ["Sys code", hex(code.code, 4), "System Identity Code, from the control channel"],
                 ["Model", code.model, "Network model: how the code splits between network and site"],
                 ["Category", code.category, "Which category of radio may use the site"],
               ] as [string, ReactNode, string][])

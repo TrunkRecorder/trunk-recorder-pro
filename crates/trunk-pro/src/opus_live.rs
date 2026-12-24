@@ -9,8 +9,7 @@
 //! The frame a connection gets is binary type 3 ([`Frame::Opus`]):
 //! `[3][u16 system][u32 call][u32 talkgroup][u16 n]` then `n` of `[u16 length][Opus packet]`, little-endian,
 //! each packet 20 ms of the call (8 kHz, mono, one Opus frame). The PCM frame (type 2,
-//! [`trunk_app::session::audio_frame`]) carries the same ids, so a client keeps its per-call state
-//! whichever it is sent.
+//! [`trunk_app::session::audio_frame`]) starts the same ([`Frame::audio`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -84,11 +83,7 @@ fn pack(system: u16, call_id: u32, talkgroup: u32, packets: &[Vec<u8>]) -> Vec<u
     if packets.is_empty() {
         return Vec::new();
     }
-    let mut frame = Vec::with_capacity(13 + packets.iter().map(|p| 2 + p.len()).sum::<usize>());
-    frame.push(Frame::Opus as u8);
-    frame.extend_from_slice(&system.to_le_bytes());
-    frame.extend_from_slice(&call_id.to_le_bytes());
-    frame.extend_from_slice(&talkgroup.to_le_bytes());
+    let mut frame = Frame::Opus.audio(system, call_id, talkgroup, 2 + packets.iter().map(|p| 2 + p.len()).sum::<usize>());
     frame.extend_from_slice(&(packets.len().min(u16::MAX as usize) as u16).to_le_bytes());
     for p in packets.iter().take(u16::MAX as usize) {
         frame.extend_from_slice(&(p.len() as u16).to_le_bytes());

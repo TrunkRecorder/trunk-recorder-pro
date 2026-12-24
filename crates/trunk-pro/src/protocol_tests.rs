@@ -18,6 +18,7 @@ use trunk_core::dsp::iq_slice::IqSlice;
 use trunk_core::Complex32;
 
 const SCHEMA: &str = include_str!("../../../docs/api/protocol.schema.json");
+const README: &str = include_str!("../../../docs/api/README.md");
 
 fn schema() -> Value {
     serde_json::from_str(SCHEMA).expect("protocol.schema.json")
@@ -895,6 +896,34 @@ fn the_fates_protocol_ts_names_are_the_recorders() {
     assert_eq!(survey, kinds);
 }
 
+/// client.js's table `name` (`export const NAME = { key: number, … };`, comments in it or not).
+fn client_table(name: &str) -> Vec<(String, u64)> {
+    let js = include_str!("../../../docs/api/client.js");
+    let (_, rest) = js.split_once(&format!("export const {name} = {{")).unwrap_or_else(|| panic!("client.js has no {name}"));
+    let body: String = rest.split_once("};").unwrap().0.lines().map(str::trim).filter(|l| !l.starts_with("/*")).collect();
+    body.split(',').filter_map(|e| e.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().parse().unwrap())).collect()
+}
+
+/// Why a connection closed and what a binary message is, as client.js and the README have them, are
+/// the recorder's: each one's name and number, none missing, none extra.
+#[test]
+fn close_codes_and_frame_types_are_the_recorders() {
+    use trunk_app::protocol::{Closing, Frame};
+    let closings: Vec<_> = Closing::ALL.iter().map(|c| (c.reason().to_string(), u64::from(c.code()))).collect();
+    assert_eq!(client_table("CLOSING"), closings, "client.js's CLOSING");
+    // (What `closedWhy` may say, as TypeScript is told it.)
+    let why: Vec<_> = closings.iter().map(|(r, _)| format!("\"{r}\"")).chain(["\"lost\"".into()]).collect();
+    assert!(include_str!("../../../docs/api/client.js").contains(&format!("@typedef {{{}}} ClosedWhy", why.join(" | "))), "client.js's ClosedWhy");
+    let table: Vec<_> = README.lines().filter_map(|l| {
+        let mut cells = l.strip_prefix("| `4")?.split('|');
+        let code = format!("4{}", cells.next()?.trim().trim_end_matches('`'));
+        Some((cells.next()?.trim().trim_matches('`').to_string(), code.parse::<u64>().ok()?))
+    }).collect();
+    assert_eq!(table, closings, "the README's table of close codes");
+    let camel = |f: &Frame| { let n = format!("{f:?}"); n[..1].to_lowercase() + &n[1..] };
+    assert_eq!(client_table("FRAME"), Frame::ALL.iter().map(|f| (camel(f), *f as u64)).collect::<Vec<_>>(), "client.js's FRAME");
+}
+
 /// The event feed's kinds and a problem's kinds, as protocol.ts unions them, are the recorder's:
 /// each member's `kind` (a const, or an enum of several), none missing, none extra.
 #[test]
@@ -936,6 +965,9 @@ fn the_event_and_problem_kinds_in_protocol_ts_are_the_recorders() {
     let named: BTreeSet<String> = whats.iter().map(What::kind).collect();
     assert_eq!(named.len(), whats.len(), "one of each");
     assert_eq!(kinds("ProblemWhat"), named);
+    // (And the README's tables of problems have each.)
+    let undocumented: Vec<_> = named.iter().filter(|k| !README.lines().any(|l| l.starts_with("| ") && l.contains(&format!("`{k}`")))).collect();
+    assert_eq!(undocumented, Vec::<&String>::new(), "not in docs/api/README.md's tables of problems");
 }
 
 /// What the interface sends is what the server reads (the shapes, as the docs give them).

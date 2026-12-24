@@ -151,7 +151,10 @@ organization) and `community` for everyone else's.
 
 `api` is a promise about two things: client.js's calls and the names in `hello.capabilities`. The raw
 WebSocket messages under them can change between releases, and client.js changes with them, so an
-interface that loads the recorder's own `/api/client.js` (never a copy of its own) keeps working.
+interface that loads the recorder's own `/api/client.js` (never a copy of its own) keeps working. It
+doesn't cover `rec.on("<a message's type>", …)`, which hands you the messages as they are: one that's removed
+stops firing, and `api` stays the same (`quit`'s went when [close codes](../api/README.md#why-a-connection-closed)
+took its place; `rec.exited` is as it was). [Updating](../developer/updating.md) lists every such change.
 
 - **A new feature** is a new capability (`audioOpus`, say). Check for it in `hello.capabilities`
   (`rec.capabilities`) and do without it when it's missing. `api` doesn't change.

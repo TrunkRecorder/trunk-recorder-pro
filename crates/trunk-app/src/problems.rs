@@ -84,6 +84,24 @@ pub const PLUGIN_TRIES: u64 = 10;
 /// on the lights alone.
 pub const NEWS_S: f64 = 10.0;
 
+// The lines a figure is coloured by where no problem is judged on it (yet): here so that there's one
+// of each. (A control channel's decoded share has the problem's: [`CONTROL_POOR_PCT`], [`CONTROL_BAD_PCT`].)
+
+/// A signal's SNR under this, dB: fair, then poor.
+pub const SNR_FAIR_DB: f64 = 15.0;
+pub const SNR_POOR_DB: f64 = 8.0;
+/// Voice frames that couldn't be decoded, %: heard as gaps, then a call hard to follow.
+pub const VOICE_LOST_PCT: f64 = 2.0;
+pub const VOICE_BAD_PCT: f64 = 8.0;
+/// Decoding busy this share of the time or more, or its queue this full or more, %: near the point
+/// where it can't keep up, though nothing was lost (the log's minute summary says so too); then at it.
+pub const DECODING_NEAR_PCT: f64 = 80.0;
+pub const DECODING_FULL_PCT: f64 = 95.0;
+pub const QUEUE_NEAR_PCT: f64 = 50.0;
+pub const QUEUE_FULL_PCT: f64 = 100.0;
+/// A disk with room for fewer days than this, at the rate calls came lately.
+pub const DISK_SOON_DAYS: f64 = 7.0;
+
 /// The thresholds the page draws by (a meter's zones, a figure's colour), as `web/src/problems.gen.ts` has them.
 pub const THRESHOLDS: &[(&str, f64)] = &[
     ("fullScaleDb", FULL_SCALE_DB),
@@ -96,6 +114,17 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
     ("cpuPct", CPU_PCT),
     ("rateOffPct", RATE_OFF * 100.0),
     ("ppmOff", PPM_OFF),
+    ("controlPoorPct", CONTROL_POOR_PCT),
+    ("controlBadPct", CONTROL_BAD_PCT),
+    ("snrFairDb", SNR_FAIR_DB),
+    ("snrPoorDb", SNR_POOR_DB),
+    ("voiceLostPct", VOICE_LOST_PCT),
+    ("voiceBadPct", VOICE_BAD_PCT),
+    ("decodingNearPct", DECODING_NEAR_PCT),
+    ("decodingFullPct", DECODING_FULL_PCT),
+    ("queueNearPct", QUEUE_NEAR_PCT),
+    ("queueFullPct", QUEUE_FULL_PCT),
+    ("diskSoonDays", DISK_SOON_DAYS),
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.

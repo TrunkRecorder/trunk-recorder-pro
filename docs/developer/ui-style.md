@@ -111,26 +111,29 @@ Rules:
 ### Dashboard
 
 Numbers lead, and each level of heading is a step down in size, as in
-Setup:
+Setup. The tokens are on `:root`, so Setup's chips and asides use them too:
 
 | Level | Size / weight | Colour | Element |
 | --- | --- | --- | --- |
 | Page | 22 px / 600 | `--text` | `h1` in the top bar |
-| Section | 18 px / 650 | `--text` | `h2.section-title` ("Systems", "Over time") |
-| Card or panel | 15 px / 600 | `--text` | `.card-title h3`, a panel's `h2` |
+| Section | `--fs-heading` (18 px) / 650 | `--text` | `h2.section-title` ("Systems", "Over time") |
+| Card or panel | `--fs-panel` (15 px) / 600 | `--text` | `.card-title h3`, a panel's `h2` |
 | Figure | `--fs-hero` (2.6 rem), `--fs-kpi` (1.65 rem) / 650 | `--text` | `.stat-value` |
-| Figure's label | `--fs-label` (12 px) / 550, capitals | `--muted` | `.stat-label` |
-| Table heading | 12 px / 550 | `--muted` | `table.calls th` |
-| Body, table cells | 14 px, 13 px | `--text` | |
-| Hint, sub-line | 13 px | `--muted` | `.hint`, `.stat-sub` |
-| Smallest (axes, badges) | 11 px | `--muted` | `.axis`, `.badge-kind` |
+| Figure's label | `--fs-caption` (12 px) / 550, capitals | `--muted` | `.stat-label` |
+| Table heading | `--fs-caption` (12 px) / 550 | `--muted` | `table.calls th` |
+| Body, table cells | `--fs-body` (14 px), `--fs-small` (13 px) | `--text` | |
+| Hint, sub-line | `--fs-small` (13 px) | `--muted` | `.hint`, `.stat-sub` |
+| Smallest (axes, badges) | `--fs-tiny` (11 px) | `--muted` | `.axis`, `.badge-kind` |
 
 - Headings are sentence case. Capitals are only for a figure's label, which
   sits right above its number.
+- A new rule names its size by token, never in px: one token, one meaning.
 - Nothing is smaller than 11 px, and sizes are whole steps: 11, 12, 13, 14,
   15, then the headings.
 - A count beside a heading is a `.count` badge ("Active calls `4`"), never
   "(4)" or part of the name.
+- A figure's level is `levelOf(value, zone)`, its zone from `ZONES` (`web/src/dash/data.ts`), whose lines are the
+  recorder's (`problems.rs`): never two numbers in the page.
 - Colour says what kind of thing text is: `--text` for names and values,
   `--muted` for labels, units and hints, a status colour only for a status,
   `--mono` for what's read exactly (frequencies, IDs).
@@ -191,8 +194,8 @@ radios) use `<Card cardKey n>`, which folds to its head:
 
 - The whole name area is the toggle button (a chevron that turns), with
   `aria-expanded`. The switch and buttons sit outside it.
-- Open state is remembered per card in `localStorage` (`trp.setupOpen`,
-  keys like `sys-0`).
+- Open state is remembered per card in `localStorage` (`trp.setupCards`,
+  by the card's `cardKey`: `sys:dcfd`, `src:0`).
 - With one card in a list it starts open; with several, folded. Adding one
   calls `addCard()` so the new card opens and the others keep how they
   look; a card's open state is keyed by its `cardKey`, so the ones after a

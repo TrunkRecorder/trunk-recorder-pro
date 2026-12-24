@@ -228,11 +228,7 @@ impl PluginTopics {
 /// Live audio as the browsers take it, a binary frame ([`crate::protocol::Frame::Pcm`]):
 /// `[2][u16 system][u32 call][u32 tg][i16…]`.
 pub fn audio_frame(a: &LiveAudio) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(11 + a.samples.len() * 2);
-    frame.push(crate::protocol::Frame::Pcm as u8);
-    frame.extend_from_slice(&a.system.to_le_bytes());
-    frame.extend_from_slice(&a.call_id.to_le_bytes());
-    frame.extend_from_slice(&a.talkgroup.to_le_bytes());
+    let mut frame = crate::protocol::Frame::Pcm.audio(a.system, a.call_id, a.talkgroup, a.samples.len() * 2);
     frame.extend(trunk_core::wav::pcm16(&a.samples));
     frame
 }
@@ -541,10 +537,6 @@ struct Minute {
 /// How often each source's losses and decoding are summed up in the log, when there's something
 /// to say ([`minute_summary`]), ms.
 const MINUTE_MS: f64 = 60_000.0;
-/// Decoding busy this share of the time or more, or its queue this full or more, % ([`minute_summary`]):
-/// near the point where it can't keep up, though nothing was lost.
-const DECODING_NEAR_PCT: f64 = 80.0;
-const QUEUE_NEAR_PCT: f64 = 50.0;
 /// A radio over the network whose samples came this late or more in a minute, ms, has it said in
 /// the minute's summary ([`minute_summary`]): more than one TCP retransmit (Linux waits 200 ms at
 /// the least before one), a link or a server that held them up.
@@ -567,7 +559,7 @@ fn minute_summary(title: &str, rate_hz: f64, lost: Lost, decoding_pct: Option<f6
     let how = how.join(", ");
     let late = late_ms.filter(|&l| l >= LATE_TOLD_MS).map(|l| format!("its samples came up to {l:.0} ms late, the network or its server holding them up (late, not lost)"));
     if lost.total() == 0 {
-        let near = decoding_pct.is_some_and(|p| p >= DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= QUEUE_NEAR_PCT);
+        let near = decoding_pct.is_some_and(|p| p >= crate::problems::DECODING_NEAR_PCT) || queue_pct.is_some_and(|q| q >= crate::problems::QUEUE_NEAR_PCT);
         let said: Vec<String> = [near.then(|| format!("{how}: close to dropping samples")), late].into_iter().flatten().collect();
         return (!said.is_empty()).then(|| (Level::Info, format!("{title}: nothing lost in the last minute, but {}", said.join("; and "))));
     }

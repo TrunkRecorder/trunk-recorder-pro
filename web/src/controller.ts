@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
-import { LivePlayer } from "../../docs/api/client.js";
+import { listenWants, LivePlayer, parseUnitAliases } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
 import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, newPluginSetup, ownerOf } from "./rules.ts";
@@ -85,6 +85,7 @@ import type {
   SignalReading,
   SurveyCandidate,
   SurveyKind,
+  ListenFilter,
 } from "./protocol.ts";
 import {
   type ImportTodo,
@@ -113,7 +114,7 @@ import { bare, keepCards } from "./cards.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
-import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
+import { mdcHeard, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
 import { editedNow, fromNow, nameSite } from "./origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "./rules.ts";
@@ -597,7 +598,7 @@ function take(m: FromRecorder): void {
       nameEdited({ list: "unitNames", system: m.system, key: m.unit, name: m.name }, m.origin);
       break;
     case "units":
-      set({ units: { ...state.units, [m.system]: parseUnitsCsv(m.csv) } });
+      set({ units: { ...state.units, [m.system]: parseUnitAliases(m.csv) } });
       break;
     case "mdcUnits":
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
@@ -2531,10 +2532,11 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
-/** The `listen` the page's one system (short name; null = any) and talkgroup (null = any) make. */
+/** The `listen` filters the page's one system (short name; null = any) and talkgroup (null = any) make. */
+const listenFilters = (system: string | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
+
 function listenMessage(on: boolean, system: string | null, talkgroup: number | null): ToRecorder {
-  if (!on) return { type: "listen", on };
-  return { type: "listen", on, filters: system === null && talkgroup === null ? [] : [{ system, talkgroup }] };
+  return on ? { type: "listen", on, filters: listenFilters(system, talkgroup) } : { type: "listen", on };
 }
 
 /** Live audio on/off; optionally only one system's (its short name; null = any) and/or one talkgroup's. */
@@ -2546,8 +2548,6 @@ export function setListen(on: boolean, system: string | null = state.listenSyste
 }
 
 function onAudio(a: AudioChunk): void {
-  if (!state.listen) return;
-  if (state.listenSystem !== null && systemNameOf(state, a.system) !== state.listenSystem) return;
-  if (state.listenTalkgroup !== null && a.talkgroup !== state.listenTalkgroup) return;
-  player.play(a);
+  // (What's still on its way after the filters changed: the recorder sends only what they want.)
+  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemNameOf(state, a.system), a.talkgroup)) player.play(a);
 }

@@ -44,11 +44,9 @@ use serde_json::{json, Value};
 use crate::config::{ApiAccess, Config, Interface};
 use crate::store::{Api, ApiFit, Provenance, Shelf};
 
-/// The API version interfaces are written against: client.js's calls and the names in
-/// `hello.capabilities` (docs/interfaces). Raised when one of them is removed or changes
-/// meaning; a feature added is a capability, not a new version. An interface that needs a
+/// The API version interfaces are written against, and what it promises. An interface that needs a
 /// newer one isn't installed.
-pub const API_VERSION: u32 = 1;
+pub use trunk_app::protocol::INTERFACE_API as API_VERSION;
 
 /// The oldest API an interface may be written for and still work here. Raised with
 /// [`API_VERSION`] when a change breaks the interfaces written before it: those are then

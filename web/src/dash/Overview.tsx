@@ -4,14 +4,14 @@
 
 import { formatMhz } from "../config.ts";
 import { can, mayEdit, pluginOn, radioQuery, setSystemEnabled, statsSince, setView, start, usePolled, useApp, web, type AppState } from "../controller.ts";
-import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
+import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend, levelOf } from "../charts.tsx";
 import { bytes, compact, hmm, num, pct } from "../fmt.ts";
 import type { FreqRow, RadioSummary } from "../protocol.ts";
-import { change, connections, connectionsSummary, goTo, highest, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { change, connections, connectionsSummary, goTo, highest, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, ZONES, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
 import { EventFeed } from "./Events.tsx";
 import { SiteRows } from "./Systems.tsx";
-import { BAD_MAX, badLevel, voiceBadPct } from "./Decode.tsx";
+import { BAD_MAX, voiceBadPct } from "./Decode.tsx";
 import { callsCounted, pluginCounted, sinceLabel } from "./counts.ts";
 
 // ── today ────────────────────────────────────────────────────────────────────
@@ -119,6 +119,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const onAir = s.calls.filter((c) => c.systemName === x.name);
   const tgs = [...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 4);
   const lost = voiceBadPct(x.scopes);
+  const lostLevel = levelOf(lost, ZONES.voiceLost);
   const snr = val(s, cc("snr"));
   // Not recording: the last day from the history instead.
   const day = useHistory([cc("good"), K.sys(x, "calls")], "24h", 48);
@@ -182,9 +183,9 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
               <Figs
                 inline
                 items={[
-                  { k: "Decoded", v: decoded === null ? "…" : num(decoded, 0), u: decoded === null ? undefined : "%", level: decoded === null ? undefined : decoded < 70 ? "bad" : decoded < 90 ? "warn" : undefined },
+                  { k: "Decoded", v: decoded === null ? "…" : num(decoded, 0), u: decoded === null ? undefined : "%", level: levelOf(decoded, ZONES.decoded) },
                   st?.controlChannelHz ? { k: "CC", v: formatMhz(st.controlChannelHz), u: "MHz", title: "Control channel" } : { k: "CC", v: "hunting", level: "warn" },
-                  snr !== null && { k: "SNR", v: num(snr, 0), u: "dB", level: snr < 8 ? "bad" : snr < 15 ? "warn" : undefined },
+                  snr !== null && { k: "SNR", v: num(snr, 0), u: "dB", level: levelOf(snr, ZONES.snr) },
                 ]}
               />
             }
@@ -209,8 +210,8 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <b>{onAir.length}</b>
           <span>on the air</span>
         </div>
-        <div title="Unusable voice frames, 10 min (under 2% is clean)">
-          <b className={badLevel(lost) === "ok" ? "" : badLevel(lost)}>{lost === null ? "—" : `${num(lost, 1)}%`}</b>
+        <div title={`Unusable voice frames, 10 min (under ${ZONES.voiceLost[0]}% is clean)`}>
+          <b className={lostLevel === "ok" ? "" : lostLevel}>{lost === null ? "—" : `${num(lost, 1)}%`}</b>
           <span>voice lost</span>
         </div>
         <div title="First heard in the last 24 h">

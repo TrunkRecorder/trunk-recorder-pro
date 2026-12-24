@@ -10,7 +10,7 @@ import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldD
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
 import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
-import { ago, clockAt, compact, dur, formatter, hmm, num } from "../fmt.ts";
+import { ago, clockAt, compact, dur, formatter, hmm, num, hex, dateAt } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
@@ -92,7 +92,7 @@ export function IgnoreToggle({ sys, r }: { sys: DashSystem; r: TgRow }) {
 export function OriginNote({ origin }: { origin: Origin | undefined }) {
   const said = originText(origin);
   if (!said || !origin) return null;
-  return <span title={origin.at ? new Date(origin.at * 1000).toLocaleString() : undefined}>{origin.at ? `${said}, ${ago(origin.at)}` : said}</span>;
+  return <span title={origin.at ? dateAt(origin.at, true, true) : undefined}>{origin.at ? `${said}, ${ago(origin.at)}` : said}</span>;
 }
 
 /** A button that opens a row's names editor: "Name it" when it has none. */
@@ -782,8 +782,7 @@ export function CallsList({ sys, unit, page, older }: { sys: DashSystem; unit?: 
   );
 }
 
-const hex = (v: number, digits: number) => `0x${v.toString(16).toUpperCase().padStart(digits, "0")}`;
-const cipherText = (c: CipherSeen) => `${c.name} key ${hex(c.keyId, 4)}`;
+const cipherText = (c: CipherSeen) => `${c.name} key 0x${hex(c.keyId, 4)}`;
 
 /** The ciphers its calls were encrypted with: what a user with keys needs. */
 function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
@@ -803,9 +802,9 @@ function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
             {ciphers.map((c) => (
               <tr key={`${c.algid}:${c.keyId}`}>
                 <td>
-                  {c.name} <span className="tag mono">{hex(c.algid, 2)}</span>
+                  {c.name} <span className="tag mono">0x{hex(c.algid, 2)}</span>
                 </td>
-                <td className="mono">{hex(c.keyId, 4)}</td>
+                <td className="mono">0x{hex(c.keyId, 4)}</td>
                 <td className="mono">{c.calls}</td>
                 <td className="small">{ago(c.last)}</td>
               </tr>
@@ -936,7 +935,7 @@ function SystemHeader({ s, sys }: { s: AppState; sys: DashSystem }) {
   const ids = sys.sites.flatMap((x) => (x.status ? [x.status.identity] : []));
   const sysId = ids.find((i) => i.sysId != null)?.sysId;
   const sites = ids.flatMap((i) => siteLabel(i) ?? []);
-  const site = [sysId != null ? `SysID ${sysId.toString(16).toUpperCase()}` : "", sites.join(", ")].filter(Boolean).join(" · ");
+  const site = [sysId != null ? `SysID ${hex(sysId)}` : "", sites.join(", ")].filter(Boolean).join(" · ");
   return (
     <div className="sys-header" style={{ borderLeftColor: systemColor(s.config, sys.name) }}>
       <div>

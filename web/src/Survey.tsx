@@ -43,11 +43,11 @@ import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
 import { defaultListenS, lookedFreqs, type LookingFor } from "./lookFor.ts";
 import type { Config, FccLicense, FccLicenses, SignalReading, SiteIdentity, Source, SurveyCandidate, SurveyMonitor, SurveySite, SurveySuggestion } from "./protocol.ts";
 import { BiasT } from "./inputs.tsx";
-import { Fig, Figs, Info } from "./charts.tsx";
+import { Fig, Figs, Info, levelOf } from "./charts.tsx";
 import { Waterfall } from "./Waterfall.tsx";
 import { TableWrap } from "./scrollRow.tsx";
-
-export const hex = (v: number | null | undefined) => (v === null || v === undefined ? "?" : v.toString(16).toUpperCase());
+import { ZONES } from "./dash/data.ts";
+import { hex } from "./fmt.ts";
 
 export function idText(id: SiteIdentity): string {
   const parts: string[] = [];
@@ -171,7 +171,7 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
             <Figs
               inline
               items={[
-                { k: "Decoded", v: pct, u: "%", level: pct < 50 ? "warn" : undefined, title: `Of ${total} messages` },
+                { k: "Decoded", v: pct, u: "%", level: levelOf(pct, ZONES.decoded), title: `Of ${total} messages` },
                 { k: "Messages", v: total },
                 air !== null && { k: "Coverage", v: air, u: "%" },
                 !!m.modulation && { k: "Mod", v: m.modulation },

@@ -37,17 +37,18 @@ import {
 import { cleanShortName } from "./fieldText.ts";
 import { openImport, parseBundle, sitesFileBundle, type Bundle } from "./directoryImport.tsx";
 import { BiasT, CopyButton, FileInput, TextInput } from "./inputs.tsx";
-import { Fig, Figs, Info } from "./charts.tsx";
+import { Fig, Figs, Info, levelOf } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
 import { BROWSE_PAGE } from "./rrLinks.ts";
 import { addCopy, canListen, channelHz, newPluginSetup } from "./rules.ts";
-import { hex } from "./Survey.tsx";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
 import { savedWhere, takeWhere, WhereFields, WhyLocation, type Where } from "./Identify.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
+import { ZONES } from "./dash/data.ts";
+import { hex } from "./fmt.ts";
 
 // ── when to offer it ─────────────────────────────────────────────────────────
 
@@ -851,7 +852,7 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
         </div>
         <ul className="ob-checks">
           <Check ok={m.good >= 10} title="Decoded">
-            {total ? <Fig v={pct} u="%" level={pct < 50 ? "bad" : pct < 80 ? "warn" : "ok"} /> : "Waiting…"}
+            {total ? <Fig v={pct} u="%" level={levelOf(pct, ZONES.decoded)} /> : "Waiting…"}
           </Check>
           <Check ok={id.sysId != null} title="Identity">
             {id.sysId != null ? (

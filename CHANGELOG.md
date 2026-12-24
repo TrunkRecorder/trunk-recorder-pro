@@ -96,6 +96,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   2–3 s for as long as it failed. A radio on this computer still waits its 2–3 s. The log says when the next try is
   (`; trying again in 8 s`), and the RF page shows how long a source has been down and when it's tried again
   (`downS`, `retryS` in its status). A Stop or a Release no longer waits for the wait.
+- **Decoded % has one set of colours**: amber under 90 %, red under 70 %, where the recorder reports lost control
+  messages as a problem. The setup guide used 80 and 50, and Find my system 50.
+- **An M4A bitrate out of range is limited to it** (8–320), as other settings are. It went back to what it was.
+- The old `#/plugins/manage` address opens the Plugins page. Plugins are installed in Setup → Plugins → **Install**.
 - **The log says when a source is back.** A radio or an internet stream that failed and sends samples again logs
   `connected again after 48 s`. Only its errors were logged. Its problem on the dashboard, and the one plugins are
   told of, lasts until then; it went a minute after an error, back or not.
@@ -157,6 +161,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   no longer says `chown -R`, which would change every file on them.
 - Importing a system from the directory with two sites of one name, or a site named as another system of yours,
   gives each a name of its own; Start refused the config.
+- **Radio names in apps and interfaces are the recorder's** where a unit names line has spaces around it, a range past
+  the largest ID, or a regular expression the recorder can't use. client.js read those its own way.
+- A regular expression between slashes in the unit names with a space around it is read. A `$` in a name that isn't
+  a group's number (`$1`) stays as typed, and so does everything in a range's name.
+- A plugin delay too long to be one, written in the config by hand, no longer crashes the recorder.
 - **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
   stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
   and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,

@@ -190,17 +190,11 @@ export function miles(a: [number, number], b: [number, number]): number {
 /** A system known only by its licenses (no one has shared it): no site to follow yet, its licensed frequencies to find it by. */
 export const toFind = (b: Bundle) => !b.system.sites.length && Object.keys(b.system.fcc ?? {}).length > 0;
 
-/**
- * The bundle's URL a link asks to import (#import=…): the URL itself, or (an
- * older link) a directory system ID and its sites, at `directory`.
- */
-export function importUrl(hash: string, directory: string): string | null {
-  const m = /^#import=([^&]+)(?:&sites=([^&]*))?/.exec(hash);
-  if (!m) return null;
-  const v = decodeURIComponent(m[1]);
-  if (/^https?:\/\//.test(v)) return v;
-  if (/^sys_[0-9a-z]+$/.test(v)) return `${directory.replace(/\/+$/, "")}/directory/api/v1/systems/${v}/config${m[2] ? `?sites=${m[2]}` : ""}`;
-  return null;
+/** The bundle's URL a link asks to import (#import=<the URL>). */
+export function importUrl(hash: string): string | null {
+  const m = /^#import=([^&]+)/.exec(hash);
+  const url = m && decodeURIComponent(m[1]);
+  return url && /^https?:\/\//.test(url) ? url : null;
 }
 
 /**
@@ -397,7 +391,7 @@ export function DirectoryImport() {
   const ready = useSelect((s) => !!s.config);
   useEffect(() => {
     if (!ready || typeof location === "undefined") return;
-    const url = importUrl(location.hash, trpBase(snapshot().config));
+    const url = importUrl(location.hash);
     if (!url) return;
     history.replaceState(null, "", location.pathname + location.search);
     void openImportUrl(url);

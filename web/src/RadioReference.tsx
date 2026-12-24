@@ -22,7 +22,7 @@ import {
 import type { RadioReferenceFoundSystem, RowChange, Talkgroup } from "./protocol.ts";
 import { Group } from "./SetupLayout.tsx";
 import { Info } from "./charts.tsx";
-import { ago } from "./fmt.ts";
+import { ago, hex } from "./fmt.ts";
 import { Toggle } from "./inputs.tsx";
 import { Modal } from "./Identify.tsx";
 import { openRadioReference } from "./directoryImport.tsx";
@@ -202,12 +202,12 @@ function RrSystemPicker(props: { heard?: number | null; take: string; takeFound:
     const r = await radioReferenceFind(sysId);
     setFinding(false);
     setFound(r.systems);
-    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${sysId.toString(16).toUpperCase()}`));
+    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${hex(sysId)}`));
   };
   const pick = () => sid !== null && !busy && onPick(sid);
   const findButton = (
     <button type="button" className="btn small" disabled={busy || sysId === null} onClick={() => void find()} title="Ask RadioReference for the systems with this System ID">
-      {typed ? "Find" : `Find System ID ${sysId?.toString(16).toUpperCase()}`}
+      {typed ? "Find" : `Find System ID ${hex(sysId)}`}
     </button>
   );
   return (

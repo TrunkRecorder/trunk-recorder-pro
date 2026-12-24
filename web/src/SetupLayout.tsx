@@ -88,12 +88,6 @@ export function Switch(props: { label: string; checked: boolean; onChange: (v: b
  * card's default.
  */
 const OPEN_KEY = "trp.setupCards";
-try {
-  // (Cards were known by their position before.)
-  localStorage.removeItem("trp.setupOpen");
-} catch {
-  // No storage: nothing to tidy.
-}
 let opened: Record<string, boolean> = (() => {
   try {
     return JSON.parse(localStorage.getItem(OPEN_KEY) ?? "{}") as Record<string, boolean>;

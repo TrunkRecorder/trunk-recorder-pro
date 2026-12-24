@@ -1,6 +1,6 @@
 // Config helpers for the setup form (the recorder validates again).
 
-import { ago, formatMhz } from "./fmt.ts";
+import { ago, formatMhz, hex } from "./fmt.ts";
 import type { Channel, Config, Conventional, DirectoryLink, Drivers, RadioReferenceLink, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
@@ -133,6 +133,8 @@ export interface SourceInfo {
   liveAgc: boolean;
   /** It powers an LNA through the antenna cable when `biasTee` is on (switched as the radio opens). */
   biasT: boolean;
+  /** The range of its gain in dB (`gainDb`), as Setup's slider spans it; none: set some other way, or it has none. */
+  gainDb: readonly [number, number] | undefined;
   /** Its ppm is set in whole numbers. */
   wholePpm: boolean;
   /** A radio may be named by its place among those of its kind plugged in (an RTL-SDR's `deviceIndex`). */
@@ -664,7 +666,7 @@ export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
 export function siteAddress(id: SiteIdentity, type: SystemKind): string {
   const shown = SYSTEM_KINDS[type].siteFields.flatMap((f) => {
     const v = id[f.key];
-    return v == null ? [] : [`${f.label} ${f.hex ? v.toString(16).toUpperCase() : v}`];
+    return v == null ? [] : [`${f.label} ${f.hex ? hex(v) : v}`];
   });
   return shown.length ? shown.join(" · ") : "?";
 }

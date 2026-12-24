@@ -17,6 +17,7 @@ import { unitNameOf, type TalkgroupFileReport, type UnitNamesFileReport } from "
 import { isEncryptedMode, parseRadioReferencePaste, readTalkgroupFile, talkgroupFileText, type Talkgroup } from "./talkgroups.ts";
 import { isPattern, readUnitNamesFile, unitNamesFileText } from "./units.ts";
 import { TableWrap } from "./scrollRow.tsx";
+import { hex } from "./fmt.ts";
 
 /** A system with a talkgroup file: trunked (its first site's identity helps find it on RadioReference), or conventional. */
 type TalkgroupsOf = Pick<System, "shortName"> & Partial<Pick<System, "sites">>;
@@ -282,7 +283,6 @@ function RadioRanges(props: { system: string; rows: UnitName[] }) {
 function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUse: (list: Talkgroup[]) => void; onCancel: () => void }) {
   const [text, setText] = useState("");
   const { sysId, wacn } = props.sys.sites?.[0]?.expect ?? {};
-  const hex = (n: number) => n.toString(16).toUpperCase();
   const parsed = useMemo(() => parseRadioReferencePaste(text), [text]);
   const shown = 8;
   return (

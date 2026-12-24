@@ -299,6 +299,21 @@ export const METER_ZONES = {
   spool: [100 - THRESHOLDS.spoolLowPct, 100 - THRESHOLDS.spoolFullPct],
 } satisfies Record<string, [number, number]>;
 
+/** A figure's zones, [warn, bad], at the recorder's lines (problems.gen.ts), for `levelOf`: the one table of what's good and what isn't. */
+export const ZONES = {
+  /** Control messages decoded, %: where the recorder's `controlPoor` warns and errs. */
+  decoded: [100 - THRESHOLDS.controlPoorPct, 100 - THRESHOLDS.controlBadPct],
+  /** dB over the noise. */
+  snr: [THRESHOLDS.snrFairDb, THRESHOLDS.snrPoorDb],
+  /** Voice frames that couldn't be decoded, %. */
+  voiceLost: [THRESHOLDS.voiceLostPct, THRESHOLDS.voiceBadPct],
+  /** A source's decoding thread busy, and its queue filled, %. */
+  decoding: [THRESHOLDS.decodingNearPct, THRESHOLDS.decodingFullPct],
+  queue: [THRESHOLDS.queueNearPct, THRESHOLDS.queueFullPct],
+  /** Days a disk has room for: a warning at most (`diskFull` is the problem). */
+  diskDays: [THRESHOLDS.diskSoonDays, 0],
+} satisfies Record<string, [number, number]>;
+
 /** The light a problem turns: a suggestion (`info`) turns none. */
 export const PROBLEM_LIGHT: Record<Problem["level"], Level> = { error: "bad", warning: "warn", info: "ok" };
 

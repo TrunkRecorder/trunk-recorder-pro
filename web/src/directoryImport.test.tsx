@@ -58,12 +58,12 @@ test("a bundle is the directory's trp-system v1; anything else isn't one", () =>
   assert.equal(parseBundle(null), null);
 });
 
-test("a link's import: the bundle's URL, or (an older link) a directory system ID and its sites", () => {
+test("a link's import: the bundle's URL, and nothing else", () => {
   const url = "https://trunkrecorder.pro/directory/api/v1/systems/sys_dcfd/config?sites=site_13";
-  assert.equal(importUrl(`#import=${encodeURIComponent(url)}`, "https://trunkrecorder.pro"), url);
-  assert.equal(importUrl("#import=sys_dcfd&sites=site_13,site_14", "https://trunkrecorder.pro/"), "https://trunkrecorder.pro/directory/api/v1/systems/sys_dcfd/config?sites=site_13,site_14");
-  assert.equal(importUrl("#import=javascript:alert(1)", "https://trunkrecorder.pro"), null);
-  assert.equal(importUrl("#something", "https://trunkrecorder.pro"), null);
+  assert.equal(importUrl(`#import=${encodeURIComponent(url)}`), url);
+  assert.equal(importUrl("#import=sys_dcfd"), null);
+  assert.equal(importUrl("#import=javascript:alert(1)"), null);
+  assert.equal(importUrl("#something"), null);
 });
 
 test("the system the config already has: by its directory record, its identity, or a control channel", () => {

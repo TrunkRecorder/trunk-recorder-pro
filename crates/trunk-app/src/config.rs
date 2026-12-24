@@ -553,6 +553,10 @@ pub struct SourceInfo {
     pub live_agc: bool,
     /// It powers an LNA through the antenna cable when `bias_tee` is on.
     pub bias_t: bool,
+    /// The range of its gain in dB (`gain_db`), lowest and highest: what Setup's slider spans. An
+    /// RTL-SDR's is all it can be ([`Config::problem`]); another's is the usual models', and its driver holds what it's given to
+    /// what the radio has. None: it's set some other way (in steps, by stage), or has none.
+    pub gain_db: Option<(i16, i16)>,
     /// Its ppm is set in whole numbers (an RTL-SDR's driver takes no fractions).
     pub whole_ppm: bool,
     /// A radio may be named by its place among those of its kind plugged in (an RTL-SDR's
@@ -582,6 +586,7 @@ impl SourceInfo {
         soapy_driver: None,
         live_agc: false,
         bias_t: false,
+        gain_db: None,
         whole_ppm: false,
         by_place: false,
         audio: false,
@@ -597,6 +602,8 @@ impl SourceInfo {
         soapy_driver: Some("rtlsdr"),
         live_agc: true,
         bias_t: true,
+        // (Most tuners' steps end at 49.6; the nearest is used.)
+        gain_db: Some((0, 50)),
         whole_ppm: true,
         by_place: true,
         ..Self::RADIO
@@ -609,6 +616,8 @@ impl SourceInfo {
         free_rate: true,
         library: true,
         soapy_driver: Some("uhd"),
+        // (A B200's and a B210's.)
+        gain_db: Some((0, 76)),
         ..Self::RADIO
     };
     pub const AIRSPY: SourceInfo = SourceInfo {
@@ -646,6 +655,8 @@ impl SourceInfo {
         library: true,
         soapy_driver: Some("bladerf"),
         bias_t: true,
+        // (A bladeRF 2.0's, about: it goes by the frequency.)
+        gain_db: Some((-15, 60)),
         ..Self::RADIO
     };
     pub const HACKRF: SourceInfo = SourceInfo {
@@ -4844,8 +4855,8 @@ impl Config {
                     if !((225_001.0..=300_000.0).contains(&s.rate_hz) || (900_001.0..=3_200_000.0).contains(&s.rate_hz)) {
                         return Some(format!("{}: an RTL-SDR runs at 0.225–0.3 or 0.9–3.2 MSPS.", s.title(i)));
                     }
-                    if !(0.0..=50.0).contains(gain_db) {
-                        return Some(format!("{}: an RTL-SDR's gain is 0–50 dB.", s.title(i)));
+                    if let Some((lo, hi)) = SourceInfo::RTLSDR.gain_db.filter(|&(lo, hi)| !(f64::from(lo)..=f64::from(hi)).contains(gain_db)) {
+                        return Some(format!("{}: an RTL-SDR's gain is {lo}–{hi} dB.", s.title(i)));
                     }
                     if buf_len % 512 != 0 || *buf_len > 16 << 20 {
                         return Some(format!("{}: the USB transfer size must be a multiple of 512 bytes, at most 16 MiB.", s.title(i)));
@@ -5270,9 +5281,10 @@ fn source_kinds_ts() -> String {
         let rates: Vec<String> = i.rates.iter().map(u32::to_string).collect();
         let device = i.device.map_or("undefined".to_string(), |d| format!("\"{}\"", d.key()));
         let soapy = i.soapy_driver.map_or("undefined".to_string(), |d| format!("\"{d}\""));
+        let gain = i.gain_db.map_or("undefined".to_string(), |(lo, hi)| format!("[{lo}, {hi}]"));
         let (steady, port) = (i.steady_max.map_or("undefined".to_string(), |m| m.to_string()), i.port.map_or("undefined".to_string(), |p| p.to_string()));
         ts += &format!(
-            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, idPrefix: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
+            "  {}: {{ label: \"{}\", device: {device}, hexId: {}, idPrefix: {}, rates: [{}], freeRate: {}, steadyMax: {steady}, radio: {}, port: {port}, network: {}, native: {}, library: {}, soapyDriver: {soapy}, liveAgc: {}, biasT: {}, gainDb: {gain}, wholePpm: {}, byPlace: {}, audio: {} }},\n",
             i.key, i.label, i.hex_id, i.id_prefix, rates.join(", "), i.free_rate, i.radio, i.network, i.native, i.library, i.live_agc, i.bias_t, i.whole_ppm, i.by_place, i.audio
         );
     }

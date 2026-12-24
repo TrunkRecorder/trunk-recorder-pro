@@ -68,7 +68,8 @@ impl Rule {
         };
         // (Talkgroups as typed, "101 102" two and "1000 - 1099" one range: the SDK's reading.)
         let talkgroups = r.talkgroups.filter().ok().map(|f| TalkgroupFilter::new(&clean(f.allow()), &clean(f.deny())));
-        let delay = if r.delay_s.is_finite() && r.delay_s > 0.0 { Duration::from_secs_f64(r.delay_s) } else { Duration::ZERO };
+        // (Less than none, or more than a Duration holds, written by hand: none.)
+        let delay = Duration::try_from_secs_f64(r.delay_s).unwrap_or(Duration::ZERO);
         Rule { system, plugins: clean(&r.plugins), talkgroups, delay }
     }
 
@@ -407,6 +408,14 @@ mod tests {
     }
 
     /// The same rule twice, or two that pick the same: the longer.
+    /// A `delayS` no wait can be, written by hand, is none: read, not a crash as recording starts.
+    #[test]
+    fn a_delay_no_wait_can_be_is_none() {
+        for s in [-60.0, 1e30] {
+            assert_eq!(secs(&delays(json!({ "pluginDelays": [{ "delayS": s }] })), "x", 1), 0, "{s}");
+        }
+    }
+
     #[test]
     fn equals_give_the_longer() {
         let d = delays(json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "delayS": 60 }, { "delayS": 120 }, { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["5*"] }, "delayS": 30 }, { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["5*"] }, "delayS": 90 }] }] }));

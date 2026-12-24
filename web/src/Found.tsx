@@ -5,10 +5,10 @@ import { useState } from "react";
 import { Fig } from "./charts.tsx";
 import { formatMhz, sameSignal } from "./config.ts";
 import { addFound, foundHz, foundPlace, heardHz, ignoreFound, notAdded, setNotice, surveyListen, updateConfig, useApp, type FoundPlace } from "./controller.ts";
-import { ago } from "./fmt.ts";
+import { ago, hex, dateAt } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { canListen, maybeOf, ownerOf } from "./rules.ts";
-import { hex, idText, Sought, soughtOn } from "./Survey.tsx";
+import { idText, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
 import { SubTabs, Switch } from "./SetupLayout.tsx";
 import { TableWrap } from "./scrollRow.tsx";
@@ -125,7 +125,7 @@ export function FoundPanel(props: { c: Config }) {
                         )}
                       </td>
                       <td className="mono small">{f.code === null ? said(f) : <Codes f={f} heard={s.heard[String(f.freqHz)]} />}</td>
-                      <td className="small" title={`First ${new Date(f.firstMs).toLocaleString()}`}>
+                      <td className="small" title={`First ${dateAt(f.firstMs / 1000, true, true)}`}>
                         <Fig v={`×${f.heard}`} /> <span className="muted">{ago(f.lastMs / 1000)}</span>
                       </td>
                       {licensed && <td>{mine ? <Sought l={mine} /> : <LicenseCell found={licensesOn(s.surveyLicenses, f.freqHz)} />}</td>}

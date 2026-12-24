@@ -3,7 +3,7 @@
 // down), and its process (restarts, events it was too slow for). Installing
 // them and their settings are in Setup, on its Plugins tab.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { openSetup, pluginOn, useApp, type AppState } from "../controller.ts";
 import { Card, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
 import { ago, bytes, clockAt, compact, dur, ms, num, pct } from "../fmt.ts";
@@ -248,11 +248,6 @@ export function PluginHealthPage() {
   const plugins = s.plugins?.plugins ?? [];
   const on = plugins.filter((p) => pluginOn(s.config, p.id));
   const off = plugins.filter((p) => !pluginOn(s.config, p.id));
-  // (The address of the page plugins were once installed on: that's in Setup now.)
-  const old = s.path[0] === "manage";
-  useEffect(() => {
-    if (old) openSetup("plugins", "install");
-  }, [old]);
   return (
     <div className="page">
       {plugins.length === 0 ? (

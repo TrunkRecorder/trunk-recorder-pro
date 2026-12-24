@@ -7,7 +7,7 @@ import { askTrp } from "../trpApi.ts";
 import { withUnitName } from "../units.ts";
 import { editedNow, fromNow } from "../origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "../rules.ts";
-import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, learn_call_sign, link_shared, lists, load_lists, scan_saved_every_ms, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
+import init, { calls_page, configNeedsRestart, configUndoRestart, directory_recorder_id, follow_config, found_ignore, interface_api, learn_call_sign, link_shared, lists, load_lists, scan_saved_every_ms, survey_bands, unsaved_lists, WebProfiler, WebRtl, WebSession, WebSurvey } from "./pkg/trunk_web.js";
 import type { CallEntry, Config, FoundRadio, FromRecorder, ListenFilter, Talkgroup, ToRecorder, UnitName } from "../protocol.ts";
 import { listenWants } from "../../../docs/api/client.js";
 import { activeSystems, desktopOnlyWhy, resolvedCenters, sourceTitle, trpBase } from "../config.ts";
@@ -527,7 +527,7 @@ onmessage = async (ev: MessageEvent<ToWorker>) => {
         type: "hello",
         version: __APP_VERSION__,
         platform: "web",
-        api: 1,
+        api: await ready.then(interface_api).catch(() => 0),
         configPath: "this browser",
         surveyBands: await ready.then(() => JSON.parse(survey_bands())).catch(() => []),
         // The page is the recorder: no program of its own, no drivers but WebUSB's RTL-SDR, no plugins.

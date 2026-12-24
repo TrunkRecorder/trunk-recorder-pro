@@ -1171,8 +1171,8 @@ so keep the messages in the order they came, and the close after the last of the
 behind one still inflating), as client.js's `Inbox` does. `Connection` does that for you:
 
 ```js
-import { Connection, deflateWanted } from "/api/client.js";
-const conn = new Connection(`wss://${host}/api/ws${deflateWanted(host) ? "?deflate=1" : ""}`, {
+import { Connection, socketUrl } from "/api/client.js";
+const conn = new Connection(socketUrl(host, { secure: true }), {
   message: (m) => apply(m),
   binary: (buf) => audio.handle(buf),
 });
@@ -1188,8 +1188,8 @@ ws.onmessage = (ev) => inbox.handle(ev.data);
 ws.onclose = (ev) => inbox.drain(() => closed(closedWhy(ev.code)));
 ```
 
-`TrunkClient` and the built-in interface ask for it when the recorder isn't on the same computer
-(`deflateWanted`); `new TrunkClient({ deflate: false })` doesn't.
+`socketUrl(host, { secure, token, deflate })` is the address, asking for it when the recorder isn't on the same
+computer (`deflateWanted`), as `TrunkClient` and the built-in interface do; `new TrunkClient({ deflate: false })` doesn't.
 
 ## Live audio
 
@@ -1503,6 +1503,7 @@ suggestion), `warning` or `error`, `what` is its `kind` with its figures, and
 | site | `decoderStopped` `hz` (`[]`) (error) | Its control channel decoding panicked, was reset three times and is left off until recording starts again |
 | site | `noControlChannel` (error) | No control channel in any source's band |
 | site | `otherSystem` `why`, `controlLost` `hz` (error) | The control channel heard is another's; or it stopped decoding (hunting; `hz`: the control channel it's on, as it hunts the one it tries, or `null`). A Capacity Plus or XPT site that has decoded isn't lost while it's quiet (an LTR site, for 30 s), only when it keys up and nothing decodes |
+| site | `controlElsewhere` `hz` (warning) | A TETRA carrier whose site's control channel is on this frequency, Hz, which no source receives |
 | site | `underUsual` `rate`, `usual` (warning) | Decoding under 60% of its usual (the same quarter hour of the day on earlier days, from the dashboard's history: with the call store its last day, earlier runs' included; without, this run's, up to a week; over 5 msg/s), over the last 30 s; both a second on the air (`cc/onAirMs`), so a quiet Capacity Plus, XPT or LTR site isn't under it, and one on the air under 5 s of them isn't judged |
 | site | `controlPoor` `lostPct` (warning over 10%, error over 30%) | Control messages lost over the last minute |
 | system | `noRecorder`, `outOfBand` (warning) | A call lost in the last 5 minutes for want of a free recorder, or outside every source's band |
@@ -1533,6 +1534,7 @@ and a copy has its worst only:
 | store | `writeFailed` `error` (error); `backupFailed` `error`, `retentionFailed` `error` (warning) | Its last batch of writes, its daily backup, or cutting calls past `retentionDays` failed, until the next succeeds |
 | plugin | `pluginProblem` `why` (error) | One that's on can't be run |
 | plugin | `serviceDown` `name`, `error` (error); `pluginState` `message` | A service it talks to isn't answering; it says it isn't well (its warning or error) |
+| plugin | `callsUnreported` `calls` (warning) | Calls it was given in the last hour that it never reported on, and the recorder gave up on: neither done nor failed |
 | plugin | `callsFailing` `failed`, `tries` (warning) | Over 5% of its last hour's calls failed (10 or more tried) |
 
 The **radio registry** (`radioQuery`) is what the recorder has heard of each
@@ -1559,7 +1561,8 @@ versions; the changes are noted in CHANGELOG.md, and
 `api` is checked against: an interface that needs a newer one isn't
 installed, and one older than the oldest the recorder takes (`interfaces`'s
 `apiOldest`) is marked as needing an update from its author
-([API versions](../interfaces/publishing.md#api-versions)).
+([API versions](../interfaces/publishing.md#api-versions)). It covers client.js's calls and the
+names of capabilities, not the messages: those change as above.
 
 `spectrum` and the control channel `log` lines come only to
 connections that `subscribe` to them.

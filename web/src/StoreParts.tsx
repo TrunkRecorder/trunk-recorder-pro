@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { fetchStore, installFromGitHub, useApp } from "./controller.ts";
 import type { InstallProgress, InterfaceListing, PluginListing, StoreKind, StoreListing } from "./protocol.ts";
 import { newer } from "./rules.ts";
+import { ago, dateAt } from "./fmt.ts";
 
 /** A listing of store `K`. */
 export type ListingOf<K extends StoreKind> = K extends "plugin" ? PluginListing : InterfaceListing;
@@ -131,19 +132,10 @@ export function TierChip(props: { tier: StoreListing["tier"] | "unreviewed"; tit
   }
 }
 
-/** "3 minutes ago", for when the list was fetched. */
-function ago(t: number): string {
-  const s = Math.max(0, Date.now() / 1000 - t);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(t * 1000).toLocaleDateString();
-}
-
 export function StoreSource(props: { store: { source: "registry" | "saved" | "built-in"; fetched: number | null; problem: string | null } }) {
   const st = props.store;
   if (st.source === "registry") return <p className="muted small">Registry checked {st.fetched ? ago(st.fetched) : "now"}.</p>;
-  const when = st.source === "saved" && st.fetched ? `the list from ${new Date(st.fetched * 1000).toLocaleString()}` : "the built-in list";
+  const when = st.source === "saved" && st.fetched ? `the list from ${dateAt(st.fetched, true, true)}` : "the built-in list";
   return (
     <p className="small warn-text" title={st.problem ?? undefined}>
       Registry unreachable; showing {when}.

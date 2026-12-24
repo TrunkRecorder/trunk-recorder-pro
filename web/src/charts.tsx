@@ -10,6 +10,16 @@ import type { Config, SeriesData } from "./protocol.ts";
 
 export type Level = "ok" | "warn" | "bad" | "idle";
 
+/**
+ * How a figure reads by its `zone`, [warn, bad] (dash/data.ts's ZONES and METER_ZONES): from each line up when high is
+ * bad (warn < bad), under each when low is. Undefined with no figure.
+ */
+export function levelOf(v: number | null | undefined, [warn, bad]: readonly [number, number]): "ok" | "warn" | "bad" | undefined {
+  if (v === null || v === undefined || Number.isNaN(v)) return undefined;
+  const past = (line: number) => (warn < bad ? v >= line : v < line);
+  return past(bad) ? "bad" : past(warn) ? "warn" : "ok";
+}
+
 /** A value's place between lo and hi, clamped to [0, 1]. */
 const unit = (v: number, lo: number, hi: number) => (hi > lo ? Math.min(1, Math.max(0, (v - lo) / (hi - lo))) : 0.5);
 
@@ -89,13 +99,13 @@ export function Stat(props: {
 
 /**
  * A bar from 0 to `max`, filled to `value`, coloured by `zones` ([warn,
- * bad] thresholds; `invert`: low is bad). The track shows the zones faintly.
+ * bad] thresholds, `levelOf`). The track shows the zones faintly.
  */
-export function Meter(props: { value: number | null; max: number; zones?: [number, number]; invert?: boolean; label?: string; title?: string }) {
+export function Meter(props: { value: number | null; max: number; zones?: [number, number]; label?: string; title?: string }) {
   const v = props.value ?? 0;
   const f = unit(v, 0, props.max);
   const z = props.zones;
-  const level: Level = !z || props.value === null ? "ok" : props.invert ? (v <= z[1] ? "bad" : v <= z[0] ? "warn" : "ok") : v >= z[1] ? "bad" : v >= z[0] ? "warn" : "ok";
+  const level = (z && levelOf(props.value, z)) ?? "ok";
   return (
     <div className="meter" title={props.title} role="meter" aria-valuenow={props.value ?? undefined} aria-valuemin={0} aria-valuemax={props.max} aria-label={props.label}>
       <div className={`meter-fill fill-${level}`} style={{ width: `${(f * 100).toFixed(1)}%` }} />

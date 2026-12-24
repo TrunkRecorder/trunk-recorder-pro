@@ -2289,7 +2289,7 @@ new cards and the Trunk Recorder import.
 
 One WebSocket, `/api/ws`: JSON text both ways plus binary frames for live audio. A binary frame's
 first byte is its `trunk_app::protocol::Frame` (client.js's `FRAME`): 2 PCM, 3 Opus, 4 text
-compressed. A connection that asked (`?deflate=1`) is sent text over 1 KB as type 4: raw deflate,
+compressed. Both kinds of audio start with one header (`Frame::audio`). A connection that asked (`?deflate=1`) is sent text over 1 KB as type 4: raw deflate,
 each message by itself. The hub's messages are `runtime::Said`, compressed at most once for every
 connection that asked; a greeting's and a reply's, the connection's own, off the async threads
 (`wire` and `compressed` in `trunk-pro/src/server.rs`).
@@ -2297,7 +2297,8 @@ connection that asked; a greeting's and a reply's, the connection's own, off the
 (`npm run schema`). The Rust side is two enums in `trunk-app/src/protocol.rs`: `ToClient` (every
 message, serialized as `{"type": <variant>, …}`, with `audience()`) and `Command` (every command,
 read strictly by `Command::parse`, with `needs()`: the access it takes to send it). `trunk-pro/src/protocol_tests.rs`
-checks their variants against protocol.ts both ways and the messages against the schema. The
+checks their variants against protocol.ts both ways and the messages against the schema, and client.js's and the API
+README's close codes, frame types and kinds of problem against the enums. The
 full reference is `docs/api/README.md`.
 
 Every message to the browsers goes through `runtime::publish(hub, ToClient)`, which serializes it
@@ -2469,7 +2470,8 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Call JSON (Trunk Recorder fields) | `trunk-core/src/trunk/record.rs` (`call_record`); the type, `CallRecord`: `trunk-recorder-plugin/src/protocol.rs` |
 | Multi-site | `trunk-core/src/trunk/multisite.rs` |
 | Conventional | `trunk-core/src/trunk/conventional.rs` |
-| Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs` |
+| Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs`; client.js's copy of who a unit names file names is held to it by `unit_names.json` beside it, which both sides' tests read |
+| What's wrong now, and the lines figures are coloured by | `trunk-app/src/problems.rs` (`THRESHOLDS` → `web/src/problems.gen.ts`); in the page, `ZONES` in `web/src/dash/data.ts` with `levelOf` in `charts.tsx` |
 | Where a row's or a site's name came from, who may rename it (`Origin`, `may_name`, `replace_rows`, `merge_rows`) | `trunk-core/src/trunk/names.rs` (`merge_rows`: `talkgroups.rs`); in the page, `web/src/origins.ts` |
 | Which of your sites a listed one is, naming them | `trunk-app/src/sites.rs`; a neighbour's name (`siteNames`), `web/src/siteNames.ts` |
 | RadioReference | `trunk-app/src/radioreference.rs`, `trunk-pro/src/radioreference.rs`, `web/src/RadioReference.tsx`, its pages' addresses `web/src/rrLinks.ts`; importing from it, the directory or a sites file, `web/src/directoryImport.tsx` |
@@ -2493,7 +2495,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Asking web services (GitHub, the registries, the directory, licenses, RadioReference, the corpus), and why there's no answer | `trunk-pro/src/http.rs`; in the page and the browser build, `web/src/trpApi.ts` |
 | Asked every so often, sooner after no answer | `trunk-app/src/backoff.rs` (`Every`) |
 | Web server | `trunk-pro/src/server.rs` |
-| Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
+| Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/protocol.rs` (`Frame::audio`, their header), `session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, by kind, and when it's written; the call store | `trunk-app/src/saving.rs` (`Kind`), `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |

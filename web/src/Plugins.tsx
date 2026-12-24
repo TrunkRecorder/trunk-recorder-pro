@@ -1536,8 +1536,6 @@ export function M4aSettings() {
   const a = c?.recording.m4a ?? { encoder: "auto", bitrateKbps: 32 };
   const found = s.plugins?.encoderFound ?? null;
   const wanted = useM4aPlugins();
-  const [kbps, setKbps] = useState(String(a.bitrateKbps));
-  useEffect(() => setKbps(String(a.bitrateKbps)), [a.bitrateKbps]);
   return (
     <section className="set-card" aria-labelledby="m4a-title">
       <header className="set-card-head">
@@ -1577,20 +1575,7 @@ export function M4aSettings() {
           <label className="field-label" htmlFor="m4a-kbps">
             Bitrate, kbps
           </label>
-          <input
-            id="m4a-kbps"
-            className="mono"
-            type="number"
-            min={range("Recording.m4a.bitrateKbps")[0]}
-            max={range("Recording.m4a.bitrateKbps")[1]}
-            value={kbps}
-            onChange={(e) => setKbps(e.target.value)}
-            onBlur={() => {
-              const k = Math.round(Number(kbps));
-              if (within("Recording.m4a.bitrateKbps", k) === k && k !== a.bitrateKbps) setM4a({ bitrateKbps: k });
-              else setKbps(String(a.bitrateKbps));
-            }}
-          />
+          <NumberInput id="m4a-kbps" label="Bitrate, kbps" value={a.bitrateKbps} onChange={(v) => v !== undefined && setM4a({ bitrateKbps: within("Recording.m4a.bitrateKbps", Math.round(v)) })} />
           <span className="field-hint">Trunk Recorder: 32</span>
         </div>
       </Group>
