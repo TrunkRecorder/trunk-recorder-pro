@@ -5,6 +5,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-24
+
+Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off
+unless you turn it on) or keep scanning until you stop it. A trunked system's talkgroups, sites and control channels
+can come from RadioReference with your own premium login, and kept up to date. Neighbouring sites have names, typed
+or looked up, and radios can be named by range. Analog calls can have their hiss taken out. Apps on a phone or a
+remote link get their messages compressed, and a connection's close says why. **Before updating, if a system you
+share in the Directory has private site or talkgroup names:** sharing now sends those too, so switch off **Share site
+names** or **Share talkgroup names** under **Share in the Directory** first. A review of the last two weeks' changes
+put each rule in one place, the recorder's, which fixed what the pages got wrong on their own: a plugin's second copy
+said to need setup, a delay shown shorter than the one applied, your own channels listed as found. A plugin's failure
+on a held call is now kept through a restart. **For app makers:** the `quit` message is gone; the recorder quitting is
+the close code `4000`. The rest is in `docs/developer/updating.md`.
+
 ### Added
 
 - **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
