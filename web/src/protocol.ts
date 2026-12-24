@@ -3381,8 +3381,7 @@ export type FromRecorder =
   /** Answers compactData: the store's size in bytes before and after (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't. */
   | { type: "dataCompacted"; id: number; beforeBytes: number; afterBytes: number; error?: string }
   /** Answers createToken, to that connection alone: the new user's access token's `secret`, shown this once (the config keeps its hash); `error`: it wasn't made. */
-  | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string }
-  | { type: "quit" };
+  | { type: "tokenCreated"; id: number; name: string; secret?: string; error?: string };
 
 /** A span of history back from now (`statsQuery`'s `range`): the recorder's `SPANS` (labels and lengths in spans.gen.ts). */
 export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y";

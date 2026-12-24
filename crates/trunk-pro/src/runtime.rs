@@ -93,7 +93,7 @@ pub enum Out {
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
     Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
-    /// The recorder is quitting: every connection is told, then closed.
+    /// The recorder is quitting: every connection is closed, saying so ([`trunk_app::protocol::Closing::Quit`]).
     Quit,
 }
 
@@ -102,7 +102,6 @@ impl Out {
     pub fn of(m: &ToClient) -> Out {
         let json = |m: &ToClient| Said::from(m.to_json());
         match m {
-            ToClient::Quit => Out::Quit,
             ToClient::Config { config, version } => {
                 let listen = ToClient::Config { config: Box::new(crate::access::view::listen_config(config)), version: *version };
                 Out::Split { full: json(m), listen: json(&listen) }
