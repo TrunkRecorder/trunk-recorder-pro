@@ -111,7 +111,7 @@ import { SurveyPanel } from "./Survey.tsx";
 import { SetupSearch } from "./SetupSearch.tsx";
 import { FccTable, IdentifyFcc } from "./Identify.tsx";
 import { ShareSystem } from "./ShareSystem.tsx";
-import { findOnAir, foundPlace, siteFrequencies, type FccTarget } from "./controller.ts";
+import { findOnAir, newFound, siteFrequencies, snapshot, type FccTarget } from "./controller.ts";
 import { lookForSystem } from "./lookFor.ts";
 import { addCard, Card, ExpandAll, Fold, Group, MenuButton, Section, setCardOpen, Switch } from "./SetupLayout.tsx";
 import { TalkgroupsField, UnitNamesField } from "./TalkgroupsField.tsx";
@@ -128,7 +128,7 @@ import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
 import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { editedNow, nameSite } from "./origins.ts";
-import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
+import { folderProblem, parseAccess, sameAccess, sameChannel, systemLacks, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
 import { dateAt } from "./fmt.ts";
 
@@ -195,7 +195,8 @@ export function showTodo(target: string, tries = 0, focus = false): void {
   // (Or in a folded section of one: a site's plugin settings, say.)
   for (let d = el?.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
   if (focus) (el?.matches("input, select, textarea") ? el : el?.querySelector<HTMLElement>("input, select, textarea"))?.focus({ preventScroll: true });
-  el?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+  // (A card from its top: it may be taller than the page.)
+  el?.scrollIntoView({ behavior: scrollBehavior(), block: el.dataset.card ? "start" : "center" });
   el?.classList.remove("flash");
   void el?.offsetWidth;
   el?.classList.add("flash");
@@ -1825,6 +1826,16 @@ function SystemsTab(props: { c: Config }) {
       x.conventional.push(n);
       addCard(systemKeys(c), convKey(n, x.conventional.length - 1, x.conventional));
     });
+  const fresh = newFound(c, useSelect((s) => s.found));
+  const plural = (n: number, what: string) => (n > 0 ? [`${n} ${what}${n === 1 ? "" : "s"}`] : []);
+  /** A site just added from the discovered list: its card open, and its system's; the others as they were. */
+  const showAdded = (at: { system: number; site: number }, own: boolean) => {
+    const { systems } = snapshot().config!;
+    const sys = systems[at.system];
+    addCard(systemKeys(c), sysKey(sys, at.system, systems));
+    setCardOpen(siteKey(sys, sys.sites[at.site]), true);
+    showTodo(own ? `sys-${sys.shortName}` : `cc-${sys.shortName}-${at.site}`);
+  };
   return (
     <>
       <Section
@@ -1836,6 +1847,11 @@ function SystemsTab(props: { c: Config }) {
             <MenuButton
               label="Add a system"
               items={[
+                {
+                  label: "Discovered",
+                  hint: [...plural(fresh.sites.length, "system"), ...plural(fresh.channels, "channel")].join(" · ") || "Nothing new yet: scan for some",
+                  onClick: () => document.getElementById("found")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }),
+                },
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
                 { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
@@ -1852,10 +1868,10 @@ function SystemsTab(props: { c: Config }) {
         {c.conventional.map((x, k) => (
           <ConventionalPanel key={convKey(x, k, c.conventional)} c={c} k={k} />
         ))}
-        {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or find one on the air below.</p>}
+        {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or scan for one below.</p>}
       </Section>
       <SurveyPanel c={c} />
-      <FoundPanel c={c} />
+      <FoundPanel c={c} onSetUp={showAdded} />
     </>
   );
 }
@@ -2804,7 +2820,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
     });
   return (
     <>
-      <Field label="Band plan">
+      <Field label="Band plan" hint={custom ? undefined : "Not said on the air · a scan's Listen finds it"}>
         <select value={custom ? "400_custom" : (site.bandplan ?? "800_standard")} onChange={(e) => edit((x) => void (x.bandplan = e.target.value))}>
           <option value="800_standard">800 MHz standard</option>
           <option value="800_reband">800 MHz rebanded</option>
@@ -3097,10 +3113,10 @@ function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefin
   );
 }
 
-/** Which of a system's sites can be heard here: Find my system, looking for it. */
+/** Which of a system's sites can be heard here: Scan for systems, looking for it. */
 function checkSites(sys: System): void {
   const why = findOnAir(lookForSystem(sys));
-  if (why) setNotice(`${why} Find my system, below, is looking for ${sys.shortName}'s sites when you scan.`);
+  if (why) setNotice(`${why} Scan for systems, below, is looking for ${sys.shortName}'s sites when you scan.`);
 }
 
 /** Where ETSI's EN 300 395-2 archive is published. */
@@ -3149,6 +3165,8 @@ export function SystemCard(props: { c: Config; i: number }) {
   const dupName = c.systems.some((x, k) => k !== i && x.shortName === sys.shortName);
   // Its to-dos on this tab, its sites' among them.
   const todo = openTodos(app).filter((t) => "system" in t.item && t.item.system === sys.shortName && tabOf(t.target) === "systems").length;
+  // What it can't be recorded without.
+  const lacks = systemLacks(sys);
   // Systems set up apart that announce this one on the air.
   const same = sameOnTheAir(c, app.status?.systems ?? []).flatMap(([a, b]) => (a === sys ? [b] : b === sys ? [a] : []));
 
@@ -3247,8 +3265,15 @@ export function SystemCard(props: { c: Config; i: number }) {
         </>
       }
       note={
-        same.length > 0 && (
+        (same.length > 0 || lacks) && (
           <div className="set-card-needs">
+            {lacks && (
+              <div className="banner same-system" role="status">
+                <span>
+                  <b>To finish:</b> {lacks} {sys.enabled ? "Recording can't start until then." : "Then turn on Record."}
+                </span>
+              </div>
+            )}
             {same.map((other) => (
               <div key={other.shortName} className="banner same-system">
                 <span>
@@ -3986,7 +4011,8 @@ const tabOffered = (id: SetupTab) => (id !== "plugins" || can("plugins")) && (id
 function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNode }) {
   const s = useApp();
   const todos = waiting(s);
-  const fresh = s.found.filter((f) => foundPlace(props.c, f) === "new").length;
+  const { sites, channels } = newFound(props.c, s.found);
+  const fresh = sites.length + channels;
   const count: Record<SetupTab, number | null> = {
     systems: systemCount(props.c),
     radios: props.c.sources.length,
@@ -4015,7 +4041,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNo
                       <span>{t.label}</span>
                       {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
                       {t.id === "systems" && fresh > 0 && (
-                        <span className="tab-count found" title={`${fresh} found on the air, not set up`}>
+                        <span className="tab-count found" title={`${fresh} discovered, not set up`}>
                           +{fresh}
                         </span>
                       )}

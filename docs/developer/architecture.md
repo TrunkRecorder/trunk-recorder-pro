@@ -1895,7 +1895,7 @@ doesn't work either out.
 **Tuning a gain while recording** (`tuneGain`; `trunk-app/src/gain.rs`, `trunk-app/src/tune.rs`,
 `trunk-pro/src/tune.rs`). `GainPlan::of` is each radio kind's gain as something to search: its
 axes (a table step, the overall gain, or stages), the moves in order (front of the chain first, the
-VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and Find my system
+VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and the scan
 read too. A tuning thread walks the plan (`Walk`), comparing each candidate with the best so far by
 turns; each candidate goes on the radio through `Ctx::trial_gain` (the radio's `Control`, as a
 live edit, but `Ctx.run` and the config keep what they had, so putting it back is setting the run's
@@ -2275,7 +2275,7 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
+`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`). For signals found on the air: `Owners` (`Config::owner_of` and
 `Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
 `licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
 (`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),

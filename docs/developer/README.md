@@ -166,7 +166,7 @@ A doc shows a shot in both themes:
 ```
 
 To add one, add it to `shots.config.mjs`, run `npm run shots -- --only <name>`, and show it in a
-doc. Screens that need a radio plugged in (Find my system scanning, the gain tuner) aren't taken.
+doc. Screens that need a radio plugged in (a scan running, the gain tuner) aren't taken.
 
 On a release tag CI runs `npm run shots:check -- --release` (the `shots` job of `build.yml`), and
 the release waits for it: every shot still renders, every picture a doc shows exists, every shot
@@ -213,7 +213,7 @@ threads and how the pieces connect.
 | `…/mbe/` | IMBE and AMBE+2 vocoders (mbelib + Trunk Recorder's enhanced synthesis) |
 | `…/trunk/` | Control-channel messages (Trunk Recorder's `p25_parser.cc`), call manager (`monitor_systems.cc`), Phase 1, TDMA and DMR voice tracking, conventional channels, multi-site dedupe, the engine (several radios and systems) |
 | `…/identify.rs` | What kind of signal a carrier is, and what it says of itself: every receiver run on it at once |
-| `…/survey.rs` | **Find my system**: band scan, control-channel check, band plan and ppm |
+| `…/survey.rs` | **Scan for systems**: band scan, control-channel check, band plan and ppm |
 | `crates/trunk-app` | The app layer shared by desktop and browser: config (`config.rs`, with `migrate.rs` upgrading older ones), the conventional channel CSV (`channels.rs`), file names, and a recording `Session` (status, spectrum, log, calls, files) |
 | `crates/trunk-pro` | The desktop app: `serve` (default; radio threads, a decoding thread per source, engine thread, web server + WebSocket), `replay`, `capture`, `devices`, `survey`, `rolloff`, `tune`, `tool`, `plugin`, `interface`, `access` |
 | `…/src/sdr.rs` | The radio runtime every driver shares: the `Radio` trait, `run_with`, the `Sink`, retune / gain `Control`, the stuck-stream check |

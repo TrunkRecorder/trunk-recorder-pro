@@ -77,7 +77,7 @@ test("Identify: the survey's signals are looked up (not the weak unknown one), a
   assert.ok(q && q.type === "licenseQuery" && q.lat === 38.9 && q.radiusM === 50_000);
   await answer(sent);
   assert.equal(snapshot().surveyLicenses?.stage, "done");
-  const html = renderToString(<FoundPanel c={snapshot().config!} />);
+  const html = renderToString(<FoundPanel c={snapshot().config!} onSetUp={() => {}} />);
   assert.ok(html.includes("Licensed to"), html);
   assert.ok(html.includes("DISTRICT OF COLUMBIA") && html.includes("WPXT459") && html.includes("1 more"));
   assert.ok(!html.includes("Download survey"));

@@ -1,7 +1,7 @@
 //! A radio's gain as something to search: its stages, what each can be set
 //! to, and the plan — which stage moves first, which way, in what steps —
 //! that suits how the radio is built ([`GainPlan::of`]). The tuner
-//! ([`crate::tune`]) follows the plan; config validation and Find my system
+//! ([`crate::tune`]) follows the plan; config validation and Scan for systems
 //! read the same ranges and tables.
 //!
 //! The rule for all of them: the front of the chain (the LNA) sets the noise

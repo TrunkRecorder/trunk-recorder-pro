@@ -18,7 +18,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, uniqueShortName, watchedChannels, type SystemInput } from "./config.ts";
-import { findOnAir, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
+import { findOnAir, heardSites, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
 import { directoryOrigin, fromNow, nameSite } from "./origins.ts";
@@ -271,10 +271,9 @@ export function addSystem(b: Bundle, shortName: string, sites: number[], talkgro
  * (sitesListed), by what its sites say on the air too. A guessed control channel is one of a site's frequencies like the others.
  */
 export function sitesHad(sys: System, b: Bundle): (number | null)[] {
-  const heard = (snapshot().status?.systems ?? []).flatMap((y) => y.sites).filter((x) => !x.mismatch);
   return sitesListed(
     sys,
-    heard.map((x) => [x.siteId, x.identity]),
+    heardSites(),
     b.system.sites.map((x, k) => {
       const [marked, guessed] = b.controlGuessed?.[k] ? [[], x.controlChannelsHz ?? []] : [x.controlChannelsHz ?? [], []];
       const others = [...guessed, ...(x.voiceChannelsHz ?? []), ...watchedChannels({ type: sys.type }, x as Site)];

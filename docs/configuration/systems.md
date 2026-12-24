@@ -253,7 +253,7 @@ A site you record has its own `name`. **Add** on a neighbour gives the new site 
 | `nameOrigin` | | | object | Where its `name` came from: `kind` (`edited`: typed in Setup; `directory`; `radioReference`; `file`: a sites file; `trunkRecorder`: a Trunk Recorder config), `name` (which directory, file or RadioReference system) and `at` (Unix seconds). Kept by the recorder and Setup. A source renames only the sites it named: one you typed, or with no `nameOrigin`, is yours. If you change `name` in the file, take `nameOrigin` out |
 | `controlChannelsHz` | | `[]` | array of numbers | P25 and SmartNet: the control channel and its alternates, Hz. The recorder hunts through them, moving on when one goes quiet for 5 s. DMR and NXDN: every frequency listed is watched at once (NXDN Type-D: the repeaters) |
 | `expect` | | `{}` | object | Site lock: only follow a control channel with this identity. See [Site lock](#site-lock-expect) |
-| `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what Find my system heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |
+| `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what the scan heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |
 
 The protocol keys below are a site's too, except `defaultMode` (SmartNet) and `nxdnType` (NXDN),
 which are the system's.
@@ -277,7 +277,7 @@ P25 Phase 2 voice needs no setting: a Phase 2 grant is followed as Phase 2.
 | `bandplanHighHz` | with `400_custom` | | number | Top of the band, Hz. Must be above `bandplanBaseHz` |
 | `defaultMode` | | `"digital"` | string | `"analog"`: a talkgroup never seen granted before is recorded as analog FM. `"digital"` (or `""`): as P25 digital. Any other value is refused |
 
-Find my system fills in the four `400_custom` numbers for SmartNet OBT systems.
+The scan fills in the four `400_custom` numbers for SmartNet OBT systems.
 
 ## DMR
 

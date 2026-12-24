@@ -7,6 +7,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Set up a system from what was discovered.** Trunked systems a scan or the recorder found are listed first, a site a
+  row with its control channels, each with **Set up**: it adds the system and opens its card. SmartNet and EDACS systems
+  can be set up from the list too; the card says what's left to fill in, and Record is off until
+  then. **Add a system** has **Discovered**, with how
+  many are new. A scan now reads a SmartNet system's ID and an NXDN site's system and site codes, so one of a system you
+  have is added to it.
 - **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
   instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
@@ -16,6 +22,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   Interfaces have both: `share.retryS` and `shareNow`.
 
 ### Changed
+
+- **Find my system** is now **Scan for systems**, and **Found on the air** is **Discovered**.
 
 - **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
   what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
@@ -37,6 +45,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- Adding another control channel of a P25 site you already have puts it on that site, from the list or a scan. It made a
+  second copy of the site.
+- A SmartNet System ID is taken only from the message right before the one that marks it. With one lost between them, a
+  scan could read another message's number as the System ID.
+- The setup guide's first page: the step icons line up when a label takes two lines.
 - **P25 Phase 1: the end of a transmission no longer counts as lost voice** (#473). A radio that unkeys partway
   through a voice block leaves the rest of it to be filled, and what sites fill it with isn't voice. The recorder
   counted it as lost, so a frequency's **Lost** had a floor however good the signal, and saved it, as up to 0.18 s of
