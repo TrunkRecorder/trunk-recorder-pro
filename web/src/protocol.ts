@@ -1124,6 +1124,8 @@ export interface InterfaceInfo {
   /** How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update
    * it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`. */
   apiFit: ApiFit;
+  /** What to say of one that doesn't fit, the recorder's sentence; null when it fits. */
+  apiWhy: string | null;
 }
 
 /** How an interface's API fits this recorder (`InterfacesList`'s `apiOldest`…`api`). */
@@ -2155,7 +2157,17 @@ export type PluginState = (typeof PLUGIN_STATES)[number];
 /** What became of a call at a plugin: the SDK's `Outcome`. */
 export type PluginOutcome = "ok" | "skipped" | "declined" | "failed";
 
-/** How a plugin is doing while recording. */
+/** A setting a copy of a plugin requires and has left empty (`runtime.copies[].needs`). */
+export interface PluginNeed {
+  /** Its key in the plugin's settings, and its title. */
+  key: string;
+  title: string;
+  /** One of the settings for each system (`system_config`): the copy runs, without the systems it's empty for. Else one of its own: it isn't started. */
+  perSystem: boolean;
+  /** The systems it's empty for, by id (none: for no system, the copy's own settings decide). */
+  systems: number[];
+}
+
 /** One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's. */
 export interface PluginCopyRuntime {
   copy: number;
@@ -2168,8 +2180,13 @@ export interface PluginCopyRuntime {
   unreported: number;
   lastFailure: string;
   metrics?: PluginMetrics | null;
+  /** Its required settings left empty, its own and its systems': the recorder judges it, the copy on or off, recording or not. */
+  needs: PluginNeed[];
+  /** A change to its own settings is taken as it runs; false: it restarts with it (the plugin doesn't take them live, or a system has settings of its own for this copy). */
+  live: boolean;
 }
 
+/** How a plugin is doing while recording. */
 export interface PluginRuntime {
   state: PluginState;
   message: string;
@@ -2182,7 +2199,7 @@ export interface PluginRuntime {
   lastFailure: string;
   /** Why calls were skipped, declined or failed (what the plugin said of each; never "ok"), most first. */
   reasons?: { outcome: PluginOutcome; reason: string | null; rest?: boolean; calls: number }[];
-  /** The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in. */
+  /** The keys of its own required settings some copy that's on leaves empty: the recorder judges it, recording or not. That copy isn't started until they're filled in (which copy, and what its systems need: `copies[].needs`). */
   needs: string[];
   /** Its recent log lines, each with the copy that said it (its number). */
   log: { time: number; copy: number; level: LogLevel; text: string }[];
@@ -2203,7 +2220,7 @@ export interface PluginRuntime {
   minutes?: [number, [number, number, number, number, number]][];
   /** What it says stays true until it says otherwise (settings to fix), beside `message`; `state` is the worst of these and its status. */
   notices?: { state: PluginState; message: string }[];
-  /** Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to). */
+  /** Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to): every copy the config has, once the plugin can be asked what it is. */
   copies?: PluginCopyRuntime[];
 }
 
@@ -2223,18 +2240,6 @@ export const PER_SITE = "perSite";
 /** A system's settings for copy `copy` of a plugin (`plugins[id]`), if it has any. */
 export function copySettings(v: SystemPluginValues | undefined, copy: number): PluginValues | undefined {
   return v?.[String(copy)];
-}
-
-/** What a copy of plugin `id` goes by in delay rules, notes and its data folder: `id` for the first, `id#N` for copy N (crates/trunk-pro/src/plugins/mod.rs copy_label). */
-export function copyLabel(id: string, copy: number): string {
-  return copy === 1 ? id : `${id}#${copy}`;
-}
-
-/** A label's plugin id and copy number (copyLabel's other way). */
-export function parseLabel(label: string): { id: string; copy: number } {
-  const m = /^(.*)#(\d+)$/.exec(label);
-  const n = m ? Number(m[2]) : 1;
-  return m && n >= 2 ? { id: m[1], copy: n } : { id: label, copy: 1 };
 }
 
 /** A copy's own settings (without what it overrides, nor its sites'). */

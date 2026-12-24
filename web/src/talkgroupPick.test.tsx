@@ -50,7 +50,8 @@ test("#350: all but the dynamic talkgroups, with the file's names and what's lef
 });
 
 test("A delay rule picks its talkgroups with the same control, and what's in effect reads its pick", async () => {
-  const { RuleTable, inEffect } = await import("./Delays.tsx");
+  const { RuleTable } = await import("./Delays.tsx");
+  const { delaysInEffect } = await import("./rules.ts");
   const names = [row(1001, "FD Ops"), row(1002, "PD Main")];
   // (The table reads the config, for the systems a rule can be for, and a system's talkgroup file, for its names.)
   const { transport } = await import("./controller.ts");
@@ -66,7 +67,6 @@ test("A delay rule picks its talkgroups with the same control, and what's in eff
   const c = {
     systems: [{ shortName: "dcfd", pluginDelays: [{ delayS: 600 }, { talkgroups: { talkgroupMode: "only", talkgroupAllow: ["1001"] }, delayS: 0 }, { talkgroups: { talkgroupMode: "all", talkgroupAllow: ["2000"] }, delayS: 60 }] }],
     conventional: [],
-  } as unknown as Parameters<typeof inEffect>[0];
-  assert.equal(inEffect(c, "openmhz", "dcfd", ["1001"]), 0, "only 1001 narrows the system's 10 min");
-  assert.equal(inEffect(c, "openmhz", "dcfd", null), 600, "a list its mode doesn't use is left out: the third rule is every talkgroup's, and narrows nothing");
+  } as unknown as Parameters<typeof delaysInEffect>[0];
+  assert.deepEqual(delaysInEffect(c, "openmhz", "dcfd"), { restS: 600, own: [{ talkgroups: ["1001"], delayS: 0 }] }, "only 1001 narrows the system's 10 min; a list its mode doesn't use is left out: the third rule is every talkgroup's, and narrows nothing");
 });

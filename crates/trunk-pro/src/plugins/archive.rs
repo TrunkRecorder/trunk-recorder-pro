@@ -56,7 +56,7 @@ const GIVE_UP: Duration = Duration::from_secs(3600);
 
 /// A call's file rules (its system's recording settings).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", from = "SavedRules")]
+#[serde(rename_all = "camelCase")]
 pub struct FileRules {
     /// Keep the WAV.
     pub archive_wav: bool,
@@ -66,32 +66,6 @@ pub struct FileRules {
     pub call_log: bool,
     /// Keep every file when a plugin fails.
     pub archive_files_on_failure: bool,
-}
-
-/// [`FileRules`] as a held call's [`Ticket`] kept them: before v0.2.4 one
-/// setting kept the audio (`audioArchive`), and `compressWav` an .m4a too.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SavedRules {
-    archive_wav: Option<bool>,
-    archive_m4a: Option<bool>,
-    #[serde(default)]
-    audio_archive: bool,
-    #[serde(default)]
-    compress_wav: bool,
-    call_log: bool,
-    archive_files_on_failure: bool,
-}
-
-impl From<SavedRules> for FileRules {
-    fn from(s: SavedRules) -> FileRules {
-        FileRules {
-            archive_wav: s.archive_wav.unwrap_or(s.audio_archive),
-            archive_m4a: s.archive_m4a.unwrap_or(s.audio_archive && s.compress_wav),
-            call_log: s.call_log,
-            archive_files_on_failure: s.archive_files_on_failure,
-        }
-    }
 }
 
 /// Where a finished call's files go, decided before the plugins have it.
@@ -166,10 +140,10 @@ struct Pending {
     base: PathBuf,
     /// The same in the spool, where the ones only for the plugins are.
     spooled: Option<PathBuf>,
-    /// Whether a WAV was written (None: look, for a ticket from before this was kept).
-    wav: Option<bool>,
+    /// Whether a WAV was written.
+    wav: bool,
     since: Instant,
-    /// When the call ended, Unix ms (None: not known, a ticket from before this was kept).
+    /// When the call ended, Unix ms (None: not known).
     ended_ms: Option<u64>,
     /// How long it was held back from each plugin it was then given to, ms, by label.
     held_ms: Vec<(String, u64)>,
@@ -195,9 +169,8 @@ pub struct Ticket {
     pub base: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spooled: Option<PathBuf>,
-    /// A WAV was written (absent in tickets from before this was kept: looked for).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wav: Option<bool>,
+    /// A WAV was written.
+    pub wav: bool,
     /// When the call ended, Unix ms, so its delivery is timed after a restart too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
@@ -368,7 +341,7 @@ impl Archive {
     /// written; `ended_ms`: when it ended, Unix ms) goes to the plugins `owed`
     /// (by label), each of which will report on it. With none, it's settled now.
     #[allow(clippy::too_many_arguments)]
-    pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
+    pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: bool, ended_ms: Option<u64>) {
         let x = Pending { owed: owed.clone(), ..Pending::of(Ticket { rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, ended_ms, failed: false }) };
         self.give_up();
         // (Followed even when nothing waits on its files: its delivery is timed.)
@@ -463,7 +436,7 @@ impl Archive {
         x.owed.remove(label);
         let held = x.held_ms.iter().position(|(l, _)| l == label).map_or(0, |i| x.held_ms.swap_remove(i).1);
         if let (Outcome::Ok, Some(ended)) = (outcome, x.ended_ms) {
-            let id = super::parse_label(label).0.to_string();
+            let id = trunk_app::config::CopyId::parse(label).0.to_string();
             self.timing.lock().unwrap().entry(id).or_default().delivered(now_ms.saturating_sub(ended), held, took_ms);
         }
         x.failed |= outcome == Outcome::Failed;
@@ -519,10 +492,9 @@ fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     let keep_all = x.failed && r.archive_files_on_failure;
     let at = |base: &Path, ext: &str| PathBuf::from(format!("{}.{ext}", base.display()));
     let places = |ext: &str| [Some(at(&x.base, ext)), x.spooled.as_ref().map(|s| at(s, ext))].into_iter().flatten().collect::<Vec<_>>();
-    let wav = x.wav.unwrap_or_else(|| places("wav").iter().any(|p| p.exists()));
     let m4a = places("m4a").iter().any(|p| p.exists());
     // One kind of audio kept and not there: the other in its place.
-    let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !wav));
+    let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !x.wav));
     let audio = r.archive_wav || r.archive_m4a || keep_all;
     let json = r.call_log || keep_all;
     let keep = [("wav", keep_wav), ("m4a", keep_m4a), ("json", json)];
@@ -589,7 +561,7 @@ mod tests {
         let a = Archive::default();
         let keep = rules(true, true, true, false);
         let base = std::env::temp_dir().join("trunk-pro-archive-timed");
-        a.expect("dcfd/a", &owe(&["broadcastify", "openmhz#2", "rdioscanner"]), keep, &base, None, Some(false), Some(10_000));
+        a.expect("dcfd/a", &owe(&["broadcastify", "openmhz#2", "rdioscanner"]), keep, &base, None, false, Some(10_000));
         a.result_at("dcfd/a", "broadcastify", Outcome::Ok, Some(400), 12_500);
         a.release("dcfd/a", "openmhz#2", 60_000);
         a.result_at("dcfd/a", "openmhz#2", Outcome::Ok, Some(300), 71_200);
@@ -601,7 +573,7 @@ mod tests {
         assert_eq!(a.timing("rdioscanner").delivered, 0, "only a delivery is timed");
         assert!(a.ticket("dcfd/a").is_none(), "every plugin has said: settled, though nothing waited on its files");
         // Held through a restart: the ticket keeps when it ended.
-        a.expect("dcfd/b", &owe(&["openmhz"]), keep, &base, None, Some(false), Some(20_000));
+        a.expect("dcfd/b", &owe(&["openmhz"]), keep, &base, None, false, Some(20_000));
         let t = a.ticket("dcfd/b").unwrap();
         assert_eq!(t.ended_ms, Some(20_000));
         let next = Archive::default();
@@ -651,7 +623,7 @@ mod tests {
                 let told = std::sync::Arc::new(Mutex::new(None));
                 let t = told.clone();
                 a.on_settle(Box::new(move |_, audio, json| *t.lock().unwrap() = Some((audio, json))));
-                a.expect(&rel, &plugins(answers.len()), r, &base, None, None, None);
+                a.expect(&rel, &plugins(answers.len()), r, &base, None, true, None);
                 for (i, o) in answers.iter().enumerate() {
                     if let Some(o) = o {
                         a.result(&rel, &format!("p{i}"), *o, None);
@@ -661,7 +633,7 @@ mod tests {
                 if answers.contains(&None) {
                     // A plugin that never answers: an hour on, the next call settles it.
                     a.overdue(&rel);
-                    a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, None, None);
+                    a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, false, None);
                 }
                 let (keep_wav, keep_m4a, keep_json) = kept(r, failed);
                 let want: Vec<&str> = [("wav", keep_wav), ("m4a", keep_m4a), ("json", keep_json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
@@ -672,18 +644,6 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A held call's ticket from before v0.2.4 (one setting for the audio)
-    /// is settled as it would have been then.
-    #[test]
-    fn an_older_ticket_keeps_what_it_kept() {
-        let r = |json: &str| serde_json::from_str::<FileRules>(json).unwrap();
-        let old = r#"{"compressWav":true,"audioArchive":true,"callLog":false,"archiveFilesOnFailure":true}"#;
-        assert_eq!(r(old), rules(true, true, false, true));
-        assert_eq!(r(r#"{"compressWav":true,"audioArchive":false,"callLog":true,"archiveFilesOnFailure":false}"#), rules(false, false, true, false));
-        let now = rules(false, true, true, false);
-        assert_eq!(r(&serde_json::to_string(&now).unwrap()), now);
     }
 
     /// #432: the recorder closed with calls still at their plugins. The next run follows them
@@ -698,7 +658,7 @@ mod tests {
         a.keep_in(&file);
         for call in ["reported", "lost", "done", "held"] {
             write(&dir.join(call), &["wav", "m4a", "json"]);
-            a.expect(call, &owe(&["quick", "slow"]), only_m4a, &dir.join(call), None, Some(true), None);
+            a.expect(call, &owe(&["quick", "slow"]), only_m4a, &dir.join(call), None, true, None);
             a.result(call, "quick", Outcome::Ok, None);
         }
         a.hold("held", "slow");
@@ -741,7 +701,7 @@ mod tests {
         assert!(!file.exists());
         // Recording stops and starts in one run: followed in memory, nothing read twice.
         b.resume();
-        b.expect("again", &owe(&["slow"]), only_m4a, &dir.join("again"), None, Some(true), None);
+        b.expect("again", &owe(&["slow"]), only_m4a, &dir.join("again"), None, true, None);
         b.pause();
         assert!(file.exists());
         b.resume();
@@ -761,7 +721,7 @@ mod tests {
                 let base = dir.join(format!("{audio}{json}{on_failure}{o:?}"));
                 write(&base, &["wav", "json"]);
                 let a = Archive::default();
-                a.expect("x", &owe(&["p"]), r, &base, None, None, None);
+                a.expect("x", &owe(&["p"]), r, &base, None, true, None);
                 a.result("x", "p", o, None);
                 got.push(left(&base));
             }
@@ -786,12 +746,12 @@ mod tests {
             }
         }));
         let r = rules(false, false, false, false);
-        a.expect("sys/a", &owe(&["openmhz", "mcp", "zello#2"]), r, &base, None, Some(true), None);
+        a.expect("sys/a", &owe(&["openmhz", "mcp", "zello#2"]), r, &base, None, true, None);
         assert!(!a.result("sys/a", "openmhz", Outcome::Ok, None), "on time");
-        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, None, None);
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, false, None);
         assert!(said.lock().unwrap().is_empty(), "not before the hour");
         a.overdue("sys/a");
-        a.expect("sys/c", &owe(&[]), r, &dir.join("c"), None, None, None);
+        a.expect("sys/c", &owe(&[]), r, &dir.join("c"), None, false, None);
         let none = |p: &str| (p.to_string(), "sys/a".to_string());
         assert_eq!(*said.lock().unwrap(), [none("mcp"), none("zello#2")]);
         assert!(left(&base).is_empty(), "settled as before");
@@ -807,7 +767,7 @@ mod tests {
         let dir = folder("paused");
         let a = Archive::default();
         let r = rules(false, false, false, false);
-        a.expect("sys/a", &owe(&["mcp"]), r, &dir.join("a"), None, None, None);
+        a.expect("sys/a", &owe(&["mcp"]), r, &dir.join("a"), None, false, None);
         a.overdue("sys/a");
         a.pause();
         a.give_up();
@@ -815,7 +775,7 @@ mod tests {
         // Stopped as long as it had already waited: it had the whole hour still, had it not.
         *a.paused.lock().unwrap() = Some(Instant::now() - GIVE_UP);
         a.resume();
-        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, None, None);
+        a.expect("sys/b", &owe(&[]), r, &dir.join("b"), None, false, None);
         assert!(a.ticket("sys/a").is_some(), "not given up on: its hour stopped with the recording");
         a.overdue("sys/a");
         a.give_up();
@@ -830,7 +790,7 @@ mod tests {
         let base = dir.join("a");
         write(&base, &["wav", "json"]);
         let a = Archive::default();
-        a.expect("a", &plugins(3), rules(false, false, false, true), &base, None, None, None);
+        a.expect("a", &plugins(3), rules(false, false, false, true), &base, None, true, None);
         a.result("a", "p0", Outcome::Ok, None);
         a.result("a", "p1", Outcome::Skipped, None);
         assert_eq!(left(&base), ["wav", "json"]);
@@ -849,7 +809,7 @@ mod tests {
         let base = dir.join("a");
         write(&base, &["wav", "json"]);
         let a = Archive::default();
-        a.expect("a", &owe(&["openmhz", "rdioscanner"]), rules(false, false, false, true), &base, None, None, None);
+        a.expect("a", &owe(&["openmhz", "rdioscanner"]), rules(false, false, false, true), &base, None, true, None);
         a.result("a", "broadcastify", Outcome::Failed, None);
         a.result("a", "openmhz", Outcome::Ok, None);
         a.result("a", "openmhz", Outcome::Ok, None);
@@ -869,7 +829,7 @@ mod tests {
             let base = dir.join(format!("{audio}{json}{on_failure}"));
             write(&base, &["wav", "json"]);
             let a = Archive::default();
-            a.expect("x", &owe(&[]), r, &base, None, None, None);
+            a.expect("x", &owe(&[]), r, &base, None, true, None);
             let want: Vec<&str> = [("wav", audio), ("json", json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
             assert_eq!(left(&base), want, "audio {audio} json {json} keep-on-failure {on_failure}");
             assert!(a.pending.lock().unwrap().is_empty());
@@ -921,35 +881,35 @@ mod tests {
         };
         // Done: nothing is left anywhere.
         let (b, s) = call("a", &[], &["json", "m4a"]);
-        a.expect("a", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
+        a.expect("a", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.result("a", "p", Outcome::Ok, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // Failed: the M4A (the only audio) and the JSON move to the recordings folder.
         let (b, s) = call("b", &[], &["json", "m4a"]);
-        a.expect("b", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
+        a.expect("b", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.result("b", "p", Outcome::Failed, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // Failed, but failures change nothing: gone.
         let (b, s) = call("c", &[], &["json", "m4a"]);
-        a.expect("c", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("c", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), false, None);
         a.result("c", "p", Outcome::Failed, None);
         assert!(left(&b).is_empty() && left(&s).is_empty());
         // The JSON kept, written to the recordings folder; the spooled M4A goes.
         let (b, s) = call("d", &["json"], &["m4a"]);
-        a.expect("d", &owe(&["p"]), rules(false, false, true, true), &b, Some(&s), None, None);
+        a.expect("d", &owe(&["p"]), rules(false, false, true, true), &b, Some(&s), false, None);
         a.result("d", "p", Outcome::Skipped, None);
         assert_eq!((left(&b), left(&s)), (vec!["json"], vec![]));
         // Never answered: after an hour it has failed, so it moves to the recordings folder…
         let (b, s) = call("e", &[], &["json", "m4a"]);
-        a.expect("e", &owe(&["p"]), plugins_only, &b, Some(&s), None, None);
+        a.expect("e", &owe(&["p"]), plugins_only, &b, Some(&s), false, None);
         a.pending.lock().unwrap().get_mut("e").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, false, None);
         assert_eq!((left(&b), left(&s)), (vec!["m4a", "json"], vec![]));
         // …or, with failures changing nothing, goes.
         let (b, s) = call("f", &[], &["json", "m4a"]);
-        a.expect("f", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), None, None);
+        a.expect("f", &owe(&["p"]), rules(false, false, false, false), &b, Some(&s), false, None);
         a.pending.lock().unwrap().get_mut("f").unwrap().since = Instant::now() - GIVE_UP;
-        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, None, None);
+        a.expect("next", &owe(&[]), plugins_only, &capture.join("sys/next"), None, false, None);
         assert!(left(&b).is_empty() && left(&s).is_empty() && a.pending.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

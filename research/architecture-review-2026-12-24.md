@@ -220,6 +220,17 @@ verdict; the plugin's is the union over copies that are on. `copy_label` /
 used by all three. `ApiFit { oldest, version }` moves to `store.rs`. One
 "takes calls" from the SDK's `Topic`.
 
+**Done 2026-12-24 (step 3, with B4):**
+- `CopyRuntime.needs` (`Unset`: key, title, systems) and `.live` are judged by `Launch` / `takes_live` for every copy in
+  the config, on or off. The plugin's `needs` are those that stop a copy that's on; a system's unfilled `system_config`
+  is listed on the copy only, since it doesn't stop it. The page's `missing`, `copySetUp` and `systemReady` are gone.
+- Health: `pluginHealth(…, copy)` takes a copy's light from the problems list by label; `queued > 20` is gone. Confirmed.
+- `trunk_app::plugins::Takes`: which topics carry calls. The `voice` gap was true.
+- `CopyId::label` / `parse`, `Config::drop_gone_copies` / `forget_plugin` and `PluginSetup::add_copy` (unique names) are
+  the one each, exported to the page and the import.
+- `store::Api` for plugins, interfaces and `--describe`; `apiWhy` is sent; `versions::newer` is the one update rule.
+- Left: the Down rule's numbers (`queue.rs` in the SDK) stay one constant in the page, as exposing them adds SDK API.
+
 ### 3.3 The Delays page has its own resolver
 
 `web/src/Delays.tsx:43–93` (`lists`, `covers`, `within`, `inEffect`) repeats
@@ -230,6 +241,10 @@ beside `parseLabel`. **V**
 
 Proposed: the pure rule moves to trunk-app and is exported through `rules.rs`;
 the TypeScript goes.
+
+**Done 2026-12-24 (step 3, with B5):** `trunk-app/src/delay.rs` has the rule and `Delays::in_effect`, exported as
+`DelayRules`; the page's resolver is gone. A test checks what is said against every talkgroup's own delay, for ranges,
+wildcards, All but lists and overlaps.
 
 ### 3.4 Site names: three records of where a name came from
 

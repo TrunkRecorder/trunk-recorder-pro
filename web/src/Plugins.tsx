@@ -46,8 +46,9 @@ import {
   type StoreTab,
   openSetup,
 } from "./controller.ts";
-import { activeSystems, receiverOf, siteNameOf, systemColor } from "./config.ts";
-import { sourceNames } from "./rules.ts";
+import { receiverOf, siteNameOf, systemColor } from "./config.ts";
+import { copyLabel, hasKeys, newPluginSetup, pluginTakes, sourceNames } from "./rules.ts";
+import { pluginHealth } from "./dash/data.ts";
 import { range, within } from "./limits.ts";
 import { DelaysSection, delayText, effectOn } from "./Delays.tsx";
 import { IconPuzzle, IconUpload, IconWave } from "./Onboarding.tsx";
@@ -59,10 +60,11 @@ import { Card, Fig, Info } from "./charts.tsx";
 import { clockAt } from "./fmt.ts";
 import { ToneList } from "./ToneList.tsx";
 import { copyTarget, heldPlace, openTodos, systemTarget } from "./todo.ts";
-import { blankValue, copyLabel, copyOwn, copyPerSite } from "./protocol.ts";
+import { blankValue, copyOwn, copyPerSite } from "./protocol.ts";
 import {
   copiesOf,
   copyNameProblem,
+  copyRuntime,
   copySystems,
   copyTitle,
   fieldsOf,
@@ -71,20 +73,18 @@ import {
   hostOf,
   ignoredOf,
   labelOf,
-  missing,
-  newPluginSetup,
   offFor,
   offForSite,
   overridable,
   overridableSchema,
   overrideOf,
+  ownNeeds,
   requiredOf,
   serverKey,
   siteOverridable,
   siteSchema,
   spell,
   systemNeeds,
-  systemReady,
   systemsOf,
   systemValues,
   type PluginSystem,
@@ -92,8 +92,8 @@ import {
 import { applies, settable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
-import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginRuntime, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
-import { Author, InstallStage, newer, STAGES, StoreCard, StorePanel, TierChip, webUrl, type StoreWords } from "./StoreParts.tsx";
+import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
+import { Author, InstallStage, STAGES, StoreCard, StorePanel, TierChip, updateOf, webUrl, type StoreWords } from "./StoreParts.tsx";
 import { confirmed } from "./asking.ts";
 
 const emptyValue = blankValue;
@@ -105,19 +105,11 @@ function ignoringSystems(m: PluginManifest, c: Config, id: string, copy: number)
     .map((x) => x.name);
 }
 
-/** Some system that records names encryption keys (only then can a call be decrypted). */
-function hasKeys(c: Config): boolean {
-  return activeSystems(c).some((s) => !!s.keys?.trim()) || c.conventional.some((x) => x.enabled && !!x.keys?.trim());
-}
-
 /** A plugin's copies to show: the config's, or (not set up yet) the one it starts with. */
 export const shownCopies = (c: Config | null, id: string): PluginCopy[] => {
   const all = copiesOf(c, id);
   return all.length ? all : newPluginSetup().copies;
 };
-
-/** What copy `copy` of a plugin says of itself while it runs (`runtime.copies`). */
-export const copyRuntime = (p: PluginInfo, copy: number) => p.runtime.copies?.find((x) => x.copy === copy);
 
 function isUrl(s: string): boolean {
   try {
@@ -675,8 +667,8 @@ function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; cop
   const talkgroups = useApp().talkgroups[x.name];
   const values = systemValues(x, p.id, copy.id);
   const every = copy.settings;
-  const ready = systemReady(c, m, p.id, copy.id, x);
-  const needs = systemNeeds(m, values, every);
+  const needs = systemNeeds(p, copy.id, x);
+  const ready = needs.length === 0;
   const idOf = `sp-${p.id}-${copy.id}-${x.name}`;
   const key = `plugsys:${p.id}:${copy.id}:${x.name}`;
   const sites = siteOverridable(m).length ? x.sites.filter((site) => site.id !== undefined && !offForSite(c, p.id, copy.id, site.id)) : [];
@@ -691,7 +683,7 @@ function SystemSection(props: { p: PluginInfo; m: PluginManifest; c: Config; cop
         <>
           <span className="sys-dot" style={{ background: systemColor(c, x.name) }} aria-hidden="true" />
           <b className="fold-name">{x.name}</b>
-          {ready ? <span className="fold-line">{systemSummary(m, values)}</span> : <span className="chip warn">{needs.length ? `Needs ${needs.join(", ")}` : "Needs setup"}</span>}
+          {ready ? <span className="fold-line">{systemSummary(m, values)}</span> : <span className="chip warn">Needs {needs.join(", ")}</span>}
         </>
       }
     >
@@ -805,9 +797,9 @@ export function SystemCallPath(props: { system: SystemRef }) {
           .filter((k) => k.enabled && !offFor(c, p.id, k.id, x.id))
           .map((k) => {
             const section = hasSystemSection(m, x);
-            const ok = !section || systemReady(c, m, p.id, k.id, x);
+            const ok = !section || systemNeeds(p, k.id, x).length === 0;
             const d = delays.find((r) => r.label === copyLabel(p.id, k.id));
-            return { key: `${p.id}-${k.id}`, title: copyTitle(c, p.id, m.name, k.id), ok, target: section ? systemTarget(p.id, k.id, x.name) : copyTarget(p.id, k.id), rest: d?.rest ?? 0, own: d?.own.length ?? 0 };
+            return { key: `${p.id}-${k.id}`, title: copyTitle(c, p.id, m.name, k.id), ok, target: section ? systemTarget(p.id, k.id, x.name) : copyTarget(p.id, k.id), rest: d?.restS ?? 0, own: d?.own.length ?? 0 };
           });
       });
   return (
@@ -942,12 +934,12 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
   const { p, c } = props;
   const s = useApp();
   const m = p.manifest;
-  const { on, recording, st, needs, state } = usePluginStatus(p, c);
+  const { on, recording, st, state } = usePluginStatus(p, c);
   const imported = openTodos(s).find((t) => t.target === `plugin-${p.id}`);
   const copies = shownCopies(c, p.id);
   const several = copies.length > 1;
   const listing = s.stores.plugin?.listings.find((l) => l.id === p.id);
-  const update = updateOf(p, listing);
+  const update = updateFor(p, listing);
   // What it says is wrong (with several copies, each says its own on the Plugins page).
   const message = p.problem ?? (on && !several && p.runtime.message && p.runtime.message !== "running" ? p.runtime.message : "");
   const notices = on && (p.runtime.notices ?? []).some((n) => n.message && n.message !== message);
@@ -975,11 +967,11 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
           )}
         </div>
       )}
-      {m && !several && <CopyBlock p={p} m={m} c={c} copy={copies[0]} several={false} needs={needs} />}
+      {m && !several && <CopyBlock p={p} m={m} c={c} copy={copies[0]} several={false} />}
       {m && several && (
         <div className="plugin-copies">
           {copies.map((k) => (
-            <CopyBlock key={k.id} p={p} m={m} c={c} copy={k} several needs={needs} />
+            <CopyBlock key={k.id} p={p} m={m} c={c} copy={k} several />
           ))}
         </div>
       )}
@@ -990,10 +982,7 @@ function PluginSetupCard(props: { p: PluginInfo; c: Config; n: number }) {
 }
 
 /** A newer version of plugin `p` in the registry (not for a build of the user's own, or a plugin from elsewhere). */
-function updateOf(p: PluginInfo, listing: PluginListing | undefined): PluginListing | null {
-  const m = p.manifest;
-  return listing && m && !p.custom && !p.unlistedFrom && !listing.unavailable && newer(listing.version, m.version) ? listing : null;
-}
+const updateFor = (p: PluginInfo, listing: PluginListing | undefined) => updateOf(listing, p.manifest?.version, !p.custom && !p.unlistedFrom);
 
 /** The foot of a plugin's card: where it's from, what it hears, its log, and Update / Reinstall / Uninstall. */
 function PluginFoot(props: { p: PluginInfo; listing: PluginListing | undefined; recording: boolean; on: boolean }) {
@@ -1001,7 +990,7 @@ function PluginFoot(props: { p: PluginInfo; listing: PluginListing | undefined; 
   const s = useApp();
   const m = p.manifest;
   const install = s.installs.plugin[p.id] ?? (p.unlistedFrom ? s.installs.plugin[p.unlistedFrom] : undefined);
-  const update = updateOf(p, listing);
+  const update = updateFor(p, listing);
   const [log, setLog] = useState(false);
   // Taken again from where it came (the newer version, if there is one): the user's file, the
   // GitHub repository's latest release, or the registry. Its settings stay.
@@ -1032,7 +1021,7 @@ function PluginFoot(props: { p: PluginInfo; listing: PluginListing | undefined; 
           )}
         </span>
         <span className="spacer" />
-        {recording && on && <ChangesNote m={m} />}
+        {recording && on && <ChangesNote p={p} c={s.config} />}
         {p.runtime.log.length > 0 && (
           <button className="btn ghost small" aria-expanded={log} onClick={() => setLog(!log)}>
             {log ? "Hide log" : `Log (${p.runtime.log.length})`}
@@ -1068,26 +1057,25 @@ function PluginFoot(props: { p: PluginInfo; listing: PluginListing | undefined; 
 /** One copy of a plugin on its card, as groups: its Settings (with whether it shares decrypted calls) and its Systems
  * (the systems and sites it's on for, each system's section). With several copies each is a panel that folds to its
  * name, state, server and queue, its switch and menu beside them; open by itself while it needs something. */
-function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; several: boolean; needs: string[] }) {
+function CopyBlock(props: { p: PluginInfo; m: PluginManifest; c: Config; copy: PluginCopy; several: boolean }) {
   const { p, m, c, copy, several } = props;
-  const recording = useSelect((x) => isRecording(x.phase));
+  const s = useApp();
   const title = copyTitle(c, p.id, m.name, copy.id);
   const systems = systemsOf(c).filter((x) => x.name);
   const sections = copySystems(c, p.id, copy.id).filter((x) => hasSystemSection(m, x));
   const multiSite = copySystems(c, p.id, copy.id).filter((x) => x.sites.length > 0);
   const ignoring = ignoringSystems(m, c, p.id, copy.id);
-  const takesCalls = m.subscribe.includes("audio") || m.subscribe.includes("call.concluded");
   const own = copyRuntime(p, copy.id);
-  const st = stateOf(p, copy.enabled, recording, own ?? p.runtime);
-  const wanting = copy.enabled && (missing(m.config, copy.settings).length > 0 || sections.some((x) => !systemReady(c, m, p.id, copy.id, x)));
+  const st = stateOf(s, p, copy.enabled, copy.id);
+  const wanting = copy.enabled && !!own?.needs.length;
   const server = hostOf(copy.settings?.[serverKey(m) ?? ""]);
   const queued = own?.metrics?.queued ?? 0;
-  const shares = copy.enabled && hasKeys(c) && takesCalls;
+  const shares = copy.enabled && hasKeys(c) && pluginTakes(m).decrypted;
   const body = (
     <>
       {((!m.page && hasFields(m.config)) || shares) && (
         <Group title="Settings" hint={several ? undefined : "For every system"} cols={1}>
-          {!m.page && hasFields(m.config) && <PluginSettingsForm p={p} m={m} copy={copy.id} title={title} settings={copy.settings} needs={props.needs} />}
+          {!m.page && hasFields(m.config) && <PluginSettingsForm p={p} m={m} copy={copy.id} title={title} settings={copy.settings} />}
           {shares && (
             <Toggle
               label="Share decrypted calls"
@@ -1322,18 +1310,19 @@ function AddCopy(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
  * A plugin's own settings (`config`), its buttons, and lists that name others' items kept in step. `page`: on its own
  * page, each list of items is a card of its own and the rest a card of settings.
  */
-function PluginSettingsForm(props: { p: PluginInfo; m: PluginManifest; copy: number; title: string; settings: PluginValues | undefined; needs: string[]; page?: boolean }) {
-  const { p, m } = props;
+function PluginSettingsForm(props: { p: PluginInfo; m: PluginManifest; copy: number; title: string; settings: PluginValues | undefined; page?: boolean }) {
+  const { p } = props;
   return (
-    <Held form={{ kind: "settings", plugin: p.id, copy: props.copy }} name={props.title} saved={props.settings ?? {}} restarts={!m.live_settings}>
+    <Held form={{ kind: "settings", plugin: p.id, copy: props.copy }} name={props.title} saved={props.settings ?? {}} restarts={!copyRuntime(p, props.copy)?.live}>
       {(values, set) => <PluginSettingsFields {...props} values={values} set={set} />}
     </Held>
   );
 }
 
 /** [`PluginSettingsForm`]'s fields, showing `values` (held or saved), changed with `set`. */
-function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: number; values: PluginValues; set: (v: PluginValues) => void; needs: string[]; page?: boolean }) {
+function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: number; values: PluginValues; set: (v: PluginValues) => void; page?: boolean }) {
   const { p, m, values } = props;
+  const needs = ownNeeds(p, props.copy);
   // Its buttons go to this copy (the recorder finds the running one by its label).
   const plugin = copyLabel(p.id, props.copy);
   const ids = props.copy === 1 ? `pg-${p.id}` : `pg-${p.id}-${props.copy}`;
@@ -1342,7 +1331,7 @@ function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: n
   if (!props.page)
     return (
       <FormRoot.Provider value={{ plugin, values }}>
-        <SchemaFields schema={m.config} values={values} onChange={change} id={ids} required={props.needs} grid />
+        <SchemaFields schema={m.config} values={values} onChange={change} id={ids} required={needs} grid />
         <ActionButtons schema={m.config} value={values} />
       </FormRoot.Provider>
     );
@@ -1364,7 +1353,7 @@ function PluginSettingsFields(props: { p: PluginInfo; m: PluginManifest; copy: n
         ))}
       {(rest.length > 0 || m.config?.["x-actions"]?.length) && (
         <Card title="Settings">
-          <SchemaFields schema={restSchema} values={values} onChange={change} id={ids} required={props.needs.filter((k) => rest.some(([r]) => r === k))} grid />
+          <SchemaFields schema={restSchema} values={values} onChange={change} id={ids} required={needs.filter((k) => rest.some(([r]) => r === k))} grid />
           <ActionButtons schema={m.config} value={values} />
         </Card>
       )}
@@ -1427,14 +1416,14 @@ function usePluginStatus(p: PluginInfo, c: Config) {
   const s = useApp();
   const on = pluginOn(c, p.id);
   const recording = isRecording(s.phase);
-  const st = stateOf(p, on, recording);
-  const needs = p.runtime.needs;
-  return { on, recording, st, needs, state: needs.length && on ? "Needs setup" : st.text };
+  const st = stateOf(s, p, on);
+  return { on, recording, st, state: p.runtime.needs.length && on ? "Needs setup" : st.text };
 }
 
-/** What changing its settings does while it runs. */
-function ChangesNote(props: { m: PluginManifest | null | undefined }) {
-  return <p className="small muted">{props.m?.live_settings ? "Changes apply live" : <span title="Delays apply live">Changes wait for Apply, which restarts it</span>}</p>;
+/** What changing its settings does while it runs (live, when each copy that's on takes them so). */
+function ChangesNote(props: { p: PluginInfo; c: Config | null }) {
+  const on = copiesOf(props.c, props.p.id).filter((k) => k.enabled);
+  return <p className="small muted">{on.every((k) => copyRuntime(props.p, k.id)?.live) ? "Changes apply live" : <span title="Delays apply live">Changes wait for Apply, which restarts it</span>}</p>;
 }
 
 /** A plugin's log, newest last (`newestFirst`: first). */
@@ -1463,7 +1452,7 @@ export function PluginPage(props: { id: string }) {
 
 function PluginPageOf(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
   const { p, m, c } = props;
-  const { on, recording, st, needs, state } = usePluginStatus(p, c);
+  const { on, recording, st, state } = usePluginStatus(p, c);
   const message = p.problem ?? (on && p.runtime.message && p.runtime.message !== "running" ? p.runtime.message : "");
   const copies = shownCopies(c, p.id);
   return (
@@ -1473,13 +1462,13 @@ function PluginPageOf(props: { p: PluginInfo; m: PluginManifest; c: Config }) {
         {m.description && <p className="plugin-desc">{m.description}</p>}
         {message && <p className={`small ${st.tone === "bad" ? "bad-text" : st.tone === "warn" ? "warn-text" : "muted"}`}>{message}</p>}
         {on && <PluginNotices p={p} shown={message} />}
-        {recording && on && <ChangesNote m={m} />}
+        {recording && on && <ChangesNote p={p} c={c} />}
       </section>
       {hasFields(m.config) &&
         copies.map((k) => (
           <div key={k.id} className="stack" id={`need-${copyTarget(p.id, k.id)}`}>
             {copies.length > 1 && <h2 className="section-title">{k.name?.trim() || `Copy ${k.id}`}</h2>}
-            <PluginSettingsForm p={p} m={m} copy={k.id} title={copyTitle(c, p.id, m.name, k.id)} settings={k.settings} needs={needs} page />
+            <PluginSettingsForm p={p} m={m} copy={k.id} title={copyTitle(c, p.id, m.name, k.id)} settings={k.settings} page />
           </div>
         ))}
       <Card title="Log">
@@ -1624,23 +1613,19 @@ function PluginNotices(props: { p: PluginInfo; shown: string }) {
   );
 }
 
-/** How a plugin (or one copy of it: `r`, its runtime) is doing, in a word or two, and its tone. */
-export function stateOf(p: PluginInfo, on: boolean, recording: boolean, r: Pick<PluginRuntime, "state" | "message"> = p.runtime): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
+/** How a plugin (or copy `copy` of it) is doing, in a word or two, and its tone: off, starting or running, as it says; wrong, as the recorder's problems list has it (`pluginHealth`, whose `why` says what). */
+export function stateOf(s: AppState, p: PluginInfo, on: boolean, copy?: number): { tone: "ok" | "warn" | "bad" | "off"; text: string } {
   if (p.problem) return { tone: "bad", text: "Can't run" };
   if (!on) return { tone: "off", text: "Off" };
-  if (!recording) return r.state === "error" && r.message ? { tone: "bad", text: "Stopped with a problem" } : { tone: "off", text: "Runs while recording" };
-  switch (r.state) {
-    case "ok":
-      return { tone: "ok", text: "Running" };
-    case "warning":
-      return { tone: "warn", text: "Needs attention" };
-    case "error":
-      return { tone: "bad", text: "Not running" };
-    case "starting":
-      return { tone: "warn", text: "Starting…" };
-    default:
-      return { tone: "off", text: "Not running" };
-  }
+  const { level } = pluginHealth(s, p, on, copy);
+  const state = (copy === undefined ? p.runtime : copyRuntime(p, copy))?.state ?? "off";
+  const runs = state === "ok" || state === "warning";
+  if (level === "bad" && !isRecording(s.phase)) return { tone: "bad", text: "Stopped with a problem" };
+  if (level === "bad") return { tone: "bad", text: runs ? "Not working" : "Not running" };
+  if (level === "warn") return { tone: "warn", text: "Needs attention" };
+  if (!isRecording(s.phase)) return { tone: "off", text: "Runs while recording" };
+  if (state === "starting") return { tone: "warn", text: "Starting…" };
+  return runs ? { tone: "ok", text: "Running" } : { tone: "off", text: "Not running" };
 }
 
 const TOPIC_NAMES: Record<string, string> = {
@@ -1713,7 +1698,7 @@ function StoreListingCard(props: { l: PluginListing; installed?: PluginInfo; ins
   if (install) action = <InstallStage install={install} />;
   else if (installed?.custom) action = <span className="small muted">Your build is installed</span>;
   else if (l.unavailable) action = <span className="small muted">{l.unavailable}</span>;
-  else if (installed && have && !installed.unlistedFrom && !newer(l.version, have)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;
+  else if (installed && have && !installed.unlistedFrom && !updateOf(l, have, true)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;
   else
     action = (
       <button className="btn primary" onClick={() => installFromStore("plugin", l.id)}>

@@ -100,6 +100,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Needs setup is judged copy by copy.** A plugin whose second copy was off and not filled in was said to need setup,
+  though the copy that was on ran. Setup, the to-do list and the Plugins page now say what the recorder does: which
+  copy, and which of its systems.
+- **The Delays table says what a talkgroup really waits.** With a delay on a range and another on a talkgroup inside it
+  (`1000-1099` for 30 min, `1001` for 5), it showed 5 minutes for 1001 while the recorder held it 30. It now asks the
+  recorder's own rule, for ranges, wildcards and All but lists too.
+- **A plugin's copy has its own light on the Plugins page.** One failing its calls was green under a card that wasn't.
+- **Editing a plugin's settings waits for Apply when the change restarts it.** A plugin that takes settings as it runs
+  still restarts when a system has settings of its own for it, and did for every field typed.
+- **Share decrypted calls and delays are offered for a plugin that takes only live voice.**
+- **A plugin built for no known API version says its author has to update it**, not that the recorder is too old.
+- **A plugin copy imported from Trunk Recorder, or added, never gets a name another has.**
 - **A scan no longer lists your own channels as found.** Voice channels your systems use and conventional channels you
   set up were put on Found on the air by an ordinary scan, though finding while recording and Keep scanning leave them
   out. A DMR or NXDN channel in a site's channel table is shown as set up, not as new.

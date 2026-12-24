@@ -1764,8 +1764,9 @@ pub enum PluginMessage {
     /// `settings` replaces that setting (null removes it), the rest stay. TRP writes
     /// them to the config, shows them on the form at once, and sends them back as `settings`;
     /// then answers with [`HostMessage::SettingsSaved`]. Refused when it would restart the
-    /// plugin: it has to take settings as it runs ([`Manifest::live_settings`]), run as one copy,
-    /// have no per-system settings, and keep every setting it needs set. For what the plugin learns that the user would otherwise type (names
+    /// plugin: it has to take settings as it runs ([`Manifest::live_settings`]), with no system
+    /// that has settings of its own for it, and keep every setting it needs set. With several
+    /// copies, they are the settings of the copy that saves them. For what the plugin learns that the user would otherwise type (names
     /// for IDs, say: mark those fields `readOnly`) or changes made through it elsewhere. Not
     /// for state: that goes in its data folder.
     #[serde(rename = "settings.save")]

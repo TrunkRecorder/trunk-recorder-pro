@@ -18,7 +18,7 @@ use trunk_app::protocol::{body, StoreKind, ToClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{interfaces_dir, ApiFit, Manifest, MANIFEST};
+use super::{interfaces_dir, Manifest, API, MANIFEST};
 use crate::config::ApiAccess;
 use crate::store::{Provenance, Registry, Release};
 
@@ -125,7 +125,7 @@ pub struct Asset {
 impl Listing {
     /// Why this recorder can't install it, when it can't.
     pub fn unavailable(&self) -> Option<String> {
-        ApiFit::of(self.api).why(self.api)
+        API.why(self.api)
     }
 }
 

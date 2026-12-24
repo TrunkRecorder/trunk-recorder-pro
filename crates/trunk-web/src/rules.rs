@@ -4,7 +4,7 @@
 //! Configs come and go as JSON. Used by the page in both builds (the desktop
 //! app's too), not by the engine worker.
 
-use trunk_app::config::usable_half_width;
+use trunk_app::config::{usable_half_width, CopyId, PluginSetup};
 use trunk_app::place::{place_sources, Placing, Targets};
 use trunk_app::protocol::Caps;
 use trunk_app::Config;
@@ -407,6 +407,82 @@ impl Owners {
     pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
         let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
         self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+}
+
+/// What copy `copy` of plugin `id` goes by in delay rules, problems and its data folder ([`CopyId::label`]).
+#[wasm_bindgen(js_name = copyLabel)]
+pub fn copy_label(id: &str, copy: u32) -> String {
+    CopyId(copy).label(id)
+}
+
+/// A label's plugin and copy ([`CopyId::parse`]): JSON `{ id, copy }`.
+#[wasm_bindgen(js_name = parseLabel)]
+pub fn parse_label(label: &str) -> String {
+    let (id, copy) = CopyId::parse(label);
+    serde_json::json!({ "id": id, "copy": copy }).to_string()
+}
+
+/// A plugin as the config starts it, one copy, off ([`PluginSetup`]'s default), as JSON.
+#[wasm_bindgen(js_name = newPluginSetup)]
+pub fn new_plugin_setup() -> String {
+    serde_json::json!(PluginSetup::default()).to_string()
+}
+
+/// A plugin's setup (JSON) with another copy, named `name` ([`PluginSetup::add_copy`]): JSON `{ setup, copy }`, its number.
+#[wasm_bindgen(js_name = addCopy)]
+pub fn add_copy(setup_json: &str, name: &str) -> String {
+    let mut setup: PluginSetup = serde_json::from_str(setup_json).unwrap_or_default();
+    let copy = setup.add_copy(name);
+    serde_json::json!({ "setup": setup, "copy": copy }).to_string()
+}
+
+/// A config (JSON) without what names a copy of a plugin it no longer has ([`Config::drop_gone_copies`],
+/// as the recorder takes any edit), or none if it can't be read.
+#[wasm_bindgen(js_name = configDropGoneCopies)]
+pub fn config_drop_gone_copies(json: &str) -> Option<String> {
+    let mut c = read(json).ok()?;
+    c.drop_gone_copies();
+    serde_json::to_string(&c).ok()
+}
+
+/// Some system that records names encryption keys, so a call may be decrypted ([`Config::has_keys`]).
+#[wasm_bindgen(js_name = configHasKeys)]
+pub fn config_has_keys(json: &str) -> bool {
+    read(json).is_ok_and(|c| c.has_keys())
+}
+
+/// What a plugin subscribed to `topics` (JSON, their names) takes ([`trunk_app::plugins::Takes`]): JSON `{ decrypted, delayed }`.
+#[wasm_bindgen(js_name = pluginTakes)]
+pub fn plugin_takes(topics: &str) -> String {
+    let topics: Vec<trunk_recorder_plugin::Topic> = serde_json::from_str(topics).unwrap_or_default();
+    serde_json::json!(trunk_app::plugins::Takes::of(&topics)).to_string()
+}
+
+/// Whether version `a` is newer than `b` ([`trunk_app::versions::newer`]).
+#[wasm_bindgen(js_name = newerVersion)]
+pub fn newer_version(a: &str, b: &str) -> bool {
+    trunk_app::versions::newer(a, b)
+}
+
+/// A config's delay rules ([`trunk_app::delay::Delays`]), read once for every plugin and system asked of.
+#[wasm_bindgen]
+pub struct DelayRules(Config, trunk_app::delay::Delays);
+
+#[wasm_bindgen]
+impl DelayRules {
+    #[wasm_bindgen(constructor)]
+    pub fn new(json: &str) -> DelayRules {
+        let c = read(json).unwrap_or_default();
+        let delays = trunk_app::delay::Delays::of(&c);
+        DelayRules(c, delays)
+    }
+    /// What they come to for the plugin copy `label` on `system` (its short name): JSON
+    /// [`trunk_app::delay::InEffect`]; none for a system the config hasn't.
+    #[wasm_bindgen(js_name = inEffect)]
+    pub fn in_effect(&self, label: &str, system: &str) -> Option<String> {
+        let id = self.0.id_of(system)?;
+        serde_json::to_string(&self.1.in_effect(label, id)).ok()
     }
 }
 

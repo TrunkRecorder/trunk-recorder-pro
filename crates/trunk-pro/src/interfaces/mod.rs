@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{ApiAccess, Config, Interface};
-use crate::store::{Provenance, Shelf};
+use crate::store::{Api, ApiFit, Provenance, Shelf};
 
 /// The API version interfaces are written against: client.js's calls and the names in
 /// `hello.capabilities` (docs/interfaces). Raised when one of them is removed or changes
@@ -56,38 +56,8 @@ pub const API_VERSION: u32 = 1;
 /// releases of them aren't installed.
 pub const API_OLDEST: u32 = 1;
 
-/// How an interface written for API `api` fits this recorder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ApiFit {
-    Fits,
-    /// Older than [`API_OLDEST`]: its author has to update it.
-    NeedsUpdate,
-    /// Newer than [`API_VERSION`]: it needs a newer recorder.
-    NeedsNewer,
-}
-
-impl ApiFit {
-    pub fn of(api: u32) -> ApiFit {
-        if api < API_OLDEST {
-            ApiFit::NeedsUpdate
-        } else if api > API_VERSION {
-            ApiFit::NeedsNewer
-        } else {
-            ApiFit::Fits
-        }
-    }
-
-    /// What's said of one that doesn't fit, written for API `api`.
-    pub fn why(self, api: u32) -> Option<String> {
-        let takes = if API_OLDEST == API_VERSION { format!("{API_VERSION}") } else { format!("{API_OLDEST}–{API_VERSION}") };
-        match self {
-            ApiFit::Fits => None,
-            ApiFit::NeedsUpdate => Some(format!("Needs an update from its author (interface API {api}; this recorder takes {takes})")),
-            ApiFit::NeedsNewer => Some(format!("Needs a newer Trunk Recorder Pro (interface API {api})")),
-        }
-    }
-}
+/// The interface API, as what decides whether one fits.
+pub const API: Api = Api { of: "interface", oldest: API_OLDEST, version: API_VERSION };
 
 /// What an interface says it is: `interface.json` in its folder. Required
 /// for one from the store; a folder of the user's own may go without.
@@ -338,7 +308,7 @@ impl Interfaces {
                 let installed = i.path.is_empty();
                 let from = if installed { Provenance::read(&dir) } else { None };
                 // (A folder without interface.json says nothing of its API: it's taken as it is.)
-                let fit = manifest.as_ref().map_or(ApiFit::Fits, |m| ApiFit::of(m.api));
+                let fit = manifest.as_ref().map_or(ApiFit::Fits, |m| API.fit(m.api));
                 let problem = folder_problem(&dir).or(bad).or_else(|| self.problem(cfg, &id)).or_else(|| problems.get(&id).cloned());
                 json!({
                     "id": id,
@@ -352,6 +322,7 @@ impl Interfaces {
                     "access": i.access,
                     "serving": serving.get(&id).is_some_and(|s| s.port == i.port),
                     "apiFit": fit,
+                    "apiWhy": manifest.as_ref().and_then(|m| API.why(m.api)),
                     "problem": if i.enabled { problem } else { None },
                 })
             })
@@ -520,20 +491,6 @@ mod tests {
         assert_eq!(slug("My Wall_Display"), "my-wall-display");
         assert_eq!(slug("--"), "interface");
         assert!(Interface::valid_id(&slug("Trunkamp (v2)")));
-    }
-
-    /// An interface's API against this recorder's: from the oldest it takes to its own it fits; older needs an
-    /// update from its author, newer a newer recorder; and each that doesn't fit says so.
-    #[test]
-    fn api_fit_is_between_the_floor_and_the_version() {
-        assert_eq!(ApiFit::of(API_OLDEST), ApiFit::Fits);
-        assert_eq!(ApiFit::of(API_VERSION), ApiFit::Fits);
-        assert_eq!(ApiFit::of(API_OLDEST - 1), ApiFit::NeedsUpdate);
-        assert_eq!(ApiFit::of(API_VERSION + 1), ApiFit::NeedsNewer);
-        assert_eq!(ApiFit::Fits.why(API_VERSION), None);
-        assert!(ApiFit::NeedsUpdate.why(API_OLDEST - 1).unwrap().starts_with("Needs an update from its author"));
-        assert!(ApiFit::NeedsNewer.why(API_VERSION + 1).unwrap().starts_with("Needs a newer Trunk Recorder Pro"));
-        assert_eq!(serde_json::to_value(ApiFit::NeedsUpdate).unwrap(), "needsUpdate");
     }
 
     #[test]

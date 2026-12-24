@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use trunk_app::files::{self, Problem};
+pub use trunk_app::versions::newer;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,52 @@ const MAX_UNPACKED: u64 = 1 << 30;
 /// How long a fetched list is used before it's fetched again; sooner when it couldn't be fetched.
 const FRESH: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(60);
+
+/// The versions of an API (the plugins', the interfaces') this recorder takes: what decides
+/// whether something written for one of them runs here, and what's said of one that doesn't,
+/// wherever it's from (a listing, an executable or a folder of the user's own).
+pub struct Api {
+    /// Whose it is: "plugin", "interface".
+    pub of: &'static str,
+    /// The oldest one may be written for and still work here (never 0: that's one that doesn't say).
+    pub oldest: u32,
+    /// This recorder's.
+    pub version: u32,
+}
+
+/// How something written for one version of an API ([`Api`]) fits this recorder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApiFit {
+    Fits,
+    /// Older than [`Api::oldest`]: its author has to update it.
+    NeedsUpdate,
+    /// Newer than [`Api::version`]: it needs a newer recorder.
+    NeedsNewer,
+}
+
+impl Api {
+    pub fn fit(&self, api: u32) -> ApiFit {
+        if api < self.oldest {
+            ApiFit::NeedsUpdate
+        } else if api > self.version {
+            ApiFit::NeedsNewer
+        } else {
+            ApiFit::Fits
+        }
+    }
+
+    /// What's said of one written for `api` that doesn't fit.
+    pub fn why(&self, api: u32) -> Option<String> {
+        let Api { of, oldest, version } = self;
+        let takes = if oldest == version { format!("{version}") } else { format!("{oldest}–{version}") };
+        match self.fit(api) {
+            ApiFit::Fits => None,
+            ApiFit::NeedsUpdate => Some(format!("Needs an update from its author ({of} API {api}; this recorder takes {takes})")),
+            ApiFit::NeedsNewer => Some(format!("Needs a newer Trunk Recorder Pro ({of} API {api}; this recorder takes {takes})")),
+        }
+    }
+}
 
 /// A registry: where its list is, and what this version knows of it.
 pub struct Registry {
@@ -275,25 +322,6 @@ pub fn download(url: &str, sha256: &str, limit: u64, what: &str) -> Result<Vec<u
         return Err(format!("The download of {what} doesn't match its checksum, so it wasn't installed. Try again; if it happens again, report it."));
     }
     Ok(data)
-}
-
-/// Is version `a` newer than `b`? Semver: a prerelease is older than its release.
-pub fn newer(a: &str, b: &str) -> bool {
-    /// (major, minor, patch) and the prerelease.
-    type Parsed<'a> = ((u64, u64, u64), Option<&'a str>);
-    fn parse(v: &str) -> Option<Parsed<'_>> {
-        let v = v.trim().trim_start_matches('v');
-        let (core, pre) = match v.split_once('-') {
-            Some((c, p)) => (c, Some(p)),
-            None => (v.split('+').next()?, None),
-        };
-        let mut n = core.split('.').map(|x| x.parse::<u64>().ok());
-        Some(((n.next()??, n.next()??, n.next()??), pre))
-    }
-    match (parse(a), parse(b)) {
-        (Some((ca, pa)), Some((cb, pb))) => ca > cb || (ca == cb && pa.is_none() && pb.is_some()) || (ca == cb && matches!((pa, pb), (Some(x), Some(y)) if x > y)),
-        _ => false,
-    }
 }
 
 /// An id is a folder name: nothing that could leave the folder it's in
@@ -550,16 +578,18 @@ fn unique() -> String {
 pub(crate) mod tests {
     use super::*;
 
+    /// An API's version against this recorder's: from the oldest it takes to its own it fits; older needs an
+    /// update from its author, newer a newer recorder; and each that doesn't fit says so. Plugins and
+    /// interfaces alike: one that says none (0) is its author's to fix, never a newer recorder's.
     #[test]
-    fn versions() {
-        assert!(newer("0.1.1", "0.1.0"));
-        assert!(newer("1.0.0", "0.9.9"));
-        assert!(newer("0.10.0", "0.9.0"));
-        assert!(newer("1.0.0", "1.0.0-beta.1"));
-        assert!(!newer("1.0.0-beta.1", "1.0.0"));
-        assert!(!newer("0.1.0", "0.1.0"));
-        assert!(!newer("0.1.0", "0.1.1"));
-        assert!(!newer("junk", "0.1.0"));
+    fn api_fit_is_between_the_oldest_and_the_version() {
+        for api in [&crate::plugins::API, &crate::interfaces::API, &Api { of: "test", oldest: 3, version: 5 }] {
+            assert_eq!([0, api.oldest - 1, api.oldest, api.version, api.version + 1].map(|v| api.fit(v)), [ApiFit::NeedsUpdate, ApiFit::NeedsUpdate, ApiFit::Fits, ApiFit::Fits, ApiFit::NeedsNewer], "{}", api.of);
+            assert_eq!(api.why(api.version), None);
+            assert!(api.why(0).unwrap().starts_with(&format!("Needs an update from its author ({} API 0", api.of)));
+            assert!(api.why(api.version + 1).unwrap().starts_with("Needs a newer Trunk Recorder Pro"));
+        }
+        assert_eq!(serde_json::to_value(ApiFit::NeedsUpdate).unwrap(), "needsUpdate");
     }
 
     #[test]

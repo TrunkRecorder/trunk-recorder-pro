@@ -6,9 +6,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
 import { LivePlayer } from "../../docs/api/client.js";
-import { blank, copyLabel, copyOf, copyOverride, copyOwn, copyPerSite, parseLabel } from "./protocol.ts";
-import { copiesOf, newPluginSetup, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { configReplaced, fccKey, licenseSignals, ownerOf } from "./rules.ts";
+import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
+import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
+import { addCopy, configReplaced, dropGoneCopies, fccKey, licenseSignals, newPluginSetup, ownerOf } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -45,7 +45,6 @@ import type {
   PluginCopy,
   PluginSetup,
   SystemPluginValues,
-  DelayRule,
   InterfaceSetup,
   InterfacesList,
   Store,
@@ -1667,17 +1666,16 @@ export function setPluginSettings(id: string, copy: number, settings: PluginValu
  * starts off for all, so the systems for it are picked). Its number.
  */
 export function addPluginCopy(id: string, name: string, opts: { firstName?: string; systemsOff?: number[] } = {}): number {
-  const c = state.config;
-  const had = c?.plugins?.[id];
-  const copies = had?.copies ?? newPluginSetup().copies;
-  const n = Math.max(had?.nextCopyId ?? 2, ...copies.map((k) => k.id + 1), 2);
+  let n = 0;
   updateConfig((x) =>
     editPlugin(x, id, (p) => {
       const first = p.copies[0];
       if (opts.firstName?.trim() && first && !first.name?.trim()) first.name = opts.firstName.trim();
       const off = [...new Set(opts.systemsOff ?? [])].sort((a, b) => a - b);
-      p.copies.push({ id: n, name: name.trim(), enabled: false, ...(off.length ? { systemsOff: off } : {}) });
-      p.nextCopyId = n + 1;
+      const { setup, copy } = addCopy(p, name);
+      if (off.length) setup.copies[setup.copies.length - 1].systemsOff = off;
+      Object.assign(p, setup);
+      n = copy;
     }),
   );
   return n;
@@ -1695,28 +1693,15 @@ export function renamePluginCopy(id: string, copy: number, name: string): void {
  * it (a rule that named only it goes, rather than coming to cover every plugin); what's held for it is dropped. */
 export function removePluginCopy(id: string, copy: number): void {
   if (copiesOf(state.config, id).length <= 1) return;
-  const label = copyLabel(id, copy);
   updateConfig((x) => {
     editPlugin(x, id, (p) => void (p.copies = p.copies.filter((k) => k.id !== copy)));
-    for (const sys of [...x.systems, ...x.conventional]) {
-      if (sys.plugins?.[id]) setSystemPlugin(sys, id, systemPluginValues(systemCopies(sys.plugins[id]).filter(([n]) => n !== copy)));
-      if (sys.pluginDelays) sys.pluginDelays = dropLabel(sys.pluginDelays, label);
-      if (sys.pluginDelays && !sys.pluginDelays.length) delete sys.pluginDelays;
-    }
-    if (x.pluginDelays) x.pluginDelays = dropLabel(x.pluginDelays, label);
-    if (x.pluginDelays && !x.pluginDelays.length) delete x.pluginDelays;
+    // (As the recorder takes the edit: here at once.)
+    const { systems, conventional, pluginDelays } = dropGoneCopies(x);
+    Object.assign(x, { systems, conventional });
+    if (pluginDelays) x.pluginDelays = pluginDelays;
+    else delete x.pluginDelays;
   });
   set({ held: state.held.filter((h) => !(h.form.plugin === id && h.form.copy === copy)) });
-}
-
-/** Delay rules without copy label `label` (copy 1's is the plugin's id, which no removal takes away). */
-function dropLabel(rules: DelayRule[], label: string): DelayRule[] {
-  if (parseLabel(label).copy === 1) return rules;
-  return rules.flatMap((r) => {
-    if (!r.plugins?.includes(label)) return [r];
-    const rest = r.plugins.filter((p) => p !== label);
-    return rest.length ? [{ ...r, plugins: rest }] : [];
-  });
 }
 
 /** Change a system's settings for copy `copy` of plugin `id` (trunked or conventional); nothing set: none kept. */

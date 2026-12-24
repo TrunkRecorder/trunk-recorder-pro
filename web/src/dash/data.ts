@@ -6,14 +6,13 @@
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
 import { isRecording, can, pluginOn, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
-import { keepsSites, seriesKeys } from "../rules.ts";
+import { keepsSites, parseLabel, seriesKeys } from "../rules.ts";
 import { SPANS } from "../spans.gen.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
 import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import { copyName } from "../pluginSettings.ts";
-import { parseLabel } from "../protocol.ts";
+import { copyName, copyRuntime } from "../pluginSettings.ts";
 import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
@@ -501,16 +500,20 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-/** A plugin: off, the recorder's worst problem with one of its copies (said to be that copy's, with several), waiting
- * for recording, or what it says. */
-export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
+/** A plugin, or copy `copy` of it: off, the recorder's worst problem with it (a plugin's, said to be its copy's with
+ * several), waiting for recording, or what it says. */
+export function pluginHealth(s: AppState, p: PluginInfo, on: boolean, copy?: number): Health {
   if (!on) return { level: "idle", why: "Off" };
-  const r = p.runtime;
+  const r = copy === undefined ? p.runtime : (copyRuntime(p, copy) ?? { state: "off", message: "" });
   const rank = { error: 0, warning: 1, info: 2 } as const;
-  const ps = problems(s).filter((x) => x.about.of === "plugin" && parseLabel(x.about.id).id === p.id).sort((a, b) => rank[a.level] - rank[b.level]);
+  const its = (label: string) => {
+    const of = parseLabel(label);
+    return of.id === p.id && (copy === undefined || of.copy === copy);
+  };
+  const ps = problems(s).filter((x) => x.about.of === "plugin" && its(x.about.id)).sort((a, b) => rank[a.level] - rank[b.level]);
   const h = healthOf(s, ps, r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
   const worst = ps.find((x) => x.level !== "info");
-  const own = worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
+  const own = copy === undefined && worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
   return own ? { ...h, why: `${own}: ${h.why}` } : h;
 }
 

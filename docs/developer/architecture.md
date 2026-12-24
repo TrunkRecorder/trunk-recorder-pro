@@ -1262,26 +1262,27 @@ anything on stderr becomes a log line. Lines are read lossily (bytes that aren't
 U+FFFD), so a stray byte never stops the reading.
 
 - Location: `<data>/plugins/<id>/<id>[.exe]`, or `path` in the plugin's config entry.
-- Working folder: `<data>/plugin-data/<id>/` (its state, e.g. `queue.jsonl`).
+- Working folder: `<data>/plugin-data/<label>/`, each copy's own (`openmhz`, `openmhz#3`: 8.8); its state, e.g. `queue.jsonl`.
 - Own process group, so Ctrl-C reaches only the recorder, which then stops it.
 - **Manifest**: `exe --describe` prints `id`, `name`, `version`, `api`, `subscribe` (topics),
   `audio_formats`, and JSON Schemas for its recorder-wide `config` and per-system
   `system_config`. Setup's Plugins tab draws its forms from those schemas. Cached by path and mtime.
-  Rejected if `api` is 0 or above the host's `API_VERSION` (2; plugins built for 1 still run). A plugin with a required setting
-  left empty is not started.
+  Rejected if `api` isn't between the oldest the host takes (1) and its `API_VERSION` (2): `plugins::API`, by the one
+  rule interfaces are judged by too (`store::Api`, 8.7). A copy with a required setting of its own left empty is not started.
 
 ### 8.2 Host side (`trunk-pro/src/plugins/`)
 
 | File | Role |
 |---|---|
-| `mod.rs` | specs, copies, labels, `--describe` |
+| `mod.rs` | specs, what a changed config does to the copies running (`change`), `--describe` |
 | `host.rs` | `PluginHost`: processes, queues, dispatch, handing finished calls on, shutdown |
-| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty: the one answer to "Needs setup" (`Runtime::needs`), which the interface shows |
+| `launch.rs` | `Launch::of(spec, manifest, systems)`: what a plugin is started with, and again when its settings are renewed (settings, systems and their settings, scope), and the required settings it leaves empty (`Unset`): the one answer to "Needs setup" (below). `takes_live`: whether a copy takes new settings as it runs |
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
 | `encode.rs` | ffmpeg / afconvert / fdkaac M4A (the finish pool calls it) |
-| `delay.rs`, `hold.rs` | plugin delays (`pluginDelays`): what is held back from a plugin, and for how long |
+| `subject.rs` | `Subject`: what a message is about (its system, site, talkgroup, decrypted or not) |
+| `hold.rs` | what is held back from a plugin until it's due; how long is `trunk-app/src/delay.rs`'s |
 | `timing.rs` | `Totals`: a plugin's delivery timing (age, held, waiting, upload) as `plg/<id>/…` series; the archive keeps one per plugin |
 | `cli.rs` | `trunk-pro plugin …` commands |
 
@@ -1291,7 +1292,7 @@ plugin is handed a call's files as the finish pool wrote them (`CallFiles`); the
 encodes nothing itself. A call decrypted with the recorder's keys goes only to plugins with
 `shareDecrypted`.
 
-**Who may have what** (`delay.rs`, `host.rs`). Every message to a plugin carries its system's id (and
+**Who may have what** (`subject.rs`, `host.rs`). Every message to a plugin carries its system's id (and
 a site's, where it's of one), and `Subject::of(&HostMessage)` is the one place that reads what a
 message is about from them (its system, talkgroup, decrypted, and its site): a stored call's is
 `Subject::record`, and a problem in `status` is `Subject::problem` (its system, or its site and
@@ -1304,9 +1305,16 @@ alone, what `hello`, `status` and `totals` leave out of their systems and sites.
 audio, voice, taps and tone patterns, is of its system alone (a site off changes nothing for it):
 only a unit's event, a log line and a problem are of a site.
 
-**Delays** (`delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
+**Delays** (`trunk-app/src/delay.rs`, `hold.rs`; `pluginDelays`). What a plugin is to have late goes to the
 hold instead of its queue, and is given to it when due (a finished call is kept on disk until
-then, across restarts).
+then, across restarts). `Delays::delay` is the one rule for how long, and `Delays::in_effect` says what the
+rules come to for a plugin on a system, by the same rule: Setup's Delays table asks it (13.3).
+
+**What Setup says of a copy** is the recorder's verdict, sent on its `CopyRuntime`, not the page's: `needs` (each
+required setting left empty, `Launch::unset`: the copy's own, which keep it from starting, and each system's it is on
+for, which don't) and `live` (`takes_live`). Every copy in the config has one, on or off, judged again as the config
+changes (`manage.rs`). The plugin's `needs` are those that keep a copy that's on from starting. Which topics carry
+calls, for "Share decrypted calls" and delays, is `trunk_app::plugins::Takes`.
 
 ### 8.3 Conversation
 
@@ -1328,8 +1336,12 @@ then, across restarts).
 
 - Restart with back-off 1 s doubling to 60 s (`Backoff`, reset as a source's is: §2).
 - Exit code 78 (config error): not restarted, and calls stop waiting on it.
-- Changed settings restart the plugins; new processes start once old ones have exited (they share
-  data folders); events wait meanwhile. The engine thread takes the host once a turn
+- `plugins::change` says what a changed config does, copy by copy. A copy whose own settings alone changed takes them as
+  it runs (`PluginHost::settle`, a `settings` message) when it can (`takes_live`). Else, as when a system's settings for
+  it, what it's on for, its name or Share decrypted calls changed, it restarts by itself (`PluginHost::renew`): it's told
+  to stop behind what's queued for it, what comes meanwhile waits, and the others run on.
+- A copy or a plugin added, removed, turned on or off, or a changed M4A encoding, restarts them all
+  (`Plugins::reload`); new processes start once old ones have exited (they share data folders); events wait meanwhile. The engine thread takes the host once a turn
   (`Plugins::host`, an `Arc` clone), so a reload never waits on it; an old host is shut down once
   nothing holds it.
 
@@ -1427,22 +1439,27 @@ the recordings folder and removed.
   `plugins/<id>/`.
 - A GitHub release not in the registry can be installed if it has `SHA256SUMS` (tier
   "unlisted").
+- **API versions**: `store::Api` (the oldest and newest the recorder takes) is one rule for both kinds: `fit` is
+  `fits`, `needsUpdate` (older than the oldest, or none given: its author's to update) or `needsNewer` (needs a newer
+  recorder), and `why` says so. A plugin that doesn't fit isn't run or installed. An interface that needs a newer
+  recorder isn't installed; one older than the floor (`interfaces::API_OLDEST`) is still served, marked **Needs an
+  update**. `trunk_app::versions::newer` is the one rule for whether a release is an update, in the page too.
 
 ### 8.8 Copies of a plugin
 
 A plugin's config entry (`PluginSetup`) is its copies (`PluginCopy`: `id`, `name`, `enabled`,
 `settings`, `shareDecrypted`, `systemsOff`, `sitesOff`) and `nextCopyId`; a system's
 `plugins.<id>` is its settings by copy number (`SystemPlugins`). A copy's number (`CopyId`) is its
-own for good, given from `nextCopyId` (`PluginSetup::add_copy`), so its label (`openmhz`, `openmhz#3`:
-`plugins::copy_label`/`parse_label`) names the same copy in delay rules, notes, process stats and its
+own for good, given from `nextCopyId` with a name no other has (`PluginSetup::add_copy`, which the page runs too), so its
+label (`openmhz`, `openmhz#3`: `CopyId::label`/`parse`) names the same copy in delay rules, notes, process stats and its
 data folder (`plugin-data/openmhz#3/`) whatever is added or removed; `Config::drop_gone_copies`
-(on every config accepted) drops what names a removed one. `Spec::of` makes one `Spec` per copy, each
+(on every config accepted) drops what names a removed one, and `Config::forget_plugin` what names a removed plugin. `Spec::of` makes one `Spec` per copy, each
 with the copy's own settings, switches and systems' settings, and `hello.copy` (`CopyInfo`) tells the
 process which copy it is. `plugins::change` compares copies by number: a copy whose settings changed
-takes them live (`settle`) or restarts alone (`renew`); one added, removed or turned on or off
+takes them live or restarts alone (8.4); one added, removed or turned on or off
 restarts them all. The Archive waits for a result from every copy that takes a call. The card shows
 one row per plugin, its state the worst of its copies' (`Runtime::copies`, each also listed by
-number), messages prefixed with the copy's name when there are several (`plugins::copy_title`).
+number, with its own light: a problem names the copy it's about by label), messages prefixed with the copy's name when there are several (`plugins::copy_title`).
 
 ### 8.9 SDK (`trunk-recorder-plugin`, feature `sdk`)
 
@@ -2222,7 +2239,9 @@ config held), `configProblem` (`Config::problem`), `configNameProblem`, `configC
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
 `channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
 `Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
-`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). `web/src/rules.ts` loads them before
+`licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
+`parseLabel` (`CopyId`), `newPluginSetup` and `addCopy` (`PluginSetup`), `configDropGoneCopies`, `configHasKeys`,
+`pluginTakes` (`plugins::Takes`) and `newerVersion` (`versions::newer`). `web/src/rules.ts` loads them before
 the page renders (`loadRules`) and keeps each answer for the store's config until it is replaced
 (`configReplaced`). So the dashboard needs a browser with WebAssembly SIMD (Safari 16.4,
 Chrome 91, Firefox 89 or later), and says so if it hasn't. Left in TypeScript on purpose: the
@@ -2421,6 +2440,10 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Source auto-centring, pins, advice | `trunk-app/src/place.rs` |
 | Older configs upgraded when read | `trunk-app/src/migrate.rs` |
 | Conventional channel CSV | `trunk-app/src/channels.rs` |
+| Plugin copies: numbers, labels, what names one | `trunk-app/src/config.rs` (`CopyId`, `PluginSetup::add_copy`, `drop_gone_copies`) |
+| How long a plugin waits (`pluginDelays`), and what Setup says of it | `trunk-app/src/delay.rs` |
+| What a plugin needs set, whether it takes settings live | `trunk-pro/src/plugins/launch.rs` |
+| Which versions fit (plugins, interfaces), which is newer | `trunk-pro/src/store.rs` (`Api`), `trunk-app/src/versions.rs` |
 | Codes conventional frequencies carried | `trunk-app/src/heard.rs` |
 | File names and folders | `trunk-app/src/filename.rs` |
 | Each system's names beside the config (`SystemNames`, `NameLists`) | `trunk-app/src/config.rs`, `trunk-pro/src/runtime.rs` (`set_names`, `set_talkgroup`, `set_unit_name`), `trunk-pro/src/kept.rs` (`load_names`); in the page, `web/src/controller.ts` (one list machinery for both) |

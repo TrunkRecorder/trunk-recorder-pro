@@ -2757,10 +2757,15 @@ impl PluginSetup {
     }
 
     /// Add a copy named `name`, off, with no settings: it gets the next number, which it returns.
+    /// The one way a copy is added, whoever adds it (Setup, an import: rules.rs). A name another
+    /// copy has already gets a number after it ("Home 2"): each has its own ([`Self::problem`]).
     pub fn add_copy(&mut self, name: &str) -> CopyId {
         let id = CopyId(self.next_copy_id.max(self.copies.iter().map(|c| c.id.0 + 1).max().unwrap_or(1)).max(1));
         self.next_copy_id = id.0 + 1;
-        self.copies.push(PluginCopy { id, name: name.to_string(), ..Default::default() });
+        let name = name.trim();
+        let taken = |n: &str| !n.is_empty() && self.copies.iter().any(|c| same_name(&c.name, n));
+        let name = if taken(name) { (2..).map(|k| format!("{name} {k}")).find(|n| !taken(n)).unwrap_or_default() } else { name.to_string() };
+        self.copies.push(PluginCopy { id, name, ..Default::default() });
         id
     }
 
@@ -2795,6 +2800,11 @@ impl PluginSetup {
     }
 }
 
+/// Two copies' names are one: written alike but for spaces around and case.
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 /// A copy of a plugin's number: 1 for the first. It's the copy's for good,
 /// never another's once it's removed ([`PluginSetup::next_copy_id`]), so
 /// what names a copy (a system's settings for it, a delay rule, its data
@@ -2806,6 +2816,24 @@ pub struct CopyId(pub u32);
 impl CopyId {
     /// The first copy's.
     pub const FIRST: CopyId = CopyId(1);
+
+    /// What this copy of plugin `id` goes by in its notes, process stats, delay rules, problems and
+    /// data folder, its label: `id` for the first, `id#N` for copy N.
+    pub fn label(self, id: &str) -> String {
+        if self == CopyId::FIRST {
+            id.to_string()
+        } else {
+            format!("{id}#{}", self.0)
+        }
+    }
+
+    /// A label's plugin id and copy number ([`CopyId::label`]).
+    pub fn parse(label: &str) -> (&str, CopyId) {
+        match label.rsplit_once('#').and_then(|(id, n)| Some((id, n.parse::<u32>().ok().filter(|&n| n >= 2)?))) {
+            Some((id, n)) => (id, CopyId(n)),
+            None => (label, CopyId::FIRST),
+        }
+    }
 }
 
 /// One copy of a plugin: a process of its own, with its own settings (its own
@@ -2846,6 +2874,14 @@ pub struct PluginCopy {
 /// ```
 pub type SystemPlugins = BTreeMap<String, BTreeMap<CopyId, serde_json::Value>>;
 
+/// The key in a system's settings for a plugin ([`SystemPlugins`]) that holds the copy's own
+/// settings it sets again: `{ "apiKey": "…", "override": { "minUploadS": 5 } }`.
+pub const OVERRIDE: &str = "override";
+
+/// The key in a system's settings for a plugin that holds each of its sites'
+/// own (by site id): `{ "apiKey": "…", "perSite": { "3": { "systemId": 77 } } }`.
+pub const PER_SITE: &str = "perSite";
+
 /// Plugins wait this long for some calls: those its fields pick, each left
 /// out picking all. In the config's `pluginDelays` (every system) and in a
 /// system's (that system).
@@ -2860,8 +2896,8 @@ pub type SystemPlugins = BTreeMap<String, BTreeMap<CopyId, serde_json::Value>>;
 ///
 /// When several apply, one that narrows another (picks only what it picks:
 /// a system's over every system's, one talkgroup's over its system's)
-/// replaces it, and of the rest the longest wins (trunk-pro's
-/// `plugins::delay` has the rules and examples).
+/// replaces it, and of the rest the longest wins ([`crate::delay`] has the
+/// rules and examples).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DelayRule {
@@ -4603,44 +4639,45 @@ impl Config {
         RadioPicks { radios, free_serial, own: i.and_then(|i| opens(Some(i), self.sources.get(i)?)) }
     }
 
-    /// What names a copy of a plugin that's gone (removed, by any client): a system's settings
-    /// for it, and a delay rule's naming it (`id#N`; a rule for it alone goes, rather than come
-    /// to be for every plugin). A plugin the config has no entry for keeps its settings (it may
+    /// What names a copy of a plugin that's gone (removed, by any client) goes
+    /// ([`Self::forget_copies`]). A plugin the config has no entry for keeps its settings (it may
     /// be installed again).
     pub fn drop_gone_copies(&mut self) {
-        let plugins = &self.plugins;
-        let gone = |label: &str| {
-            let (id, n) = match label.rsplit_once('#') {
-                Some((id, n)) => (id, n.parse::<u32>().ok().filter(|&n| n >= 2).map(CopyId)),
-                None => (label, None),
-            };
-            let (id, n) = match n {
-                Some(n) => (id, n),
-                None => (label, CopyId::FIRST),
-            };
-            plugins.get(id).is_some_and(|p| p.copy(n).is_none())
-        };
+        let plugins = std::mem::take(&mut self.plugins);
+        self.forget_copies(|id, n| plugins.get(id).is_some_and(|p| p.copy(n).is_none()));
+        self.plugins = plugins;
+    }
+
+    /// Forget plugin `id`, uninstalled: its entry, and what names any copy of it.
+    pub fn forget_plugin(&mut self, id: &str) {
+        self.plugins.remove(id);
+        self.forget_copies(|p, _| p == id);
+    }
+
+    /// Take out what names the copies of plugins that are `gone` (by plugin id and copy number):
+    /// each system's settings for one, and its label in a delay rule (a rule for it and others is
+    /// for the others now; one for it alone goes, rather than come to be for every plugin). The
+    /// one place that knows where a copy is named.
+    fn forget_copies(&mut self, gone: impl Fn(&str, CopyId) -> bool) {
         let tidy = |rules: &mut Vec<DelayRule>| {
             rules.retain_mut(|r| {
                 let had = !r.plugins.is_empty();
-                r.plugins.retain(|l| !gone(l));
+                r.plugins.retain(|l| {
+                    let (id, n) = CopyId::parse(l);
+                    !gone(id, n)
+                });
                 !had || !r.plugins.is_empty()
             })
         };
-        let mut delays = std::mem::take(&mut self.plugin_delays);
-        tidy(&mut delays);
-        let mut systems = std::mem::take(&mut self.systems);
-        let mut conventional = std::mem::take(&mut self.conventional);
-        for (settings, rules) in systems.iter_mut().map(|s| (&mut s.plugins, &mut s.plugin_delays)).chain(conventional.iter_mut().map(|c| (&mut c.plugins, &mut c.plugin_delays))) {
+        tidy(&mut self.plugin_delays);
+        let systems = self.systems.iter_mut().map(|s| (&mut s.plugins, &mut s.plugin_delays));
+        for (settings, rules) in systems.chain(self.conventional.iter_mut().map(|c| (&mut c.plugins, &mut c.plugin_delays))) {
             tidy(rules);
             settings.retain(|id, copies| {
-                if let Some(p) = plugins.get(id) {
-                    copies.retain(|n, _| p.copy(*n).is_some());
-                }
+                copies.retain(|n, _| !gone(id, *n));
                 !copies.is_empty()
             });
         }
-        (self.plugin_delays, self.systems, self.conventional) = (delays, systems, conventional);
     }
 
     /// A short name is a system's identity — its folder, its band plan and
@@ -5419,6 +5456,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), ts, "web/src/sourceKinds.gen.ts is out of date: TRP_WRITE=1 cargo test -p trunk-app the_webs_source_kinds_are_these");
     }
 
+    /// The keys the interface writes a system's own settings for a plugin under are those read here.
+    #[test]
+    fn the_webs_plugin_keys_are_these() {
+        let ts = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/protocol.ts")).unwrap();
+        for (name, key) in [("OVERRIDE", OVERRIDE), ("PER_SITE", PER_SITE)] {
+            assert!(ts.contains(&format!("export const {name} = \"{key}\";")), "protocol.ts's {name} isn't {key:?}");
+        }
+    }
+
     #[test]
     fn the_webs_pattern_kinds_are_these() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/patternKinds.gen.ts");
@@ -5484,6 +5530,45 @@ mod tests {
         let (b, c) = (p.add_copy("b"), p.add_copy("c"));
         p.copies.retain(|x| x.id != c);
         assert_eq!((b, p.add_copy("d")), (CopyId(2), CopyId(4)), "a removed copy's number isn't given again");
+        let (e, f) = (p.add_copy(" B "), p.add_copy("b"));
+        assert_eq!([e, f].map(|n| p.copy(n).unwrap().name.clone()), ["B 2", "b 3"], "a name that's taken is numbered");
+    }
+
+    /// A copy's label and back; one that isn't a copy's is a plugin's id.
+    #[test]
+    fn a_copys_label_reads_back() {
+        for (n, label) in [(CopyId::FIRST, "o"), (CopyId(2), "o#2"), (CopyId(31), "o#31")] {
+            assert_eq!((n.label("o"), CopyId::parse(label)), (label.to_string(), ("o", n)));
+        }
+        for id in ["o#1", "o#0", "o#x", "o#"] {
+            assert_eq!(CopyId::parse(id), (id, CopyId::FIRST));
+        }
+    }
+
+    /// What names a copy that goes, goes: a copy removed (its plugin's others stay), and a plugin
+    /// uninstalled (all of its), in every system, trunked or conventional, and at the top.
+    #[test]
+    fn what_names_a_gone_copy_goes() {
+        let cfg = Config::from_value(serde_json::json!({
+            "configVersion": 1,
+            "plugins": { "o": { "nextCopyId": 3, "copies": [{ "id": 1, "name": "a" }] }, "r": { "nextCopyId": 2, "copies": [{ "id": 1 }] } },
+            "pluginDelays": [{ "delayS": 1 }, { "plugins": ["o#2"], "delayS": 2 }, { "plugins": ["o", "o#2"], "delayS": 3 }],
+            "systems": [{ "shortName": "t", "plugins": { "o": { "1": { "k": 1 }, "2": { "k": 2 } }, "gone": { "1": { "k": 3 } } }, "pluginDelays": [{ "plugins": ["o#2", "r"], "delayS": 4 }] }],
+            "conventional": [{ "shortName": "c", "channels": [], "plugins": { "o": { "2": { "k": 2 } } }, "pluginDelays": [{ "plugins": ["o"], "delayS": 5 }] }]
+        }))
+        .unwrap();
+        let left = |c: &Config| {
+            let rules = |d: &[DelayRule]| d.iter().map(|r| r.plugins.join("+")).collect::<Vec<_>>().join(" ");
+            let settings = |p: &SystemPlugins| p.iter().flat_map(|(id, x)| x.keys().map(|n| n.label(id))).collect::<Vec<_>>().join(" ");
+            [rules(&c.plugin_delays), settings(&c.systems[0].plugins), rules(&c.systems[0].plugin_delays), settings(&c.conventional[0].plugins), rules(&c.conventional[0].plugin_delays)]
+        };
+        let mut c = cfg.clone();
+        c.drop_gone_copies();
+        assert_eq!(left(&c), [" o", "gone o", "r", "", "o"], "copy 2's go, the first's stay, and those of a plugin with no entry");
+        let mut c = cfg;
+        c.forget_plugin("o");
+        assert_eq!(left(&c), ["", "gone", "r", "", ""], "the rule for every plugin stays");
+        assert!(!c.plugins.contains_key("o") && c.plugin_delays.len() == 1);
     }
 
     /// A config restored from before a system was removed: the systems it numbered as it was read are numbered again

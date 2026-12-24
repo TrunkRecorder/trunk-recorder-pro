@@ -1,5 +1,5 @@
 //! The hold: what plugins are given late, kept until their delay is up
-//! ([`super::delay`] says how long).
+//! ([`trunk_app::delay`] says how long).
 //!
 //! The host hands the hold what a plugin is to have late instead of putting
 //! it in the plugin's queue, and the hold gives it to that plugin (by its
@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Level;
 
 use super::archive::{Archive, Ticket};
-use super::delay::{Subject, Delays};
+use trunk_app::delay::Delays;
+
+use super::subject::Subject;
 use super::host::{Note, Notes};
 
 /// What happened to something offered to a plugin.
@@ -236,7 +238,7 @@ impl Hold {
 
     /// How long plugin `label` waits for something about `about`.
     pub fn delay(&self, label: &str, about: &Subject) -> Duration {
-        self.state.lock().unwrap().delays.delay(label, about)
+        self.state.lock().unwrap().delays.delay(label, about.system, about.talkgroup)
     }
 
     /// The longest any delay is (how long a held call's files may wait).
@@ -355,7 +357,7 @@ impl Hold {
     }
 
     fn insert(st: &mut State, item: Item) {
-        let due = item.at_ms + st.delays.delay(&item.plugin, &item.about).as_millis() as u64;
+        let due = item.at_ms + st.delays.delay(&item.plugin, item.about.system, item.about.talkgroup).as_millis() as u64;
         Self::insert_at(st, due, item);
     }
 
@@ -556,7 +558,7 @@ mod tests {
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         let rules = super::super::FileRules { archive_wav: true, archive_m4a: true, call_log: true, archive_files_on_failure: false };
-        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, Some(false), Some(crate::clock::unix_ms()));
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, false, Some(crate::clock::unix_ms()));
         hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
         std::thread::sleep(Duration::from_millis(200));
@@ -587,7 +589,7 @@ mod tests {
         let archive: Arc<Archive> = Arc::default();
         let hold = Hold::new(archive.clone());
         let rules = super::super::FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
-        archive.expect("dcfd/a", &["taker".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, Some(false), None);
+        archive.expect("dcfd/a", &["taker".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, false, None);
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         hold.push("gone", &about(1), &"product\n".into(), Some(Filed::product("dcfd/a")));
@@ -609,7 +611,7 @@ mod tests {
         let base = dir.join("rec/dcfd/a");
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
         std::fs::write(base.with_extension("wav"), b"x").unwrap();
-        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &base, None, Some(true), None);
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &base, None, true, None);
         let hold = Hold::new(archive);
         hold.open(&dir.join("hold"));
         hold.set_delays(delays(json!({ "pluginDelays": [{ "delayS": 3600 }] })));
@@ -659,7 +661,7 @@ mod tests {
                 (archive, hold)
             };
             let (archive, hold) = run();
-            archive.expect("dcfd/a", &["now".to_string(), "late".to_string()].into(), rules, &base, None, Some(true), None);
+            archive.expect("dcfd/a", &["now".to_string(), "late".to_string()].into(), rules, &base, None, true, None);
             if before_held {
                 archive.result("dcfd/a", "now", first, None);
             }

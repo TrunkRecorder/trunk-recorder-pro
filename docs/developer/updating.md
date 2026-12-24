@@ -86,6 +86,18 @@ default), `found` also grows while recording, with no scan.
 **`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
 (32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
 
+**A plugin's copies say what they need, and whether they take settings as they run (optional).** In
+`pluginRuntime.runtime.copies[]` (and `plugins`):
+
+- `needs`: the required settings left empty, each `{ key, title, perSystem, systems }`. One that isn't `perSystem` keeps
+  the copy from starting. `perSystem` ones are what each of `systems` (ids) still needs; the copy runs without. If you
+  worked this out from the plugin's schemas, read it here instead.
+- `live`: a change to the copy's own settings reaches it as it runs. False: it restarts for it.
+- Every copy in the config is listed, off or on, before anything is recorded too. Before, none were until plugins started.
+- `runtime.needs` is now of the copies that are **on**: a plugin isn't said to need setup for a copy that's off.
+
+**An interface says why it doesn't fit (optional).** `interfaces[].apiWhy`, beside `apiFit`, in words; null when it fits.
+
 ## SDK 0.24.0 and the recorder released with it
 
 ### Plugins (Rust SDK)

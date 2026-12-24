@@ -14,6 +14,7 @@
 //! as an install goes ("finding", "downloading", "checking", "installing",
 //! then "done" or "failed").
 
+use trunk_app::delay::Delays;
 use trunk_app::protocol::{body, Install, StoreKind, ToClient};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,10 +27,9 @@ use serde_json::{json, Value};
 use trunk_core::metrics::{key_part, Sink};
 use trunk_recorder_plugin::{Level, Manifest, Metrics, Outcome, State};
 
-use super::delay::Delays;
 use super::hold::Hold;
 use super::host::{Notes, SAY_EVERY};
-use super::launch::Launch;
+use super::launch::{takes_live, Launch, Unset};
 use super::store::{self, Catalog};
 use crate::store::Shelf;
 use super::{executable, plugins_dir, try_describe, DescribeError, Archive, Encoder, Note, PluginHost, Spec};
@@ -76,9 +76,9 @@ pub struct Runtime {
     /// What it says stays true until it says otherwise (settings to fix), beside `message`:
     /// `state` is the worst of its status and these.
     pub notices: Vec<RuntimeNotice>,
-    /// The keys of its required settings left empty, for the whole recorder or for some system it's
-    /// on for ([`Launch::unset`]): it isn't started until they're filled in, and the interface
-    /// says it needs setting up. Judged from the config as it is, recording or not.
+    /// The keys of its own required settings some copy that's on leaves empty ([`Launch::stops`]):
+    /// that copy isn't started until they're filled in, and the interface says the plugin needs
+    /// setting up. Which copy, and what its systems need: [`CopyRuntime::needs`].
     pub needs: Vec<String>,
     /// Each copy's own state, counts and figures ([`CopyRuntime`]), by its number: the plugin's
     /// `state`, `message`, counts and `metrics` are what its copies' come to.
@@ -119,6 +119,11 @@ pub struct CopyRuntime {
     pub last_failure: String,
     /// What it last said of its work (queue, timing, services), if it says.
     pub metrics: Option<Metrics>,
+    /// Its required settings left empty, its own and its systems' ([`Launch::unset`]). Judged from
+    /// the config as it is ([`Plugins::judge`]), the copy on or off, recording or not.
+    pub needs: Vec<Unset>,
+    /// A change to its own settings is taken as it runs ([`takes_live`]); else it restarts with it.
+    pub live: bool,
     /// Its results per minute, the last hour (as the plugin's `minutes`): what its problem goes by.
     #[serde(skip)]
     minutes: VecDeque<(i64, [u32; 5])>,
@@ -126,7 +131,12 @@ pub struct CopyRuntime {
 
 impl CopyRuntime {
     fn new(copy: CopyId, state: State) -> CopyRuntime {
-        CopyRuntime { copy: copy.0, state, message: String::new(), ok: 0, skipped: 0, declined: 0, failed: 0, unreported: 0, last_failure: String::new(), metrics: None, minutes: VecDeque::new() }
+        CopyRuntime { copy: copy.0, state, message: String::new(), ok: 0, skipped: 0, declined: 0, failed: 0, unreported: 0, last_failure: String::new(), metrics: None, needs: Vec::new(), live: false, minutes: VecDeque::new() }
+    }
+
+    /// This copy as its plugin starts: nothing said or counted yet, but what the config says of it.
+    fn afresh(&self, state: State) -> CopyRuntime {
+        CopyRuntime { needs: self.needs.clone(), live: self.live, ..CopyRuntime::new(CopyId(self.copy), state) }
     }
 }
 
@@ -523,25 +533,38 @@ impl Plugins {
         all
     }
 
-    /// Which of each plugin's required settings `cfg` leaves empty ([`Runtime::needs`]), by the rule
-    /// that decides whether it starts ([`Launch`]), for every plugin there is, recording or not. The
-    /// `pluginRuntime` of each whose answer changed.
+    /// What `cfg` says of each copy of each plugin, by the rules it's run by ([`Launch`]), recording
+    /// or not: its required settings left empty ([`CopyRuntime::needs`], and the plugin's
+    /// [`Runtime::needs`]) and whether it takes changes live ([`CopyRuntime::live`]). Every copy the
+    /// config has is there with its answer. The `pluginRuntime` of each plugin whose answer changed.
     fn judge(&self, cfg: &Config) -> Vec<ToClient> {
         let systems = super::systems_of(cfg);
         let mut changed = Vec::new();
         for (id, e) in Self::entries(cfg) {
             let Ok(m) = self.manifest(&executable(&id, &e)) else { continue };
             let mut keys: BTreeSet<String> = BTreeSet::new();
+            let mut copies: BTreeMap<CopyId, (Vec<Unset>, bool)> = BTreeMap::new();
             for s in Spec::of(cfg, &id, &e) {
-                keys.extend(Launch::of(&s, &m, &systems).unset.into_iter().map(|u| u.key));
+                let l = Launch::of(&s, &m, &systems);
+                if e.copy(s.copy).is_some_and(|c| c.enabled) {
+                    keys.extend(l.stops().map(|u| u.key.clone()));
+                }
+                copies.insert(s.copy, (l.unset, takes_live(&m, &l.told)));
             }
             let keys: Vec<String> = keys.into_iter().collect();
             let mut rt = self.runtime.lock().unwrap();
             let r = rt.entry(id.clone()).or_default();
-            if r.needs != keys {
-                r.needs = keys;
-                changed.push(ToClient::PluginRuntime { id, runtime: json!(r) });
+            let same = r.needs == keys && r.copies.len() == copies.len() && copies.iter().all(|(c, (needs, live))| r.copies.get(c).is_some_and(|k| (&k.needs, k.live) == (needs, *live)));
+            if same {
+                continue;
             }
+            r.needs = keys;
+            r.copies.retain(|c, _| copies.contains_key(c));
+            for (c, (needs, live)) in copies {
+                let k = r.copies.entry(c).or_insert_with(|| CopyRuntime::new(c, State::Off));
+                (k.needs, k.live) = (needs, live);
+            }
+            changed.push(ToClient::PluginRuntime { id, runtime: json!(r) });
         }
         changed
     }
@@ -603,7 +626,7 @@ impl Plugins {
             let rt = self.runtime.lock().unwrap();
             let on = cfg.plugins.iter().flat_map(|(id, e)| e.copies.iter().filter(|c| c.enabled).map(move |c| (id, e, c.id)));
             on.map(|(id, e, copy)| {
-                let mut f = PluginFacts { id: super::copy_label(id, copy), ..Default::default() };
+                let mut f = PluginFacts { id: copy.label(id), ..Default::default() };
                 if let Some((r, k)) = rt.get(id).and_then(|r| Some((r, r.copies.get(&copy)?))).filter(|(_, k)| k.state != State::Off) {
                     f.state = match r.copy_worst(copy) {
                         Some((State::Warning, m)) => Some((Level::Warning, m.to_string())),
@@ -728,12 +751,20 @@ impl Plugins {
         rt.host += 1;
         for (id, e) in &cfg.plugins {
             let r = rt.entry(id.clone()).or_default();
+            let was = std::mem::take(&mut r.copies);
             if fresh {
                 *r = Runtime { log: std::mem::take(&mut r.log), needs: std::mem::take(&mut r.needs), ..Default::default() };
             }
             r.state = if e.enabled() { State::Starting } else { State::Off };
             r.message.clear();
-            r.copies = e.copies.iter().map(|c| (c.id, CopyRuntime::new(c.id, if c.enabled { State::Starting } else { State::Off }))).collect();
+            r.copies = e
+                .copies
+                .iter()
+                .map(|c| {
+                    let state = if c.enabled { State::Starting } else { State::Off };
+                    (c.id, was.get(&c.id).map_or_else(|| CopyRuntime::new(c.id, state), |k| k.afresh(state)))
+                })
+                .collect();
             r.sum_metrics();
             r.uptime_s = None;
             r.copy_notices.clear();
@@ -772,7 +803,7 @@ impl Plugins {
         let procs = self.host().map(|h| h.process_stats()).unwrap_or_default();
         let mut held: BTreeMap<String, usize> = BTreeMap::new();
         for (label, n) in self.hold.calls() {
-            *held.entry(super::parse_label(&label).0.to_string()).or_default() += n;
+            *held.entry(CopyId::parse(&label).0.to_string()).or_default() += n;
         }
         let mut rt = self.runtime.lock().unwrap();
         // (Told as it changes: it moves without the plugin saying anything.)
@@ -796,7 +827,7 @@ impl Plugins {
         // Copies of a plugin: their restarts and drops together, up for as long as the newest.
         let mut seen = BTreeSet::new();
         for p in procs {
-            let (id, _) = super::parse_label(&p.id);
+            let (id, _) = CopyId::parse(&p.id);
             let Some(r) = rt.get_mut(id) else { continue };
             if seen.insert(id.to_string()) {
                 (r.restarts, r.dropped, r.uptime_s) = (p.restarts, p.dropped, p.uptime_s);
@@ -877,7 +908,7 @@ impl Plugins {
                 | Note::Alert { plugin, .. } => plugin.clone(),
             };
             // A copy's notes are its plugin's, said to be the copy's.
-            let (id, copy) = super::parse_label(&label);
+            let (id, copy) = CopyId::parse(&label);
             let id = id.to_string();
 
             // An alert is the feed's, by its plugin (a copy's too), not the plugin's card's.
@@ -1219,21 +1250,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("needy");
-        let manifest = r#"{"id":"needy","name":"Needy","version":"1.0.0","api":1,"subscribe":["call.concluded"],"config":{"type":"object","properties":{"server":{"type":"string","title":"Server","x-required":true},"note":{"type":"string"}}}}"#;
+        let manifest = r#"{"id":"needy","name":"Needy","version":"1.0.0","api":1,"subscribe":["call.concluded"],"config":{"type":"object","properties":{"server":{"type":"string","title":"Server","x-required":true},"note":{"type":"string"}}},"system_config":{"type":"object","required":["key"],"properties":{"key":{"type":"string","title":"Key"}}},"live_settings":true}"#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let config = |settings: Value| Config::from_value(json!({ "plugins": { "needy": { "enabled": true, "path": exe.display().to_string(), "settings": settings } } })).unwrap();
+        let with = |copies: Value| Config::from_value(json!({ "configVersion": 1, "plugins": { "needy": { "path": exe.display().to_string(), "nextCopyId": 3, "copies": copies } }, "systems": [{ "shortName": "a", "id": 1, "enabled": true, "sites": [{ "controlChannelsHz": [851000000] }] }] })).unwrap();
+        let config = |settings: Value| with(json!([{ "id": 1, "enabled": true, "settings": settings }]));
         let p = Plugins::new(tokio::sync::broadcast::channel(8).0, trunk_app::stats::Shared::new());
-        let needs = |cfg: &Config| -> Value {
+        let runtime = |cfg: &Config| -> Value {
             let ToClient::Plugins(b) = p.list(cfg) else { panic!("the list") };
-            serde_json::to_value(&b).unwrap()["plugins"].as_array().unwrap().iter().find(|x| x["id"] == "needy").unwrap()["runtime"]["needs"].clone()
+            serde_json::to_value(&b).unwrap()["plugins"].as_array().unwrap().iter().find(|x| x["id"] == "needy").unwrap()["runtime"].clone()
         };
+        let needs = |cfg: &Config| runtime(cfg)["needs"].clone();
         let (empty, filled) = (config(json!({ "note": "x" })), config(json!({ "server": "https://s" })));
         assert_eq!(needs(&empty), json!(["server"]), "not recording, and it says so");
         assert!(p.judge(&empty).is_empty(), "the same answer isn't told again");
         let told = p.judge(&filled);
         assert_eq!(told.len(), 1, "the answer changed: told");
         assert_eq!(needs(&filled), json!([]));
+        // Copy by copy: one that's off and not set up isn't the plugin's need, nor another copy's.
+        let two = |on: bool| with(json!([{ "id": 1, "name": "a", "enabled": true, "settings": { "server": "https://s", "key": "k" } }, { "id": 2, "name": "b", "enabled": on }]));
+        let of = |r: &Value| (r["needs"].clone(), r["copies"].as_array().unwrap().iter().map(|k| k["needs"].as_array().unwrap().iter().map(|n| n["key"].as_str().unwrap().to_string()).collect::<Vec<_>>()).collect::<Vec<_>>());
+        let own = vec![vec![], vec!["server".to_string(), "key".to_string()]];
+        assert_eq!(of(&runtime(&two(false))), (json!([]), own.clone()));
+        assert_eq!(of(&runtime(&two(true))), (json!(["server"]), own.clone()), "on: the plugin's too; what a system needs doesn't stop it");
+        assert_eq!(runtime(&two(true))["copies"][1]["needs"][1], json!({ "key": "key", "title": "Key", "perSystem": true, "systems": [1] }));
+        assert_eq!(runtime(&two(true))["copies"][0]["live"], true);
+        // It's the config's, not the run's: a start keeps it.
+        p.reset_runtime(&two(true), true);
+        assert_eq!(of(&json!(p.runtime.lock().unwrap()["needy"])), (json!(["server"]), own));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1275,7 +1319,7 @@ mod tests {
         let base = std::env::temp_dir().join("trunk-pro-never-none");
         p.runtime.lock().unwrap().insert("mcp".into(), Runtime::default());
         for rel in ["sys/a", "sys/b"] {
-            p.archive.expect(rel, &["mcp".to_string(), "gone".to_string()].into(), rules, &base, None, Some(false), None);
+            p.archive.expect(rel, &["mcp".to_string(), "gone".to_string()].into(), rules, &base, None, false, None);
             p.archive.overdue(rel);
         }
         p.archive.give_up();

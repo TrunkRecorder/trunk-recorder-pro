@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, PluginManifest, PluginSetup, SignalDef, Site, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 import type { LicenseSignal } from "./controller.ts";
 
 let ready = false;
@@ -231,6 +231,63 @@ export function ownerOf(c: Config, hz: number): Owner | undefined {
 export function maybeOf(c: Config, live: SystemStatus[], f: SignalReading): string | undefined {
   const heard: [number, SiteIdentity[]][] = live.map((y) => [y.id, y.sites.map((x) => x.identity)]);
   return owners(c).maybeOf(JSON.stringify(f), JSON.stringify(heard));
+}
+
+/** Whether some system that records names encryption keys, so a call may be decrypted (Config::has_keys). */
+export const hasKeys = perConfig((j) => rules().configHasKeys(j));
+
+/** Some talkgroups that wait alike (trunk-app delay.rs `OwnDelay`): as the rules' lists name them, a narrower entry over a wider one. */
+export interface OwnDelay {
+  talkgroups: string[];
+  delayS: number;
+}
+/** What the delay rules come to for a plugin on a system (`InEffect`): the talkgroups no rule names wait `restS`. */
+export interface InEffect {
+  restS: number;
+  own: OwnDelay[];
+}
+const delayRules = perConfig((j) => new (rules().DelayRules)(j));
+
+/** How long the plugin copy `label` waits for calls on `system` (its short name), by the rule the recorder holds them by (Delays::in_effect). */
+export function delaysInEffect(c: Config, label: string, system: string): InEffect {
+  const e = delayRules(c).inEffect(label, system);
+  return e === undefined ? { restS: 0, own: [] } : (JSON.parse(e) as InEffect);
+}
+
+/** `c` without what names a copy of a plugin it no longer has: a system's settings for it, and its label in delay rules (Config::drop_gone_copies, as the recorder takes any edit). */
+export function dropGoneCopies(c: Config): Config {
+  const kept = rules().configDropGoneCopies(JSON.stringify(c));
+  return kept === undefined ? c : (JSON.parse(kept) as Config);
+}
+
+/** What copy `copy` of plugin `id` goes by in delay rules, problems, notes and its data folder: `id` for the first, `id#N` for copy N (CopyId::label). */
+export function copyLabel(id: string, copy: number): string {
+  return rules().copyLabel(id, copy);
+}
+
+/** A label's plugin id and copy number (CopyId::parse). */
+export function parseLabel(label: string): { id: string; copy: number } {
+  return JSON.parse(rules().parseLabel(label)) as { id: string; copy: number };
+}
+
+/** A plugin as the config starts it: one copy, off. */
+export function newPluginSetup(): PluginSetup {
+  return JSON.parse(rules().newPluginSetup()) as PluginSetup;
+}
+
+/** `setup` with another copy named `name`, off: the next number, and a name no other copy has ("Home 2"; PluginSetup::add_copy). Its number is `copy`. */
+export function addCopy(setup: PluginSetup, name: string): { setup: PluginSetup; copy: number } {
+  return JSON.parse(rules().addCopy(JSON.stringify(setup), name)) as { setup: PluginSetup; copy: number };
+}
+
+/** What a plugin takes, by the topics it subscribes to (trunk-app plugins.rs `Takes`): some of it may be of decrypted calls, and some the config's delays hold back. */
+export function pluginTakes(m: Pick<PluginManifest, "subscribe">): { decrypted: boolean; delayed: boolean } {
+  return JSON.parse(rules().pluginTakes(JSON.stringify(m.subscribe))) as { decrypted: boolean; delayed: boolean };
+}
+
+/** Whether version `a` is newer than `b`, as the recorder tells an update (a prerelease is older than its release). */
+export function newer(a: string, b: string): boolean {
+  return rules().newerVersion(a, b);
 }
 
 /** Where each system's series go, recording or not (Config::series_keys): by its id, its own key (`sys/<short name>`), each site's by its id, and (conventional) each channel's it records. */

@@ -5777,6 +5777,13 @@
         "apiFit": {
           "$ref": "#/definitions/ApiFit",
           "description": "How its manifest's `api` fits this recorder: `needsUpdate`, older than `apiOldest` (its author has to update it; it's served still), `needsNewer`, newer than `api`. A folder without interface.json: `fits`."
+        },
+        "apiWhy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What to say of one that doesn't fit, the recorder's sentence; null when it fits."
         }
       },
       "required": [
@@ -5791,7 +5798,8 @@
         "access",
         "serving",
         "problem",
-        "apiFit"
+        "apiFit",
+        "apiWhy"
       ],
       "additionalProperties": false,
       "description": "An interface on this recorder, and how it's doing. Its port, access and on/off are the config's."
@@ -7324,6 +7332,17 @@
               "type": "null"
             }
           ]
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PluginNeed"
+          },
+          "description": "Its required settings left empty, its own and its systems': the recorder judges it, the copy on or off, recording or not."
+        },
+        "live": {
+          "type": "boolean",
+          "description": "A change to its own settings is taken as it runs; false: it restarts with it (the plugin doesn't take them live, or a system has settings of its own for this copy)."
         }
       },
       "required": [
@@ -7335,7 +7354,9 @@
         "declined",
         "failed",
         "unreported",
-        "lastFailure"
+        "lastFailure",
+        "needs",
+        "live"
       ],
       "additionalProperties": false,
       "description": "One copy of a plugin, how it's doing (`runtime.copies[]`): its words are its own, not said to be the copy's."
@@ -7654,6 +7675,37 @@
       "additionalProperties": false,
       "description": "What a plugin says of its work (its `metrics` message; every field optional)."
     },
+    "PluginNeed": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Its key in the plugin's settings, and its title."
+        },
+        "title": {
+          "type": "string"
+        },
+        "perSystem": {
+          "type": "boolean",
+          "description": "One of the settings for each system (`system_config`): the copy runs, without the systems it's empty for. Else one of its own: it isn't started."
+        },
+        "systems": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "The systems it's empty for, by id (none: for no system, the copy's own settings decide)."
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "perSystem",
+        "systems"
+      ],
+      "additionalProperties": false,
+      "description": "A setting a copy of a plugin requires and has left empty (`runtime.copies[].needs`)."
+    },
     "PluginOutcome": {
       "type": "string",
       "enum": [
@@ -7725,7 +7777,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The keys of its required settings left empty, for the recorder or some system it's on for: the recorder judges it, recording or not. It isn't started until they're filled in."
+          "description": "The keys of its own required settings some copy that's on leaves empty: the recorder judges it, recording or not. That copy isn't started until they're filled in (which copy, and what its systems need: `copies[].needs`)."
         },
         "log": {
           "type": "array",
@@ -7852,7 +7904,7 @@
           "items": {
             "$ref": "#/definitions/PluginCopyRuntime"
           },
-          "description": "Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to)."
+          "description": "Each copy's own, by its number (a copy's block shows its own; the plugin's state, counts and `metrics` are what they come to): every copy the config has, once the plugin can be asked what it is."
         }
       },
       "required": [
@@ -7866,7 +7918,8 @@
         "needs",
         "log"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "How a plugin is doing while recording."
     },
     "PluginSchema": {
       "type": "object",

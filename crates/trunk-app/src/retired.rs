@@ -1,9 +1,10 @@
 //! Config keys a version stopped reading, or reads in another shape. The config
 //! keeps every key it doesn't know and saves it back ([`crate::config`]'s `other`
 //! maps), so without this a key that's gone would load without a word while
-//! what it said was lost (a delay for all but 1001 delaying 1001 too). There
-//! are no migrations ([`crate::migrate`] is for older layouts, for a while
-//! only): a config with one is refused, saying what to do.
+//! what it said was lost (a delay for all but 1001 delaying 1001 too). A
+//! config with one is refused, saying what to do ([`RETIRED`]), unless an
+//! upgrade of the layout reads it into its new place ([`MOVED`]; by
+//! [`crate::migrate`], for a while only).
 //!
 //! Every key the config has read is in `config_keys.txt` beside this file, with
 //! its shape: a key gone from docs/api/protocol.schema.json, or there in a

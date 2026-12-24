@@ -2322,7 +2322,7 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let r = tokio::task::spawn_blocking(move || {
                 let cfg = ctx2.config.lock().unwrap().clone();
                 let id = ctx2.plugins.remove(&id, &cfg)?;
-                edit_config(&ctx2, |c| crate::plugins::forget(c, &id))
+                edit_config(&ctx2, |c| c.forget_plugin(&id))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));

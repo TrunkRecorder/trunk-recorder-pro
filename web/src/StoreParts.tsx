@@ -1,12 +1,13 @@
 // The plugin store and the interface store on screen: one panel (search, the
 // listings, installs from GitHub), one card, one GitHub form, by kind; and
-// what they share: version order, how an install is going, a listing's tier,
+// what they share: when there's an update, how an install is going, a listing's tier,
 // and how fresh the list is. Each page says only what its own listing's
 // button is (installed, an update, your own copy…).
 
 import { useEffect, useState } from "react";
 import { fetchStore, installFromGitHub, useApp } from "./controller.ts";
 import type { InstallProgress, InterfaceListing, PluginListing, StoreKind, StoreListing } from "./protocol.ts";
+import { newer } from "./rules.ts";
 
 /** A listing of store `K`. */
 export type ListingOf<K extends StoreKind> = K extends "plugin" ? PluginListing : InterfaceListing;
@@ -92,19 +93,9 @@ export function Screenshots(props: { shots: { src: string; caption?: string }[];
   );
 }
 
-/** Is version `a` newer than `b`? Semver: a prerelease is older than its release. */
-export function newer(a: string, b: string): boolean {
-  const parse = (v: string) => {
-    const [core, pre] = v.replace(/^v/, "").split("+")[0].split(/-(.*)/s);
-    const n = core.split(".").map(Number);
-    return n.length === 3 && n.every(Number.isInteger) ? { n, pre: pre ?? null } : null;
-  };
-  const x = parse(a);
-  const y = parse(b);
-  if (!x || !y) return false;
-  for (let i = 0; i < 3; i++) if (x.n[i] !== y.n[i]) return x.n[i] > y.n[i];
-  if (x.pre === null || y.pre === null) return x.pre === null && y.pre !== null;
-  return x.pre > y.pre;
+/** `listing` when it's an update of what's installed, version `have` of it from the same store (`listed`: not a build or a release of the user's own): newer, and one this recorder can install. */
+export function updateOf<L extends StoreListing>(listing: L | undefined, have: string | undefined, listed: boolean): L | null {
+  return listing && have && listed && !listing.unavailable && newer(listing.version, have) ? listing : null;
 }
 
 export const STAGES: Record<InstallProgress["stage"], string> = {

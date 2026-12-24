@@ -225,7 +225,7 @@ fn uninstall(a: &Args) {
     if !custom && dir.is_dir() {
         trunk_app::files::remove_dir_all(&dir).unwrap_or_else(|p| die(&format!("Couldn't delete {}. {p}", dir.display())));
     }
-    super::forget(&mut cfg, id);
+    cfg.forget_plugin(id);
     cfg.save(&path).unwrap_or_else(|e| die(&format!("{}: {e}", path.display())));
     println!("{id} {}. Its data folder, {}, is kept.", if custom { "removed (your build isn't touched)" } else { "uninstalled" }, super::data_dir(id).display());
 }

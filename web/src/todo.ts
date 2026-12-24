@@ -5,7 +5,7 @@
 
 import { formatMhz, radioInUse, radiosOf, receiverOf, siteNameOf, SOURCE_KINDS, sourceTitle, type ImportTodo } from "./config.ts";
 import { isRecording, pluginOn, systemAt, type AppState, type HeldForm } from "./controller.ts";
-import { copiesOf, copySystems, hasSystemSection, systemNeeds, systemReady, systemValues } from "./pluginSettings.ts";
+import { copiesOf, copySystems, hasSystemSection, systemNeeds } from "./pluginSettings.ts";
 import { problemsOf } from "./dash/data.ts";
 
 export interface OpenTodo {
@@ -106,12 +106,9 @@ export function openTodos(s: AppState): OpenTodo[] {
         const unset =
           m &&
           copiesOf(c, item.id)
-            .flatMap((k) => copySystems(c, item.id, k.id).map((x) => ({ k, x })))
-            .find(({ k, x }) => hasSystemSection(m, x) && !systemReady(c, m, item.id, k.id, x));
-        if (m && unset) {
-          const needs = systemNeeds(m, systemValues(unset.x, item.id, unset.k.id), unset.k.settings);
-          out.push({ item, target: systemTarget(item.id, unset.k.id, unset.x.name), title: `${item.name} for ${unset.x.name}`, text: needs.length ? `Needs ${needs.join(", ")}` : "Needs setup" });
-        }
+            .flatMap((k) => copySystems(c, item.id, k.id).map((x) => ({ k, x, needs: systemNeeds(p, k.id, x) })))
+            .find(({ x, needs }) => hasSystemSection(m, x) && needs.length > 0);
+        if (unset) out.push({ item, target: systemTarget(item.id, unset.k.id, unset.x.name), title: `${item.name} for ${unset.x.name}`, text: `Needs ${unset.needs.join(", ")}` });
         break;
       }
       case "coverage": {

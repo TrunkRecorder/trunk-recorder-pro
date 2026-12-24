@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_recorder_plugin::{Manifest, API_VERSION};
+use trunk_recorder_plugin::Manifest;
 
 pub use crate::store::{newer, valid_id};
 use crate::store::{Provenance, Registry, Release};
@@ -120,13 +120,8 @@ impl Listing {
 
     /// Why this recorder can't install it, when it can't.
     pub fn unavailable(&self) -> Option<String> {
-        if self.api == 0 || self.api > API_VERSION {
-            return Some(format!("Needs a newer Trunk Recorder Pro (plugin API {})", self.api));
-        }
-        if self.asset().is_none() {
-            return Some(format!("Not built for this computer ({})", target().unwrap_or(std::env::consts::OS)));
-        }
-        None
+        let unbuilt = || self.asset().is_none().then(|| format!("Not built for this computer ({})", target().unwrap_or(std::env::consts::OS)));
+        super::API.why(self.api).or_else(unbuilt)
     }
 }
 

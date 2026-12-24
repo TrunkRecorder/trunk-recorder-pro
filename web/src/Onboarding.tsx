@@ -40,9 +40,8 @@ import { BiasT, CopyButton, FileInput, TextInput } from "./inputs.tsx";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
-import { newPluginSetup } from "./pluginSettings.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
-import { canListen, channelHz } from "./rules.ts";
+import { addCopy, canListen, channelHz, newPluginSetup } from "./rules.ts";
 import { hex } from "./Survey.tsx";
 import { openTodos } from "./todo.ts";
 import { Waterfall } from "./Waterfall.tsx";
@@ -1872,7 +1871,7 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
       const merged = new Set<string>();
       for (const p of result.plugins) {
         const had = plugins[p.id] ?? newPluginSetup();
-        const setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
+        let setup = { ...had, copies: (had.copies.length ? had.copies : newPluginSetup().copies).map((k) => ({ ...k })) };
         let n: number;
         if (!merged.has(p.id)) {
           merged.add(p.id);
@@ -1882,13 +1881,9 @@ function ImportReview(props: { s: AppState; c: Config; loaded: Loaded; onBack: (
           if (Object.keys(p.config).length) first.settings = { ...first.settings, ...p.config };
           if (p.copyName && !first.name?.trim()) first.name = p.copyName;
         } else {
-          n = Math.max(setup.nextCopyId ?? 2, ...setup.copies.map((k) => k.id + 1));
-          const taken = new Set(setup.copies.map((k) => k.name?.trim().toLowerCase()));
-          let name = p.copyName ?? `${p.name} ${n}`;
-          for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${p.copyName ?? p.name} ${i}`;
+          ({ setup, copy: n } = addCopy(setup, p.copyName ?? p.name));
           const off = [...x.systems, ...x.conventional].filter((y) => !(y.shortName in p.systems)).flatMap((y) => (y.id === undefined ? [] : [y.id]));
-          setup.copies.push({ id: n, name, enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
-          setup.nextCopyId = n + 1;
+          Object.assign(setup.copies[setup.copies.length - 1], { enabled: installed(p.id), ...(Object.keys(p.config).length ? { settings: p.config } : {}), ...(off.length ? { systemsOff: off } : {}) });
         }
         plugins[p.id] = setup;
         for (const [name, values] of Object.entries(p.systems)) {
