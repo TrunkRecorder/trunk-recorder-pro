@@ -242,6 +242,9 @@ What a delay holds back, for each plugin it applies to:
   delayed the same, in memory only.
 - **Live audio** of a delayed call isn't streamed to that plugin at all.
 
+If another plugin fails on a call meanwhile, that's remembered too, so **Keep when a plugin fails**
+(`archiveFilesOnFailure`) keeps its files after a restart as it would without one.
+
 A call's files stay until every plugin it was held for has had it: the plugin's hour to report on a
 call counts from when it's given the call. With a RAM spool, held calls wait there; the spool's
 sweep for forgotten files waits the longest delay longer.

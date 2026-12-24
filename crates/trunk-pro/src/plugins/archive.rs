@@ -29,7 +29,7 @@
 //! A call held back from a plugin ([`super::hold`]) isn't given up on while
 //! it waits: that plugin's [`GIVE_UP`] counts from when it's given the call.
 //! The hold keeps what the archive needs of it ([`Ticket`]) with the call,
-//! so it's settled the same after a restart.
+//! so it's settled the same after a restart, one a plugin failed on meanwhile too ([`Archive::on_failed`]).
 //!
 //! The calls still waiting when recording stops are written down ([`Archive::keep_in`]), and
 //! taken up again by the next run: their plugins have the hour again from the next recording, and
@@ -175,6 +175,17 @@ struct Pending {
     held_ms: Vec<(String, u64)>,
 }
 
+impl Pending {
+    /// The call of ticket `t`, no plugin owing it yet.
+    fn of(t: Ticket) -> Pending {
+        Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: t.failed, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() }
+    }
+    /// What the next run needs of it.
+    fn ticket(&self) -> Ticket {
+        Ticket { rules: self.rules, base: self.base.clone(), spooled: self.spooled.clone(), wav: self.wav, ended_ms: self.ended_ms, failed: self.failed }
+    }
+}
+
 /// What the archive is to do with a call's files once its plugins are done,
 /// kept with a held call so that's done after a restart too ([`Archive::restore`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +201,9 @@ pub struct Ticket {
     /// When the call ended, Unix ms, so its delivery is timed after a restart too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// A plugin has failed on it, so its files are kept after a restart too (`archiveFilesOnFailure`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 /// A call still waiting for its plugins as recording stopped, as it's written down for the
@@ -200,17 +214,19 @@ struct Waiting {
     ticket: Ticket,
     /// The plugins still to report (not those it's held back from: the hold keeps them).
     owed: BTreeSet<String>,
-    #[serde(default)]
-    failed: bool,
 }
 
 /// Told what a call kept once its plugins are done: (its path, audio kept, JSON kept).
 pub type OnSettle = Box<dyn Fn(&str, bool, bool) + Send + Sync>;
 
+/// Told of a call (its path) a plugin failed on while it's still held back from another.
+pub type OnFailed = Box<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Default)]
 pub struct Archive {
     pending: Mutex<HashMap<String, Pending>>,
     on_settle: Mutex<Option<OnSettle>>,
+    on_failed: Mutex<Option<OnFailed>>,
     /// The recordings folder, which what's kept is moved into out of the
     /// spool (none: moved as it is, as in tests).
     folder: Mutex<Option<Arc<crate::folder::Folder>>>,
@@ -233,6 +249,12 @@ impl Archive {
     /// Who to tell what each call kept (the history list).
     pub fn on_settle(&self, f: OnSettle) {
         *self.on_settle.lock().unwrap() = Some(f);
+    }
+
+    /// Who to tell of a call a plugin failed on while others are still to be given it (the hold,
+    /// which keeps its [`Ticket`] on disk).
+    pub fn on_failed(&self, f: OnFailed) {
+        *self.on_failed.lock().unwrap() = Some(f);
     }
 
     /// Who to tell of the calls a plugin never reported on ([`GIVE_UP`]): a `Note::NoResult`
@@ -279,14 +301,21 @@ impl Archive {
         self.paused.lock().unwrap().get_or_insert_with(Instant::now);
         let mut p = self.pending.lock().unwrap();
         for (rel, w) in left {
-            let t = w.ticket;
-            let x = p.entry(rel).or_insert_with(|| Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() });
-            x.owed.extend(w.owed);
-            x.failed |= w.failed;
+            Self::take_up(&mut p, rel, w.ticket).owed.extend(w.owed);
         }
     }
 
-    /// Write down the calls still waiting ([`Self::keep_in`]): none, no file.
+    /// Call `rel` of the run before, as ticket `t` says it was: followed already or not (it may be
+    /// both written down and held, [`Self::keep_in`] and [`Self::restore`], and either come first).
+    fn take_up(p: &mut HashMap<String, Pending>, rel: String, t: Ticket) -> &mut Pending {
+        let failed = t.failed;
+        let x = p.entry(rel).or_insert_with(|| Pending::of(t));
+        x.failed |= failed;
+        x
+    }
+
+    /// Write down the calls still waiting ([`Self::keep_in`]): none, no file. One only waiting to be
+    /// given to a plugin is the hold's, its [`Ticket`] with it.
     fn save(&self) {
         let Some(file) = self.kept_in.lock().unwrap().clone() else { return };
         let left: BTreeMap<String, Waiting> = self
@@ -294,7 +323,7 @@ impl Archive {
             .lock()
             .unwrap()
             .iter()
-            .map(|(rel, x)| (rel.clone(), Waiting { ticket: Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms }, owed: x.owed.difference(&x.held).cloned().collect(), failed: x.failed }))
+            .map(|(rel, x)| (rel.clone(), Waiting { ticket: x.ticket(), owed: x.owed.difference(&x.held).cloned().collect() }))
             .filter(|(_, w)| !w.owed.is_empty())
             .collect();
         let done = if left.is_empty() { trunk_app::files::remove_file(&file) } else { trunk_app::files::write_atomic(&file, serde_json::to_vec(&left).unwrap_or_default()) };
@@ -340,7 +369,7 @@ impl Archive {
     /// (by label), each of which will report on it. With none, it's settled now.
     #[allow(clippy::too_many_arguments)]
     pub fn expect(&self, rel: &str, owed: &BTreeSet<String>, rules: FileRules, base: &Path, spooled: Option<&Path>, wav: Option<bool>, ended_ms: Option<u64>) {
-        let x = Pending { owed: owed.clone(), held: BTreeSet::new(), failed: false, rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, since: Instant::now(), ended_ms, held_ms: Vec::new() };
+        let x = Pending { owed: owed.clone(), ..Pending::of(Ticket { rules, base: base.to_path_buf(), spooled: spooled.map(Path::to_path_buf), wav, ended_ms, failed: false }) };
         self.give_up();
         // (Followed even when nothing waits on its files: its delivery is timed.)
         if owed.is_empty() {
@@ -387,7 +416,7 @@ impl Archive {
     }
     /// What's to be done with call `rel`'s files (None: nothing waits on its plugins).
     pub fn ticket(&self, rel: &str) -> Option<Ticket> {
-        self.pending.lock().unwrap().get(rel).map(|x| Ticket { rules: x.rules, base: x.base.clone(), spooled: x.spooled.clone(), wav: x.wav, ended_ms: x.ended_ms })
+        self.pending.lock().unwrap().get(rel).map(Pending::ticket)
     }
 
     /// Call `rel` is held back from its plugin `label`.
@@ -411,7 +440,7 @@ impl Archive {
     /// those that had it already, if they were written down ([`Self::keep_in`]: either may come first).
     pub fn restore(&self, rel: &str, held: BTreeSet<String>, t: Ticket) {
         let mut p = self.pending.lock().unwrap();
-        let x = p.entry(rel.to_string()).or_insert_with(|| Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: false, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() });
+        let x = Self::take_up(&mut p, rel.to_string(), t);
         x.owed.extend(held.iter().cloned());
         x.held.extend(held);
     }
@@ -438,8 +467,12 @@ impl Archive {
             self.timing.lock().unwrap().entry(id).or_default().delivered(now_ms.saturating_sub(ended), held, took_ms);
         }
         x.failed |= outcome == Outcome::Failed;
+        let failed_held = outcome == Outcome::Failed && !x.held.is_empty();
         let done = x.owed.is_empty().then(|| p.remove(rel).unwrap());
         drop(p);
+        if failed_held && let Some(f) = self.on_failed.lock().unwrap().as_ref() {
+            f(rel);
+        }
         if let Some(x) = done {
             let (audio, json) = self.settle(&x);
             self.settled(rel, audio, json);
