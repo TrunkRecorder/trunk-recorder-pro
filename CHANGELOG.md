@@ -17,6 +17,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   reading of a range like `1000-1099`: the SDK's talkgroup lists, the recorder's delays and its radios named by range
   all read one through it now, where each read its own. The plugin API is still 2, and a plugin built on 0.24.0 runs as
   it did. A plugin that matches every `What` with no `_` arm needs one for the new kind.
+- **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
+  after that, in place of a plain folder. The README, license and third-party notices are now inside the app
+  (`Contents/Resources`).
 
 ## [0.8.2] — 2026-12-24
 

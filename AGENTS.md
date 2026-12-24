@@ -58,6 +58,7 @@ The npm commands run in `web/`.
 - `docs/img/shots/`: `npm run shots`, a release step.
 - `corpus/expected/`: `target/release/trunk-pro tool corpus run --out /tmp/after --bless next`
   ([corpus/README.md](corpus/README.md#expected-output)).
+- `packaging/macos/dmg/background.tiff` and `DS_Store`: `packaging/macos/dmg/make.py`, from `background.svg`.
 - `perf/baseline.json`: update deliberately when CPU counts change; see [CPU cost](docs/developer/README.md#cpu-cost).
 
 ## Leave alone unless the task is about them

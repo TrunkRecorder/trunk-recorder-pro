@@ -14,7 +14,8 @@
 #   browser  trunk-pro-<v>-browser.zip             the WebAssembly build, for any static web server
 #
 # Each package carries README.md, LICENSE and THIRD-PARTY-NOTICES.txt (made by
-# scripts/third_party_notices.py if <out-dir> doesn't have one yet).
+# scripts/third_party_notices.py if <out-dir> doesn't have one yet); the DMG has
+# them inside the app, in Contents/Resources.
 #
 # macOS signing (optional; otherwise the app is signed ad hoc):
 #   MACOS_SIGN_IDENTITY   "Developer ID Application: …" (in the keychain)
@@ -57,6 +58,7 @@ macos)
   chmod 755 "$app/Contents/MacOS/trunk-pro"
   sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
   cp "$root/packaging/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+  docs "$app/Contents/Resources" # in the app, before it's signed: the DMG's window holds only what to drag where
   # Signs the app, or the bare binary in the tarball, which needs its own
   # signature: one copied out of the signed app still seals the app's
   # Info.plist and resources, fails to verify and is killed at launch.
@@ -76,7 +78,9 @@ macos)
   }
   sign "$app"
   ln -s /Applications "$work/dmg/Applications"
-  docs "$work/dmg"
+  # The window Finder opens: its picture and layout, made by packaging/macos/dmg/make.py.
+  cp "$root/packaging/macos/dmg/background.tiff" "$work/dmg/.background.tiff"
+  cp "$root/packaging/macos/dmg/DS_Store" "$work/dmg/.DS_Store"
   dmg="$out/trunk-pro-$version-macos.dmg"
   rm -f "$dmg"
   # (hdiutil fails now and then on a CI runner — "Resource busy" — and succeeds when asked again; its error is shown.)

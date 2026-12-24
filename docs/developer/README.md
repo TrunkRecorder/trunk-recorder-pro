@@ -60,6 +60,9 @@ Run `npm run wasm` again after changing a rule in `trunk-app`'s config (or
 Release packages: `packaging/package.sh <macos|linux-x86_64|linux-aarch64|windows-x86_64|browser> <version> <binary> <out-dir>`
 (what CI runs; see the top of the script).
 
+The window the macOS DMG opens is `packaging/macos/dmg/`: edit `background.svg`, then run `make.py` on a Mac (its top
+says how) to rebuild `background.tiff` and `DS_Store`, and commit all three.
+
 ## Releasing
 
 A release is a commit that bumps the version, and a tag on it. With

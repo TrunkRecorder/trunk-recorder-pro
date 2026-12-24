@@ -455,10 +455,11 @@ td.unit-cell .unit, .now-playing .unit {
 .ob-body > .ob-note { margin-bottom: 24px; }
 
 /* the flow on the welcome page */
-.ob-flow { display: flex; align-items: center; justify-content: center; gap: 18px; list-style: none; padding: 0; margin: 8px 0; flex-wrap: wrap; }
+.ob-flow { display: flex; align-items: flex-start; justify-content: center; gap: 18px; list-style: none; padding: 0; margin: 8px 0; flex-wrap: wrap; }
 .ob-flow li:not(.ob-flow-arrow) { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 140px; font-weight: 550; }
 .ob-flow li:not(.ob-flow-arrow) .icon { width: 56px; height: 56px; padding: 12px; border-radius: 18px; background: var(--panel); border: 1px solid var(--line); }
-.ob-flow-arrow { color: var(--muted); font-size: 22px; padding-bottom: 32px; }
+/* as tall as an icon, so the arrows line up with the icons however many lines a label takes */
+.ob-flow-arrow { display: flex; align-items: center; height: 56px; color: var(--muted); font-size: 22px; }
 
 /* choice cards */
 .ob-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
