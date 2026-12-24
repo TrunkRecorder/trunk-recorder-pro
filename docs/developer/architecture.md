@@ -1347,6 +1347,13 @@ holding a closure that holds the archive would be a reference cycle. A report fr
 on in the last hour is logged and not counted again (`Archive::result` returns true). With no
 takers, `archive::plan` writes only what the Keep rules keep, and the call settles at once.
 
+**Across a restart** a call is what its `Ticket` says: its rules, its files, and whether a plugin has `failed` on it.
+Those a plugin still has are written to `plugin-waiting.json` as recording stops (`Archive::keep_in`); one held back
+by a delay has its ticket in its `plugin-hold/` file from the start, written again when another plugin fails on it
+(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. A held call's file is
+deleted once it's given; one that can't be is emptied, so the next run doesn't give the call again
+(`Hold::done_with`).
+
 Each `ok` times the delivery (`timing.rs`, #61): the call's age at delivery, split into held,
 waiting and the plugin's own upload (`took_ms`, when it says), per plugin as running totals
 (`plg/<id>/ageMs`, `heldMs`, `waitMs`, `uploadMs`, `delivered`, `uploads`) and each tick's longest
@@ -2249,7 +2256,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
    `host` (every 2 s, desktop).
 4. Client → `subscribe {topics: ["spectrum:0", "log"]}` (replaces the last; up to 64); recorder →
    `subscribed`; then topic messages to this client only.
-5. Client → `listen {on, system, talkgroup, filters?, codec?}`; recorder → binary audio frames (PCM, or Opus when asked for and offered), filtered per client.
+5. Client → `listen {on, filters?, voice?, audio?, codec?}`; recorder → binary audio frames (PCM, or Opus when asked for and offered), filtered per client.
 6. Recorder → `concluded {entry}` for each call, once its files are on disk.
 7. Client → `statsQuery {id, series, range}`; recorder → `statsResult {id, …}` to the asker.
 8. Client → `setConfig {config, version}` (always the whole config, edited from that version);
@@ -2262,14 +2269,21 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 | Delivery | Messages |
 |---|---|
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
-| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level), `quit` |
+| Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level) |
 | Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 
-Nothing is computed for a topic nobody watches. A client more than 4,096 messages behind on the
-hub skips the oldest without notice.
+Nothing is computed for a topic nobody watches.
+
+**Why a connection closed** is said by the close itself, not by a message before it: the close frame's code and
+reason (`protocol::Closing`; client.js's `CLOSING`). `4000` `quit`: the recorder is exiting. `4001` `behind`: it is
+more than 4,096 messages behind on the hub, or a send took over 10 s; it reconnects and is greeted afresh. `4002`
+`access`: its access changed, or what it signed in with expired. `4003` `refused`: its access went between the
+guard letting it in and its session starting; ordinarily the guard answers 401 before the upgrade, and there is no
+close code to read. `4004` `unserved`: its interface isn't served on that port any more. Any other code, or none, is
+the connection lost.
 
 ### 14.3 Commands (client → recorder)
 

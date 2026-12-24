@@ -105,6 +105,18 @@ Smaller: held calls are deleted with `std::fs::remove_file`, errors ignored
 says 8 kbit/s, `BITRATE` is 12,000 **V**; RadioReference mode `d` stays `d` in
 Rust and becomes `D` in the web **V**.
 
+**Done 2026-12-24 (step 1):**
+- B6: `Ticket.failed` is the one record. It was R; confirmed. `plugin-waiting.json` and the hold's files both carry it,
+  and a failure after a call was held rewrites its hold file (`Archive::on_failed`), so a crash keeps it too.
+- B8: `EngineCmd::Talkgroup` and `Session::set_talkgroup` take the `TalkgroupRow`; the origin is the row's.
+- B13 (the owner: only marked control channels go on a site you have): `Bundle.controlGuessed`, set by
+  `siteChannels`, which both RadioReference bundles use; `updateSystem` adds by `addChannels`. The others go to
+  `voiceChannelsHz` for every kind, a DMR or NXDN site's watched list included, which was dropped before.
+- `survey --freqs`: `channels::freqs_of`, over the same list reader as `ranges_of`. `with_retries` confirmed and fixed.
+- Held calls' files go through `files` (`Hold::done_with`): deleted, else emptied, else tried again.
+- Mode `d`: one rule, `trunk_core::trunk::radioreference_mode`, exported to the web's `rrMode`.
+- Left for steps 4 and 5: B7, B9 to B12. For steps 2 and 3: B1 to B5.
+
 ## 3. Themes
 
 ### 3.1 Found signals: the rule is in Rust, and again in the browser
@@ -224,7 +236,7 @@ the TypeScript goes.
 - **Two merges for talkgroups from elsewhere**: `merge_rows` renames and drops;
   the web's `mergeTalkgroups` only adds. "Update now" uses one, "Add sites…"
   the other, on the same linked system. **R**
-- Hand copies: `clean` / `cleanName`, `mode` / `rrMode` (already differ),
+- Hand copies: `clean` / `cleanName`, `mode` / `rrMode` (already differed; done in step 1),
   `numberSystems` / `assign_ids_of_systems`. **V** (mode), **R**
 - `SiteNamed.index` identifies a site by position, display only. **R**
 
@@ -294,6 +306,10 @@ one waiter. One `RrSystemPicker`.
 Proposed: fix the docs now. A test in `protocol_tests.rs` reading `client.js`
 for `Closing` and `Frame`; one JSON table of unit-name cases read by the Rust
 tests and `client.test.ts`.
+
+**Done 2026-12-24 (step 1, docs only):** the removed `quit`, close codes, the Opus example, 4003 (confirmed: only
+sent when access goes between the guard and the session), `updating.md`. `hello.startedAt`, `interfaces.apiOldest`
+and `apiFit` are not in "The next release": v0.8.1 has them already. The tests and the rest are step 6's.
 
 ### 3.7 Web leftovers
 

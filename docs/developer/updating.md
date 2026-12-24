@@ -18,6 +18,34 @@ WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 
 ### Interfaces and apps
 
+**The `quit` message is gone: a connection's close code says why it closed.** Every close by the recorder has a code
+and a reason.
+
+| Code | Reason | What to do |
+|---|---|---|
+| `4000` | `quit` | The recorder is exiting. Where you handled `{"type": "quit"}`, handle this. Try again, slowly |
+| `4001` | `behind` | You missed messages: reconnect, you're greeted afresh |
+| `4002` | `access` | What you may do changed, or your sign-in expired: reconnect |
+| `4003` | `refused` | Your access went as you connected: sign in |
+| `4004` | `unserved` | Your interface isn't served on that port any more |
+
+- With client.js: `rec.on("quit", …)` no longer fires. Use `rec.on("closed", (why) => …)`, where `why` is `"quit"`, the
+  other reasons, or `"lost"` (any other code). `rec.exited` is set as before.
+- A connection refused for not being signed in is still answered 401 before it opens, so it has no code
+  ([why a connection closed](../api/README.md#why-a-connection-closed)).
+- The `quit` command, which stops the recorder, is as it was.
+
+**New messages and fields (optional).** Nothing has to change for them.
+
+- `sources[].downS` in `status`: since when a source is down (it failed, and has sent nothing since), Unix seconds;
+  `retryS`: when it's opened again. A source on the network waits longer each time, up to 30 s.
+- RadioReference, with control access only: `radioReference` (the sign-in and each system's last update), on
+  connecting and when it changes; and the commands `radioReferenceSignIn`, `radioReferenceSignOut`,
+  `radioReferenceFind`, `radioReferenceUpdate`, `radioReferencePreview`, `radioReferenceChannels` and
+  `radioReferenceSystem`, answered by `radioReferenceDone`, `radioReferenceFound`, `radioReferencePreview` and
+  `radioReferenceSystem` with the `id` you sent. In the config: a system's `radioReference`, a site's
+  `radioReferenceName`.
+
 **Recording rules have `denoiseDb`** (a whole number, 0–30; 0: off), the top level's and each system's. **A
 conventional channel has one too**, over its system's (0: off on it; absent: the system's). An app that writes them
 keeps them. An exported channel CSV has one more column, `Denoise dB`, last (before `Stereo`).

@@ -100,6 +100,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Keep when a plugin fails holds through a restart.** A call one plugin failed on, still held back from another by a
+  delay, was forgotten as failed when the recorder restarted, and its files were deleted once the other plugin had it.
+- **A held call isn't sent twice.** One given to its plugin whose file in `plugin-hold/` couldn't be deleted was given
+  again after a restart.
+- **Updating a system you have from a RadioReference sites file (or its Add sites…) no longer makes voice channels
+  control channels.** Where RadioReference marks no control channel on a site you already have, its frequencies are
+  added as voice channels. A new site still tries every one.
+- **`trunk-pro survey --freqs` takes Hz too**, as `--ranges` does, and refuses what isn't a frequency instead of
+  leaving it out.
 - **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
   the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
 - **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower

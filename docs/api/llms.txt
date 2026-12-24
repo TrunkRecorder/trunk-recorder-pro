@@ -393,8 +393,13 @@ From the recorder:
                drivers: each driver's { available, detail, searched } (null in the browser build)
   unitAlias    { system (short name), unit, alias }
   error / notice  { message }: about your command
-  quit         the recorder is exiting; keep reconnecting, slowly, in case it's restarted
   (more in protocol.ts; ignore types you don't use)
+When the recorder closes the connection, the close code says why (CloseEvent.code):
+  4000 quit (it's exiting: keep reconnecting, slowly, in case it's restarted), 4001 behind (you missed
+  messages) and 4002 access (what you may do changed, or your sign-in expired): reconnect, you're greeted
+  afresh; 4003 refused; 4004 unserved (your interface isn't on that port any more). Any other: the
+  connection was lost. One refused for not being signed in never opens (HTTP 401), which a browser also
+  sees as lost: GET /api/session says whether to sign in.
 To the recorder:
   { type: "start" }, { type: "stop" }
   { type: "listen", on: true, filters: [] }   (filters: [{ system, talkgroup }, …], a call is heard when any

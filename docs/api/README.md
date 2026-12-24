@@ -280,7 +280,7 @@ whenever `change` fires.
 | `setUnitName(shortName, unit, name)` | name one radio (`""`: its own name taken out) |
 | `queryCalls(query)` | recorded calls, newest first (a promise): `query` has any of `system` (short name), `talkgroup`, `unit`, `from` / `to` (start time, Unix ms), `cursor`, `limit` (1 to 500, 100). Answers `{ entries, next?, error? }`; page on with `cursor` while `next` is there. Needs the `calls` capability |
 | `callUrl(entry, "wav" \| "json" \| "m4a")` | a recorded call's file URL (with `?token=` when the client has a `token`) |
-| `session()` | `GET /api/session` (a promise): `{ auth, access, user }`: after a `"closed"` of `"refused"`, how to sign in |
+| `session()` | `GET /api/session` (a promise): `{ auth, access, user }`: after a `"closed"` of `"refused"`, or of `"lost"` before it ever connected, whether to sign in and how |
 | `talkgroups(shortName)` | the system's talkgroups, from `talkgroupRows` and the edits since: `Map` talkgroup → `{ talkgroup, alphaTag, description, tag, group, mode }`; a conventional system's channels (`alphaTag` the channel's name) |
 | `unitName(shortName, unit)` | a radio's name, as the system's `unitNames.mode` says: its unit names (`unitNameRows`, regular-expression rows too) and the alias heard; else `""` |
 | `close()` | disconnect for good |
@@ -948,8 +948,13 @@ none, is the connection lost (the network, the recorder's process gone):
 | `4000` | `quit` | The recorder is exiting | It may be back: try again, slowly |
 | `4001` | `behind` | It fell behind and missed messages (client.js closes with it too, for a tab that wasn't running) | Reconnect: greeted afresh |
 | `4002` | `access` | Its access changed (the config's users or interfaces, signed out everywhere) or what it signed in with expired | Reconnect: greeted with what it has now, or refused |
-| `4003` | `refused` | It may not connect | Sign in (`GET /api/session` says how) |
+| `4003` | `refused` | It lost its access just as it connected. Rare: see below | Sign in (`GET /api/session` says how) |
 | `4004` | `unserved` | The interface it came through isn't served on its port any more | |
+
+**A connection that may not connect never opens**: the recorder answers the request itself with HTTP 401, so there's
+no close code from it. A program sees the 401; a browser isn't told, and closes with `1006`: `"lost"`, as when the
+recorder is off. So after a `"lost"` before `hello`, ask `GET /api/session` (client.js's `session()`): if it
+answers, its `access` is null when you must sign in first.
 
 Unknown message types should be ignored: new ones may be added.
 
@@ -1217,7 +1222,7 @@ whose `hello.capabilities` has `audioOpus` sends it as Opus (about a tenth of th
 connection that sends `"codec": "opus"` in `listen`:
 
 ```json
-{"type": "listen", "on": true, "system": "dcfd", "talkgroup": null,
+{"type": "listen", "on": true,
  "filters": [{"system": "dcfd", "talkgroup": 101}, {"system": "dcfd", "talkgroup": 205}], "codec": "opus"}
 ```
 

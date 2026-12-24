@@ -1,5 +1,5 @@
 //! Live audio as Opus, for connections that ask for it (`listen`'s `codec: "opus"`): about a tenth of
-//! the PCM's bytes (8 kbit/s of speech against 128), for a browser on a cellular link.
+//! the PCM's bytes (12 kbit/s against 128), for a browser on a cellular link.
 //!
 //! One encoder a call, made when the first chunk of it arrives while a connection that asked for
 //! Opus wants that call (its `listen`'s filters), and gone when the call has been quiet a while.
