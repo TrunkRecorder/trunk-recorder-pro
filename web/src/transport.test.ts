@@ -3,7 +3,8 @@
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { behind, WsTransport } from "./transport.ts";
+import { behind } from "../../docs/api/client.js";
+import { WsTransport } from "./transport.ts";
 
 /** The sockets opened, newest last: each says what it was told and whether it was closed. */
 const sockets: Socket[] = [];

@@ -29,6 +29,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
   66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
   another computer. Nothing changes for clients that don't ask.
+- **A connection's close says why.** The recorder closes `/api/ws` with a code: `4000` quit, `4001` behind, `4002`
+  access changed or expired, `4003` refused, `4004` interface no longer served. The built-in interface shows that the
+  recorder quit from the close itself, and client.js's `TrunkClient` has a `closed` event with the reason. client.js's
+  `Connection` is the one connection the interface and `TrunkClient` both use: reconnecting, messages in order, the
+  close after the last of them; a client of your own can use it too.
 - **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
   (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
   and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**

@@ -33,12 +33,12 @@
 //! own that GET /api/apps lists and POST /api/app/revoke ends ([`crate::access::app`]);
 //! GET /api/session says who this request is, and may do.
 
-use trunk_app::protocol::{body, Body, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
+use trunk_app::protocol::{body, Body, Closing, Command, ListenFilter, StatsQuery, StoreKind, ToClient};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Extension, Path as UrlPath, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -1573,6 +1573,11 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
     matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(m)).await, Ok(Ok(())))
 }
 
+/// Close a connection, saying why: the close frame's code and reason ([`Closing`]).
+async fn close(socket: &mut WebSocket, why: Closing) {
+    send(socket, Message::Close(Some(CloseFrame { code: why.code(), reason: why.reason().into() }))).await;
+}
+
 /// One WebSocket, with the access `caller` had when it connected. Once that
 /// changes (the config's interfaces or users did), or what it signed in
 /// with expires (a session's cookie, Cloudflare's token: [`Who::until`]),
@@ -1580,7 +1585,7 @@ async fn send(socket: &mut WebSocket, m: Message) -> bool {
 async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: bool) {
     let mut rx = ctx.hub.subscribe();
     let Some(access) = caller.access(&ctx) else {
-        send(&mut socket, Message::Close(None)).await;
+        close(&mut socket, Closing::Refused).await;
         return;
     };
     let control = access == ApiAccess::Control;
@@ -1609,7 +1614,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                     let m = match &*out {
                         // The config changed: so may this connection's access.
                         Out::Split { .. } if caller.access(&ctx) != Some(access) => {
-                            send(&mut socket, Message::Close(None)).await;
+                            close(&mut socket, Closing::Access).await;
                             return;
                         }
                         Out::Topic { topic, text } if subs.topics.contains(topic) => wire(text, deflate),
@@ -1619,7 +1624,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
                                     && !send(&mut socket, wire(v, deflate)).await
                                 {
-                                    send(&mut socket, Message::Close(None)).await;
+                                    close(&mut socket, Closing::Behind).await;
                                     return;
                                 }
                                 match l.audio_for(frame, opus.as_deref()) {
@@ -1637,14 +1642,14 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                     };
                     let quit = matches!(&*out, Out::Quit);
                     if !send(&mut socket, m).await || quit {
-                        send(&mut socket, Message::Close(None)).await;
+                        close(&mut socket, if quit { Closing::Quit } else { Closing::Behind }).await;
                         return;
                     }
                 }
                 // It fell behind and missed messages: what it shows is no
                 // longer so. Closed, it reconnects and is greeted afresh.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Behind).await;
                     return;
                 }
                 Err(_) => return,
@@ -1655,16 +1660,16 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                     None => std::future::pending().await,
                 }
             } => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Unserved).await;
                 return;
             },
             _ = expiry(caller.who.until()) => {
-                send(&mut socket, Message::Close(None)).await;
+                close(&mut socket, Closing::Access).await;
                 return;
             },
             Ok(()) = signed_out.changed() => {
                 if caller.access(&ctx) != Some(access) {
-                    send(&mut socket, Message::Close(None)).await;
+                    close(&mut socket, Closing::Access).await;
                     return;
                 }
             },
@@ -1672,7 +1677,7 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                 Some(Ok(Message::Text(t))) => {
                     // As it is now, not as the last config message this connection saw.
                     if caller.access(&ctx) != Some(access) {
-                        send(&mut socket, Message::Close(None)).await;
+                        close(&mut socket, Closing::Access).await;
                         return;
                     }
                     let reply = match Command::parse(&t) {
@@ -2860,6 +2865,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A recorder that quits says so in the close itself (`Closing::Quit`), after its `quit`.
+    #[tokio::test]
+    async fn a_quit_closes_saying_so() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let dir = std::env::temp_dir().join(format!("trunk-pro-close-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+        let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut seen = vec![];
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Ws::Text(t) => {
+                        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == "hello" {
+                            super::publish(&ctx.hub, trunk_app::protocol::ToClient::Quit);
+                        }
+                        if v["type"] == "quit" {
+                            seen.push("quit".to_string());
+                        }
+                    }
+                    Ws::Close(f) => {
+                        let f = f.unwrap();
+                        seen.push(format!("{} {}", u16::from(f.code), f.reason));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen, ["quit", "4000 quit"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A connection subscribed to `unit` gets its `unitEvent`s, and the
     /// engine is told someone wants them; one that didn't subscribe gets none.
     /// (Test from PR #110, by auggiesoft.)
@@ -3844,21 +3888,24 @@ mod tests {
                 }
             }
         };
+        // Closed within `within` s, saying why: its close code (0: none).
         let closes = |mut ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, within: u64| async move {
             tokio::time::timeout(std::time::Duration::from_secs(within), async {
                 loop {
                     match ws.next().await {
-                        Some(Ok(Ws::Close(_))) | None | Some(Err(_)) => return,
+                        Some(Ok(Ws::Close(f))) => return f.map_or(0, |f| u16::from(f.code)),
+                        None | Some(Err(_)) => return 0,
                         _ => {}
                     }
                 }
             })
             .await
-            .is_ok()
+            .ok()
         };
+        let access = Some(trunk_app::protocol::Closing::Access.code());
         let t = std::time::Instant::now();
         let ws = socket(cookie("luke", crate::clock::unix_s() as u64 + 2)).await;
-        assert!(closes(ws, 6).await && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired");
+        assert!(closes(ws, 6).await == access && t.elapsed() >= std::time::Duration::from_millis(900), "closed as it expired, saying so");
         // Signed out everywhere, by luke: this browser's cookie cleared, every session of theirs until now ended (an open socket too).
         let (_, h, _) = http(addr, "POST", "/api/login", &[], Some(&luke)).await;
         let signed = h["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
@@ -3874,7 +3921,7 @@ mod tests {
         assert_eq!(*ctx.config.lock().unwrap(), before, "beside the config: no config changed (nor its version: nobody's edit refused)");
         assert_eq!(user(vec![("cookie", signed.clone())]).await, serde_json::Value::Null, "signed out");
         assert_eq!(user(vec![("cookie", cookie("luke", now + 60))]).await, serde_json::Value::Null, "every session signed in before");
-        assert!(closes(ws, 5).await, "its socket closed");
+        assert_eq!(closes(ws, 5).await, access, "its socket closed, saying why");
         assert_eq!(user(vec![("cookie", cookie("luke", crate::clock::unix_s() as u64 + crate::access::SESSION_S + 2))]).await, "luke", "one signed in since");
         assert_eq!(user(vec![("authorization", format!("Bearer {luke}"))]).await, "luke", "the access token: made again, it wouldn't be");
         // Another user: by an Admin alone.

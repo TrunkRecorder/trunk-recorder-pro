@@ -932,6 +932,42 @@ impl Frame {
     }
 }
 
+/// Why the recorder closed a connection on `/api/ws`: the close frame's code (private-use
+/// 4000s) and reason, so a client knows without the messages before it. (client.js has them
+/// as `CLOSING`.) A close with any other code, or none, is the connection lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
+#[repr(u16)]
+pub enum Closing {
+    /// The recorder is exiting (Quit, Ctrl-C, a service stop or restart); it may be back.
+    Quit = 4000,
+    /// It fell behind (missed messages, or a send timed out): reconnect, greeted afresh.
+    Behind = 4001,
+    /// Its access changed (the config's users or interfaces, signed out everywhere) or what it
+    /// signed in with expired: reconnect, greeted with what it has now.
+    Access = 4002,
+    /// It may not connect: sign in (`GET /api/session` says how).
+    Refused = 4003,
+    /// The interface it came through isn't served on its port any more.
+    Unserved = 4004,
+}
+
+impl Closing {
+    pub fn code(self) -> u16 {
+        self as u16
+    }
+
+    /// The close frame's reason: client.js's name for it.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Closing::Quit => "quit",
+            Closing::Behind => "behind",
+            Closing::Access => "access",
+            Closing::Refused => "refused",
+            Closing::Unserved => "unserved",
+        }
+    }
+}
+
 /// Who may hear a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Audience {

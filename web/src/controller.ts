@@ -491,8 +491,14 @@ export function onRecorderMessage(f: (m: FromRecorder) => void): void {
   messageHooks.add(f);
 }
 
-transport.onConnection = (connected) => {
+transport.onConnection = (connected, why) => {
   set({ connected, ...(connected ? {} : { phase: "idle" as Phase }) });
+  // The recorder quit: the close said so, after its last messages. Nothing to reconnect to.
+  if (why === "quit") {
+    player.stop();
+    transport.close?.();
+    return void set({ quit: true });
+  }
   if (!connected) return void signedOut();
   // A new connection's greeting says how things are, from nothing: what
   // collects (events, files by system) starts over, an edit awaiting an
@@ -774,11 +780,6 @@ function take(m: FromRecorder): void {
       set({ interfaces: list });
       break;
     }
-    case "quit":
-      player.stop();
-      transport.close?.();
-      set({ quit: true, connected: false, phase: "idle" });
-      break;
   }
 }
 
