@@ -935,7 +935,7 @@ mod tests {
         let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let radio = Remote { opens: opens.clone(), empty: 500 };
         let s = stop.clone();
-        let t = std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), radio, None, tx, s, None));
+        let t = std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), false, radio, None, tx, s, None));
         let first = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(SourceMsg::Samples { block, .. }) => break Ok(block.len()),

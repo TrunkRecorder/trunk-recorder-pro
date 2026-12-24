@@ -917,6 +917,31 @@ test("RF: a HackRF's stages, and the sample clock's error once measured", () => 
   assert.match(text(renderToString(<RfPage />)), /LNA 24 · VGA 30 · amp/);
 });
 
+test("RF: a stream that's down says for how long and when it's tried again, not in its error", () => {
+  const c = defaultConfig();
+  c.sources = [{ id: 1, type: "stream", url: "https://feed.example/county", centerHz: 0, rateHz: 16_000, ppm: 0 }];
+  running(c, []);
+  const now = Date.now() / 1000;
+  const status = (more: Partial<SourceStatus>) =>
+    transport.onMessage({
+      type: "status",
+      status: { systems: [], recording: 0 } as unknown as EngineStatus,
+      sources: [{ index: 0, id: 1, label: "feed.example", centerHz: 0, rateHz: 16_000, rateMeasured: 0, dropped: 0, errors: 3, lastError: "the server answered 404 Not Found", ended: false, settings: c.sources[0], ...more }],
+      load: 0,
+      calls: [],
+    });
+  setView("rf");
+  status({ downS: now - 125, retryS: now + 8 });
+  const t = text(renderToString(<RfPage />));
+  assert.match(t, /Down 2 m/);
+  assert.match(t, /Retry in [78] s/);
+  assert.match(t, /the server answered 404 Not Found(?! ;)/);
+  status({ downS: now - 125, retryS: null });
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Retry in/, "being opened now");
+  status({ downS: null, retryS: null });
+  assert.doesNotMatch(text(renderToString(<RfPage />)), /Down \d/, "back");
+});
+
 test("RF: a source's rate is marked off when the recorder says so, not by the page's own sum", () => {
   const c = defaultConfig();
   c.sources = [{ id: 1, type: "hackrf", serial: "", centerHz: 851_000_000, rateHz: 8_000_000, lnaDb: 24, vgaDb: 30, amp: false, biasTee: false, ppm: 0 }];

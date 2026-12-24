@@ -358,12 +358,7 @@ fn machine_state() -> String {
         s += &format!(", load average {l}");
     }
     if let Some(u) = up {
-        let u = u as u64;
-        s += &match u {
-            0..=119 => format!(", the system up {u} s"),
-            120..=7199 => format!(", the system up {} min", u / 60),
-            _ => format!(", the system up {} h", u / 3600),
-        };
+        s += &format!(", the system up {}", trunk_app::log::span(Duration::from_secs_f64(u)));
     }
     s
 }
