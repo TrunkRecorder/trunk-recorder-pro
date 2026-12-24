@@ -76,3 +76,19 @@ test("the older layouts still read: a heading for the category, ONLINE beside th
   ];
   assert.deepEqual(parse(paste), [tg(167, "D", "FD Disp", "Fire Dispatch", "Lakeview Fire"), tg(168, "DE", "FD Tac", "Fire-Tac", "Lakeview Fire")]);
 });
+
+test("the page's Copy button isn't part of the heading it's beside: after a space, a tab or on its own line", () => {
+  const row = "1201\t4b1\tT\tLkv PD Disp\tLkv PD Disp desc\tLaw Dispatch";
+  const long = "Lakeview and Hillton Joint Emergency Communications Center"; // within a heading's length only without the button
+  for (const [heading, category] of [
+    [["Lakeview County Copy"], "Lakeview County"],
+    [["Lakeview County  Copy"], "Lakeview County"],
+    [["Lakeview County\tCopy"], "Lakeview County"],
+    [["Lakeview County", "Copy"], "Lakeview County"],
+    [[`${long} Copy`], long],
+    [["Copy Center"], "Copy Center"],
+    [["Lakeview Photocopy"], "Lakeview Photocopy"],
+  ] as const) {
+    assert.deepEqual(parse([...heading, "DEC\tHEX\tMode\tAlpha Tag\tDescription\tTag", row]), [tg(1201, "T", "Lkv PD Disp", "Law Dispatch", category)], heading.join(" / "));
+  }
+});

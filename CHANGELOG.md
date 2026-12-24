@@ -10,6 +10,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
   long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
 
+### Fixed
+
+- **Talkgroups pasted from RadioReference** no longer have "Copy" at the end of their category: it came from the button
+  beside each heading on RadioReference's page (#484).
+
 ## [0.8.3] — 2026-12-24
 
 What a scan or the recorder discovers can be set up as a system from the list, a site at a time. The Mac app has a menu
