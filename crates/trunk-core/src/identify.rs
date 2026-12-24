@@ -426,7 +426,8 @@ impl Identifier {
             Kind::Edacs => {
                 let e = &p.edacs;
                 let mut identity = Identity::default();
-                identity.set_opt(IdField::Site, e.parser.site);
+                // (Read as Standard: an Extended Addressing site's ID comes out wrong.)
+                identity.set_opt(IdField::Site, e.parser.site.filter(|_| !e.parser.looks_extended()));
                 Signal { freq_hz: base.freq_hz + e.rx.offset_hz() as f64, frames: (e.framer.good + e.framer.bad) as u32, good: e.framer.good as u32, bad: e.framer.bad as u32, modulation: "2FSK", identity, ..base }
             }
             Kind::Tetra => {
@@ -608,7 +609,7 @@ struct EdacsRx {
 
 impl EdacsRx {
     fn new(rate: f64) -> Self {
-        let cfg = crate::edacs::EdacsConfig { lcns: Default::default(), esk: false };
+        let cfg = crate::edacs::EdacsConfig::default();
         EdacsRx { rx: crate::edacs::receiver(rate), framer: Default::default(), parser: crate::edacs::Parser::new(cfg), bits: Vec::new() }
     }
 

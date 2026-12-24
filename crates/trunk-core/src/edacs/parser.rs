@@ -1,4 +1,4 @@
-//! EDACS Standard and Networked control channel messages (TIA/EIA TSB-69.3,
+//! EDACS Standard, Networked and Extended Addressing control channel messages (TIA/EIA TSB-69.3,
 //! "EDACS Digital Air Interface for Channel Access, Modulation, Messages and
 //! Formats", with the field layouts DSD-FME found on the air) → trunking
 //! [`Message`]s.
@@ -8,6 +8,13 @@
 //! Groups are 11-bit AFS numbers (agency 4 bits, fleet 4, subfleet 3: "03-091"
 //! is 457); radios are 14-bit logical IDs (LIDs). Channels are logical
 //! channel numbers (LCNs, 1–25) the site's channel list turns into frequencies.
+//!
+//! An Extended Addressing (EA) site sends the same frames with other messages
+//! in them ([`Parser::extended`]; layouts from DSD-FME, and its US patent
+//! 7,546,135): 16-bit groups, 20-bit radios, 8-bit sites. Nothing in a frame
+//! says which of the two it is — an EA site ID has a Standard one's header —
+//! so the site's settings do ([`EdacsConfig::extended`]), and the log says so
+//! when a site read as Standard sends what only an EA one does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use crate::mhz;
@@ -22,6 +29,8 @@ pub struct EdacsConfig {
     pub lcns: BTreeMap<u8, u64>,
     /// The system scrambles its messages with ESK 0xA0 (some Harris systems).
     pub esk: bool,
+    /// The site uses Extended Addressing.
+    pub extended: bool,
 }
 
 impl EdacsConfig {
@@ -43,6 +52,38 @@ const LAST_LCN: u8 = 25;
 /// mustn't renumber the channel list or rename the site.
 const SITE_AGREE: u32 = 3;
 
+/// What a site repeats of itself, believed once it's said the same
+/// [`SITE_AGREE`] times in a row.
+struct Agreed<T> {
+    heard: Option<T>,
+    run: u32,
+    believed: Option<T>,
+}
+
+impl<T> Default for Agreed<T> {
+    fn default() -> Self {
+        Agreed { heard: None, run: 0, believed: None }
+    }
+}
+
+impl<T: Copy + PartialEq> Agreed<T> {
+    /// `v` heard: true when that makes it believed, and it wasn't before.
+    fn hear(&mut self, v: T) -> bool {
+        self.run = if self.heard == Some(v) { self.run + 1 } else { 1 };
+        self.heard = Some(v);
+        let news = self.run >= SITE_AGREE && self.believed != Some(v);
+        if news {
+            self.believed = Some(v);
+        }
+        news
+    }
+}
+
+/// EA system information messages, all the same, before a site read as
+/// Standard is said to look like an EA one. (Read as Standard, each cancels
+/// one radio's regrouping: not said over and over.)
+const LOOKS_EXTENDED: u32 = 10;
+
 /// A site is taken to be in failsoft only when its site IDs say so this many
 /// times in a row and it has assigned no call for [`FAILSOFT_QUIET_S`]: the
 /// flag alone shows on some sites that trunk all the same.
@@ -56,11 +97,13 @@ pub struct Parser {
     pub cc_lcn: Option<u8>,
     /// The frequency of the control channel being heard, Hz (the engine says).
     pub cc_hz: Option<u64>,
-    /// The last site ID heard (site, control channel LCN), how many in a row,
-    /// and the last one believed.
-    site_heard: Option<(u32, u8)>,
-    site_run: u32,
-    site_believed: Option<(u32, u8)>,
+    /// The site ID: Standard's (site, control channel LCN); EA's (site, area).
+    site_id: Agreed<(u32, u8)>,
+    /// EA: the system information (system, control channel LCN). On a site
+    /// read as Standard, what would be one, and how many the same.
+    system: Agreed<(u32, u8)>,
+    /// A site read as Standard looks like an EA one (said once).
+    looks_extended: bool,
     failsoft: bool,
     /// Site IDs in a row with the failsoft flag; when a call was last assigned
     /// (or the control channel first heard).
@@ -80,16 +123,27 @@ pub struct Parser {
 impl Parser {
     /// Another control channel: the site it said is to be heard again.
     pub fn forget_site(&mut self) {
-        (self.site, self.site_believed, self.site_heard, self.site_run) = (None, None, None, 0);
+        self.site = None;
+        (self.site_id, self.system) = Default::default();
     }
 
     pub fn new(cfg: EdacsConfig) -> Self {
-        Parser { cfg, site: None, cc_lcn: None, cc_hz: None, site_heard: None, site_run: 0, site_believed: None, failsoft: false, failsoft_run: 0, last_assigned: None, corrected: false, to_cc_said: false, missing: BTreeSet::new(), notes: Vec::new(), granted: Vec::new() }
+        Parser { cfg, site: None, cc_lcn: None, cc_hz: None, site_id: Agreed::default(), system: Agreed::default(), looks_extended: false, failsoft: false, failsoft_run: 0, last_assigned: None, corrected: false, to_cc_said: false, missing: BTreeSet::new(), notes: Vec::new(), granted: Vec::new() }
     }
 
     /// News for the log: (a warning?, text).
     pub fn take_notes(&mut self) -> Vec<(bool, String)> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// Whether a site read as Standard looks like an EA one.
+    pub fn looks_extended(&self) -> bool {
+        self.looks_extended
+    }
+
+    /// A group as the log names it: with its AFS number, which an EA one hasn't.
+    fn group(&self, group: u32) -> String {
+        if self.cfg.extended { group.to_string() } else { format!("{group} ({})", afs(group)) }
     }
 
     fn msg(&self, kind: MessageType, t: f64) -> Message {
@@ -123,7 +177,7 @@ impl Parser {
             self.failsoft = false;
             self.notes.push((false, format!("Site {} is trunking again", self.site.unwrap_or(0))));
         }
-        let what = if group { format!("Talkgroup {target} ({})", afs(target)) } else { format!("Radio {target}") };
+        let what = if group { format!("Talkgroup {}", self.group(target)) } else { format!("Radio {target}") };
         let Some(f) = self.channel(lcn, &what) else { return };
         // Never the frequency the control channel is on: recording it records its data.
         // (A list that puts another LCN there has its numbers off; a grant of the control
@@ -149,7 +203,7 @@ impl Parser {
         m.meta = format!(
             "{} {} {} LCN {lcn} {}{}{}{}",
             if group { "tg" } else { "radio" },
-            if group { format!("{target} ({})", afs(target)) } else { target.to_string() },
+            if group { self.group(target) } else { target.to_string() },
             kind.as_str(),
             mhz(f as f64),
             source.map_or(String::new(), |s| format!(" src {s}")),
@@ -159,11 +213,11 @@ impl Parser {
         out.push(m);
     }
 
-    /// The site says its control channel is LCN `cc_lcn`, and this is its
+    /// `site` (what the log calls it) says its control channel is LCN `cc_lcn`, and this is its
     /// frequency: a channel list that has that LCN elsewhere (or this
     /// frequency as another LCN) is wrong there. It's corrected for this run,
     /// and the log says what the list should have.
-    fn learn_cc(&mut self, site: u32, cc_lcn: u8) {
+    fn learn_cc(&mut self, site: &str, cc_lcn: u8) {
         let Some(cc) = self.cc_hz else { return };
         if cc_lcn == 0 || cc_lcn > LAST_LCN || self.cfg.freq(cc_lcn).is_some_and(|f| f.abs_diff(cc) < 1000) {
             return;
@@ -181,7 +235,7 @@ impl Parser {
             self.notes.push((
                 true,
                 format!(
-                    "Site {site} says its control channel, {}{listed}, is LCN {cc_lcn}; the channel list has {had} for LCN {cc_lcn}. The list's LCN numbers are off: following LCN {cc_lcn} = {} for now. Check the site's channel list",
+                    "{site} says its control channel, {}{listed}, is LCN {cc_lcn}; the channel list has {had} for LCN {cc_lcn}. The list's LCN numbers are off: following LCN {cc_lcn} = {} for now. Check the site's channel list",
                     mhz(cc as f64),
                     mhz(cc as f64)
                 ),
@@ -194,6 +248,16 @@ impl Parser {
         let esk = if self.cfg.esk { 0xA0u32 << 20 } else { 0 };
         let Some(m1) = m1.map(|m| m ^ esk) else { return };
         let m2 = m2.map(|m| m ^ esk);
+        if self.cfg.extended {
+            self.extended(m1, m2, t, out);
+        } else {
+            self.note_extended(m1, m2);
+            self.standard(m1, m2, t, out);
+        }
+    }
+
+    /// A Standard or Networked site's frame.
+    fn standard(&mut self, m1: u32, m2: Option<u32>, t: f64, out: &mut Vec<Message>) {
         let mt_a = m1 >> 25 & 7;
         let mt_b = m1 >> 22 & 7;
         let mt_d = m1 >> 17 & 0x1f;
@@ -253,18 +317,11 @@ impl Parser {
                         let aux = m1 >> 5 & 1 == 1;
                         let site = m1 & 0x1f;
                         if !aux {
-                            if self.site_heard == Some((site, cc_lcn)) {
-                                self.site_run += 1;
-                            } else {
-                                (self.site_heard, self.site_run) = (Some((site, cc_lcn)), 1);
-                            }
-                            // Believed once it's said the same enough times in a row.
-                            if self.site_run >= SITE_AGREE && self.site_believed != Some((site, cc_lcn)) {
-                                self.site_believed = Some((site, cc_lcn));
+                            if self.site_id.hear((site, cc_lcn)) {
                                 self.notes.push((false, format!("EDACS site {site}, control channel on LCN {cc_lcn}")));
                                 self.site = Some(site);
                                 self.cc_lcn = Some(cc_lcn);
-                                self.learn_cc(site, cc_lcn);
+                                self.learn_cc(&format!("Site {site}"), cc_lcn);
                             }
                         }
                         // (Only a site believed: one misread ID would say this isn't the system.)
@@ -303,6 +360,92 @@ impl Parser {
             _ => {}
         }
     }
+
+    /// An Extended Addressing site's frame: MT1 (5 bits) is the command; MT1
+    /// 0x1F's is MT2 (4 bits).
+    fn extended(&mut self, m1: u32, m2: Option<u32>, t: f64, out: &mut Vec<Message>) {
+        let radio = |m: u32| m & 0xF_FFFF;
+        // A group call's caller and flags, the LCN of an individual one.
+        let source = m2.map(radio).filter(|&s| s > 0);
+        match m1 >> 23 {
+            // Group voice channel assignment and update: 3 digital, 6 analog.
+            mt1 @ (3 | 6) => {
+                let lcn = (m1 >> 17 & 0x1f) as u8;
+                let kind = if m1 >> 16 & 1 == 1 { MessageType::Update } else { MessageType::Grant };
+                let emergency = m2.is_some_and(|m| m >> 20 & 1 == 1);
+                self.voice(kind, t, lcn, m1 & 0xFFFF, source, mt1 == 3, emergency, out);
+            }
+            // Individual call channel assignment and update; target and source 0 is a test call.
+            0x10 => {
+                let Some(m2) = m2 else { return };
+                let lcn = (m2 >> 20 & 0x1f) as u8;
+                let kind = if m1 >> 20 & 1 == 1 { MessageType::UuVUpdate } else { MessageType::UuVGrant };
+                let target = radio(m1);
+                if target != 0 || source.is_some() {
+                    self.voice(kind, t, lcn, target, source, m1 >> 21 & 1 == 1, false, out);
+                }
+            }
+            // System all-call: to every radio (talkgroup 0).
+            0x16 => {
+                let lcn = (m1 >> 17 & 0x1f) as u8;
+                let kind = if m1 >> 15 & 1 == 1 { MessageType::Update } else { MessageType::Grant };
+                self.voice(kind, t, lcn, 0, source, m1 >> 16 & 1 == 1, false, out);
+            }
+            // Login: a radio joined a group.
+            0x19 => {
+                let Some(source) = source else { return };
+                let mut m = self.msg(MessageType::Affiliation, t);
+                (m.talkgroup, m.source) = (m1 & 0xFFFF, source as i64);
+                m.meta = format!("radio {source} logged in on tg {}", m.talkgroup);
+                out.push(m);
+            }
+            0x1F => match m1 >> 19 & 0xf {
+                // System information: the system, and the control channel's LCN.
+                8 => {
+                    let Some((system, cc_lcn)) = system_information(m1, m2) else { return };
+                    if self.system.hear((system, cc_lcn)) {
+                        self.notes.push((false, format!("EDACS EA system {system:04X}, control channel on LCN {cc_lcn}")));
+                        self.cc_lcn = Some(cc_lcn);
+                        self.learn_cc(&format!("System {system:04X}"), cc_lcn);
+                    }
+                }
+                // Site ID: the site (8 bits, its top 3 apart) and its area.
+                0xA => {
+                    let site = (m1 & 0x7000) >> 7 | m1 & 0x1f;
+                    let area = (m1 >> 5 & 0x7f) as u8;
+                    if self.site_id.hear((site, area)) {
+                        self.site = Some(site);
+                        self.notes.push((false, format!("EDACS EA site {site}, area {area}")));
+                    }
+                    let mut m = self.msg(MessageType::SysId, t);
+                    m.site = site;
+                    m.freq_hz = self.cc_lcn.and_then(|l| self.cfg.freq(l)).unwrap_or(0);
+                    m.meta = format!("site {site} area {area}");
+                    out.push(m);
+                }
+                _ => {}
+            },
+            // Data calls (2, 0x12) and the rest: nothing to record.
+            _ => {}
+        }
+    }
+
+    /// A frame of a site read as Standard: is it an EA site's? Its calls would
+    /// all be read as analog, on channels they aren't on.
+    fn note_extended(&mut self, m1: u32, m2: Option<u32>) {
+        let Some(said) = system_information(m1, m2).filter(|_| !self.looks_extended) else { return };
+        self.system.hear(said);
+        if self.system.run >= LOOKS_EXTENDED {
+            self.looks_extended = true;
+            self.notes.push((true, "This site looks like an EDACS Extended Addressing (EA) one: read as Standard, its calls come out analog and on the wrong channels. Turn on Extended Addressing in the site's settings".into()));
+        }
+    }
+}
+
+/// An EA system information message's (system, control channel LCN), if this is one.
+fn system_information(m1: u32, m2: Option<u32>) -> Option<(u32, u8)> {
+    let lcn = (m2? & 0x1f) as u8;
+    (m1 >> 16 == 0xF80 | 8 << 3 && (1..=LAST_LCN).contains(&lcn)).then_some((m1 & 0xFFFF, lcn))
 }
 
 /// The messages that grant (or update) a call, for test signals and the
@@ -323,12 +466,29 @@ pub fn site_id(site: u32, cc_lcn: u8) -> (u32, u32) {
     (7 << 25 | 7 << 22 | 0x08 << 17 | (cc_lcn as u32 & 0x1f) << 12 | 1 << 9 | (site & 0x1f), 0)
 }
 
+/// The same of an EA site: a group call's grant (or update), its system
+/// information and its site ID.
+pub fn ea_group_call(group: u32, source: u32, lcn: u8, digital: bool, emergency: bool, update: bool) -> (u32, u32) {
+    let mt1 = if digital { 3 } else { 6 };
+    let m1 = mt1 << 23 | (lcn as u32 & 0x1f) << 17 | (update as u32) << 16 | (group & 0xFFFF);
+    // (Bit 21: transmission trunking.)
+    (m1, 1 << 21 | (emergency as u32) << 20 | (source & 0xF_FFFF))
+}
+
+pub fn ea_system(system: u32, cc_lcn: u8) -> (u32, u32) {
+    (0x1F << 23 | 8 << 19 | (system & 0xFFFF), cc_lcn as u32 & 0x1f)
+}
+
+pub fn ea_site_id(site: u32, area: u32) -> (u32, u32) {
+    (0x1F << 23 | 0xA << 19 | (site & 0xE0) << 7 | (area & 0x7f) << 5 | (site & 0x1f), 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cfg() -> EdacsConfig {
-        EdacsConfig { lcns: [(1, 856_187_500), (4, 854_137_500), (5, 856_687_500)].into_iter().collect(), esk: false }
+        EdacsConfig { lcns: [(1, 856_187_500), (4, 854_137_500), (5, 856_687_500)].into_iter().collect(), ..Default::default() }
     }
 
     fn parse(p: &mut Parser, (m1, m2): (u32, u32)) -> Vec<Message> {
@@ -438,6 +598,86 @@ mod tests {
         let (m1, m2) = group_grant(820, 33, 1, false, false);
         let g = parse(&mut p, (m1 ^ 0xA0 << 20, m2 ^ 0xA0 << 20));
         assert_eq!((g[0].talkgroup, g[0].source), (820, 33));
+    }
+
+    fn ea() -> EdacsConfig {
+        EdacsConfig { extended: true, ..cfg() }
+    }
+
+    #[test]
+    fn an_ea_sites_calls() {
+        let mut p = Parser::new(ea());
+        let call = |m: &Message| (m.kind, m.talkgroup, m.source, m.freq_hz, m.voice, m.emergency);
+        // A group past 11 bits and a radio past 14.
+        let g = parse(&mut p, ea_group_call(40_305, 654_321, 4, true, false, false));
+        assert_eq!(call(&g[0]), (MessageType::Grant, 40_305, 654_321, 854_137_500, Voice::ProVoice, false));
+        assert!(g[0].meta.contains("tg 40305 ") && !g[0].meta.contains('('), "no AFS number: {}", g[0].meta);
+        let u = parse(&mut p, ea_group_call(305, 7, 5, false, true, true));
+        assert_eq!(call(&u[0]), (MessageType::Update, 305, 7, 856_687_500, Voice::Fm, true));
+        assert_eq!(p.granted, [(4, 1.0)], "an update isn't a channel just keyed");
+        // Its second message lost: the call all the same, by whom not known.
+        let mut out = Vec::new();
+        p.frame(Some(ea_group_call(305, 7, 5, true, true, false).0), None, 1.0, &mut out);
+        assert_eq!(call(&out[0]), (MessageType::Grant, 305, -1, 856_687_500, Voice::ProVoice, false));
+        // An individual call, digital, its LCN in the second message; then a test call (nobody to nobody).
+        let i = parse(&mut p, (0x10 << 23 | 1 << 21 | 700_001, 4 << 20 | 700_002));
+        assert_eq!(call(&i[0]), (MessageType::UuVGrant, 700_001, 700_002, 854_137_500, Voice::ProVoice, false));
+        assert!(parse(&mut p, (0x10 << 23, 4 << 20)).is_empty());
+        let all = parse(&mut p, (0x16 << 23 | 4 << 17 | 1 << 16, 99));
+        assert_eq!(call(&all[0]), (MessageType::Grant, 0, 99, 854_137_500, Voice::ProVoice, false));
+        let l = parse(&mut p, (0x19 << 23 | 40_305, 654_321));
+        assert_eq!((l[0].kind, l[0].talkgroup, l[0].source), (MessageType::Affiliation, 40_305, 654_321));
+        // Scrambled as Standard's are.
+        let (m1, m2) = ea_group_call(305, 7, 4, true, false, false);
+        let s = parse(&mut Parser::new(EdacsConfig { esk: true, ..ea() }), (m1 ^ 0xA0 << 20, m2 ^ 0xA0 << 20));
+        assert_eq!((s[0].talkgroup, s[0].source), (305, 7));
+    }
+
+    #[test]
+    fn an_ea_site_says_who_it_is() {
+        let mut p = Parser::new(ea());
+        p.cc_hz = Some(854_137_500);
+        for k in 0..SITE_AGREE {
+            assert_eq!((p.site, p.cc_lcn), (None, None), "said {k} times");
+            let s = parse(&mut p, ea_site_id(177, 33));
+            assert_eq!((s[0].kind, s[0].site), (MessageType::SysId, 177));
+            parse(&mut p, ea_system(0x1234, 3));
+        }
+        assert_eq!((p.site, p.cc_lcn), (Some(177), Some(3)));
+        // The control channel is listed as LCN 4: put right, as a Standard site's is.
+        assert_eq!((p.cfg.freq(3), p.cfg.freq(4)), (Some(854_137_500), None));
+        assert!(p.take_notes().iter().any(|n| n.0 && n.1.contains("System 1234 says") && n.1.contains("as LCN 4")));
+    }
+
+    /// The call of #479, as an EA site sent it: read as Standard, its three
+    /// callers' IDs come out as they did there, analog, on LCN 16.
+    #[test]
+    fn an_ea_site_read_as_standard_is_said() {
+        let mut p = Parser::new(EdacsConfig { lcns: [(16, 851_225_000)].into_iter().collect(), ..Default::default() });
+        for (lcn, lid) in [(12, 13136), (1, 12368), (2, 12496)] {
+            let (m1, m2) = ea_group_call(305, 4321, lcn, true, false, true);
+            let g = parse(&mut p, (m1, m2 | 1 << 23));
+            assert_eq!((g[0].talkgroup, g[0].source, g[0].voice, g[0].freq_hz), (305, lid, Voice::Fm, 851_225_000));
+        }
+        let told = |p: &mut Parser| p.take_notes().iter().filter(|n| n.0 && n.1.contains("Extended Addressing")).count();
+        for _ in 1..LOOKS_EXTENDED {
+            parse(&mut p, ea_system(0x1234, 3));
+            parse(&mut p, ea_site_id(5, 2));
+        }
+        assert!(!p.looks_extended() && told(&mut p) == 0);
+        for _ in 0..40 {
+            parse(&mut p, ea_system(0x1234, 3));
+        }
+        assert!(p.looks_extended() && told(&mut p) == 1, "once");
+        // Not a Standard site's own messages, nor an EA site read as one.
+        let mut s = Parser::new(cfg());
+        let mut e = Parser::new(ea());
+        for k in 0..100 {
+            parse(&mut s, site_id(2, 1));
+            parse(&mut s, group_grant(457, k + 1, 5, true, false));
+            parse(&mut e, ea_system(0x1234, 3));
+        }
+        assert!(!s.looks_extended() && !e.looks_extended());
     }
 
     #[test]

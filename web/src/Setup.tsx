@@ -2758,7 +2758,7 @@ function LcnTableField(props: { site: Site; edit: (fn: (x: Site) => void) => voi
   );
 }
 
-/** An EDACS site's channel list (LCN → frequency) and ESK. */
+/** An EDACS site's channel list (LCN → frequency) and how its control channel is sent. */
 function EdacsFields(props: { site: Site; edit: (fn: (x: Site) => void) => void }) {
   const { site, edit } = props;
   return (
@@ -2777,6 +2777,17 @@ function EdacsFields(props: { site: Site; edit: (fn: (x: Site) => void) => void 
           </>
         }
         placeholder="1=856.1875, 2=…"
+      />
+      <Toggle
+        label="Extended Addressing (EA)"
+        hint="16-bit talkgroups; the log says when a site looks like one"
+        checked={!!site.extendedAddressing}
+        onChange={(v) =>
+          edit((x) => {
+            if (v) x.extendedAddressing = true;
+            else delete x.extendedAddressing;
+          })
+        }
       />
       <Toggle
         label="ESK 0xA0"
