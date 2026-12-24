@@ -47,10 +47,10 @@ use crate::dsp::c4fm::SYMBOL_RATE;
 use crate::dsp::iq_slice::IqSlice;
 use crate::dsp::{ChannelWidth, Channelizer, HeadId, NoiseFloor, MIN_CHANNEL_RATE};
 use crate::finder::{Finder, Heard, Wants};
-use crate::identify::{same_signal, Decode, FreqEst, Hearing, Identifier, Kind, Receivers, Signal, SnRx, CUTOFF_HZ};
+use crate::identify::{same_signal, Decode, FreqEst, Hearing, Identifier, Kind, Receivers, Signal, SnIdentity, SnRx, CUTOFF_HZ};
 use crate::p25::diversity::{Bank, BankConfig, Group};
 use crate::trunk::engine::{SourceConfig, Tuning};
-use crate::trunk::identity::{IdField, Identity};
+use crate::trunk::identity::Identity;
 use trunk_recorder_plugin::SystemKind;
 use crate::smartnet::plan::{self, PlanConfig, PlanFinder};
 use crate::smartnet::{self as sn, Word};
@@ -725,16 +725,12 @@ enum GainPhase {
 /// (channel numbers for frequencies), and the plan being learned.
 struct SnMonitor {
     rx: SnRx,
-    parser: sn::Parser,
+    id: SnIdentity,
     finder: PlanFinder,
     row: Vec<f32>,
     cc_votes: BTreeMap<u16, u32>,
-    /// System IDs: the OSW before a "this control channel" broadcast.
-    sys_votes: BTreeMap<u16, u32>,
-    prev: Option<sn::Osw>,
     alt: BTreeSet<u16>,
     grants: BTreeMap<u16, u32>,
-    msgs: Vec<Message>,
     info: SmartnetSurvey,
     next_fit: u64,
 }
@@ -744,35 +740,27 @@ impl SnMonitor {
         let cells = spectrum_cells(chz);
         SnMonitor {
             rx: SnRx::new(chz.output_rate()),
-            parser: sn::Parser::new(sn::Bandplan::Raw),
+            id: SnIdentity::default(),
             finder: PlanFinder::new(center, chz.fs(), cells, chz.fs() / 2.0 * USABLE),
             row: vec![0.0; cells],
             cc_votes: BTreeMap::new(),
-            sys_votes: BTreeMap::new(),
-            prev: None,
             alt: BTreeSet::new(),
             grants: BTreeMap::new(),
-            msgs: Vec::new(),
             info: SmartnetSurvey::default(),
             next_fit: 0,
         }
     }
 
-    fn osw(&mut self, o: sn::Osw, t: f64) {
+    fn osw(&mut self, o: sn::Osw, bit: u64, t: f64) {
         // This channel's own number, and its alternates.
-        if o.cmd == 0x30b && o.grp && o.addr & 0xfc00 == 0x2800 {
-            *self.cc_votes.entry(o.addr & 0x3ff).or_default() += 1;
-            if let Some(p) = self.prev.filter(|p| p.grp) {
-                *self.sys_votes.entry(p.addr).or_default() += 1;
-            }
+        if let Some(chan) = o.this_channel() {
+            *self.cc_votes.entry(chan).or_default() += 1;
         } else if !o.grp && o.addr & 0xff00 == 0x1f00 && o.cmd < 0x2f8 {
             *self.cc_votes.entry(o.cmd).or_default() += 1;
         } else if o.cmd == 0x30b && !o.grp && o.addr & 0xfc00 == 0x6000 {
             self.alt.insert(o.addr & 0x3ff);
         }
-        self.prev = Some(o);
-        self.parser.osw(o, t, &mut self.msgs);
-        for m in self.msgs.drain(..) {
+        for m in self.id.osw(o, bit, t) {
             if matches!(m.kind, MessageType::Grant | MessageType::Update) {
                 let c = m.freq_hz as u16;
                 self.finder.heard(c, m.time_s);
@@ -914,8 +902,8 @@ impl Monitor {
         self.sn.rx.push(iq, |o, _| outs.push(o));
         for o in outs {
             match o {
-                Word::Osw(o, _) => self.sn.osw(o, t),
-                Word::Bad(_) => self.sn.parser.bad(t, &mut self.sn.msgs),
+                Word::Osw(o, bit) => self.sn.osw(o, bit, t),
+                Word::Bad(_) => self.sn.id.bad(t),
             }
         }
         self.groups.clear();
@@ -978,10 +966,7 @@ impl Monitor {
     fn smartnet_info(&mut self, t: f64) {
         let s = &self.sn;
         let i = &mut self.info;
-        let voted = s.sys_votes.iter().max_by_key(|&(_, &n)| n).map(|(&v, _)| v as u32);
-        i.identity = Identity::default();
-        i.identity.set_opt(IdField::SysId, voted.or(s.parser.sys_id));
-        i.identity.set_opt(IdField::Site, s.parser.site);
+        i.identity = s.id.identity();
         i.good = s.rx.framer.good;
         i.bad = s.rx.framer.bad;
         i.modulation = "2FSK";
@@ -1605,6 +1590,7 @@ impl Survey {
 mod tests {
     use super::*;
     use crate::identify::TetraFound;
+    use crate::trunk::identity::IdField;
     use std::f64::consts::PI;
 
     fn rng(seed: u64) -> impl FnMut() -> f64 {

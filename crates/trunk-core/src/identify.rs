@@ -213,6 +213,16 @@ pub struct NxdnFound {
     pub location: Option<(u32, u32)>,
 }
 
+impl NxdnFound {
+    /// Its system and site, as a site is told by them.
+    fn identity(&self) -> Identity {
+        let mut id = Identity::default();
+        id.set_opt(IdField::SysId, self.location.map(|l| l.0));
+        id.set_opt(IdField::Site, self.location.map(|l| l.1));
+        id
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TetraFound {
     /// The cell's main carrier, where its control channel is (the carrier found may be another of the cell's).
@@ -275,6 +285,7 @@ pub struct Identifier {
     est: FreqEst,
     dec: Decode,
     sn: SnRx,
+    sn_id: SnIdentity,
     edacs: EdacsRx,
     /// The DMR side: one carrier's site decoder (what trunking it is, if any).
     dmr: crate::dmr::Site,
@@ -311,6 +322,7 @@ impl Identifier {
             est: FreqEst::default(),
             dec: Decode::default(),
             sn: SnRx::new(rate),
+            sn_id: SnIdentity::default(),
             edacs: EdacsRx::new(rate),
             dmr: crate::dmr::Site::new(&[freq_hz], rate, Default::default()),
             nxdn: [NxdnRx::new(crate::nxdn::Rate::N48, rate), NxdnRx::new(crate::nxdn::Rate::N96, rate)],
@@ -349,7 +361,11 @@ impl Identifier {
             self.est.push(iq);
         }
         if r.smartnet {
-            self.sn.push(iq, |_, _| {});
+            let id = &mut self.sn_id;
+            self.sn.push(iq, |w, sample| match w {
+                Word::Osw(o, bit) => _ = id.osw(o, bit, sample / rate),
+                Word::Bad(_) => id.bad(sample / rate),
+            });
         }
         if r.edacs {
             self.edacs.push(iq, rate);
@@ -417,6 +433,7 @@ impl Identifier {
                 good: nx.cac,
                 modulation: if nx.rate == crate::nxdn::Rate::N48 { "NXDN48" } else { "NXDN96" },
                 nxdn: Some(nx.found()),
+                identity: nx.found().identity(),
                 ..base
             },
             Kind::Dmr | Kind::DmrControl => {
@@ -442,6 +459,7 @@ impl Identifier {
                 good: p.sn.framer.good as u32,
                 bad: p.sn.framer.bad as u32,
                 modulation: "2FSK",
+                identity: p.sn_id.identity(),
                 ..base
             },
             _ => {
@@ -720,6 +738,53 @@ impl SnRx {
     }
 }
 
+/// What a SmartNet control channel says it is of, its band plan not known (the identifier's and the survey's monitor's).
+pub(crate) struct SnIdentity {
+    parser: sn::Parser,
+    /// System IDs: the OSW right before a "this control channel" broadcast.
+    votes: BTreeMap<u16, u32>,
+    /// The last OSW, and the bit it ended on.
+    prev: Option<(sn::Osw, u64)>,
+    msgs: Vec<Message>,
+}
+
+impl Default for SnIdentity {
+    fn default() -> Self {
+        SnIdentity { parser: sn::Parser::new(sn::Bandplan::Raw), votes: BTreeMap::new(), prev: None, msgs: Vec::new() }
+    }
+}
+
+impl SnIdentity {
+    /// The next OSW, ending on `bit`: what the parser makes of it, channel numbers for frequencies.
+    pub(crate) fn osw(&mut self, o: sn::Osw, bit: u64, t: f64) -> &[Message] {
+        if o.this_channel().is_some() {
+            // (With one lost between them, the last heard is any other OSW: its address is no System ID.)
+            if let Some((p, _)) = self.prev.filter(|(p, at)| p.grp && bit.abs_diff(at + sn::FRAME_BITS as u64) <= 2) {
+                *self.votes.entry(p.addr).or_default() += 1;
+            }
+        }
+        self.prev = Some((o, bit));
+        self.msgs.clear();
+        self.parser.osw(o, t, &mut self.msgs);
+        &self.msgs
+    }
+
+    /// One that didn't decode.
+    pub(crate) fn bad(&mut self, t: f64) {
+        self.msgs.clear();
+        self.parser.bad(t, &mut self.msgs);
+    }
+
+    /// The System ID and, where it's said, the site.
+    pub(crate) fn identity(&self) -> Identity {
+        let voted = self.votes.iter().max_by_key(|&(_, &n)| n).map(|(&v, _)| v as u32);
+        let mut id = Identity::default();
+        id.set_opt(IdField::SysId, voted.or(self.parser.sys_id));
+        id.set_opt(IdField::Site, self.parser.site);
+        id
+    }
+}
+
 const BANK: BankConfig = BankConfig {
     cqpsk: true,
     cqpsk_eq: false,
@@ -756,6 +821,22 @@ mod tests {
         assert!(!Hearing { bad: 90, ..at(Kind::P25, 12.0) }.replaces(&at(Kind::P25, 10.0)));
     }
 
+    /// A SmartNet site's System ID is the OSW right before its "this control channel": with one lost between, none.
+    #[test]
+    fn a_smartnet_system_id_is_the_osw_right_before() {
+        let osw = |addr, cmd| sn::Osw { addr, grp: true, cmd };
+        let heard = |words: &[(sn::Osw, u64)]| {
+            let mut id = SnIdentity::default();
+            for &(o, at) in words {
+                id.osw(o, at * sn::FRAME_BITS as u64, at as f64 * 0.0233);
+            }
+            id.identity().sys_id()
+        };
+        let (sys, this, other) = (osw(0x8209, 0x320), osw(0x2800 | 0x126, 0x30b), osw(0x4b40, 0x1a3));
+        assert_eq!(heard(&[(other, 1), (sys, 2), (this, 3)]), Some(0x8209));
+        assert_eq!(heard(&[(other, 1), (this, 3)]), None, "its System ID's OSW was lost");
+    }
+
     #[test]
     fn an_nxdn_control_channel_is_recognised() {
         use crate::nxdn::channel::Sr;
@@ -778,6 +859,7 @@ mod tests {
         let best = receivers.iter().max_by_key(|n| (n.cac, n.lich)).unwrap();
         assert!(best.cac >= 10, "{} CACs", best.cac);
         assert_eq!(best.found(), NxdnFound { rate: Rate::N48, ran: Some(7), location: Some((0x2a, 0x07)) });
+        assert_eq!((best.found().identity().sys_id(), best.found().identity().site()), (Some(0x2a), Some(0x07)));
         assert_eq!(receivers[1].cac, 0);
     }
 }

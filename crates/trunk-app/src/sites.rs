@@ -73,22 +73,23 @@ pub fn sites_listed(sys: &System, heard: &BTreeMap<SiteId, SiteIdentity>, listed
 /// those of its `kind`: the system and the site by place, or a system with no such site yet. None: a system you don't
 /// have. `heard`: what the running sites say of themselves.
 ///
-/// Its system is the one whose WACN and System ID it says; else one that nothing it says is against, that has the
+/// Its system is the one whose network it says (P25: WACN and System ID; SmartNet and NXDN: System ID; TETRA: MCC and
+/// network); else one that nothing it says is against, that has the
 /// site: by its System ID and address, or a control channel ([`sites_listed`]).
 pub fn home_of(systems: &[System], heard: &BTreeMap<SiteId, SiteIdentity>, kind: SystemKind, site: &ListedSite) -> Option<(usize, Option<usize>)> {
-    const NETWORK: [IdField; 2] = [IdField::Wacn, IdField::SysId];
+    let network: Vec<IdField> = kind.info().site_lock().filter(|f| matches!(f, IdField::Wacn | IdField::SysId | IdField::Mcc | IdField::Network)).collect();
     let its = Identity::of_site(&site.expect);
     let of_kind = || systems.iter().enumerate().filter(|(_, s)| s.kind == kind);
     let said = |s: &System| -> Vec<Identity> { s.sites.iter().flat_map(|x| [Some(&x.expect), heard.get(&x.id)]).flatten().map(Identity::of_site).collect() };
     let agrees = |id: &Identity, f: IdField| its.get(f).is_some() && its.get(f) == id.get(f);
     let which = |s: &System| sites_listed(s, heard, std::slice::from_ref(site))[0];
-    if let Some((k, s)) = of_kind().find(|(_, s)| said(s).iter().any(|id| NETWORK.iter().all(|&f| agrees(id, f)))) {
+    if let Some((k, s)) = of_kind().find(|(_, s)| !network.is_empty() && said(s).iter().any(|id| network.iter().all(|&f| agrees(id, f)))) {
         return Some((k, which(s)));
     }
     of_kind().find_map(|(k, s)| {
         let ids = said(s);
         let shares = s.sites.iter().flat_map(|x| &x.control_channels_hz).any(|f| site.control_channels_hz.iter().any(|g| (f - g).abs() < SAME_CHANNEL_HZ));
-        let may_be = ids.iter().all(|id| its.conflict(id, &NETWORK).is_none()) && (shares || ids.iter().any(|id| agrees(id, IdField::SysId)));
+        let may_be = ids.iter().all(|id| its.conflict(id, &network).is_none()) && (shares || ids.iter().any(|id| agrees(id, IdField::SysId) || agrees(id, IdField::Network)));
         may_be.then(|| which(s)).flatten().map(|i| (k, Some(i)))
     })
 }
@@ -214,6 +215,17 @@ mod tests {
         assert_eq!(p25(&unlocked, &none, l(full(1, 1), &[858e6])), None);
         assert_eq!(p25(&unlocked, &BTreeMap::from([(SiteId(4), full(1, 1))]), l(full(1, 1), &[858e6])), Some((0, Some(0))), "no site lock: as heard");
         assert_eq!(p25(&[sys("smartnet", any(), &[857e6])], &none, l(any(), &[857e6])), None, "another kind's");
+        // A kind with no WACN: its System ID is its network.
+        let of = |sys_id, site| SiteIdentity { sys_id: Some(sys_id), site, ..Default::default() };
+        for (name, kind) in [("smartnet", SystemKind::Smartnet), ("nxdn", SystemKind::Nxdn)] {
+            let s = [sys(name, of(0x2d1b, Some(3)), &[857e6])];
+            let at = |id| home_of(&s, &none, kind, &l(id, &[858e6]));
+            assert_eq!(at(of(0x2d1b, Some(3))), Some((0, Some(0))), "{name}: its site");
+            assert_eq!(at(of(0x2d1b, Some(4))), Some((0, None)), "{name}: another site of it");
+            assert_eq!(at(of(0x2d1b, None)), Some((0, None)), "{name}: a site not said");
+            assert_eq!(at(of(0x2d1c, Some(3))), None, "{name}: another system");
+        }
+        assert_eq!(home_of(&[sys("edacs", id(1, 3), &[857e6])], &none, SystemKind::Edacs, &l(id(1, 3), &[858e6])), None, "EDACS says no network");
     }
 
     /// RadioReference names the sites that have no name, and renames those it named; never one you named (typed, or of

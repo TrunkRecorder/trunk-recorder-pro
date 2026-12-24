@@ -296,6 +296,9 @@ What each row offers:
   system is one you have, the button is **Add site**; when the site is too, **Add to site** gives it the control channel.
 - **Set up** on a SmartNet system takes the band plan its band usually has (800 MHz: rebanded). That is a guess: check it, or
   use **Listen**. Off 800 and 900 MHz, fill in the [plan's numbers](smartnet.md#custom-obt-band-plans).
+- A SmartNet system is known by its System ID, and an NXDN one by its system and site codes, so another site of one you
+  have is offered as **Add site**. A scan is too short to hear a SmartNet site's number: two control channels of one site
+  stay two rows.
 - **Set up** on an EDACS system leaves its channel list (LCNs) to fill in.
 - What a system can't be recorded without is named on its card, and its **Record** is off so your other systems can still
   start. Fill it in, then turn **Record** on.

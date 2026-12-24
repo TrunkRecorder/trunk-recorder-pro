@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
-import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, newFound, siteHome, snapshot, start, transport } from "./controller.ts";
+import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
 import { FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
 import { channelHz, ownerOf, signalSystem, systemLacks } from "./rules.ts";
@@ -226,4 +226,23 @@ test("the scan offers to update the site it hears, though on another of its cont
   const at = config().systems.length - 1;
   assert.deepEqual(siteHome(config(), "p25", id, [858_987_500]), { system: at, site: 0 });
   assert.deepEqual(siteHome(config(), "p25", { ...id, site: 2 }, [858_987_500]), { system: at, site: null });
+});
+
+test("SmartNet and NXDN: one site's control channels are a row; another site of a system here is added to it", () => {
+  for (const [kind, name, more] of [["smartnet", "smartnet-8209", {}], ["nxdnControl", "nxdn-ran7", { nxdn: { rate: "nxdn96" as const, ran: 7, system: 0x8209, site: 1 } }]] as const) {
+    const cc = (freqHz: number, site?: number) => foundSignal({ freqHz, kind, identity: { sysId: 0x8209, ...(site ? { site } : {}) }, ...more });
+    const all = [cc(855_012_500, 1), cc(856_012_500, 1), cc(857_012_500, 2), cc(858_012_500)];
+    assert.deepEqual(foundSites(all).map((x) => x.signals.length), [2, 1, 1], "a site that isn't said is on its own");
+    connect(defaultConfig(), []);
+    const systems = config().systems.length;
+    assert.equal(addFound(all[0], all), name);
+    if (kind === "smartnet") updateConfig((c) => void (c.systems.at(-1)!.sites[0].bandplan = "800_standard"));
+    assert.match(connect(config(), [all[2]]), new RegExp(`site of ${name}.*Add site`));
+    addFound(all[2]);
+    assert.equal(config().systems.length, systems + 1, kind);
+    const [a, b] = config().systems.at(-1)!.sites;
+    assert.deepEqual([a.controlChannelsHz, b.controlChannelsHz], [[855_012_500, 856_012_500], [857_012_500]]);
+    if (kind === "smartnet") assert.equal(b.bandplan, "800_standard", "its system's plan");
+    else assert.deepEqual([b.ran, b.nxdnRate], [7, "nxdn96"]);
+  }
 });

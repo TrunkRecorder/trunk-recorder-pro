@@ -2403,7 +2403,9 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
       const sys = c.systems[k];
       let j = home?.system === k ? home.site : null;
       if (j === null) {
-        const site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
+        // (Its system's band plan, not the one a new system would start with.)
+        const { shortName: _, bandplan: __, ...its } = patch;
+        const site = newSiteOf(c, sys, { ...(its as Partial<Site>), name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
         if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
         j = sys.sites.push(site) - 1;
       } else {
@@ -2416,7 +2418,7 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
       added = { name: siteLabel(sys, sys.sites[j]), at: { system: k, site: j } };
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), type, controlChannelsHz: controlChannels, expect, ...patch });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect, type === "smartnet"), type, controlChannelsHz: controlChannels, expect, ...patch });
     // (Start refuses what lacks something, and every system with it: off until it's filled in.)
     if (systemLacks(sys)) sys.enabled = false;
     if (named?.name) nameSite(sys.sites[0], freeSiteName(c, sys, named.name), named.origin);
@@ -2435,7 +2437,7 @@ const SAYS: Partial<Record<SurveyKind, (f: SignalReading) => SystemInput>> = {
   tetra: (f) => ({ ...named("tetra", "", f.identity.site), expect: {} }),
   nxdnControl: (f) => ({ ...named("nxdn", "ran", f.nxdn?.ran), ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) }),
   // (Rebanded, as most 800 MHz ones are now: which it is isn't on the air. Off 800 and 900 MHz each has its own plan.)
-  smartnet: (f) => ({ shortName: "smartnet", bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom" }),
+  smartnet: (f) => ({ ...(f.identity.sysId == null ? { shortName: "smartnet" } : {}), bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom" }),
   edacs: () => ({ shortName: "edacs" }),
 };
 

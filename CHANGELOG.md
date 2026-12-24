@@ -11,7 +11,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   row with its control channels, each with **Set up**: it adds the system and opens its card. SmartNet and EDACS systems
   can be set up from the list too; the card says what's left to fill in, and Record is off until
   then. **Add a system** has **Discovered**, with how
-  many are new.
+  many are new. A scan now reads a SmartNet system's ID and an NXDN site's system and site codes, so one of a system you
+  have is added to it.
 
 ### Changed
 
@@ -35,6 +36,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - Adding another control channel of a P25 site you already have puts it on that site, from the list or a scan. It made a
   second copy of the site.
+- A SmartNet System ID is taken only from the message right before the one that marks it. With one lost between them, a
+  scan could read another message's number as the System ID.
 - The setup guide's first page: the step icons line up when a label takes two lines.
 
 ## [0.8.2] — 2026-12-24
