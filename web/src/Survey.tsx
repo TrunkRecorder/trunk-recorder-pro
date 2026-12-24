@@ -447,6 +447,12 @@ export function SurveyPanel(props: { c: Config }) {
     surveyListen(own.freqHz);
   }, [sought, sv.stage, monitor?.ppm, monitor?.advertisedHz]);
 
+  const scanNow = (repeat: boolean) => {
+    if (!lookingFor) choice.remember();
+    startSurvey(scanWith ?? source, scan, src?.type === "rtlsdr" && findGain, { listenS: listenS ?? undefined, repeat });
+  };
+  const cannot = !s.connected || !src || (recording && !spare) || unsupported || (src.type !== "file" && !lookingFor && !choice.ready);
+
   if (!s.surveyBands.length) return null;
   const freqs = lookingFor ? lookedFreqs(lookingFor).length : 0;
   return (
@@ -548,16 +554,14 @@ export function SurveyPanel(props: { c: Config }) {
           )}
           {unsupported && <p className="warn small">{SOURCE_KINDS[src.type].label} needs the desktop app.</p>}
           <div className="row">
-            <button
-              className="btn primary"
-              disabled={!s.connected || !src || (recording && !spare) || unsupported || (src.type !== "file" && !lookingFor && !choice.ready)}
-              onClick={() => {
-                if (!lookingFor) choice.remember();
-                startSurvey(scanWith ?? source, scan, src?.type === "rtlsdr" && findGain, listenS ?? undefined);
-              }}
-            >
+            <button className="btn primary" disabled={cannot} onClick={() => scanNow(false)}>
               Scan
             </button>
+            {!lookingFor && (
+              <button className="btn" disabled={cannot} onClick={() => scanNow(true)} title="Pass after pass until you stop it: finds channels that are only on the air now and then">
+                Keep scanning
+              </button>
+            )}
             {recording && !spare && <span className="muted small">Recording: stop it, or plug in a spare radio</span>}
           </div>
         </div>
@@ -594,10 +598,15 @@ export function SurveyPanel(props: { c: Config }) {
                 </span>
                 <span className="spacer" />
                 <span className="muted">
+                  {sv.progress.pass !== null && sv.progress.hops > 1 && (
+                    <>
+                      Pass <Fig v={sv.progress.pass} /> ·{" "}
+                    </>
+                  )}
                   Step <Fig v={`${sv.progress.hop}/${sv.progress.hops}`} />
                 </span>
               </div>
-              <progress className="survey-progress" value={sv.progress.hop - 1} max={sv.progress.hops} />
+              {sv.progress.hops > 1 && <progress className="survey-progress" value={sv.progress.hop - 1} max={sv.progress.hops} />}
             </div>
           )}
           {lookingFor && !!sv.sites?.length && <SiteChecks l={lookingFor} sites={sv.sites} done={sv.stage !== "scanning"} />}

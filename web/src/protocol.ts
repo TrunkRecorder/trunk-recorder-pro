@@ -1859,7 +1859,7 @@ export interface SignalReading {
 
 /** A signal found on the air, by any scan or while recording (the config's `findSignals`): kept between runs, a suggestion until it's set up or ignored. */
 export interface FoundSignal extends SignalReading {
-  /** Times heard: once a scan, and each transmission heard while recording. */
+  /** Times heard: once a scan, once a pass of one kept going, and each transmission heard while recording. */
   heard: number;
   /** Unix ms. */
   firstMs: number;
@@ -1998,7 +1998,8 @@ export type SurveyState =
       sites?: SurveySite[];
       message: string;
       error: string | null;
-      progress: { hop: number; hops: number; band: ScanRange | null; centerHz: number } | null;
+      /** Where it is; `pass`: which time round, from 1, for one kept going (surveyStart's `repeat`); null: it goes once. */
+      progress: { hop: number; hops: number; band: ScanRange | null; centerHz: number; pass: number | null } | null;
       candidates: SurveyCandidate[];
       monitor: SurveyMonitor | null;
       suggest: SurveySuggestion | null;
@@ -3423,8 +3424,8 @@ export type ToRecorder =
   | { type: "lockKeys"; source: string }
   /** Link the conventional channels to a CSV (created from the list if new), reload it (same path), or unlink (""). */
   | { type: "channelFile"; index: number; path: string }
-  /** Find a system: scan what SurveyScan says with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. */
-  | ({ type: "surveyStart"; source: number; radio?: Source; findGain: boolean; lookFor?: SurveyLookFor } & SurveyScan)
+  /** Find a system: scan what SurveyScan says with source `source` (or `radio`, a spare no source uses, beside the recording), then monitor the best control channel. `lookFor`: just its frequencies, its sites judged. `repeat`: go on scanning till `surveyStop`, for the signals that come and go (they go on `found`; no control channel is monitored, and `candidates` stays empty); not with `lookFor`. */
+  | ({ type: "surveyStart"; source: number; radio?: Source; findGain: boolean; lookFor?: SurveyLookFor; repeat?: boolean } & SurveyScan)
   /** Stop scanning and monitor this signal (as heard). */
   | { type: "surveyListen"; freqHz: number }
   | { type: "surveyRescan" }

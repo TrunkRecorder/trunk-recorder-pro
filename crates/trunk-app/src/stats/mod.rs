@@ -121,11 +121,17 @@ impl Shared {
     /// A recording of `cfg` starts: its systems' own frequencies are those they were heard to use before.
     pub fn start_finding(&self, cfg: &crate::Config) {
         self.set_finding(cfg);
-        let told = {
+        self.ours.lock().unwrap().told.clear();
+        self.recall_own(cfg);
+    }
+
+    /// The frequencies `cfg`'s systems were heard to use, now or on an earlier run, are the recorder's own.
+    pub fn recall_own(&self, cfg: &crate::Config) {
+        let told: Vec<u64> = {
             let radio = self.radio.lock().unwrap();
             cfg.system_ids().filter_map(|(id, _)| radio.systems.get(&id)).flat_map(|s| s.freqs.keys().copied().collect::<Vec<_>>()).collect()
         };
-        self.ours.lock().unwrap().told = told;
+        self.ours.lock().unwrap().told.extend(told);
     }
 
     /// A system said `hz` is a channel of its own (a grant) or of a neighbouring site: not to be found.
@@ -146,7 +152,7 @@ impl Shared {
         }
     }
 
-    /// A transmission was found while recording, at `at_ms`.
+    /// A transmission was found, while recording or by a scan kept going, at `at_ms`.
     pub fn found_signal(&self, h: &finder::Heard, at_ms: f64) {
         let r = h.signal.as_ref().map(|s| Reading::new(s, h.snr_db, h.width_hz));
         let new_code = r.as_ref().is_some_and(|r| self.note_code(&Reading { freq_hz: channel_hz(r.freq_hz), ..r.clone() }, at_ms));

@@ -1983,14 +1983,14 @@ export function listDir(path: string): void {
  * Scan with source `radio` (or a spare radio no source uses, beside the
  * recording): `scan`'s bands and ranges, or, looking for a system
  * (`surveyFor`), just its frequencies, each listened to `listenS` (absent:
- * the recorder's default).
+ * the recorder's default). `repeat`: pass after pass till it's stopped.
  */
-export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: boolean, listenS?: number): void {
+export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: boolean, { listenS, repeat }: { listenS?: number; repeat?: boolean } = {}): void {
   flushConfig();
   set({ error: null, surveySpectrum: null, surveyLicenses: null });
   const lookFor = state.surveyFor ? lookForMessage(state.surveyFor, listenS) : undefined;
   const where = typeof radio === "number" ? { source: radio } : { source: 0, radio };
-  transport.send({ type: "surveyStart", ...where, ...scan, findGain, ...(lookFor ? { lookFor } : {}) });
+  transport.send({ type: "surveyStart", ...where, ...scan, findGain, ...(lookFor ? { lookFor } : {}), ...(repeat ? { repeat } : {}) });
 }
 
 /**

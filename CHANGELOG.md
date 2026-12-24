@@ -17,6 +17,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   frequencies, granted voice channels too, and ones you ignored are left alone, and recording comes first: it
   doesn't listen while the computer is busy. **Off** unless you turn it on, and then none of it runs. It starts and
   stops at once, without a restart. Config: `findSignals`; `trunk-pro replay --find` does it with a capture.
+- **Keep scanning** (#461). A scan goes over the bands once, and a conventional channel is only on the air when somebody
+  talks. **Keep scanning**, beside **Scan** in Find my system, goes round until you stop it, on a spare radio beside the
+  recording too. What's new is listened to and put on the found list, what's known is only counted, so a pass gets
+  quicker as it learns. On the command line: `trunk-pro survey --repeat`.
 - **Scans name FM and AM voice**, with the CTCSS tone or DCS code, and **Add** sets it up as a conventional channel. They
   were listed as not identified.
 - **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with

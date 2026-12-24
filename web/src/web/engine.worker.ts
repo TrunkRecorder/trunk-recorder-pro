@@ -180,9 +180,15 @@ let survey: WebSurvey | null = null;
 let surveyRtl: WebRtl | null = null;
 let surveyTimer: ReturnType<typeof setInterval> | null = null;
 let surveying = false;
+let surveySavedMs = 0;
 
 function surveyPoll(): void {
-  if (survey) deliver(survey.poll(wallMs()));
+  if (!survey) return;
+  deliver(survey.poll(wallMs()));
+  // (One kept going may run for days: what it found is saved each minute, and at the end.)
+  if (wallMs() - surveySavedMs < 60_000) return;
+  surveySavedMs = wallMs();
+  void saveLists();
 }
 
 async function surveyStart(req: { source: number; bands: string[]; findGain: boolean }): Promise<void> {
@@ -198,6 +204,7 @@ async function surveyStart(req: { source: number; bands: string[]; findGain: boo
     const s = new WebSurvey(JSON.stringify(config), JSON.stringify(req));
     survey = s;
     surveying = true;
+    surveySavedMs = wallMs();
     surveyTimer = setInterval(surveyPoll, 100);
     if (src.type === "rtlsdr") {
       const first = s.command() as { tune?: number } | undefined;

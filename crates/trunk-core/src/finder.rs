@@ -1,10 +1,11 @@
 //! Finding signals as the radio records: transmissions on frequencies nobody asked for, each named once
 //! ([`Identifier`]) by listening to it a few seconds. One [`Finder`] a radio, on its channelizer beside the
-//! channels being recorded; none unless it's asked for, and then nothing here runs.
+//! channels being recorded; none unless it's asked for, and then nothing here runs. A scan that is kept going
+//! has one at each hop ([`crate::survey::Survey::repeating`]), till it [has settled](Finder::settled) there.
 //!
 //! ```text
 //! spectrum, 4 looks a second ──▶ find_peaks ──▶ carriers up now ──▶ what is wanted of it? ([`Wants`])
-//!                                                                      │ listen: Identifier, one at a time
+//!                                                                      │ listen: Identifier, so many at a time
 //!                                                                      ▼
 //!                                                               Heard ([`Finder::take`])
 //! ```
@@ -94,8 +95,11 @@ pub struct Finder {
     blocks: u64,
     /// Blocks between two of a look's spectra.
     stride: u64,
+    looks: u32,
     carriers: Vec<Carrier>,
-    listening: Option<Listening>,
+    /// Listened to now, `most` at once.
+    listening: Vec<Listening>,
+    most: usize,
     heard: Vec<Heard>,
 }
 
@@ -105,15 +109,16 @@ fn off(rx: &Identifier, chz: &mut Channelizer) {
 }
 
 impl Finder {
-    pub fn new(chz: &Channelizer, wants: Wants) -> Finder {
+    /// On `chz`, listening to `most` carriers at once.
+    pub fn new(chz: &Channelizer, wants: Wants, most: usize) -> Finder {
         let stride = ((LOOK_S / ROWS as f64 / chz.block_seconds()).round() as u64).max(1);
-        Finder { wants, row: vec![0.0; spectrum_cells(chz)], rows: Vec::new(), blocks: 0, stride, carriers: Vec::new(), listening: None, heard: Vec::new() }
+        Finder { wants, row: vec![0.0; spectrum_cells(chz)], rows: Vec::new(), blocks: 0, stride, looks: 0, carriers: Vec::new(), listening: Vec::new(), most, heard: Vec::new() }
     }
 
     /// `chz`, the channelizer of the last of `cfgs`, ran a block of samples (not of a gap: nothing was heard in
     /// it), its channels placed with `tuning`. What one of the radios before it reaches is left to that one.
     pub fn on_block(&mut self, chz: &mut Channelizer, tuning: Tuning, cfgs: &[SourceConfig]) {
-        if let Some(l) = &mut self.listening {
+        for l in &mut self.listening {
             l.rx.feed(chz, false);
         }
         self.blocks += 1;
@@ -126,7 +131,7 @@ impl Finder {
             return;
         }
         let Some((cfg, before)) = cfgs.split_last() else { return };
-        let now_s = self.blocks as f64 * chz.block_seconds();
+        let now_s = self.now_s(chz);
         // Those followed already: up while there's power on them (an FM one is a bare line in a pause, which
         // is no peak).
         let mut floor = NoiseFloor::new(false, chz.fs());
@@ -143,6 +148,7 @@ impl Finder {
         }
         let peaks = find_peaks(&self.rows, self.row.len(), chz.fs(), chz.fft_size(), cfg.usable_half_width(), MAX_CARRIERS);
         self.rows.clear();
+        self.looks += 1;
         self.look(peaks, now_s);
         self.follow(chz, tuning, before, now_s);
     }
@@ -154,6 +160,23 @@ impl Finder {
     /// The transmissions heard since last asked.
     pub fn take(&mut self) -> Vec<Heard> {
         std::mem::take(&mut self.heard)
+    }
+
+    /// Every carrier up has been dealt with: listened to, counted or left alone.
+    pub fn settled(&self) -> bool {
+        self.looks >= MIN_LOOKS && self.listening.is_empty() && self.carriers.iter().all(|c| c.done)
+    }
+
+    /// No more is coming: what was made of those being listened to.
+    pub fn finish(&mut self, chz: &mut Channelizer, tuning: Tuning) {
+        let now_s = self.now_s(chz);
+        for l in std::mem::take(&mut self.listening) {
+            self.conclude(l, chz, tuning, now_s);
+        }
+    }
+
+    fn now_s(&self, chz: &Channelizer) -> f64 {
+        self.blocks as f64 * chz.block_seconds()
     }
 
     /// Off `chz`, which goes on without it.
@@ -181,8 +204,11 @@ impl Finder {
     }
 
     fn follow(&mut self, chz: &mut Channelizer, tuning: Tuning, before: &[SourceConfig], now_s: f64) {
-        if self.listening.as_ref().is_some_and(|l| now_s >= l.until_s || self.at(l.offset_hz).is_none_or(|i| self.carriers[i].seen_s < now_s)) {
-            self.conclude(chz, tuning, now_s);
+        let listening = std::mem::take(&mut self.listening);
+        let (over, on): (Vec<_>, Vec<_>) = listening.into_iter().partition(|l| now_s >= l.until_s || self.at(l.offset_hz).is_none_or(|i| self.carriers[i].seen_s < now_s));
+        self.listening = on;
+        for l in over {
+            self.conclude(l, chz, tuning, now_s);
         }
         for i in 0..self.carriers.len() {
             let c = &self.carriers[i];
@@ -203,11 +229,11 @@ impl Finder {
             match (self.wants)(hz) {
                 Want::Nothing => self.carriers[i].done = true,
                 Want::Count => self.tell(i, hz, now_s, true, None),
-                Want::Listen(runs) if self.listening.is_none() => {
+                Want::Listen(runs) if self.listening.len() < self.most => {
                     let c = &mut self.carriers[i];
                     c.done = true;
                     let rx = Identifier::new(chz, tuning.center_hz, c.peak.offset_hz, Some(c.peak.width_hz), runs, PREROLL_S);
-                    self.listening = Some(Listening { offset_hz: c.peak.offset_hz, rx, since_s: now_s, until_s: now_s + LISTEN_S });
+                    self.listening.push(Listening { offset_hz: c.peak.offset_hz, rx, since_s: now_s, until_s: now_s + LISTEN_S });
                 }
                 Want::Later | Want::Listen(_) => {}
             }
@@ -225,9 +251,8 @@ impl Finder {
         self.heard.push(Heard { freq_hz, snr_db: c.peak.snr_db, width_hz: c.peak.width_hz, began, signal });
     }
 
-    /// What was made of the one listened to.
-    fn conclude(&mut self, chz: &mut Channelizer, tuning: Tuning, now_s: f64) {
-        let Some(mut l) = self.listening.take() else { return };
+    /// What was made of one listened to.
+    fn conclude(&mut self, mut l: Listening, chz: &mut Channelizer, tuning: Tuning, now_s: f64) {
         l.rx.finish();
         let mut s = l.rx.signal();
         off(&l.rx, chz);
@@ -290,16 +315,16 @@ mod tests {
             want(hz, a.len())
         });
         let mut chz = Channelizer::new(FS, MIN_CHANNEL_RATE, 1.0);
-        let mut f = Finder::new(&chz, wants);
+        let mut f = Finder::new(&chz, wants, 1);
         let tuning = Tuning { center_hz: CENTER, ppm: 0.0 };
         let (mut at, mut heard, mut listens) = (0, Vec::new(), 0);
         while at < iq.len() {
             let (used, ran) = chz.feed(&iq[at..]);
             at += used;
             if ran {
-                let before = f.listening.is_some();
+                let before = f.listening.len();
                 f.on_block(&mut chz, tuning, cfgs);
-                listens += usize::from(!before && f.listening.is_some());
+                listens += usize::from(f.listening.len() > before);
                 heard.extend(f.take());
             }
         }
@@ -375,6 +400,28 @@ mod tests {
         let (heard, _, listens) = find(&iq, |_, n| if n < 6 { Want::Later } else { Want::Listen(Receivers::again(Kind::Fm)) }, &radio());
         assert_eq!((heard.len(), listens), (1, 1));
         assert_eq!(heard[0].signal.as_ref().unwrap().kind, Kind::Fm);
+    }
+
+    /// A radio with nothing else to do listens to several at once, and has settled when each has been dealt with.
+    #[test]
+    fn several_are_listened_to_at_once_where_asked() {
+        let mut iq = air(8.0);
+        talk(&mut iq, 100_000.0, 0.0, 8.0, 0.0);
+        talk(&mut iq, -150_000.0, 0.0, 8.0, 0.0);
+        let mut chz = Channelizer::new(FS, MIN_CHANNEL_RATE, 1.0);
+        let mut f = Finder::new(&chz, Arc::new(|_| Want::Listen(Receivers::ALL)), 2);
+        let (mut at, mut heard, mut settled_s) = (0, Vec::new(), None);
+        while at < iq.len() && settled_s.is_none() {
+            let (used, ran) = chz.feed(&iq[at..]);
+            at += used;
+            if ran {
+                f.on_block(&mut chz, Tuning { center_hz: CENTER, ppm: 0.0 }, &radio());
+                heard.extend(f.take());
+                settled_s = f.settled().then_some(at as f64 / FS);
+            }
+        }
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!(settled_s.is_some_and(|s| s > LISTEN_S && s < LISTEN_S + 1.5), "{settled_s:?}");
     }
 
     /// Two up at once: one is listened to, then the other while it's still up.

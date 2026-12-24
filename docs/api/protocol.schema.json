@@ -2772,7 +2772,7 @@
         },
         "heard": {
           "type": "number",
-          "description": "Times heard: once a scan, and each transmission heard while recording."
+          "description": "Times heard: once a scan, once a pass of one kept going, and each transmission heard while recording."
         },
         "firstMs": {
           "type": "number",
@@ -3945,20 +3945,28 @@
                     },
                     "centerHz": {
                       "type": "number"
+                    },
+                    "pass": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
                     "hop",
                     "hops",
                     "band",
-                    "centerHz"
+                    "centerHz",
+                    "pass"
                   ],
                   "additionalProperties": false
                 },
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Where it is; `pass`: which time round, from 1, for one kept going (surveyStart's `repeat`); null: it goes once."
             },
             "candidates": {
               "type": "array",
@@ -13851,6 +13859,9 @@
             },
             "lookFor": {
               "$ref": "#/definitions/SurveyLookFor"
+            },
+            "repeat": {
+              "type": "boolean"
             }
           },
           "required": [

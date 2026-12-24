@@ -1583,6 +1583,7 @@ impl Session {
             self.handle(ev, out);
         }
         self.meas.stop(&self.engine, out);
+        self.meas.shared().busy.store(false, Ordering::Relaxed);
         self.flush(out);
     }
 

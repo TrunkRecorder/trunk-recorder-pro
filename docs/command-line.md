@@ -288,7 +288,7 @@ trunk-pro replay vhf.cu8 --center 154500000 --rate 2400000 --fm 154130000,154415
 
 ```bash
 trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --no-gain] [--ppm 0] [--seconds 30]
-                 [--rate 2400000] [--buflen n] [--buffers n]
+                 [--rate 2400000] [--buflen n] [--buffers n] [--repeat]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
                  [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
@@ -312,7 +312,8 @@ settings (`suggest`) and how long it took.
 | `--gain dB` | AGC, then a gain search | A fixed gain; turns off the gain search |
 | `--no-gain` | | Don't search for the best gain |
 | `--ppm n` | 0 | Frequency correction while scanning, in whole ppm |
-| `--seconds n` | 30 | How long to listen to the best control channel |
+| `--seconds n` | 30 | How long to listen to the best control channel. With `--repeat`: how long to scan (until Ctrl-C) |
+| `--repeat` | | Go on scanning, as [Keep scanning](guides/find-my-system.md#keep-scanning) does, and listen to no control channel. A JSON line for each signal found, and again when something new is learned of it; after `--seconds`, one with all of them (`signals`), each with how often it was `heard`. Not with `--freqs`, and `--identify` does nothing |
 | `--identify lat,lon[,km]` | | Then look up the FCC licenses within `km` (50) of there for what was heard, from trunkrecorder.pro: a last JSON line, `{"licenses": [...]}` |
 | `--api URL` | https://trunkrecorder.pro | The API `--identify` asks |
 | `--rate Hz` | 2400000 | Sample rate |
@@ -325,6 +326,7 @@ settings (`suggest`) and how long it took.
 
 ```bash
 trunk-pro survey --bands 800,700
+trunk-pro survey --ranges 450-460 --repeat --seconds 3600
 ```
 
 ## rolloff
