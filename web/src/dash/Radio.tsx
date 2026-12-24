@@ -532,7 +532,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         />
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
-      <ActiveCalls s={s} system={sys.name} />
+      <ActiveCalls s={s} sys={sys} />
       <LostCalls s={s} sys={sys} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />

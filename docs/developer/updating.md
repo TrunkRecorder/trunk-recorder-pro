@@ -10,6 +10,19 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 ## The next release
 
+### Interfaces and apps
+
+**`listen`'s filters name a system by its `id`, not its short name.** `{ "system": "dcfd", "talkgroup": 101 }` becomes
+`{ "system": 3, "talkgroup": 101 }` (the system's `id` in the config, the same across renames), as `setSystemEnabled` takes it. A short
+name there is answered with an `error`, and what the connection hears stays as it was.
+
+- `status` has `systemIds` beside `systemNames`: each system's `id`, by the number its calls and live audio carry. (An
+  audio frame still carries that number, not the id.) `status.systems[]` and the config's systems have their `id` too.
+- With client.js: `rec.listen({ system, talkgroup })` and `rec.listen({ filters })` take the id, and so does
+  `listenWants(filters, systemId, tg)`. `systemId(status, chunk.system)` is a chunk's system's id.
+
+## SDK 0.25.0 and recorder 0.8.2
+
 ### Plugins
 
 **A call's `files.m4a` may be cleaned of noise while its `files.wav` isn't**, on an analog call with
@@ -19,6 +32,9 @@ WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 **`status` problems have a new kind, `What::UpdateFailing { service, error }`** (`service`: `Service::RadioReference` or
 `Service::Directory`), at `Level::Info`: a system's update in the background keeps failing. A plugin built with an earlier SDK reads
 it as `What::Other`. Nothing to change, unless yours matches every `What` with no `_` arm.
+
+**`filter::range` reads a range** (`"1099 - 1000"` is `Some((1000, 1099))`; what isn't one is `None`): how `talkgroup_matches` and
+`check_talkgroup` read theirs. Nothing to change. Use it where yours reads a range of its own.
 
 ### Interfaces and apps
 

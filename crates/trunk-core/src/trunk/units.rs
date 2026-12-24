@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use super::names::{stamp, NameRow, Origin};
 use super::talkgroups::{csv_lines, split_csv_line};
-use trunk_recorder_plugin::filter::check_talkgroup;
+use trunk_recorder_plugin::filter::{check_talkgroup, range};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnitAlias {
@@ -271,9 +271,8 @@ fn radios(unit: &str) -> Option<Radios> {
         return regex_lite::Regex::new(re).ok().map(Radios::Pattern);
     }
     check_talkgroup(unit).ok()?;
-    if let Some((a, b)) = unit.split_once('-') {
-        let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-        return Some(Radios::Range(a.min(b), a.max(b)));
+    if let Some((a, b)) = range(unit) {
+        return Some(Radios::Range(a, b));
     }
     if !unit.contains(['*', '?']) {
         return unit.parse().ok().map(Radios::One);

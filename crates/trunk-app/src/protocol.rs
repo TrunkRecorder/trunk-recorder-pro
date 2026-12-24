@@ -11,7 +11,7 @@
 //! What a connection may hear and send by its access (listen or control) is
 //! decided here too: [`ToClient::audience`], [`Command::needs`].
 
-use trunk_core::trunk::{CallLoss, Origin};
+use trunk_core::trunk::{CallLoss, Origin, SystemId};
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
@@ -1297,26 +1297,26 @@ impl Command {
     }
 }
 
-/// One of what a `listen` wants: a system's calls (by short name; whichever of its sites a call
+/// One of what a `listen` wants: a system's calls (by its id; whichever of its sites a call
 /// plays from) and / or one of its talkgroups'. Neither: every call.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ListenFilter {
     #[serde(default)]
-    pub system: Option<String>,
+    pub system: Option<SystemId>,
     #[serde(default)]
     pub talkgroup: Option<u32>,
 }
 
 impl ListenFilter {
-    /// Whether a call of talkgroup `tg` of the system `short_name` is what this wants.
-    pub fn matches(&self, short_name: &str, tg: u32) -> bool {
-        self.system.as_deref().is_none_or(|s| s == short_name) && self.talkgroup.is_none_or(|t| t == tg)
+    /// Whether a call of talkgroup `tg` of the system `system` is what this wants.
+    pub fn matches(&self, system: SystemId, tg: u32) -> bool {
+        self.system.is_none_or(|s| s == system) && self.talkgroup.is_none_or(|t| t == tg)
     }
 
-    /// Whether a `listen` of `filters` wants a call of talkgroup `tg` of the system `short_name`:
+    /// Whether a `listen` of `filters` wants a call of talkgroup `tg` of the system `system`:
     /// any of them matches it, or there are none (every call).
-    pub fn wanted(filters: &[ListenFilter], short_name: &str, tg: u32) -> bool {
-        filters.is_empty() || filters.iter().any(|f| f.matches(short_name, tg))
+    pub fn wanted(filters: &[ListenFilter], system: SystemId, tg: u32) -> bool {
+        filters.is_empty() || filters.iter().any(|f| f.matches(system, tg))
     }
 }
 
@@ -1414,13 +1414,14 @@ mod tests {
         let c = Command::parse(r#"{"type":"listen","on":true,"voice":true,"audio":false}"#).unwrap();
         assert!(matches!(&c, Command::Listen { on: true, voice: true, audio: false, .. }) && c.needs() == ApiAccess::Listen);
         // Several at once, as Opus; a codec nobody here knows is read, and is PCM when it's acted on.
-        let c = Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":"dcfd","talkgroup":101},{"system":"wmata"}],"codec":"opus"}"#).unwrap();
+        let c = Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":3,"talkgroup":101},{"system":5}],"codec":"opus"}"#).unwrap();
         let Command::Listen { filters, codec, .. } = c else { panic!() };
         assert_eq!(codec.as_deref(), Some("opus"));
-        assert_eq!(filters, vec![ListenFilter { system: Some("dcfd".into()), talkgroup: Some(101) }, ListenFilter { system: Some("wmata".into()), talkgroup: None }]);
-        let w = |s, tg| ListenFilter::wanted(&filters, s, tg);
-        assert!(w("dcfd", 101) && !w("dcfd", 102) && w("wmata", 7) && !w("conv", 101));
-        assert!(ListenFilter::wanted(&[], "conv", 7), "none: every call");
+        assert_eq!(filters, vec![ListenFilter { system: Some(SystemId(3)), talkgroup: Some(101) }, ListenFilter { system: Some(SystemId(5)), talkgroup: None }]);
+        let w = |s, tg| ListenFilter::wanted(&filters, SystemId(s), tg);
+        assert!(w(3, 101) && !w(3, 102) && w(5, 7) && !w(8, 101));
+        assert!(ListenFilter::wanted(&[], SystemId(8), 7), "none: every call");
+        assert!(Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":"dcfd"}]}"#).is_err(), "a system is named by its id");
         let Command::Listen { codec, .. } = Command::parse(r#"{"type":"listen","on":true,"codec":"flac2"}"#).unwrap() else { panic!() };
         assert_eq!(codec.as_deref(), Some("flac2"));
         assert!(matches!(Command::parse(r#"{"type":"install","kind":"plugin","repository":"a/b"}"#), Ok(Command::Install { kind: StoreKind::Plugin, what: Install::Release { tag: None, .. } })));

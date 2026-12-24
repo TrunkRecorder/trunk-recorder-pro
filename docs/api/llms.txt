@@ -177,7 +177,7 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
   version     the recorder's version
   config      the whole config (Config)
   phase       { phase: "idle" | "starting" | "running" | "stopping", error: string|null, ended: boolean }
-  status      the latest EngineStatus (null until the first one; kept after a stop: check phase.phase): { nowS, activeCalls, recording, callsConcluded, systemNames, systems: SystemStatus[] }
+  status      the latest EngineStatus (null until the first one; kept after a stop: check phase.phase): { nowS, activeCalls, recording, callsConcluded, systemNames, systemIds, systems: SystemStatus[] }
   sources     SourceStatus[]: each radio (centerHz, rateHz, dropped, errors, errorPpm…)
   calls       CallView[]: the calls on the air now; [] when not running
   configVersion  the config's version (setConfig sends it)
@@ -203,10 +203,10 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
  Methods:
   rec.start() / rec.stop()           start / stop recording
   rec.releaseRadio(i) / rec.resumeRadio(i)  close radio i while recording (swap it), open it again
-  rec.setSystemEnabled(name, enabled)  a system's switch (enabled): acts at once while recording
+  rec.setSystemEnabled(id, enabled)  a system's switch (enabled): acts at once while recording
   rec.listen()                       live audio of every call
   rec.listen({ talkgroup })          one talkgroup's
-  rec.listen({ system, talkgroup })  one system's (its short name) talkgroup's
+  rec.listen({ system, talkgroup })  one system's (its config id, a number) talkgroup's
   rec.listen(false)                  none
   rec.listen({ voice: true, audio: false })  vocoder frames ("voice" messages) without the PCM; mixes with the above
                                      (kept across reconnects; one filter per connection)
@@ -251,6 +251,7 @@ audioOut()                the page's one AudioContext, shared by every player; m
   onNowPlaying(null); or per talkgroup), each with its pan. examples/wall.html?stereo.
 Helpers: escapeHtml(s), duration(seconds) → "1:05", mhz(hz) → "155.2000 MHz",
   decodeAudioFrame(arrayBuffer), systemName(status, system) (status.systemNames[system]),
+  systemId(status, system) (status.systemIds[system]: what listen takes),
   parseUnitAliases(csv): a units message's CSV → { unit: alias }.
 
 
@@ -317,7 +318,8 @@ Systems and numbering
     a system is recorded on each and the best copy saved.
   config.conventional[k]: conventional systems. Systems are numbered
     from 0, the trunked ones being recorded then the conventional ones;
-    status.systemNames[n] is system n's short name.
+    status.systemNames[n] is system n's short name, status.systemIds[n]
+    its config id.
   Calls and audio carry `system` as a number (a system, never a site:
   a call's site is CallView.site, by name). Match systems by short name
   (CallView.systemName, record.short_name, SystemStatus.shortName), not by
@@ -403,7 +405,8 @@ When the recorder closes the connection, the close code says why (CloseEvent.cod
 To the recorder:
   { type: "start" }, { type: "stop" }
   { type: "listen", on: true, filters: [] }   (filters: [{ system, talkgroup }, …], a call is heard when any
-                                              matches, either part left out for any; [] or none: every call;
+                                              matches, either part left out for any; system: its id;
+                                              [] or none: every call;
                                               optional voice: true, audio: false, codec: "opus" with audioOpus)
   { type: "setConfig", config: <the whole config>, version: <the last config message's> }
   { type: "setTalkgroups", system: <short name>, talkgroups: <Talkgroup rows, [] for none> }   all of them

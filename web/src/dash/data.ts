@@ -4,7 +4,7 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, pluginOn, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
+import { isRecording, can, pluginOn, setView, snapshot, statsQuery, systemWithId, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
 import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
 import { keepsSites, parseLabel, seriesKeys } from "../rules.ts";
 import { SPANS } from "../spans.gen.ts";
@@ -286,7 +286,7 @@ export function sameProblem(a: Problem, b: Problem): boolean {
 
 /** The system (its short name, as the config has it now) a problem's thing is of: a system by its `id`, a site by its `id`; none for the rest, or one since removed. */
 export function systemOfAbout(c: Config | null | undefined, a: ProblemAbout): string | undefined {
-  if (a.of === "system") return [...(c?.systems ?? []), ...(c?.conventional ?? [])].find((x) => x.id === a.id)?.shortName;
+  if (a.of === "system") return systemWithId(c, a.id)?.shortName;
   if (a.of === "site") return c?.systems.find((x) => x.sites.some((y) => y.id === a.id))?.shortName;
   return undefined;
 }

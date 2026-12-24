@@ -6,11 +6,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Card, Figs } from "../charts.tsx";
 import { formatter } from "../fmt.ts";
 import { formatMhz, placeText, systemColor } from "../config.ts";
-import { setListen, setView, systemNamed, useTopic, type AppState } from "../controller.ts";
+import { setListen, setView, systemNamed, systemWithId, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
+import type { DashSystem } from "./data.ts";
 import { tgText } from "./Systems.tsx";
 import { TableWrap } from "../scrollRow.tsx";
 
@@ -108,14 +109,16 @@ function useNoShrink() {
 
 /** A system's calls on the air now (with live audio): on its Radio system page. Newest first, each
  *  keeping its place while it's on the air; `Recording only` leaves out those not recorded. */
-export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
+export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
+  const system = sys.name;
+  const id = sys.id ?? null;
   const now = s.status?.nowS ?? 0;
   const [recordingOnly, setRecordingOnly] = useState(false);
   const body = useNoShrink();
   const all = s.calls.filter((c) => c.systemName === system);
   const calls = all.filter((c) => !recordingOnly || c.state === "recording").sort((a, b) => b.startS - a.startS || a.id - b.id);
   // (Live audio is one system's at a time: this one's, or another's.)
-  const mine = s.listen && s.listenSystem === system;
+  const mine = s.listen && id !== null && s.listenSystem === id;
   const playingCall = mine && s.nowPlaying ? s.calls.find((c) => c.id === s.nowPlaying?.callId) : undefined;
   const talkerId = playingCall?.sources.at(-1);
   const talker = playingCall && talkerId !== undefined ? { id: unitIdOf(s, system, talkerId), alias: aliasOf(s, system, talkerId) } : null;
@@ -131,13 +134,13 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
             <input type="checkbox" checked={recordingOnly} onChange={(e) => setRecordingOnly(e.target.checked)} />
             <span>Recording only</span>
           </label>
-          {s.listen && !mine && <span className="muted small">Listening: <b>{s.listenSystem ?? "all systems"}</b></span>}
+          {s.listen && !mine && <span className="muted small">Listening: <b>{s.listenSystem === null ? "all systems" : (systemWithId(s.config, s.listenSystem)?.shortName ?? "a removed system")}</b></span>}
           <label className="toggle">
-            <input type="checkbox" checked={mine} onChange={(e) => setListen(e.target.checked, e.target.checked ? system : null, null)} />
+            <input type="checkbox" checked={mine} disabled={id === null} onChange={(e) => setListen(e.target.checked, e.target.checked ? id : null, null)} />
             <span>Listen live</span>
           </label>
           {mine && s.listenTalkgroup !== null && (
-            <button className="btn ghost" onClick={() => setListen(true, system, null)}>
+            <button className="btn ghost" onClick={() => setListen(true, id, null)}>
               TG {s.listenTalkgroup} only ✕
             </button>
           )}
@@ -212,7 +215,7 @@ export function ActiveCalls({ s, system }: { s: AppState; system: string }) {
                       <td>
                         {c.state === "recording" && (
                           // (Heard on several sites: one copy plays, from whichever site has it.)
-                          <button className="btn ghost small" onClick={() => setListen(true, system, c.talkgroup)} title="This talkgroup only">
+                          <button className="btn ghost small" disabled={id === null} onClick={() => setListen(true, id, c.talkgroup)} title="This talkgroup only">
                             Listen
                           </button>
                         )}

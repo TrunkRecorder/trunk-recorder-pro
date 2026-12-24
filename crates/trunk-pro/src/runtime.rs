@@ -86,13 +86,13 @@ pub enum Out {
     Split { full: Said, listen: Said },
     /// Only for browsers that subscribed to `topic` (see [`trunk_app::stats::Topics`]).
     Topic { topic: String, text: Said },
-    /// Live audio (binary frame) for talkgroup `tg` of the system with short
-    /// name `short_name` (the frame carries the system's number this run);
+    /// Live audio (binary frame) for talkgroup `tg` of the system with id
+    /// `system` (the frame carries the system's number this run);
     /// `opus`: the same as a type 3 frame for connections that asked for Opus (none: not made, they
     /// get `frame`; empty: no whole packet yet, they get nothing);
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
-    Audio { short_name: String, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
+    Audio { system: SystemId, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
     /// The recorder is quitting: every connection is closed, saying so ([`trunk_app::protocol::Closing::Quit`]).
     Quit,
 }
@@ -1883,8 +1883,8 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json().into());
-                let opus = ctx.opus.frame(audio.system, &short_name, audio.call_id, audio.talkgroup, &audio.samples);
-                let _ = ctx.hub.send(Arc::new(Out::Audio { short_name, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
+                let opus = ctx.opus.frame(audio.system, system, audio.call_id, audio.talkgroup, &audio.samples);
+                let _ = ctx.hub.send(Arc::new(Out::Audio { system, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
             Output::Plugin(mut m) => {
                 if let Some(p) = plugins {

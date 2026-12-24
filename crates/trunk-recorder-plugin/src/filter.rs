@@ -73,13 +73,27 @@ impl TalkgroupFilter {
 /// A talkgroup list's entry names `tg`: a range (`1000-1099`, either way
 /// round), or a pattern (`507*`, `12?45`, `8001`).
 pub fn talkgroup_matches(entry: &str, tg: u32) -> bool {
-    let e = entry.trim();
-    if let Some((a, b)) = e.split_once('-')
-        && let (Ok(a), Ok(b)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
-    {
-        return (a.min(b)..=a.max(b)).contains(&tg);
+    match range(entry) {
+        Some((a, b)) => (a..=b).contains(&tg),
+        None => glob(entry.trim(), &tg.to_string()),
     }
-    glob(e, &tg.to_string())
+}
+
+/// An entry that is a range (`1000-1099`, spaces around it or its dash or
+/// not), as its ends, both in, the lower first whichever way round it was
+/// written. None: it isn't one. The one reading of a range: the lists of
+/// talkgroups here, and the recorder's own of talkgroups and of radios.
+///
+/// ```
+/// # use trunk_recorder_plugin::filter::range;
+/// assert_eq!(range("1099 - 1000"), Some((1000, 1099)));
+/// assert_eq!(range("507*"), None);
+/// ```
+pub fn range(entry: &str) -> Option<(u32, u32)> {
+    let number = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten();
+    let (a, b) = entry.split_once('-')?;
+    let (a, b) = (number(a.trim())?, number(b.trim())?);
+    Some((a.min(b), a.max(b)))
 }
 
 /// A talkgroup list as typed, one entry per talkgroup, range or pattern:
@@ -104,10 +118,10 @@ pub fn talkgroup_list(entries: &[String]) -> Result<Vec<String>, String> {
 pub fn check_talkgroup(entry: &str) -> Result<(), String> {
     let e = entry.trim();
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok();
-    let ok = match e.split_once('-') {
-        Some((a, b)) => number(a.trim()) && number(b.trim()),
-        None if e.contains(['*', '?']) => e.bytes().all(|b| b.is_ascii_digit() || b == b'*' || b == b'?'),
-        None => number(e),
+    let ok = match e {
+        _ if e.contains('-') => range(e).is_some(),
+        _ if e.contains(['*', '?']) => e.bytes().all(|b| b.is_ascii_digit() || b == b'*' || b == b'?'),
+        _ => number(e),
     };
     match ok {
         true => Ok(()),
@@ -236,6 +250,9 @@ mod tests {
     fn talkgroup_lists() {
         assert!(talkgroup_matches("1000-1099", 1000) && talkgroup_matches("1000-1099", 1099) && !talkgroup_matches("1000-1099", 1100));
         assert!(talkgroup_matches("1099 - 1000", 1050), "either way round");
+        assert_eq!((range(" 1099 - 1000 "), range("7-7"), range("4294967295-0")), (Some((1000, 1099)), Some((7, 7)), Some((0, u32::MAX))));
+        assert_eq!((range("1000"), range("10-2*"), range("-5"), range("+1-5"), range("1-2-3"), range("1-4294967296")), (None, None, None, None, None, None));
+        assert!(!talkgroup_matches("+1-5", 3) && check_talkgroup("+1-5").is_err(), "what the check refuses names nothing");
         assert!(talkgroup_matches("507*", 50712) && !talkgroup_matches("507*", 5170) && talkgroup_matches("4?1", 401));
         assert!(talkgroup_matches(" 8001 ", 8001) && !talkgroup_matches("8001", 80011));
         assert!(TalkgroupFilter::new(&["400-499".into()], &["450".into()]).passes(401), "filters take ranges too");

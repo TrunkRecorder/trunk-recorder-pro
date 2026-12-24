@@ -29,7 +29,7 @@ pub enum Output {
     /// A message for the interface.
     Message(ToClient),
     /// Live audio of a call of `audio.system` — that system's number for this
-    /// run (from 0, trunked then conventional: `status.systemNames`) — whose
+    /// run (from 0, trunked then conventional: `status.systemIds`) — whose
     /// identity is `system` and short name `short_name`. (A call heard on several
     /// sites of a system plays from one of them at a time.) `voice`: its
     /// vocoder frames ([`voice_chunk`]) while plugins take topic `voice` or
@@ -2519,13 +2519,15 @@ impl Session {
                 v
             })
             .collect();
+        let call_systems = self.cfg.call_systems();
         let status = json!({
             "nowS": st.now_s,
             "activeCalls": st.active_calls, "recording": st.recording, "channelsOpen": st.channels_open, "conventionalOpen": st.conventional_open,
             "callsConcluded": st.calls_concluded,
             "systems": systems,
-            // Every system's short name, by the number its calls and audio carry.
-            "systemNames": self.cfg.call_systems().iter().map(|s| s.short_name).collect::<Vec<_>>(),
+            // Every system's short name, and its id, by the number its calls and audio carry.
+            "systemNames": call_systems.iter().map(|s| s.short_name).collect::<Vec<_>>(),
+            "systemIds": call_systems.iter().map(|s| s.id).collect::<Vec<_>>(),
         });
         ToClient::Status { status, sources, load, calls }
     }
@@ -3703,6 +3705,26 @@ mod wall_tests {
         // Unit events, status and the like: by the epoch at their own time.
         assert_eq!(s.wall(3.0), 1_750_000_013.0);
         assert_eq!(s.wall(0.5), 1_750_000_000.5);
+    }
+
+    /// The status' `systemNames` and `systemIds` name the same systems, by the number calls and audio
+    /// carry: the ones recorded, trunked first, whatever their ids and places in the config.
+    #[test]
+    fn the_status_names_and_numbers_the_same_systems() {
+        let p25 = |id: u32, name: &str, on: bool| json!({ "id": id, "shortName": name, "enabled": on, "sites": [{ "id": id, "controlChannelsHz": [851000000] }] });
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 851000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "systems": [p25(9, "wmata", true), p25(2, "off", false), p25(3, "dcfd", true)],
+            "conventional": [{ "id": 4, "shortName": "conv", "channels": [{ "freqHz": 851200000, "mode": "fm", "name": "Fire" }] }]
+        }))
+        .unwrap();
+        let s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let ToClient::Status { status, .. } = s.status_message(0.0) else { unreachable!() };
+        assert_eq!(status["systemNames"], json!(["wmata", "dcfd", "conv"]));
+        assert_eq!(status["systemIds"], json!([9, 3, 4]));
+        for (i, id) in status["systemIds"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(json!(s.system_id(i as u16)), *id, "what its audio goes by");
+        }
     }
 
     /// A system switched off while recording: the status says so, and it's switched on again. One

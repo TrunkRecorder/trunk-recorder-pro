@@ -171,13 +171,13 @@ test("live audio is asked for as PCM until the recorder is known to send Opus, t
   const tr = new WsTransport("ws://test");
   const ws = wires.at(-1)!;
   ws.onopen!();
-  tr.send({ type: "listen", on: true, filters: [{ system: "dcfd" }] });
+  tr.send({ type: "listen", on: true, filters: [{ system: 3 }] });
   ws.say({ type: "hello", capabilities: ["calls", "audioOpus"] });
-  tr.send({ type: "listen", on: true, filters: [{ system: "dcfd", talkgroup: 101 }] });
+  tr.send({ type: "listen", on: true, filters: [{ system: 3, talkgroup: 101 }] });
   assert.deepEqual(codecs(ws), [undefined, undefined], "before the browser's decoder has been tried: PCM");
   await settle();
   assert.deepEqual(codecs(ws), [undefined, undefined, "opus"], "then the last one again, as Opus");
-  assert.deepEqual(ws.sent[2].filters, [{ system: "dcfd", talkgroup: 101 }]);
+  assert.deepEqual(ws.sent[2].filters, [{ system: 3, talkgroup: 101 }]);
   tr.send({ type: "listen", on: true });
   tr.send({ type: "listen", on: true, voice: true, audio: false });
   tr.send({ type: "listen", on: false });
@@ -252,7 +252,7 @@ test("TrunkClient's live audio goes as Opus the same way, once its connection kn
   const rec = new TrunkClient({ server: "pi.invalid:1" });
   const ws = wires.at(-1)!;
   ws.onopen!();
-  rec.listen({ system: "dcfd" });
+  rec.listen({ system: 3 });
   ws.say({ type: "hello", capabilities: ["audioOpus"] });
   await settle();
   assert.deepEqual(codecs(ws), [undefined, undefined, "opus"], "PCM, again at hello, then as Opus");
