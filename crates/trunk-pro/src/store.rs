@@ -30,14 +30,16 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use trunk_app::backoff::{Backoff, Every};
+
+use crate::http;
 use crate::runtime::{publish, Hub};
 use crate::toolkit::sha256_hex;
 
 /// What an archive may unpack to, in all.
 const MAX_UNPACKED: u64 = 1 << 30;
-/// How long a fetched list is used before it's fetched again; sooner when it couldn't be fetched.
-const FRESH: Duration = Duration::from_secs(15 * 60);
-const RETRY: Duration = Duration::from_secs(60);
+/// How often a list is fetched again, when it's asked for.
+const FETCHED: Every = Every::new(Duration::from_secs(15 * 60), Backoff::fixed(Duration::from_secs(60)));
 
 /// The versions of an API (the plugins', the interfaces') this recorder takes: what decides
 /// whether something written for one of them runs here, and what's said of one that doesn't,
@@ -215,7 +217,7 @@ impl Registry {
 
     /// The list: fetched if it can be, else saved or built in.
     pub fn catalog<I: Index>(&self) -> Catalog<I> {
-        let problem = match get(self.index_url, 10 << 20, Duration::from_secs(15)).and_then(|b| {
+        let problem = match http::get(self.index_url, 10 << 20, Duration::from_secs(15)).and_then(|b| {
             let text = String::from_utf8(b).map_err(|_| "the registry's list isn't text".to_string())?;
             self.parse(&text).map(|i| (text, i))
         }) {
@@ -245,27 +247,27 @@ impl Registry {
 /// installs under way.
 pub struct Shelf<I> {
     registry: &'static Registry,
+    /// The list as last fetched, and until when it's used.
     cached: Mutex<Option<(Instant, Catalog<I>)>>,
+    fetched: Mutex<Every>,
     /// By what was asked for (an id, or a repository).
     installing: Mutex<BTreeSet<String>>,
 }
 
 impl<I: Index> Shelf<I> {
     pub fn new(registry: &'static Registry) -> Shelf<I> {
-        Shelf { registry, cached: Mutex::new(None), installing: Mutex::new(BTreeSet::new()) }
+        Shelf { registry, cached: Mutex::new(None), fetched: Mutex::new(FETCHED), installing: Mutex::new(BTreeSet::new()) }
     }
 
     /// The list: fetched again when it's old, or when `refresh`.
     pub fn catalog(&self, refresh: bool) -> Catalog<I> {
         let mut c = self.cached.lock().unwrap();
-        if let Some((t, cat)) = c.as_ref() {
-            let fresh = if cat.source == "registry" { FRESH } else { RETRY };
-            if !refresh && t.elapsed() < fresh {
-                return cat.clone();
-            }
+        if let Some((_, cat)) = c.as_ref().filter(|(until, _)| !refresh && Instant::now() < *until) {
+            return cat.clone();
         }
         let cat = self.registry.catalog();
-        *c = Some((Instant::now(), cat.clone()));
+        let used_for = self.fetched.lock().unwrap().asked(cat.problem.is_none());
+        *c = Some((Instant::now() + used_for, cat.clone()));
         cat
     }
 
@@ -307,17 +309,10 @@ pub fn announce(hub: &Hub, kind: StoreKind) -> impl Fn(Progress) + '_ {
     move |p| publish(hub, ToClient::InstallProgress { kind, key: p.key.into(), id: p.id.into(), stage: p.stage, message: p.message.map(String::from) })
 }
 
-/// GET `url`: its body, at most `limit` bytes.
-pub fn get(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into();
-    let mut r = agent.get(url).header("Accept", "application/vnd.github+json, */*").call().map_err(|e| format!("{url}: {e}"))?;
-    r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| format!("{url}: {e}"))
-}
-
 /// Download `url`, at most `limit` bytes, and check it's what `sha256` says
 /// (`what` names it in the error).
 pub fn download(url: &str, sha256: &str, limit: u64, what: &str) -> Result<Vec<u8>, String> {
-    let data = get(url, limit, Duration::from_secs(300))?;
+    let data = http::get(url, limit, Duration::from_secs(300))?;
     if sha256_hex(&data) != sha256.to_ascii_lowercase() {
         return Err(format!("The download of {what} doesn't match its checksum, so it wasn't installed. Try again; if it happens again, report it."));
     }
@@ -383,7 +378,7 @@ impl Release {
             .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string())))
             .collect();
         let sums_url = files.get("SHA256SUMS").ok_or_else(|| format!("{owner}/{repo} {tag} has no SHA256SUMS: it wasn't made with {made_with}"))?;
-        let sums = parse_sums(&String::from_utf8_lossy(&get(sums_url, 1 << 20, Duration::from_secs(30))?));
+        let sums = parse_sums(&String::from_utf8_lossy(&http::get(sums_url, 1 << 20, Duration::from_secs(30))?));
         Ok(Release { owner, repo, tag, files, sums })
     }
 
@@ -399,7 +394,7 @@ impl Release {
     /// Download file `name`, checked against the release's SHA256SUMS.
     pub fn fetch(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
         let (url, sum) = self.asset(name).ok_or_else(|| format!("{}/{} {} has no {name} (or it isn't in its SHA256SUMS)", self.owner, self.repo, self.tag))?;
-        let data = get(&url, limit, Duration::from_secs(120))?;
+        let data = http::get(&url, limit, Duration::from_secs(120))?;
         if sha256_hex(&data) != sum {
             return Err(format!("{name} doesn't match the release's SHA256SUMS"));
         }
@@ -413,7 +408,7 @@ fn release_json(owner: &str, repo: &str, tag: Option<&str>) -> Result<Value, Str
         Some(t) => format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{t}"),
         None => format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"),
     };
-    let body = get(&api, 4 << 20, Duration::from_secs(20)).map_err(|e| if e.contains("404") { format!("{owner}/{repo} has no {} release", tag.unwrap_or("published")) } else { e })?;
+    let body = http::find(&api, 4 << 20, Duration::from_secs(20))?.ok_or_else(|| format!("{owner}/{repo} has no {} release", tag.unwrap_or("published")))?;
     serde_json::from_slice(&body).map_err(|e| format!("GitHub's answer isn't readable ({e})"))
 }
 

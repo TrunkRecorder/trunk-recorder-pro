@@ -13,10 +13,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use trunk_app::protocol::IqCaptureSend;
 
+use crate::http;
 use crate::runtime::Ctx;
 use crate::toolkit::hex;
 
-const API: &str = "https://trunkrecorder.pro/corpus/api/v1";
 /// The service is up. Off, only a test's `TRP_CORPUS_API` makes the Send button appear.
 const SERVICE_LIVE: bool = true;
 const PART_BYTES: u64 = 32 << 20;
@@ -60,11 +60,11 @@ pub fn available() -> bool {
 }
 
 fn api() -> String {
-    std::env::var("TRP_CORPUS_API").unwrap_or_else(|_| API.to_string())
+    std::env::var("TRP_CORPUS_API").unwrap_or_else(|_| crate::corpus::API.to_string())
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(300))).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into()
+    http::agent(Duration::from_secs(300))
 }
 
 fn read_state(dir: &Path) -> Option<SendState> {
@@ -84,13 +84,8 @@ pub fn status(dir: &Path) -> Option<IqCaptureSend> {
 
 /// The answer to `r`, or why there isn't one.
 fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-    let mut r = r.map_err(|e| format!("Couldn't reach the corpus service ({e})."))?;
-    let code = r.status().as_u16();
-    let text = r.body_mut().read_to_string().unwrap_or_default();
-    if !(200..300).contains(&code) {
-        return Err(serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| format!("The corpus service said {code}.")));
-    }
-    Ok(serde_json::from_str(&text).unwrap_or(json!({})))
+    let a = http::Answer::read("the corpus service", 10 << 20, r)?;
+    if a.ok() { Ok(a.json()) } else { Err(a.refused("The corpus service didn't take it")) }
 }
 
 /// This install's token, asked for once.

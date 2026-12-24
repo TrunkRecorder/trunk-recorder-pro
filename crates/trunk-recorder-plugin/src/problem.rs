@@ -8,6 +8,8 @@
 //! "lostPct": 34.0}, "since": 1790771560.0}`. A kind or a thing a newer recorder adds reads as
 //! [`What::Other`] or [`About::Other`], and a level as `info`.
 
+use std::mem::Discriminant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Level;
@@ -65,6 +67,19 @@ impl<'de> Deserialize<'de> for About {
     }
 }
 
+/// A service on the internet the recorder keeps something up to date with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Service {
+    /// A system's talkgroups or channels, taken from RadioReference daily (**Keep updated**).
+    RadioReference,
+    /// A system shared with the directory at trunkrecorder.pro.
+    Directory,
+    /// One a newer recorder has that this build has no name for.
+    #[serde(other)]
+    Other,
+}
+
 /// A problem's kind and its figures: `{"kind": "clipping", "pct": 2.5}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -108,6 +123,9 @@ pub enum What {
     /// Its voice needs a codec that doesn't come with the app and isn't set up (TETRA's tables):
     /// its calls are followed, not recorded.
     NoCodec,
+    /// What's done for it in the background with `service` keeps failing (a few times in a row now),
+    /// what was last said of it. It's tried again by itself; recording goes on.
+    UpdateFailing { service: Service, error: String },
     // ── a site or a system ──
     /// Its decoding panicked, was reset, and after the last reset the recorder allows (three) was
     /// left off until recording starts again: a site's control channel (`hz` empty), or a system's
@@ -173,6 +191,16 @@ impl What {
     pub fn kind(&self) -> String {
         serde_json::to_value(self).ok().and_then(|v| v["kind"].as_str().map(str::to_string)).unwrap_or_default()
     }
+
+    /// What makes it the same kind of problem as another about the same thing, whatever its figures: its
+    /// kind, and the service when it's of one.
+    pub fn sort(&self) -> (Discriminant<What>, Option<Service>) {
+        let service = match self {
+            What::UpdateFailing { service, .. } => Some(*service),
+            _ => None,
+        };
+        (std::mem::discriminant(self), service)
+    }
 }
 
 /// Something wrong now.
@@ -189,9 +217,9 @@ pub struct Problem {
 }
 
 impl Problem {
-    /// The same problem (its kind, about the same thing), however its figures or level changed.
+    /// The same problem (about the same thing, of the same [`What::sort`]), however its figures or level changed.
     pub fn same(&self, o: &Problem) -> bool {
-        self.about == o.about && std::mem::discriminant(&self.what) == std::mem::discriminant(&o.what)
+        self.about == o.about && self.what.sort() == o.what.sort()
     }
 }
 
@@ -210,6 +238,15 @@ mod tests {
         assert_eq!((computer.about, computer.what.kind()), (About::Computer, "cpuBusy".to_string()));
         let newer: Problem = serde_json::from_str(r#"{"about":{"of":"antenna","id":1},"level":"warning","what":{"kind":"iced","mm":3},"since":1}"#).unwrap();
         assert_eq!((newer.about, newer.what), (About::Other, What::Other));
+    }
+
+    /// One system can have an update failing with each service: two problems, not one that changes.
+    #[test]
+    fn each_services_failing_is_its_own() {
+        let p = |service, error: &str| Problem { about: About::System(1), level: Level::Info, what: What::UpdateFailing { service, error: error.into() }, since: 5.0 };
+        assert!(p(Service::Directory, "HTTP 500").same(&p(Service::Directory, "HTTP 502")));
+        assert!(!p(Service::Directory, "HTTP 500").same(&p(Service::RadioReference, "HTTP 500")));
+        assert_eq!(serde_json::to_value(p(Service::RadioReference, "no").what).unwrap(), serde_json::json!({ "kind": "updateFailing", "service": "radioReference", "error": "no" }));
     }
 
     /// A level a newer recorder adds reads as `info`: the `status` message carrying it is still read.

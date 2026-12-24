@@ -7,7 +7,7 @@
 // only whose it is.
 
 import { useState } from "react";
-import type { Conventional, RadioReferencePreview, RadioReferenceStatus, RadioReferenceUpdated, System } from "./protocol.ts";
+import type { Config, Conventional, RadioReferencePreview, RadioReferenceStatus, RadioReferenceUpdated, System } from "./protocol.ts";
 import {
   radioReferenceChannels,
   radioReferenceFind,
@@ -26,30 +26,7 @@ import { ago } from "./fmt.ts";
 import { Toggle } from "./inputs.tsx";
 import { Modal } from "./Identify.tsx";
 import { openRadioReference } from "./directoryImport.tsx";
-
-const RR = "https://www.radioreference.com";
-
-/** A trunked system's RadioReference page. */
-export const systemPage = (sid: number) => `${RR}/db/sid/${sid}`;
-/** A subcategory's RadioReference page. */
-export const subcatPage = (scid: number) => `${RR}/db/subcat/${scid}`;
-
-/** The RadioReference number in `text`: a number, or a page address naming one (`/db/sid/6999`, `sid=6999`; `subcat` for a subcategory). */
-export function rrNumber(text: string, kind: "sid" | "subcat"): number | null {
-  const t = text.trim();
-  if (/^\d+$/.test(t)) return Number(t) || null;
-  const m = new RegExp(`(?:/${kind}/|[?&]${kind === "sid" ? "sid" : "(?:scid|subcat)"}=)(\\d+)`, "i").exec(t);
-  return m ? Number(m[1]) || null : null;
-}
-
-/** Each RadioReference number in `text` (several, by commas, spaces or lines): subcategories. */
-export function rrNumbers(text: string, kind: "sid" | "subcat"): number[] {
-  const out = text
-    .split(/[\s,]+/)
-    .map((x) => rrNumber(x, kind))
-    .filter((x): x is number => x !== null);
-  return [...new Set(out)];
-}
+import { RR, rrNumber, rrNumbers, subcatPage, systemPage } from "./rrLinks.ts";
 
 /** What an update did, in a few words ("212 added · 3 yours kept"). */
 export function updatedLine(u: Pick<RadioReferenceUpdated, "merged" | "sitesNamed"> & Partial<RadioReferenceUpdated>, what: "talkgroups" | "channels"): string {
@@ -151,14 +128,120 @@ function sysIdOf(sys: System, status: ReturnType<typeof useApp>["status"]): numb
   return heard ?? sys.sites.find((x) => x.expect.sysId)?.expect.sysId ?? null;
 }
 
-/** The last update's line, and when. */
+/** The last update's line, and when; a failed one's, and when it was last taken. */
 function LastUpdate(props: { u: RadioReferenceUpdated | undefined; what: "talkgroups" | "channels" }) {
   const { u } = props;
   if (!u) return null;
   return (
     <p className={`small ${u.error ? "error" : "muted"}`}>
       {u.error ? "Not updated" : "Updated"} {ago(u.at)}: {updatedLine(u, props.what)}
+      {u.error && u.succeededAt > 0 && ` · last taken ${ago(u.succeededAt)}`}
     </p>
+  );
+}
+
+/**
+ * A linked system: its page and what can be done with it now (`children`), Unlink, how its last
+ * update went (`u`), and Keep updated. `at`: the system in the config, for its edits.
+ */
+function RrLinked(props: { at: (c: Config) => { radioReference?: { keepUpdated?: boolean } } | undefined; keepUpdated: boolean; u: RadioReferenceUpdated | undefined; what: "talkgroups" | "channels"; hint: string; children: React.ReactNode }) {
+  const { at } = props;
+  return (
+    <>
+      <p className="small">
+        {props.children}{" "}
+        <button
+          type="button"
+          className="btn ghost small"
+          onClick={() =>
+            updateConfig((c) => {
+              delete at(c)?.radioReference;
+            })
+          }
+        >
+          Unlink
+        </button>
+      </p>
+      <LastUpdate u={props.u} what={props.what} />
+      <Toggle
+        label="Keep updated"
+        hint={props.hint}
+        checked={props.keepUpdated}
+        onChange={(on) =>
+          updateConfig((c) => {
+            const l = at(c)?.radioReference;
+            if (!l) return;
+            if (on) l.keepUpdated = true;
+            else delete l.keepUpdated;
+          })
+        }
+      />
+    </>
+  );
+}
+
+/**
+ * Which RadioReference system: by its page or sid, or found by a System ID, `heard` (null: none
+ * heard yet) or, absent, typed. `take` and `takeFound` say what picking one does; nothing's saved by it.
+ */
+function RrSystemPicker(props: { heard?: number | null; take: string; takeFound: string; hint?: string; busy: boolean; onPick: (sid: number) => void }) {
+  const { heard, onPick } = props;
+  const [text, setText] = useState("");
+  const [sysIdText, setSysIdText] = useState("");
+  const [finding, setFinding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<RadioReferenceFoundSystem[]>([]);
+  const busy = props.busy || finding;
+  const sid = rrNumber(text, "sid");
+  const typed = heard === undefined;
+  const sysId = typed ? sysIdTyped(sysIdText) : heard;
+  const find = async () => {
+    if (sysId === null || busy) return;
+    setFinding(true);
+    setError(null);
+    const r = await radioReferenceFind(sysId);
+    setFinding(false);
+    setFound(r.systems);
+    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${sysId.toString(16).toUpperCase()}`));
+  };
+  const pick = () => sid !== null && !busy && onPick(sid);
+  const findButton = (
+    <button type="button" className="btn small" disabled={busy || sysId === null} onClick={() => void find()} title="Ask RadioReference for the systems with this System ID">
+      {typed ? "Find" : `Find System ID ${sysId?.toString(16).toUpperCase()}`}
+    </button>
+  );
+  return (
+    <>
+      <div className="rr-fields">
+        <input aria-label="RadioReference system" placeholder="Its RadioReference page, or sid" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pick()} />
+        <button type="button" className="btn small primary" disabled={busy || sid === null} onClick={pick} title={props.hint}>
+          {busy ? "Asking…" : props.take}
+        </button>
+        {!typed && sysId !== null && findButton}
+      </div>
+      {typed && (
+        <div className="rr-fields">
+          <input aria-label="System ID" placeholder="Or its System ID (P25, SmartNet), hex" value={sysIdText} onChange={(e) => setSysIdText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void find()} />
+          {findButton}
+        </div>
+      )}
+      {found.length > 0 && (
+        <ul className="rr-found">
+          {found.map((f) => (
+            <li key={f.sid}>
+              <a href={systemPage(f.sid)} target="_blank" rel="noreferrer">
+                {f.name || `System ${f.sid}`}
+              </a>
+              {f.city && <span className="muted small"> · {f.city}</span>}{" "}
+              <button type="button" className="btn small" disabled={busy} onClick={() => onPick(f.sid)}>
+                {props.takeFound}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="small error">{error}</p>}
+    </>
   );
 }
 
@@ -252,19 +335,18 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
   const { sys, i } = props;
   const s = useApp();
   const rr = s.radioReference;
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [found, setFound] = useState<RadioReferenceFoundSystem[] | null>(null);
   const [preview, setPreview] = useState<RadioReferencePreview | null>(null);
   if (!rr) return null;
   const link = sys.radioReference;
-  const sysId = sysIdOf(sys, s.status);
+  // (One not saved yet has no id: the recorder doesn't have it.)
+  const id = sys.id ?? 0;
   // (Shown first: nothing's saved until it's taken.)
   const show = async (sid: number) => {
     setBusy(true);
     setError(null);
-    const r = await radioReferencePreview(sys.shortName, sid);
+    const r = await radioReferencePreview(id, sid);
     setBusy(false);
     setPreview(r.preview);
     setError(r.preview ? null : (r.error ?? "RadioReference didn't give it."));
@@ -281,96 +363,32 @@ export function RadioReferenceTrunked(props: { sys: System; i: number }) {
   const take = async (sid: number) => {
     setBusy(true);
     setError(null);
-    const e = await radioReferenceUpdate(sys.shortName, sid);
+    const e = await radioReferenceUpdate(id, sid);
     setBusy(false);
     setPreview(null);
     setError(e);
-    if (!e) {
-      setFound(null);
-      setText("");
-    }
   };
-  const find = async () => {
-    if (sysId === null) return;
-    setBusy(true);
-    setError(null);
-    const r = await radioReferenceFind(sysId);
-    setBusy(false);
-    setFound(r.systems);
-    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${sysId.toString(16).toUpperCase()}`));
-  };
-  const typed = rrNumber(text, "sid");
   return (
     <Group title="RadioReference" hint={<>Talkgroups and site names <Info>Taken from its RadioReference page with your premium login. Talkgroups you typed in or loaded keep your names; RadioReference&apos;s are updated as it changes them. Sites you didn&apos;t name get RadioReference&apos;s names.</Info></>} cols={1}>
       <RadioReferenceAccount rr={rr} />
       {rr.account && link && (
         <div className="rr-link">
-          <p className="small">
+          <RrLinked at={(c) => c.systems[i]} keepUpdated={!!link.keepUpdated} u={rr.updates[id]} what="talkgroups" hint="Once a day">
             <a href={systemPage(link.sid)} target="_blank" rel="noreferrer">
               RadioReference system {link.sid} ↗
             </a>{" "}
-            <button type="button" className="btn small" disabled={busy} onClick={() => void show(link.sid)} title="Shows what changes first">
+            <button type="button" className="btn small" disabled={busy || !id} onClick={() => void show(link.sid)} title="Shows what changes first">
               {busy ? "Asking…" : "Update now"}
             </button>{" "}
             <button type="button" className="btn small" disabled={busy} onClick={() => void pickSites(link.sid)} title="Its sites on RadioReference: tick the ones to add">
               Add sites…
-            </button>{" "}
-            <button
-              type="button"
-              className="btn ghost small"
-              onClick={() =>
-                updateConfig((x) => {
-                  delete x.systems[i].radioReference;
-                })
-              }
-            >
-              Unlink
             </button>
-          </p>
-          <LastUpdate u={rr.updates[sys.shortName]} what="talkgroups" />
-          <Toggle
-            label="Keep updated"
-            hint="Once a day"
-            checked={!!link.keepUpdated}
-            onChange={(v) =>
-              updateConfig((x) => {
-                const l = x.systems[i].radioReference;
-                if (!l) return;
-                if (v) l.keepUpdated = true;
-                else delete l.keepUpdated;
-              })
-            }
-          />
+          </RrLinked>
         </div>
       )}
       {rr.account && !link && (
         <div className="rr-link">
-          <div className="rr-fields">
-            <input aria-label="RadioReference system" placeholder="Its RadioReference page, or sid" value={text} onChange={(e) => setText(e.target.value)} />
-            <button type="button" className="btn small primary" disabled={busy || typed === null} onClick={() => typed !== null && void show(typed)} title="Shows what changes first">
-              {busy ? "Asking…" : "Take talkgroups"}
-            </button>
-            {sysId !== null && (
-              <button type="button" className="btn small" disabled={busy} onClick={() => void find()} title="Ask RadioReference for the systems with the System ID this one has">
-                Find System ID {sysId.toString(16).toUpperCase()}
-              </button>
-            )}
-          </div>
-          {found && found.length > 0 && (
-            <ul className="rr-found">
-              {found.map((f) => (
-                <li key={f.sid}>
-                  <a href={systemPage(f.sid)} target="_blank" rel="noreferrer">
-                    {f.name || `System ${f.sid}`}
-                  </a>
-                  {f.city && <span className="muted small"> · {f.city}</span>}{" "}
-                  <button type="button" className="btn small" disabled={busy} onClick={() => void show(f.sid)}>
-                    Take
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <RrSystemPicker heard={sysIdOf(sys, s.status)} take="Take talkgroups" takeFound="Take" hint="Shows what changes first" busy={busy || !id} onPick={(sid) => void show(sid)} />
         </div>
       )}
       {error && <p className="small error">{error}</p>}
@@ -396,7 +414,7 @@ export function RadioReferenceConventional(props: { v: Conventional; k: number }
   const take = async (ids: number[]) => {
     setBusy(true);
     setError(null);
-    const e = await radioReferenceChannels(v.shortName, ids);
+    const e = await radioReferenceChannels(v.id ?? 0, ids);
     setBusy(false);
     setError(e);
   };
@@ -411,45 +429,18 @@ export function RadioReferenceConventional(props: { v: Conventional; k: number }
             <>
               <div className="rr-fields">
                 <input aria-label="RadioReference subcategories" placeholder="Subcategory pages or numbers" value={text} onChange={(e) => setText(e.target.value)} />
-                <button type="button" className="btn small primary" disabled={busy || !subcats.length} onClick={() => void take(subcats)}>
+                <button type="button" className="btn small primary" disabled={busy || !v.id || !subcats.length} onClick={() => void take(subcats)}>
                   {busy ? "Taking…" : link ? "Update now" : "Take channels"}
                 </button>
               </div>
               {link && (
-                <p className="small">
+                <RrLinked at={(c) => c.conventional?.[k]} keepUpdated={!!link.keepUpdated} u={rr.updates[v.id ?? 0]} what="channels" hint="New channels, once a day">
                   {link.subcats.map((id) => (
                     <a key={id} href={subcatPage(id)} target="_blank" rel="noreferrer" className="chip">
                       {id} ↗
                     </a>
-                  ))}{" "}
-                  <button
-                    type="button"
-                    className="btn ghost small"
-                    onClick={() =>
-                      updateConfig((x) => {
-                        delete x.conventional![k].radioReference;
-                      })
-                    }
-                  >
-                    Unlink
-                  </button>
-                </p>
-              )}
-              <LastUpdate u={rr.updates[v.shortName]} what="channels" />
-              {link && (
-                <Toggle
-                  label="Keep updated"
-                  hint="New channels, once a day"
-                  checked={!!link.keepUpdated}
-                  onChange={(on) =>
-                    updateConfig((x) => {
-                      const l = x.conventional![k].radioReference;
-                      if (!l) return;
-                      if (on) l.keepUpdated = true;
-                      else delete l.keepUpdated;
-                    })
-                  }
-                />
+                  ))}
+                </RrLinked>
               )}
             </>
           )}
@@ -473,14 +464,9 @@ export function sysIdTyped(text: string): number | null {
  */
 export function RadioReferenceAdd(props: { onClose: () => void }) {
   const rr = useApp().radioReference;
-  const [text, setText] = useState("");
-  const [sysIdText, setSysIdText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [found, setFound] = useState<RadioReferenceFoundSystem[] | null>(null);
   if (!rr) return null;
-  const sid = rrNumber(text, "sid");
-  const sysId = sysIdTyped(sysIdText);
   const get = async (n: number) => {
     setBusy(true);
     setError(null);
@@ -491,47 +477,12 @@ export function RadioReferenceAdd(props: { onClose: () => void }) {
     props.onClose();
     openRadioReference(r.system!);
   };
-  const find = async () => {
-    if (sysId === null) return;
-    setBusy(true);
-    setError(null);
-    const r = await radioReferenceFind(sysId);
-    setBusy(false);
-    setFound(r.systems);
-    setError(r.error ?? (r.systems.length ? null : `RadioReference has no system with System ID ${sysId.toString(16).toUpperCase()}`));
-  };
   return (
     <Modal title="Add a system from RadioReference" onClose={props.onClose}>
       <RadioReferenceAccount rr={rr} />
       {rr.account && (
         <div className="stack">
-          <div className="rr-fields">
-            <input aria-label="RadioReference system" placeholder="Its RadioReference page, or sid" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && sid !== null && void get(sid)} />
-            <button type="button" className="btn small primary" disabled={busy || sid === null} onClick={() => sid !== null && void get(sid)}>
-              {busy ? "Asking…" : "Get it"}
-            </button>
-          </div>
-          <div className="rr-fields">
-            <input aria-label="System ID" placeholder="Or its System ID (P25, SmartNet), hex" value={sysIdText} onChange={(e) => setSysIdText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void find()} />
-            <button type="button" className="btn small" disabled={busy || sysId === null} onClick={() => void find()}>
-              Find
-            </button>
-          </div>
-          {found && found.length > 0 && (
-            <ul className="rr-found">
-              {found.map((f) => (
-                <li key={f.sid}>
-                  <a href={systemPage(f.sid)} target="_blank" rel="noreferrer">
-                    {f.name || `System ${f.sid}`}
-                  </a>
-                  {f.city && <span className="muted small"> · {f.city}</span>}{" "}
-                  <button type="button" className="btn small" disabled={busy} onClick={() => void get(f.sid)}>
-                    Get it
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <RrSystemPicker take="Get it" takeFound="Get it" busy={busy} onPick={(sid) => void get(sid)} />
           <p className="small muted">
             Its sites, control channels and talkgroups, linked to RadioReference <Info>Shown first: pick the sites near you and its short name, or update a system you already have. Its talkgroups keep RadioReference as where they came from, so Update now and Keep updated (its card) follow RadioReference&apos;s changes.</Info>
           </p>

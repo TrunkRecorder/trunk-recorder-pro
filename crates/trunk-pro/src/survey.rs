@@ -19,9 +19,6 @@ use crate::config::{Config, Source, SourceKind};
 use crate::runtime::{self, Ctx};
 use crate::sdr::{Control, Gain, Inbox, SourceMsg};
 
-/// What a scan found is saved this often as it goes, and when it ends.
-const SAVE_EVERY: Duration = Duration::from_secs(60);
-
 /// What the interface asks of a running survey.
 pub enum UserCmd {
     Listen(f64),
@@ -154,7 +151,7 @@ pub fn start(ctx: Arc<Ctx>, cfg: Config, req: Request) -> Result<SurveyRunner, S
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     // (One kept going may run for days.)
-                    if saved.elapsed() >= SAVE_EVERY {
+                    if saved.elapsed().as_secs_f64() * 1000.0 >= trunk_app::saving::SCAN_MS {
                         saved = Instant::now();
                         runtime::save_lists(&ctx);
                     }

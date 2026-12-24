@@ -1837,6 +1837,17 @@ saved, so a refused edit changes nothing. Which of your sites one listed there, 
 the list marks; for a site it marks none of, any of its frequencies that's in one of yours alone), the import dialog's
 too. A site's new name is made one Start takes by `Config::free_site_name`.
 
+What each system last took is kept in the store (`Kind::RadioReference`, one document by system id: `Updates`), a system's
+gone with it as a config without it is applied. A failure is kept beside the last success, never in its place: the next
+try goes by `Every` (below), a day after a success, 5 minutes doubling to 6 hours after failures.
+
+**Asking a web service.** `trunk-pro/src/http.rs` is the one client (its user agent, a time limit, an error status read as an
+answer) and the one wording for no answer; `web/src/trpApi.ts` says the same in the page and the browser build. What's asked
+again and again (the release check, the time server, the registries' lists, RadioReference) says how often, and how much
+sooner after no answer, with `Every` (`trunk-app/src/backoff.rs`, over the same `Backoff`). What's done for a system in the
+background and keeps failing (3 times in a row, `problems::update`) is a problem of the system's, `updateFailing`, at
+`info`: listed, no light. It's control access's alone (`access/view.rs`), as what a service says of the owner's account is.
+
 ### 10.3 Per-system `recording`
 
 Any key marked per system in [Recording](../configuration/recording.md#per-system-rules) can be set in a system's or conventional system's own
@@ -1979,7 +1990,8 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
     just linked; a linked one's rows are `merge_rows`' alone;
   - talker aliases in `units` (only those that changed are written);
   - band plans, the Heard list, AutoTune's scores and sharing's state in `kept`, written within
-    10 s of a change (`Session::due`) and at stop;
+    10 s of a change (`Session::due`) and at stop; what each system last took from RadioReference too, written as
+    it's taken;
   - the radio registry in one shape, `RegistryChanges`: trunk-app hands over each 15 minutes'
     changes (`Saved::Registry`), appended to `registry_changes`; once a day's have piled up
     (`COMPACT_AFTER`) the store makes them over the whole copy in `registry` and lets them go
@@ -2460,7 +2472,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Talkgroup CSV / unit names, talker aliases (`UnitAliases`) | `trunk-core/src/trunk/talkgroups.rs`, `units.rs` |
 | Where a row's or a site's name came from, who may rename it (`Origin`, `may_name`, `replace_rows`, `merge_rows`) | `trunk-core/src/trunk/names.rs` (`merge_rows`: `talkgroups.rs`); in the page, `web/src/origins.ts` |
 | Which of your sites a listed one is, naming them | `trunk-app/src/sites.rs`; a neighbour's name (`siteNames`), `web/src/siteNames.ts` |
-| RadioReference | `trunk-app/src/radioreference.rs`, `trunk-pro/src/radioreference.rs`, `web/src/RadioReference.tsx`; importing from it, the directory or a sites file, `web/src/directoryImport.tsx` |
+| RadioReference | `trunk-app/src/radioreference.rs`, `trunk-pro/src/radioreference.rs`, `web/src/RadioReference.tsx`, its pages' addresses `web/src/rrLinks.ts`; importing from it, the directory or a sites file, `web/src/directoryImport.tsx` |
 | Config schema, defaults, validation (`problem()`) | `trunk-app/src/config.rs` |
 | Source auto-centring, pins, advice | `trunk-app/src/place.rs` |
 | Older configs upgraded when read | `trunk-app/src/migrate.rs` |
@@ -2478,11 +2490,13 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Who may hear and send what (listen / control access, signing in) | `trunk-app/src/protocol.rs` (`audience`, `needs`), `trunk-pro/src/access.rs`, `access/cli.rs`, `server.rs` (`guard`) |
 | Threads, lifecycle, deliver, finish | `trunk-pro/src/runtime.rs` |
 | SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/`; waits before trying again: `trunk-app/src/backoff.rs` (and `trunk-pro/src/pause.rs`) |
+| Asking web services (GitHub, the registries, the directory, licenses, RadioReference, the corpus), and why there's no answer | `trunk-pro/src/http.rs`; in the page and the browser build, `web/src/trpApi.ts` |
+| Asked every so often, sooner after no answer | `trunk-app/src/backoff.rs` (`Every`) |
 | Web server | `trunk-pro/src/server.rs` |
 | Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
-| What's kept between runs, the call store | `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
+| What's kept between runs, by kind, and when it's written; the call store | `trunk-app/src/saving.rs` (`Kind`), `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |
 | Log format | `trunk-app/src/log.rs`, `trunk-pro/src/logging.rs` |
 | Analysis tools (`trunk-pro tool` cc / voice / frames / p2 / snr / dmr / nxdn …) | `trunk-pro/src/tool.rs`, `toolkit.rs` (what they share), `snrtool.rs`, `dmrtool.rs`, `nxdntool.rs` |

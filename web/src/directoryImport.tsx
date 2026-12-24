@@ -18,10 +18,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, uniqueShortName, watchedChannels, type SystemInput } from "./config.ts";
-import { findOnAir, findPlaces, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
+import { findOnAir, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
 import { directoryOrigin, fromNow, nameSite } from "./origins.ts";
+import { systemPage } from "./rrLinks.ts";
+import { askTrp, findPlaces, type Place } from "./trpApi.ts";
 import { cleanSiteName, freeSiteName, hzOf, sitesListed, smartnetFixedPlan } from "./rules.ts";
 import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
@@ -165,7 +167,7 @@ export function radioReferenceBundle(rr: RadioReferenceSystem): Bundle {
   const b: Bundle = {
     format: "trp-system",
     v: 1,
-    source: { directory: "", id: `rr-${rr.sid}`, rev: 0, url: `https://www.radioreference.com/db/sid/${rr.sid}`, radioReference: rr.sid },
+    source: { directory: "", id: `rr-${rr.sid}`, rev: 0, url: systemPage(rr.sid), radioReference: rr.sid },
     system: { name: rr.name || undefined, shortName: rr.name || `rr-${rr.sid}`, radioReference: { sid: rr.sid }, ...(rr.nxdnType ? { nxdnType: rr.nxdnType } : {}), sites },
     talkgroupsCsv: "",
     talkgroups: rr.talkgroups,
@@ -375,13 +377,13 @@ export function openImport(bundle: Bundle, sites?: number[]): void {
 export async function openImportUrl(url: string): Promise<void> {
   setPending({ state: "loading", url });
   try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(r.status === 404 ? "The directory has no such system." : `The directory answered HTTP ${r.status}.`);
-    const b = parseBundle(await r.json());
+    const got = await askTrp<unknown>(url, "The directory lookup failed");
+    if (got === null) throw new Error("The directory has no such system.");
+    const b = parseBundle(got);
     if (!b) throw new Error("That isn't a system from the directory.");
     setPending({ state: "ready", bundle: b });
   } catch (e) {
-    setPending({ state: "failed", why: `Couldn't get it from the directory: ${e instanceof Error ? e.message : String(e)}` });
+    setPending({ state: "failed", why: (e as Error).message });
   }
 }
 
@@ -615,8 +617,13 @@ function Near(props: { b: Bundle; onPick: (sites: number[]) => void }) {
   const [within, setWithin] = useState(40);
   const [note, setNote] = useState<React.ReactNode>(null);
   const pick = async () => {
-    const at = (await findPlaces(q.trim()))[0];
-    if (!at) return setNote("No such place (or the directory couldn't be reached)");
+    let at: Place | undefined;
+    try {
+      [at] = await findPlaces(trpBase(snapshot().config), q.trim());
+    } catch (e) {
+      return setNote((e as Error).message);
+    }
+    if (!at) return setNote("No such place");
     const locs = props.b.locations ?? [];
     const near = props.b.system.sites.map((_, k) => k).filter((k) => locs[k] && miles([at.lat, at.lon], locs[k]!) <= within);
     props.onPick(near);

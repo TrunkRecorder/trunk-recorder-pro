@@ -714,9 +714,10 @@ impl Stats {
     /// a call's system's short name and (by its site's number) site name.
     /// `decode_sites`: a system's sites' and patches' detail (by short name).
     /// `sources`: what the session knows of each source ([`SourceFacts`], the
-    /// meters' figures filled in here), asked only when it ticks.
+    /// meters' figures filled in here), and `updates`, the systems' background updates that keep
+    /// failing ([`problems::update`]), each asked only when it ticks.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, now_ms: f64, load: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, out: &mut Vec<Output>) {
+    pub fn tick(&mut self, now_ms: f64, load: f64, engine: &Engine, site_names: &dyn Fn(u16, Option<u16>) -> (String, String), decode_sites: DecodeSites, sources: &dyn Fn() -> Vec<SourceFacts>, updates: &dyn Fn() -> Vec<problems::Problem>, out: &mut Vec<Output>) {
         if self.last_tick_ms.is_some_and(|t| now_ms - t < TICK_MS) {
             return;
         }
@@ -763,7 +764,7 @@ impl Stats {
         self.agg.gauge("day/airS", self.day.air_s);
         self.agg.gauge("day/audioBytes", self.day.audio_bytes as f64);
         self.coverage(&status);
-        self.judge(engine, &status, sources(), out);
+        self.judge(engine, &status, sources(), updates(), out);
         out.push(Output::Message(ToClient::Stats { t: (self.now * 10.0).round() / 10.0, values: self.agg.values_json(), problems: self.problems.problems().to_vec() }));
         self.details(engine, site_names, decode_sites, out);
     }
@@ -818,8 +819,8 @@ impl Stats {
     }
 
     /// This second's problems ([`crate::problems`]): each source's (`sources`, the meters'
-    /// figures filled in), each site's and each system's; and the events the list's edges are.
-    fn judge(&mut self, engine: &Engine, status: &trunk_core::trunk::Status, mut sources: Vec<SourceFacts>, out: &mut Vec<Output>) {
+    /// figures filled in), each site's and each system's (`updates` with them); and the events the list's edges are.
+    fn judge(&mut self, engine: &Engine, status: &trunk_core::trunk::Status, mut sources: Vec<SourceFacts>, updates: Vec<problems::Problem>, out: &mut Vec<Output>) {
         let mut list = Vec::new();
         for (i, f) in sources.iter_mut().enumerate().take(self.keys.len()) {
             let get = |n: &str| self.keys[i].as_ref().and_then(|k| self.agg.get(&format!("{k}/{n}")));
@@ -881,6 +882,7 @@ impl Stats {
             });
             list.extend(problems::system(s.id, stopped_hz.collect(), no_recorder, no_source, self.now));
         }
+        list.extend(updates);
         let edges = self.problems.set(list, self.now);
         self.tell(edges, &systems, out);
     }
@@ -1111,7 +1113,7 @@ mod tests {
             st.set_now(t);
             st.agg.begin(t);
             st.agg.gauge(key, if locked { 1.0 } else { 0.0 });
-            st.judge(engine, &engine.status(), Vec::new(), &mut Vec::new());
+            st.judge(engine, &engine.status(), Vec::new(), Vec::new(), &mut Vec::new());
         }
         feed(st)
     }

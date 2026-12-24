@@ -320,6 +320,16 @@ matcher and one free-name helper in trunk-app, exported to the import dialog.
 - In the browser, three fetchers for the directory (`siteNames.ts:134`,
   `controller.ts:2182`, `directoryImport.tsx:363`). **R**
 
+**Done 2026-12-24 (step 5, with B10):** what was last taken is `Kind::RadioReference` in the store, by system id, pruned
+as a config is applied and at start; a failure keeps the last success beside it. `backoff::Every` serves all four askers
+(periods as they were; RadioReference's failures 5 min doubling to 6 h). The three commands and `updates` go by system id. One
+problem, `updateFailing` (SDK `What`, with `Service`), at `info` after 3 failures, for RadioReference and shares, control access
+only; `What::sort` is what makes two problems or episodes the same. `http.rs` is the one client; `radio/stream.rs` keeps its
+own (per-read limits, no overall one). In the page: `ask` for every question, `trpApi.ts` for trunkrecorder.pro (the
+browser build's license lookups and shares too), `rrLinks.ts`, `RrSystemPicker`, `RrLinked`. The scan save interval is
+`saving::SCAN_MS`, exported to the browser build. Left: `ListenFilter.system` (public API), by decision; `sharing`'s
+`status.share.error`, which everyone was already told.
+
 Proposed: `trunk-pro/src/http.rs` (`agent(timeout)`, `get`, `post`, one error
 wording). `Kind::RadioReference` in the store, and an `Every { every, retry: Backoff }`
 in `backoff.rs` for all four askers. The three commands take a `SystemId`. `ask` as the

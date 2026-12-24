@@ -1172,17 +1172,17 @@ pub enum Command {
     /// The RadioReference systems with System ID `sys_id` (P25's, SmartNet's; sent to
     /// RadioReference): answered with `radioReferenceFound`.
     RadioReferenceFind { id: u64, sys_id: u16 },
-    /// Link system `system` (its short name) to RadioReference system `sid`, and take its
+    /// Link system `system` to RadioReference system `sid`, and take its
     /// talkgroups (merged: what's typed in or loaded stays) and its sites' names (those
     /// without one given) now.
-    RadioReferenceUpdate { id: u64, system: String, sid: u32 },
+    RadioReferenceUpdate { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
     /// What [`Command::RadioReferenceUpdate`] would do, nothing linked or kept: answered with
     /// `radioReferencePreview`. An update within a few minutes takes what this one showed.
-    RadioReferencePreview { id: u64, system: String, sid: u32 },
-    /// Link conventional system `system` (its short name) to RadioReference subcategories
+    RadioReferencePreview { id: u64, system: trunk_core::trunk::SystemId, sid: u32 },
+    /// Link conventional system `system` to RadioReference subcategories
     /// `subcats` (a county's or agency's), and add their channels now (those it has already
     /// stay as they are).
-    RadioReferenceChannels { id: u64, system: String, subcats: Vec<u32> },
+    RadioReferenceChannels { id: u64, system: trunk_core::trunk::SystemId, subcats: Vec<u32> },
     /// RadioReference system `sid` as it has it (its kind, System IDs, sites, talkgroups), to
     /// add it: answered with `radioReferenceSystem`.
     RadioReferenceSystem { id: u64, sid: u32 },

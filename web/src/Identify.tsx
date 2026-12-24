@@ -8,10 +8,11 @@ import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { formatMhz, trpBase } from "./config.ts";
 import { fccKey, hzOf } from "./rules.ts";
-import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
+import { editFcc, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
 import { TableWrap } from "./scrollRow.tsx";
+import { findPlaces, type Place } from "./trpApi.ts";
 
 const LOCATION_KEY = "trp.surveyLocation";
 const RADIUS_KEY = "trp.surveyRadiusKm";
@@ -130,14 +131,17 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
   const [find, setFind] = useState("");
   const [found, setFound] = useState<Place[] | null>(null);
   const [finding, setFinding] = useState(false);
+  const [notFound, setNotFound] = useState<string | null>(null);
   const search = async () => {
     setFound(null);
+    setNotFound(null);
     const p = parseLatLon(find);
     if (p) return onChange({ ...w, text: fmt(p.lat, p.lon) });
     if (find.trim().length < 3) return;
     setFinding(true);
-    const places = await findPlaces(find.trim());
+    const places = await findPlaces(base, find.trim()).catch((e: Error) => void setNotFound(e.message));
     setFinding(false);
+    if (!places) return;
     if (places.length === 1) onChange({ ...w, text: fmt(places[0].lat, places[0].lon) });
     else setFound(places);
   };
@@ -167,6 +171,7 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
           {finding ? "Finding…" : "Find"}
         </button>
       </form>
+      {notFound && <p className="warn small">{notFound}</p>}
       {found && (
         <div className="row small">
           {!found.length && <span className="muted">No place by that name. Try "City, ST" or a ZIP code.</span>}

@@ -53,6 +53,9 @@ pub const UNDER_USUAL: f64 = 0.6;
 pub const USUAL_MIN: f64 = 5.0;
 /// A system that lost a call for want of a recorder or a source is missing calls this long after, s.
 pub const MISSED_S: f64 = 300.0;
+/// An update in the background "keeps failing" once it has failed this many times in a row: one blip
+/// isn't told.
+pub const UPDATE_FAILURES: u32 = 3;
 /// A disk with less than this free, %: a warning, then an error.
 pub const DISK_LOW_PCT: f64 = 10.0;
 pub const DISK_FULL_PCT: f64 = 5.0;
@@ -96,7 +99,7 @@ pub const THRESHOLDS: &[(&str, f64)] = &[
 ];
 
 /// What a problem is about, its kind and the problem: the SDK's, as plugins are told them.
-pub use trunk_recorder_plugin::{About, Problem, What};
+pub use trunk_recorder_plugin::{About, Problem, Service, What};
 
 /// A problem about `about`, as a judge has it (`since` is [`List::set`]'s to set).
 fn problem(about: &About, (level, what): (Level, What)) -> Problem {
@@ -299,6 +302,13 @@ pub fn system(id: SystemId, stopped_hz: Vec<f64>, no_recorder: Option<f64>, no_s
         out.push(problem(&about, (Level::Warning, What::OutOfBand)));
     }
     out
+}
+
+/// A system's update in the background with `service` that failed `failures` times in a row, the last
+/// with `error`: a problem once it keeps failing ([`UPDATE_FAILURES`]). Only told: recording goes on
+/// without it, and it's tried again by itself.
+pub fn update(id: SystemId, service: Service, failures: u32, error: &str) -> Option<Problem> {
+    (failures >= UPDATE_FAILURES).then(|| problem(&About::System(id.0), (Level::Info, What::UpdateFailing { service, error: error.into() })))
 }
 
 // ───────────────────────────── the computer's ─────────────────────────────

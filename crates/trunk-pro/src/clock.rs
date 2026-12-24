@@ -19,6 +19,8 @@ use std::net::{ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use trunk_app::backoff::{Backoff, Every};
+
 /// The time now, Unix seconds.
 pub fn unix_s() -> f64 {
     unix_s_of(SystemTime::now())
@@ -49,10 +51,9 @@ const RADIO_SANE_MS: f64 = 600_000.0;
 /// A wall clock jump of this much or more between two looks is a step.
 const STEP_MS: f64 = 500.0;
 /// How often the time server is asked (a public pool asks for no more than
-/// every minute or so), how soon again after it didn't answer, and how often
-/// the OS's time service is asked what it follows.
-const TIME_EVERY: Duration = Duration::from_secs(15 * 60);
-const TIME_RETRY: Duration = Duration::from_secs(2 * 60);
+/// every minute or so), and how often the OS's time service is asked what it
+/// follows.
+const TIME: Every = Every::new(Duration::from_secs(15 * 60), Backoff::fixed(Duration::from_secs(2 * 60)));
 const SERVICE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// A radio system's clock against the recording's, as the session hears it.
@@ -235,6 +236,7 @@ impl Clock {
         let _ = std::thread::Builder::new().name("clock".into()).spawn(move || {
             let (mut next_time, mut next_service) = (Instant::now(), Instant::now());
             let mut asked: Option<String> = None;
+            let mut time = TIME;
             loop {
                 let server = server();
                 if server != asked {
@@ -244,7 +246,7 @@ impl Clock {
                 }
                 if let Some(s) = server.as_deref().filter(|_| Instant::now() >= next_time) {
                     let ok = me.measure(s);
-                    next_time = Instant::now() + if ok { TIME_EVERY } else { TIME_RETRY };
+                    next_time = Instant::now() + time.asked(ok);
                 }
                 if Instant::now() >= next_service {
                     let service = service();

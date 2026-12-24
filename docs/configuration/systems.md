@@ -146,8 +146,8 @@ folder as `directory-recorder-id`; the browser build keeps its own).
 
 It first shares after the system has been decoded for 5 minutes, then again when it hears a talkgroup or
 voice channel it hadn't (at most once an hour), and otherwise once a day. A failed share is tried again
-later, waiting longer each time (up to 6 hours). Setup shows when it last shared, or why it couldn't, with
-a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
+later, waiting longer each time (up to 6 hours). Setup shows when it last shared, or why it couldn't (the Events
+page too, after 3 failures in a row), with a link to the system's page in the directory. The directory's answer is kept as `directory` and each site's
 `directoryId`, so later shares, and other recorders hearing other sites, build the same record.
 
 ## RadioReference
@@ -169,7 +169,9 @@ subcategories instead ([Conventional](conventional.md#radioreference)).
 3. It shows what would change: each talkgroup added, renamed, kept as yours and removed, and the sites
    named. Nothing is saved until you press **Take talkgroups** there.
 4. **Update now** takes them again, showing the changes first. **Keep updated** does it once a day,
-   without asking.
+   without asking. One that fails (RadioReference down, your premium expired) is tried again after 5 minutes,
+   waiting longer each time (up to 6 hours); the card says why, and after 3 failures in a row the Events page does.
+   Sign in again to have it tried at once. Until it works, your talkgroups stay as they were.
 5. **Add sites…** lists the system's sites on RadioReference: tick the ones to add. Those you have are
    marked; ticked, one gets the channels it lacks: the frequencies RadioReference marks as control
    channels as control channels, the others as voice channels. A site none of whose frequencies is marked a control

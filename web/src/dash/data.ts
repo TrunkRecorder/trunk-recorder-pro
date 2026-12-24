@@ -278,8 +278,9 @@ export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | st
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
 
-/** Whether two problems are the same one: about the same thing, of the same kind (their figures may differ). */
+/** Whether two problems are the same one: about the same thing, of the same kind, the same service's (their figures may differ). */
 export function sameProblem(a: Problem, b: Problem): boolean {
+  if (a.what.kind === "updateFailing" && b.what.kind === "updateFailing" && a.what.service !== b.what.service) return false;
   return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
 }
 
@@ -388,6 +389,8 @@ export function problemText(s: AppState, p: Problem): string {
       return `${pct((100 * w.failed) / w.tries)} of calls failed`;
     case "callsUnreported":
       return `${w.calls.toLocaleString()} ${w.calls === 1 ? "call" : "calls"} not reported on: an update may fix it`;
+    case "updateFailing":
+      return `${w.service === "directory" ? "Sharing with the directory" : "Updates from RadioReference"} keep${w.service === "directory" ? "s" : ""} failing: ${w.error}`;
   }
 }
 

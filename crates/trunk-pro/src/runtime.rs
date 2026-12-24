@@ -114,6 +114,11 @@ impl Out {
                 Some(listen) => Out::Split { full: json(m), listen: json(&ToClient::MonitorEvent(listen)) },
                 None => Out::Control(json(m)),
             },
+            // (Each second: made twice only when there's something of theirs in it.)
+            ToClient::Stats { t, values, problems } => match crate::access::view::listen_stats(problems) {
+                Some(problems) => Out::Split { full: json(m), listen: json(&ToClient::Stats { t: *t, values: values.clone(), problems }) },
+                None => Out::Text(json(m)),
+            },
             _ if m.audience() == Audience::Control => Out::Control(json(m)),
             _ => Out::Text(json(m)),
         }
@@ -240,6 +245,8 @@ pub struct Ctx {
     pub tune: crate::tune::Slot,
     /// What plugins make of calls, on its way to the call each is of ([`crate::products`]).
     pub products: crate::products::Products,
+    /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
+    pub radioreference: crate::radioreference::Updates,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }

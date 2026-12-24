@@ -9092,6 +9092,31 @@
             "calls"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "updateFailing"
+            },
+            "service": {
+              "type": "string",
+              "enum": [
+                "radioReference",
+                "directory"
+              ]
+            },
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "service",
+            "error"
+          ],
+          "additionalProperties": false
         }
       ],
       "description": "A problem's kind and its figures (crates/trunk-app/src/problems.rs `What`)."
@@ -9695,10 +9720,15 @@
         },
         "at": {
           "type": "number",
-          "description": "When (Unix s)."
+          "description": "When it was last tried (Unix s)."
+        },
+        "succeededAt": {
+          "type": "number",
+          "description": "When it was last taken (Unix s; 0: never): `at`, unless that one failed."
         },
         "merged": {
-          "$ref": "#/definitions/MergedRows"
+          "$ref": "#/definitions/MergedRows",
+          "description": "What it did when it was last taken."
         },
         "sitesNamed": {
           "type": "number",
@@ -9706,17 +9736,18 @@
         },
         "error": {
           "type": "string",
-          "description": "Why it didn't (the list is as it was)."
+          "description": "Why the last try didn't (the list is as it was)."
         }
       },
       "required": [
         "sid",
         "at",
+        "succeededAt",
         "merged",
         "sitesNamed"
       ],
       "additionalProperties": false,
-      "description": "How a system's last update from RadioReference went."
+      "description": "What a system has taken from RadioReference, and how its last try went."
     },
     "RadioSummary": {
       "type": "object",
@@ -14216,7 +14247,7 @@
               "type": "number"
             },
             "system": {
-              "type": "string"
+              "type": "number"
             },
             "sid": {
               "type": "number"
@@ -14241,7 +14272,7 @@
               "type": "number"
             },
             "system": {
-              "type": "string"
+              "type": "number"
             },
             "sid": {
               "type": "number"
@@ -14266,7 +14297,7 @@
               "type": "number"
             },
             "system": {
-              "type": "string"
+              "type": "number"
             },
             "subcats": {
               "type": "array",

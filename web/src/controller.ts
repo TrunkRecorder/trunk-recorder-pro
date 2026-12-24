@@ -645,14 +645,6 @@ function take(m: FromRecorder): void {
     case "surveySpectrum":
       set({ surveySpectrum: m });
       break;
-    case "licenseResult":
-      licenseWaiting.get(m.id)?.({ results: m.results, error: m.error });
-      licenseWaiting.delete(m.id);
-      break;
-    case "callSignResult":
-      callSignWaiting.get(m.id)?.({ results: m.results, error: m.error });
-      callSignWaiting.delete(m.id);
-      break;
     case "sourceProfile": {
       const { type: _, ...profile } = m;
       set({ profile, profiling: null });
@@ -669,22 +661,6 @@ function take(m: FromRecorder): void {
       set({ radioReference: status });
       break;
     }
-    case "radioReferenceFound":
-      rrFound.get(m.id)?.({ systems: m.systems, error: m.error });
-      rrFound.delete(m.id);
-      break;
-    case "radioReferenceDone":
-      rrDone.get(m.id)?.(m.error);
-      rrDone.delete(m.id);
-      break;
-    case "radioReferencePreview":
-      rrPreview.get(m.id)?.({ preview: m.preview, error: m.error });
-      rrPreview.delete(m.id);
-      break;
-    case "radioReferenceSystem":
-      rrSystem.get(m.id)?.({ system: m.system, error: m.error });
-      rrSystem.delete(m.id);
-      break;
     case "trConfig":
       set({ trConfig: m });
       break;
@@ -744,7 +720,13 @@ function take(m: FromRecorder): void {
     case "dataDeleted":
     case "dataCompacted":
     case "tokenCreated":
-    case "pluginActionResult": {
+    case "pluginActionResult":
+    case "licenseResult":
+    case "callSignResult":
+    case "radioReferenceFound":
+    case "radioReferenceDone":
+    case "radioReferencePreview":
+    case "radioReferenceSystem": {
       const r = pending.get(m.id);
       pending.delete(m.id);
       r?.(m);
@@ -828,13 +810,22 @@ const pending = new Map<number, (m: FromRecorder) => void>();
 
 function ask<T extends FromRecorder>(msg: ToRecorder & { id: number }, waitMs = 20_000): Promise<T> {
   return new Promise((resolve) => {
-    pending.set(msg.id, (m) => resolve(m as T));
-    transport.send(msg);
     // Never answered (the connection dropped): let it go.
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (pending.delete(msg.id)) resolve({ type: "error", message: "no answer" } as unknown as T);
     }, waitMs);
+    pending.set(msg.id, (m) => {
+      clearTimeout(timer);
+      resolve(m as T);
+    });
+    transport.send(msg);
   });
+}
+
+/** [`ask`], of what's answered with its own `error`: the answer, or `none` (why there's none, with nothing in it). */
+async function askOr<T extends { error: string | null }>(msg: ToRecorder & { id: number }, waitMs: number, none: T): Promise<T> {
+  const { type, id: _, ...got } = await ask<FromRecorder & { id: number }>(msg, waitMs);
+  return type === ("error" as string) ? none : (got as unknown as T);
 }
 
 export type StatsResult = Extract<FromRecorder, { type: "statsResult" }>;
@@ -2063,124 +2054,57 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
-/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
-function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
-  setTimeout(() => {
-    const answer = waiting.get(id);
-    waiting.delete(id);
-    answer?.(none);
-  }, 30_000);
-}
+const NO_ANSWER = "No answer from the recorder.";
+const NO_LOOKUP = "No answer from the license lookup.";
+/** What the recorder asks RadioReference can take minutes (a big system, several requests of it). */
+const RR_WAIT_MS = 300_000;
 
-let rrIds = 0;
-const rrFound = new Map<number, (r: { systems: RadioReferenceFoundSystem[]; error: string | null }) => void>();
-const rrDone = new Map<number, (error: string | null) => void>();
-const rrPreview = new Map<number, (r: { preview: RadioReferencePreview | null; error: string | null }) => void>();
-const rrSystem = new Map<number, (r: { system: RadioReferenceSystem | null; error: string | null }) => void>();
-
-/** Wait in `waiting` for the answer to `id`, or `none` after `ms` (the recorder went away): the wait ends with either. */
-function answerTo<T>(waiting: Map<number, (r: T) => void>, id: number, none: T, ms: number): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      waiting.delete(id);
-      resolve(none);
-    }, ms);
-    waiting.set(id, (r) => {
-      clearTimeout(timer);
-      resolve(r);
-    });
-  });
-}
-
-/** Send a RadioReference command (of `id`) and wait for it to be done: null, or why not. Its requests can take a while. */
-function rrAsk(send: (id: number) => ToRecorder): Promise<string | null> {
-  const id = ++rrIds;
-  const done = answerTo<string | null>(rrDone, id, "No answer from the recorder.", 300_000);
-  transport.send(send(id));
-  return done;
-}
+/** Send a RadioReference command and wait for it to be done: null, or why not. */
+const rrDone = async (msg: ToRecorder & { id: number }): Promise<string | null> => (await askOr(msg, RR_WAIT_MS, { error: NO_ANSWER as string | null })).error;
 
 /** Sign in to RadioReference with your own premium login (and an app key, when the recorder has none): null, or why not. */
 export function radioReferenceSignIn(username: string, password: string, appKey = ""): Promise<string | null> {
-  return rrAsk((id) => ({ type: "radioReferenceSignIn", id, username, password, ...(appKey ? { appKey } : {}) }));
+  return rrDone({ type: "radioReferenceSignIn", id: nextId++, username, password, ...(appKey ? { appKey } : {}) });
 }
 
 /** Forget the RadioReference login. */
 export function radioReferenceSignOut(): Promise<string | null> {
-  return rrAsk((id) => ({ type: "radioReferenceSignOut", id }));
+  return rrDone({ type: "radioReferenceSignOut", id: nextId++ });
 }
 
-/** What radioReferenceUpdate would do to system `system`, nothing kept. */
-export function radioReferencePreview(system: string, sid: number): Promise<{ preview: RadioReferencePreview | null; error: string | null }> {
-  const id = ++rrIds;
-  const got = answerTo(rrPreview, id, { preview: null, error: "No answer from the recorder." }, 300_000);
-  transport.send({ type: "radioReferencePreview", id, system, sid });
-  return got;
+/** What radioReferenceUpdate would do to system `system` (its id), nothing kept. */
+export function radioReferencePreview(system: number, sid: number): Promise<{ preview: RadioReferencePreview | null; error: string | null }> {
+  return askOr({ type: "radioReferencePreview", id: nextId++, system, sid }, RR_WAIT_MS, { preview: null, error: NO_ANSWER });
 }
 
-/** Link system `system` to RadioReference system `sid` and take its talkgroups and sites' names now: null, or why not. */
-export function radioReferenceUpdate(system: string, sid: number): Promise<string | null> {
-  return rrAsk((id) => ({ type: "radioReferenceUpdate", id, system, sid }));
+/** Link system `system` (its id) to RadioReference system `sid` and take its talkgroups and sites' names now: null, or why not. */
+export function radioReferenceUpdate(system: number, sid: number): Promise<string | null> {
+  return rrDone({ type: "radioReferenceUpdate", id: nextId++, system, sid });
 }
 
-/** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now: null, or why not. */
-export function radioReferenceChannels(system: string, subcats: number[]): Promise<string | null> {
-  return rrAsk((id) => ({ type: "radioReferenceChannels", id, system, subcats }));
+/** Link conventional system `system` (its id) to RadioReference subcategories `subcats` and add their channels now: null, or why not. */
+export function radioReferenceChannels(system: number, subcats: number[]): Promise<string | null> {
+  return rrDone({ type: "radioReferenceChannels", id: nextId++, system, subcats });
 }
 
 /** The RadioReference systems with System ID `sysId`, asked by the recorder. */
 export function radioReferenceFind(sysId: number): Promise<{ systems: RadioReferenceFoundSystem[]; error: string | null }> {
-  const id = ++rrIds;
-  const found = answerTo(rrFound, id, { systems: [], error: "No answer from the recorder." }, 120_000);
-  transport.send({ type: "radioReferenceFind", id, sysId });
-  return found;
+  return askOr({ type: "radioReferenceFind", id: nextId++, sysId }, 120_000, { systems: [], error: NO_ANSWER });
 }
 
 /** RadioReference system `sid` (its kind, System IDs, sites, talkgroups), asked by the recorder, to add. */
 export function radioReferenceSystem(sid: number): Promise<{ system: RadioReferenceSystem | null; error: string | null }> {
-  const id = ++rrIds;
-  const got = answerTo(rrSystem, id, { system: null, error: "No answer from the recorder." }, 300_000);
-  transport.send({ type: "radioReferenceSystem", id, sid });
-  return got;
+  return askOr({ type: "radioReferenceSystem", id: nextId++, sid }, RR_WAIT_MS, { system: null, error: NO_ANSWER });
 }
-
-let licenseIds = 0;
-const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
 
 /** Who is licensed on `signals` within `radiusM` of (lat, lon): asked of trunkrecorder.pro, by the recorder. */
 export function lookupLicenses(lat: number, lon: number, radiusM: number, signals: LicenseSignal[]): Promise<{ results: LicenseResultRow[]; error: string | null }> {
-  const id = ++licenseIds;
-  return new Promise((resolve) => {
-    licenseWaiting.set(id, resolve);
-    // No answer (the recorder went away): say so rather than wait for ever.
-    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
-    transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
-  });
-}
-
-const callSignWaiting = new Map<number, (r: { results: CallSignHolder[]; error: string | null }) => void>();
-
-/** A place the directory's place search found: a city, or a ZIP code's. */
-export type Place = { name: string; state: string; lat: number; lon: number };
-
-/** Places by name ("Arlington, VA") or ZIP code: the directory's place search, asked by the browser (as its map is). None when it couldn't be reached. */
-export async function findPlaces(q: string): Promise<Place[]> {
-  try {
-    const r = (await (await fetch(`${trpBase(state.config)}/directory/api/v1/search?q=${encodeURIComponent(q)}`)).json()) as { places?: { kind: string; name: string; state: string; lat: number | null; lon: number | null }[] };
-    return (r.places ?? []).filter((x): x is typeof x & Place => x.kind !== "state" && x.lat != null && x.lon != null).map(({ name, state, lat, lon }) => ({ name, state, lat, lon }));
-  } catch {
-    return [];
-  }
+  return askOr({ type: "licenseQuery", id: nextId++, lat, lon, radiusM, signals }, 30_000, { results: [], error: NO_LOOKUP });
 }
 
 /** Who holds these call signs (heard on the air): asked of trunkrecorder.pro, by the recorder; no location. */
 export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSignHolder[]; error: string | null }> {
-  const id = ++licenseIds;
-  return new Promise((resolve) => {
-    callSignWaiting.set(id, resolve);
-    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
-    transport.send({ type: "callSignQuery", id, callSigns });
-  });
+  return askOr({ type: "callSignQuery", id: nextId++, callSigns }, 30_000, { results: [], error: NO_LOOKUP });
 }
 
 /** What to look licenses up for: the monitored system's control channels, then the signals found (not those ignored). */

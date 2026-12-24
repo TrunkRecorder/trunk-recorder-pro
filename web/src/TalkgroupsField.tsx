@@ -12,6 +12,7 @@ import { downloadText, mayReplaceNames, setNotice, setTalkgroups, setUnitNames, 
 import { Field, FileInput } from "./inputs.tsx";
 import { ORIGIN_SHORT, originCounts } from "./origins.ts";
 import type { Origin, OriginFrom, System, UnitName, UnitNames } from "./protocol.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
 import { unitNameOf, type TalkgroupFileReport, type UnitNamesFileReport } from "./rules.ts";
 import { isEncryptedMode, parseRadioReferencePaste, readTalkgroupFile, talkgroupFileText, type Talkgroup } from "./talkgroups.ts";
 import { isPattern, readUnitNamesFile, unitNamesFileText } from "./units.ts";
@@ -289,7 +290,7 @@ function RadioReferencePaste(props: { sys: TalkgroupsOf; replacing: number; onUs
       <div className="row">
         <span className="small">
           Paste the talkgroup tables from{" "}
-          <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+          <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
             RadioReference
           </a>
         </span>

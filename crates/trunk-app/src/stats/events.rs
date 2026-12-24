@@ -24,7 +24,7 @@ use trunk_core::metrics::Device;
 use trunk_core::trunk::SourceId;
 
 use super::ring::Ring;
-use crate::problems::{About, Edge, Level, Problem, What};
+use crate::problems::{About, Edge, Level, Problem, Service, What};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -199,8 +199,8 @@ pub const HEARD: [&str; 3] = ["tgFirstSeen", "unitFirstSeen", "tonePattern"];
 /// A problem that starts again this soon after it ended, s, as serious, is the same episode going on.
 pub const REOPEN_S: f64 = 900.0;
 
-/// What an episode is of: what its problem is about, and its kind.
-type EpisodeKey = (About, Discriminant<What>);
+/// What an episode is of: what its problem is about, and which it is ([`What::sort`]).
+type EpisodeKey = (About, (Discriminant<What>, Option<Service>));
 
 /// A problem's episode ([`EpisodeKey`]).
 struct Episode {
@@ -255,7 +255,7 @@ impl Monitor {
         let ring = if e.heard() { &mut self.air } else { &mut self.rest };
         if let Some((p, ends)) = e.problem() {
             self.episodes.retain(|_, ep| ep.ended.is_none_or(|end| t - end < REOPEN_S));
-            let key: EpisodeKey = (p.about.clone(), std::mem::discriminant(&p.what));
+            let key: EpisodeKey = (p.about.clone(), p.what.sort());
             let ep = match self.episodes.get_mut(&key) {
                 // Its end: the one it had (lately ended, it came back) goes.
                 Some(ep) if ends && ep.ended.is_none() => {
@@ -408,6 +408,17 @@ mod tests {
 
     fn gone(p: crate::problems::Problem) -> MonitorEvent {
         MonitorEvent::edge(Edge::Gone(p), Named::default())
+    }
+
+    /// A system's updates failing with two services are two episodes: one's end leaves the other's start.
+    #[test]
+    fn each_services_failing_is_an_episode() {
+        let mut m = Monitor::default();
+        let p = |service| Problem { about: About::System(1), level: Level::Info, what: What::UpdateFailing { service, error: String::new() }, since: 0.0 };
+        let a = m.emit(100.0, up(p(Service::Directory))).unwrap();
+        let b = m.emit(110.0, up(p(Service::RadioReference))).unwrap();
+        assert_ne!(a["episode"], b["episode"]);
+        assert_eq!(m.emit(120.0, gone(p(Service::Directory))).unwrap()["episode"], a["episode"]);
     }
 
     /// A problem's start and end are one episode; coming back soon after as serious, it goes on

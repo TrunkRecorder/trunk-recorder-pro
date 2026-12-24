@@ -4,11 +4,11 @@ import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, newConventional, newSoapy, newSystem } from "../config.ts";
+import { defaultConfig, newConventional, newSoapy, newSystem, normalizeSystem } from "../config.ts";
 import { setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
-import { coverage, dashSystems, highest, pageHealth, rangesFor, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
+import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
 import type { AdjacentSite, CallEntry, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
 import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
@@ -1268,6 +1268,22 @@ test("Events: the page lists every event kept, by system and kind, and Lately an
   assert.doesNotMatch(page, /Elsewhere/);
   setView("radio", "other");
   assert.doesNotMatch(text(renderToString(<RadioPage />)), /Control channel lost/, "not another system's");
+});
+
+test("Events: an update from a service that keeps failing is listed, and turns no light", () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ id: 1, shortName: "dcfd", type: "p25", controlChannelsHz: [855e6] })];
+  running(c, []);
+  const failing = (service: "directory" | "radioReference") => problem("system", 1, "info", { kind: "updateFailing", service, error: "HTTP 500" });
+  problems();
+  const light = pageHealth(snapshot()).radio.level;
+  problems(failing("directory"), failing("radioReference"));
+  assert.equal(pageHealth(snapshot()).radio.level, light, "a suggestion, not a warning");
+  assert.ok(!sameProblem(failing("directory"), failing("radioReference")), "each service's is its own");
+  assert.ok(sameProblem(failing("directory"), failing("directory")));
+  const told = eventText({ type: "monitorEvent", t: 0, level: "info", kind: "problem", problem: failing("radioReference"), system: "dcfd" });
+  assert.equal(told, "dcfd: Updates from RadioReference keep failing: HTTP 500");
+  assert.equal(problemText(snapshot(), failing("directory")), "Sharing with the directory keeps failing: HTTP 500");
 });
 
 test("Events: the browser keeps the newest of the heard and of the rest, each as many as the recorder", () => {

@@ -25,7 +25,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
-use trunk_core::trunk::{Call, OriginKind, SiteStatus, Talkgroup, Talkgroups};
+use trunk_core::trunk::{Call, OriginKind, SiteStatus, SystemId, Talkgroup, Talkgroups};
+use crate::problems::{Problem, Service};
 
 use crate::backoff::Backoff;
 use crate::config::{FccFrom, System};
@@ -283,6 +284,15 @@ impl Ledger {
         json!({ "state": state, "lastShared": if e.last_ms > 0.0 { Some(e.last_ms) } else { None }, "error": e.error })
     }
 
+    /// The shares of `systems` (id, short name) that keep failing ([`crate::problems::update`]).
+    pub fn problems<'a>(&self, systems: impl IntoIterator<Item = (SystemId, &'a str)>) -> Vec<Problem> {
+        let failing = |(id, name): (SystemId, &str)| {
+            let e = self.systems.get(name)?;
+            crate::problems::update(id, Service::Directory, e.retry?.0.failures(), e.error.as_deref()?)
+        };
+        systems.into_iter().filter_map(failing).collect()
+    }
+
     pub fn evidence(&self, short_name: &str) -> Option<&Evidence> {
         self.systems.get(short_name)
     }
@@ -521,6 +531,7 @@ mod tests {
         granted(&mut l, &grant(Some(0), 101, 851_000_000, false));
         let t = NOW + 10.0 * MIN;
         l.sent("dcfd");
+        let told = |l: &Ledger| l.problems([(SystemId(4), "dcfd"), (SystemId(5), "other")]);
         l.done("dcfd", t, Err("down".into()));
         assert_eq!(l.status_json("dcfd")["error"], "down");
         assert!(!l.due("dcfd", t + 4.0 * MIN));
@@ -528,10 +539,15 @@ mod tests {
         l.done("dcfd", t + 5.0 * MIN, Err("down".into()));
         assert!(!l.due("dcfd", t + 14.0 * MIN), "twice as long");
         assert!(l.due("dcfd", t + 15.0 * MIN));
+        assert_eq!(told(&l), vec![], "a blip or two isn't told");
+        l.done("dcfd", t + 15.0 * MIN, Err("HTTP 500".into()));
+        assert_eq!(told(&l), vec![Problem { about: crate::problems::About::System(4), level: crate::problems::Level::Info, what: crate::problems::What::UpdateFailing { service: Service::Directory, error: "HTTP 500".into() }, since: 0.0 }]);
         for _ in 0..10 {
             l.done("dcfd", t, Err("down".into()));
         }
         assert!(l.due("dcfd", t + 6.0 * 60.0 * MIN), "never longer than its cap");
+        l.done("dcfd", t, Ok(None));
+        assert_eq!(told(&l), vec![], "taken: gone");
     }
 
     #[test]

@@ -1518,7 +1518,9 @@ impl Session {
                 (cfg.short_name_of(system).unwrap_or("conv").to_string(), site.and_then(|s| sites.get(s as usize)).map_or(String::new(), |s| s.1.clone()))
             };
             let facts = || source_facts(cfg, engine, stats, now_ms / 1000.0);
-            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, out);
+            let share = &self.share;
+            let updates = || share.problems(cfg.systems.iter().map(|s| (s.id, s.short_name.as_str())));
+            self.meas.tick(now_ms, load, engine, &names, decode_sites, &facts, &updates, out);
         }
         if now_ms - self.last_status_ms >= 500.0 {
             self.last_status_ms = now_ms;
@@ -4016,6 +4018,45 @@ mod tone_tests {
         assert_eq!((&status["sources"][1]["key"], &status["sources"][1]["device"]), (&json!("src/rtlsdr-00000300"), &json!({ "kind": "rtlsdr", "serial": "00000300" })));
     }
 
+    /// A share that keeps failing is a problem of its system's in the `stats` message, a suggestion, and an
+    /// event; taken, it's gone.
+    #[test]
+    fn a_share_that_keeps_failing_is_its_systems_problem() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 855000000, "rateHz": 2400000 }],
+            "systems": [{ "id": 4, "shortName": "dcfd", "type": "p25", "enabled": true, "share": true, "sites": [{ "enabled": true, "controlChannelsHz": [855200000] }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let mut t = 1.75e12;
+        let mut told = |s: &mut Session| {
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                t += 1000.0;
+                s.poll(t, &mut out);
+            }
+            let (mut now, mut events) = (Value::Null, Vec::new());
+            for m in out.iter().filter_map(|o| if let Output::Message(m) = o { Some(m) } else { None }) {
+                match m {
+                    ToClient::Stats { problems, .. } => now = json!(problems.iter().filter(|p| p.what.kind() == "updateFailing").collect::<Vec<_>>()),
+                    ToClient::MonitorEvent(b) if b["problem"]["what"]["kind"] == "updateFailing" => events.push(format!("{} {}", b["kind"].as_str().unwrap(), b["system"].as_str().unwrap())),
+                    _ => {}
+                }
+            }
+            (now, events)
+        };
+        for _ in 0..2 {
+            s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        }
+        assert_eq!(told(&mut s), (json!([]), vec![]));
+        s.share_done("dcfd", 1.75e12, Err("HTTP 500".into()));
+        let (now, events) = told(&mut s);
+        assert_eq!((&now[0]["about"], &now[0]["level"], &now[0]["what"]), (&json!({ "of": "system", "id": 4 }), &json!("info"), &json!({ "kind": "updateFailing", "service": "directory", "error": "HTTP 500" })));
+        assert_eq!(events, ["problem dcfd"]);
+        s.share_done("dcfd", 1.75e12, Ok(None));
+        assert_eq!(told(&mut s), (json!([]), vec!["problemGone dcfd".to_string()]));
+    }
+
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
     /// ±3 counts) has its `gainLow` problem after a minute, an event once it's news; turned up, it
     /// goes. Clipping is still its own. A gain the tuner vouches for is neither.
@@ -4040,7 +4081,7 @@ mod tone_tests {
                 s.meas.set_now(t / 1000.0);
                 let mut out = Vec::new();
                 let facts = source_facts(&s.cfg, &s.engine, &s.stats, t / 1000.0);
-                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &mut out);
+                s.meas.tick(t, 0.0, &s.engine, &|_, _| (String::new(), String::new()), decode_sites, &|| facts.clone(), &Vec::new, &mut out);
                 kinds.extend(out.iter().filter_map(|o| match o {
                     Output::Message(ToClient::MonitorEvent(b)) => Some((format!("{}:{}", b["kind"].as_str().unwrap_or(""), b["problem"]["what"]["kind"].as_str().unwrap_or("")), b["problem"]["what"].get("peakDb").cloned())),
                     _ => None,

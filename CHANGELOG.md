@@ -29,7 +29,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
   (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
   System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
-  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily.
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily, and
+  sooner after a failure.
   A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
   is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
   **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
@@ -38,6 +39,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
   the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
   tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
+- **The Events page says when a background update keeps failing**: a system's **Keep updated** from RadioReference (an
+  expired premium login, say) or its share with the directory, after 3 failures in a row, with the reason. It's a
+  suggestion: no light turns, and it goes when the next one works. API: the problem `updateFailing`, for control access.
 - **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
   sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
   66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on

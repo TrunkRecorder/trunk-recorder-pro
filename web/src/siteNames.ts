@@ -9,6 +9,7 @@ import { directoryOrigin, editedNow, fromNow } from "./origins.ts";
 import type { Config, SiteIdentity, SiteName, System } from "./protocol.ts";
 import { mayName, siteAgrees } from "./rules.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
+import { askDirectoryApi } from "./trpApi.ts";
 
 /** What the directory keeps of a name, and the longest one taken. */
 export const SITE_NAME_MAX = 64;
@@ -123,12 +124,7 @@ export const canLookUp = (type: SystemKind, id: SiteIdentity): boolean => type =
  * Throws when the directory can't be asked.
  */
 export async function askDirectory(base: string, sites: { identity: SiteIdentity; freqHz?: number }[], linked?: string, get: typeof fetch = fetch): Promise<SiteName[]> {
-  const json = async <T,>(path: string): Promise<T | null> => {
-    const r = await get(`${base}/directory/api/v1${path}`);
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(r.status === 429 ? "Too many lookups for now: try again in a minute." : `The directory answered HTTP ${r.status}.`);
-    return (await r.json()) as T;
-  };
+  const json = <T,>(path: string) => askDirectoryApi<T>(base, path, get);
   const bySystem = new Map<string, typeof sites>();
   for (const x of sites.filter((y) => canLookUp("p25", y.identity))) {
     const key = `${x.identity.wacn!.toString(16)}.${x.identity.sysId!.toString(16)}`;

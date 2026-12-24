@@ -16,6 +16,10 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 `denoiseDb` set (its system's recording, or its conventional channel's). They are as long as each other, so positions in the call's JSON fit both. Nothing to change; take the
 WAV (`"wav"` in `audio_formats`) if yours needs the audio as it was received.
 
+**`status` problems have a new kind, `What::UpdateFailing { service, error }`** (`service`: `Service::RadioReference` or
+`Service::Directory`), at `Level::Info`: a system's update in the background keeps failing. A plugin built with an earlier SDK reads
+it as `What::Other`. Nothing to change, unless yours matches every `What` with no `_` arm.
+
 ### Interfaces and apps
 
 **The `quit` message is gone: a connection's close code says why it closed.** Every close by the recorder has a code
@@ -35,6 +39,15 @@ and a reason.
   ([why a connection closed](../api/README.md#why-a-connection-closed)).
 - The `quit` command, which stops the recorder, is as it was.
 
+**A new kind of problem: `updateFailing`.** `{ "kind": "updateFailing", "service": "radioReference" | "directory",
+"error": "…" }`, about a system: what the recorder does for it in the background with that service (its daily update from
+RadioReference, its share with the directory) has failed 3 times in a row or more. It comes and goes as every problem does
+(`stats` and `host` `problems`, `GET /api/v1/problems`, `problem` / `problemGone` events).
+
+- Its level is always `info`: list it, but don't turn a light or count a warning for it, as for `gainLow`.
+- One system can have both services' at once: tell two apart by `service` too, not by `about` and `kind` alone.
+- Control access only: a listen-only connection isn't sent it.
+
 **New messages and fields (optional).** Nothing has to change for them.
 
 - `sources[].downS` in `status`: since when a source is down (it failed, and has sent nothing since), Unix seconds;
@@ -43,7 +56,7 @@ and a reason.
   connecting and when it changes; and the commands `radioReferenceSignIn`, `radioReferenceSignOut`,
   `radioReferenceFind`, `radioReferenceUpdate`, `radioReferencePreview`, `radioReferenceChannels` and
   `radioReferenceSystem`, answered by `radioReferenceDone`, `radioReferenceFound`, `radioReferencePreview` and
-  `radioReferenceSystem` with the `id` you sent. In the config: a system's `radioReference`, a site's
+  `radioReferenceSystem` with the `id` you sent. `system` in them is a system's `id`, and so are the keys of the status' `updates`. In the config: a system's `radioReference`, a site's
   `nameOrigin`. A preview's `sites` are `{ site, was, name }`, `site` the site's `id`.
 
 **A site's name says where it came from.** New config fields, both optional: a site's `nameOrigin` and a `siteNames`

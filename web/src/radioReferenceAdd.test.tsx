@@ -238,9 +238,9 @@ test("an update shown first: asked with nothing saved, each talkgroup added, ren
   const c = { ...defaultConfig(), systems: [normalizeSystem({ shortName: "dcfd", type: "p25", controlChannelsHz: [851e6], radioReference: { sid: 6999 } } as never)] };
   const sent = connected(c, { appKey: true, account: { username: "luke", premiumUntil: "" }, updates: {} });
   assert.match(page(<RadioReferenceTrunked sys={snapshot().config!.systems[0]} i={0} />), /Update now[\s\S]*Add sites…/);
-  const got = radioReferencePreview("dcfd", 6999);
+  const got = radioReferencePreview(4, 6999);
   const m = sent.find((x) => x.type === "radioReferencePreview");
-  assert.ok(m && m.type === "radioReferencePreview" && m.system === "dcfd" && m.sid === 6999);
+  assert.ok(m && m.type === "radioReferencePreview" && m.system === 4 && m.sid === 6999);
   transport.onMessage({ type: "radioReferencePreview", id: m.id, preview: p, error: null });
   assert.deepEqual((await got).preview, p);
   assert.ok(!sent.some((x) => x.type === "setTalkgroups" || x.type === "radioReferenceUpdate"), "nothing saved");

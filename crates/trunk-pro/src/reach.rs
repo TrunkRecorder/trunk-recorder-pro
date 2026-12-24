@@ -308,7 +308,7 @@ pub fn look(port: u16, on_tailnet: bool) -> Found {
         }
     }
     for m in CLOUDFLARED_METRICS {
-        let get = |path: &str| crate::store::get(&format!("http://127.0.0.1:{m}{path}"), 1 << 20, Duration::from_secs(2)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let get = |path: &str| crate::http::get(&format!("http://127.0.0.1:{m}{path}"), 1 << 20, Duration::from_secs(2)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         // (Something else on the port answers /config with no ingress: nothing.)
         if let Some(config) = get("/config") {
             let quick = get("/quicktunnel");

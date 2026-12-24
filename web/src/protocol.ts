@@ -372,22 +372,25 @@ export interface RadioReferencePreview {
   sites: { site: number; was: string; name: string }[];
 }
 
-/** How a system's last update from RadioReference went. */
+/** What a system has taken from RadioReference, and how its last try went. */
 export interface RadioReferenceUpdated {
   /** The trunked system taken from (0: a conventional system's, from `subcats`). */
   sid: number;
   /** The subcategories a conventional system's channels came from. */
   subcats?: number[];
-  /** When (Unix s). */
+  /** When it was last tried (Unix s). */
   at: number;
+  /** When it was last taken (Unix s; 0: never): `at`, unless that one failed. */
+  succeededAt: number;
+  /** What it did when it was last taken. */
   merged: MergedRows;
   /** Sites given RadioReference's names. */
   sitesNamed: number;
-  /** Why it didn't (the list is as it was). */
+  /** Why the last try didn't (the list is as it was). */
   error?: string;
 }
 
-/** RadioReference as the recorder has it: the login's account (absent: signed out), whether this build has an app key (else signing in takes one), each linked system's last update by short name. */
+/** RadioReference as the recorder has it: the login's account (absent: signed out), whether this build has an app key (else signing in takes one), each linked system's last update by the system's `id`. */
 export interface RadioReferenceStatus {
   account?: RadioReferenceAccount;
   appKey: boolean;
@@ -2521,7 +2524,9 @@ export type ProblemWhat =
   | { kind: "pluginState"; message: string }
   /** A plugin failed more than 5% of its last hour's calls (10 or more). */
   | { kind: "callsFailing"; failed: number; tries: number }
-  | { kind: "callsUnreported"; calls: number };
+  | { kind: "callsUnreported"; calls: number }
+  /** What's done for a system in the background with `service` keeps failing, 3 times in a row or more, and what was last said of it: its daily update from RadioReference, or its share with the directory. A suggestion (`info`): it's tried again by itself, and recording goes on. Control access only. */
+  | { kind: "updateFailing"; service: "radioReference" | "directory"; error: string };
 
 /** Something wrong now, as the recorder judges it (crates/trunk-app/src/problems.rs): the page shows these and judges nothing. `level` `info` is a suggestion. */
 export interface Problem {
@@ -3454,12 +3459,12 @@ export type ToRecorder =
   | { type: "radioReferenceSignOut"; id: number }
   /** The RadioReference systems with System ID `sysId`: answered with radioReferenceFound. */
   | { type: "radioReferenceFind"; id: number; sysId: number }
-  /** Link system `system` to RadioReference system `sid` and take its talkgroups (what you typed or loaded stays) and its sites' names now. */
-  | { type: "radioReferenceUpdate"; id: number; system: string; sid: number }
+  /** Link system `system` (its id) to RadioReference system `sid` and take its talkgroups (what you typed or loaded stays) and its sites' names now. */
+  | { type: "radioReferenceUpdate"; id: number; system: number; sid: number }
   /** What radioReferenceUpdate would do, nothing linked or kept: answered with radioReferencePreview. An update within a few minutes takes what this showed. */
-  | { type: "radioReferencePreview"; id: number; system: string; sid: number }
-  /** Link conventional system `system` to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
-  | { type: "radioReferenceChannels"; id: number; system: string; subcats: number[] }
+  | { type: "radioReferencePreview"; id: number; system: number; sid: number }
+  /** Link conventional system `system` (its id) to RadioReference subcategories `subcats` and add their channels now (those it has stay as they are). */
+  | { type: "radioReferenceChannels"; id: number; system: number; subcats: number[] }
   /** RadioReference system `sid` as it has it, to add: answered with radioReferenceSystem. */
   | { type: "radioReferenceSystem"; id: number; sid: number }
   | { type: "licenseQuery"; id: number; lat: number; lon: number; radiusM: number; signals: { freqHz: number; widthHz?: number }[] }

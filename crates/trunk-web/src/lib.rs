@@ -74,6 +74,12 @@ pub fn unsaved_lists() -> String {
     serde_json::Value::Array(items.collect()).to_string()
 }
 
+/// How often they're kept while a scan goes on, ms ([`trunk_app::saving::SCAN_MS`]).
+#[wasm_bindgen]
+pub fn scan_saved_every_ms() -> f64 {
+    trunk_app::saving::SCAN_MS
+}
+
 /// Dismiss the found signal at `freq_hz`, or (`ignore` false) take that back. False: none there.
 #[wasm_bindgen]
 pub fn found_ignore(freq_hz: f64, ignore: bool) -> bool {

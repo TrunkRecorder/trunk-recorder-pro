@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use trunk_core::trunk::{Merged, RowChange, SiteId, Talkgroup, TalkgroupRow};
+use trunk_core::trunk::{Merged, RowChange, SiteId, SystemId, Talkgroup, TalkgroupRow};
 use trunk_recorder_plugin::SiteIdentity;
 
 use crate::config::SystemKind;
@@ -32,7 +32,7 @@ pub struct Found {
     pub updated: String,
 }
 
-/// How a system's last update from RadioReference went.
+/// What a system has taken from RadioReference, and how its last try went.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Updated {
@@ -41,28 +41,30 @@ pub struct Updated {
     /// The subcategories a conventional system's channels were taken from.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subcats: Vec<u32>,
-    /// When (Unix s).
+    /// When it was last tried (Unix s).
     pub at: u64,
-    /// What it did to the talkgroups (a conventional system's: to its channels; none are
-    /// renamed or dropped, only added).
+    /// When it was last taken (Unix s; 0: never): `at`, unless that one failed.
+    pub succeeded_at: u64,
+    /// What it did, when it was last taken, to the talkgroups (a conventional system's: to its
+    /// channels; none are renamed or dropped, only added).
     pub merged: Merged,
     /// Sites given RadioReference's names (or renamed as it renamed them).
     pub sites_named: usize,
-    /// Why it didn't (the talkgroups, the sites and the link are as they were).
+    /// Why the last try didn't (the talkgroups, the sites and the link are as they were).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 /// RadioReference as the recorder has it now: the login's account (none: signed out),
 /// whether this build has an app key (else a sign-in gives one), and each linked
-/// system's last update, by short name.
+/// system's last update, by its id.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
     pub app_key: bool,
-    pub updates: BTreeMap<String, Updated>,
+    pub updates: BTreeMap<SystemId, Updated>,
 }
 
 /// One of a RadioReference site's frequencies.

@@ -16,11 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use trunk_app::backoff::{Backoff, Every};
 use trunk_app::problems::{self, DiskFacts, HostFacts, Problem, SpoolFacts};
 use trunk_app::stats::ring::Ring;
 use trunk_app::stats::{Aggregator, MonitorEvent, Named};
 use trunk_core::metrics::Sink;
 use trunk_core::trunk::SystemId;
+use trunk_recorder_plugin::About;
 
 use crate::platform::{Platform, Probes, Watched};
 use crate::runtime::{publish, Ctx};
@@ -35,11 +37,10 @@ pub const EVERY: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// How often Spotlight is asked again (and when the recordings folder changes).
 const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Where the app's releases are, how often it asks for the latest (`monitor.checkUpdates`), and how
-/// soon again when it got no answer (offline as it started, rate-limited).
+/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`): sooner
+/// when it got no answer (offline as it started, rate-limited).
 const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
-const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
-const UPDATE_RETRY: Duration = Duration::from_secs(3600);
+const UPDATES: Every = Every::new(Duration::from_secs(24 * 3600), Backoff::fixed(Duration::from_secs(3600)));
 /// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
 const ENCODER_EVERY: Duration = Duration::from_secs(60);
 /// How often TETRA's codec tables are looked for again, with a TETRA system set up.
@@ -207,9 +208,13 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         (facts.needs_codec, facts.codec_found) = (tetra, codec.1["found"] == true);
         (facts.cpu_pct, facts.temp_c) = (averaged(&mut cpu, facts.cpu_pct), averaged(&mut temp, facts.temp_c));
         let mut list = problems::host(&facts);
-        list.extend(ctx.plugins.problems(&ctx.config.lock().unwrap()));
+        let cfg = ctx.config.lock().unwrap().clone();
+        list.extend(ctx.plugins.problems(&cfg));
+        list.extend(ctx.radioreference.problems(&cfg));
         for e in problems.set(list, t) {
-            ctx.event(MonitorEvent::edge(e, Named::default()));
+            // (A system's is told with its name, as the recording's are.)
+            let system = cfg.system_ids().find(|(id, _)| About::System(id.0) == e.problem().about).map(|(_, n)| n.to_string());
+            ctx.event(MonitorEvent::edge(e, Named { system, ..Default::default() }));
         }
         ctx.problems.lock().unwrap().host = problems.problems().to_vec();
         let msg = message(t, &agg, p, problems.problems());
@@ -302,27 +307,33 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
 }
 
 /// The look for a newer release: when to ask next (none: now), and what was found.
-#[derive(Default)]
 struct UpdateCheck {
+    asks: Every,
     next: Option<Instant>,
     newer: Option<Value>,
 }
 
+impl Default for UpdateCheck {
+    fn default() -> UpdateCheck {
+        UpdateCheck { asks: UPDATES, next: None, newer: None }
+    }
+}
+
 impl UpdateCheck {
-    /// Whether to ask at `now`: if so, not again for [`UPDATE_RETRY`], unless it's answered.
+    /// Whether to ask at `now`: if so, taken as not answered until it is ([`UpdateCheck::answered`]).
     fn due(&mut self, now: Instant) -> bool {
         let due = self.next.is_none_or(|t| now >= t);
         if due {
-            self.next = Some(now + UPDATE_RETRY);
+            self.next = Some(now + self.asks.asked(false));
         }
         due
     }
 
-    /// GitHub's answer at `now`, for the version `running`: asked again in [`UPDATE_EVERY`]. No
-    /// answer: what was known stays, and it's asked again when `due` said.
+    /// GitHub's answer at `now`, for the version `running`. No answer: what was known stays, and it's
+    /// asked again when `due` said.
     fn answered(&mut self, latest: Result<(String, String), String>, running: &str, now: Instant) {
         if let Ok(latest) = latest {
-            *self = UpdateCheck { next: Some(now + UPDATE_EVERY), newer: newer_app(latest, running) };
+            (self.next, self.newer) = (Some(now + self.asks.asked(true)), newer_app(latest, running));
         }
     }
 }
@@ -351,14 +362,15 @@ mod tests {
     #[test]
     fn a_look_that_gets_no_answer_is_made_again_within_the_hour() {
         let (mut u, t) = (UpdateCheck::default(), Instant::now());
+        let (hour, day) = (Duration::from_secs(3600), Duration::from_secs(24 * 3600));
         let none = || Err("offline".to_string());
         assert!(u.due(t) && !u.due(t), "at the start, once");
         u.answered(none(), "0.3.8", t);
-        assert!(!u.due(t + UPDATE_RETRY / 2) && u.due(t + UPDATE_RETRY));
-        let t = t + UPDATE_RETRY;
+        assert!(!u.due(t + hour / 2) && u.due(t + hour));
+        let t = t + hour;
         u.answered(Ok(("v0.4.0".into(), "page".into())), "0.3.8", t);
-        assert!(!u.due(t + UPDATE_RETRY) && u.due(t + UPDATE_EVERY));
-        u.answered(none(), "0.3.8", t + UPDATE_EVERY);
+        assert!(!u.due(t + hour) && u.due(t + day));
+        u.answered(none(), "0.3.8", t + day);
         assert_eq!(u.newer.as_ref().map(|n| &n["version"]), Some(&json!("0.4.0")), "still known");
     }
 

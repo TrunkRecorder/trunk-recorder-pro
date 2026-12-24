@@ -144,7 +144,7 @@ test("the directory is asked by WACN and System ID, and says names and towns", a
     { site: at(8), near: "Cabell County, WV" },
   ]);
   assert.deepEqual(d.asked, ["/identify?claim=p25%3A92c17.457", "/systems/sys_1", "/systems/sys_1/where"], "no site, frequency or place of ours in it");
-  await assert.rejects(askDirectory("https://d", [{ identity: at(7) }], undefined, (async () => new Response("", { status: 429 })) as never), /Too many lookups/);
+  await assert.rejects(askDirectory("https://d", [{ identity: at(7) }], undefined, (async () => new Response("", { status: 429 })) as never), /^Error: The directory lookup failed: too many requests/);
 });
 
 test("under the WACN everyone uses, a site is the one on the frequency announced, or the linked system's", async () => {

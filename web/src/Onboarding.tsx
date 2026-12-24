@@ -41,6 +41,7 @@ import { Fig, Figs, Info } from "./charts.tsx";
 import { FolderCheck } from "./FolderCheck.tsx";
 import type { Config, OriginFrom, Source, SurveyCandidate, SurveyMonitor, SurveySuggestion, System } from "./protocol.ts";
 import { parseRadioReferencePaste, readTalkgroupFile, type Talkgroup } from "./talkgroups.ts";
+import { BROWSE_PAGE } from "./rrLinks.ts";
 import { addCopy, canListen, channelHz, newPluginSetup } from "./rules.ts";
 import { hex } from "./Survey.tsx";
 import { openTodos } from "./todo.ts";
@@ -1487,7 +1488,7 @@ function TalkgroupsStep(props: { sys: System; index: number; onNext: () => void;
             <div>
               <b>Find your system</b>
               <p>
-                <a href="https://www.radioreference.com/db/browse/" target="_blank" rel="noreferrer">
+                <a href={BROWSE_PAGE} target="_blank" rel="noreferrer">
                   RadioReference database
                 </a>{" "}
                 → state → county → system
