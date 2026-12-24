@@ -5,11 +5,11 @@
 // engine does the sharing (crates/trunk-app share.rs); this shows how it went.
 
 import { useState } from "react";
-import type { Config, System } from "./protocol.ts";
+import type { Config, ShareStatus, System } from "./protocol.ts";
 import { hasCallSign, trpBase, kindLabel } from "./config.ts";
-import { siteFrequencies, snapshot, updateConfig, useApp } from "./controller.ts";
+import { mayEdit, shareNow, siteFrequencies, snapshot, updateConfig, useApp } from "./controller.ts";
 import { Fig, Info } from "./charts.tsx";
-import { ago } from "./fmt.ts";
+import { ago, dur } from "./fmt.ts";
 import { IdentifyDialog } from "./Identify.tsx";
 import { Toggle } from "./inputs.tsx";
 import { SYSTEM_KINDS } from "./systemKinds.gen.ts";
@@ -120,32 +120,42 @@ export function ShareSystem(props: { c: Config; i: number }) {
           }
         />
       )}
-      {sys.share && can && <ShareLine c={c} sys={sys} state={status?.state} lastShared={status?.lastShared ?? null} error={status?.error ?? null} />}
+      {sys.share && can && <ShareLine c={c} sys={sys} status={status} />}
     </div>
   );
 }
 
-function ShareLine(props: { c: Config; sys: System; state?: string; lastShared: number | null; error: string | null }) {
-  const { c, sys } = props;
-  const last = props.lastShared;
+function ShareLine(props: { c: Config; sys: System; status: ShareStatus | null }) {
+  const { c, sys, status } = props;
+  const id = sys.id;
+  const last = status?.lastShared;
   const link = sys.directory?.id && (
     <a href={directoryUrl(c, sys.directory.id)} target="_blank" rel="noreferrer">
       Directory ↗
     </a>
   );
-  if (!hasCallSign(sys.fcc) || props.state === "needsCallSign")
+  if (!hasCallSign(sys.fcc) || status?.state === "needsCallSign")
     return (
       <p className="small share-status error">
         <span className="chip bad">Not shared</span> Needs a call sign: try Identify
       </p>
     );
-  if (props.state === "error")
+  if (status?.state === "error")
     return (
       <p className="small share-status error">
-        <span className="chip bad" title={props.error ?? undefined}>
-          Not shared
-        </span>{" "}
-        {props.error ?? ""}
+        <span className="chip bad">Not shared</span> {status.error ?? ""}{" "}
+        {status.retryS == null ? (
+          "Trying again…"
+        ) : (
+          <>
+            Retry in <Fig v={dur(status.retryS - Date.now() / 1000)} />{" "}
+            {mayEdit() && id !== undefined && (
+              <button type="button" className="btn ghost small" onClick={() => shareNow(id)}>
+                Try now
+              </button>
+            )}
+          </>
+        )}
         {link && <> · {link}</>}
       </p>
     );
@@ -155,7 +165,7 @@ function ShareLine(props: { c: Config; sys: System; state?: string; lastShared: 
         <>
           Shared <Fig v={ago(last / 1000)} />
         </>
-      ) : props.state === "waiting" ? (
+      ) : status?.state === "waiting" ? (
         "First share after a few minutes"
       ) : (
         "Shares while recording"

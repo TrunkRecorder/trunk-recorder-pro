@@ -11,8 +11,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
   instead, in both or in neither (`server.macIcon`).
 
+- **A share with the directory that failed says when it's tried again**, and has **Try now** (Setup → the system).
+  Interfaces have both: `share.retryS` and `shareNow`.
+
 ### Changed
 
+- **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
+  what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
+- **A service that doesn't answer in time is said so**: `No answer from … in time.`, not `Couldn't reach … (timeout:
+  global).`
 - **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`
   filter's `system` is the system's `id`, the number every other command names a system by, so what an app listens to
   survives a rename. `status.systemIds` gives each system's id by the number its calls and audio carry, beside

@@ -286,6 +286,8 @@ pub enum EngineCmd {
     Keys { system: SystemId, ring: Option<Arc<trunk_core::p25::crypt::Keyring>> },
     /// A system's config changed: what sharing uses of it, its switch, directory link and licenses ([`trunk_app::share::sync`]).
     ShareSystem(trunk_app::config::System),
+    /// The user asked for a system's share that failed to be tried again now.
+    ShareNow(SystemId),
     /// How a system's share went.
     Shared { short_name: String, result: Result<Option<trunk_app::share::Linked>, String> },
     /// A call the engine saved wasn't kept after all (its files couldn't be written; a data-only
@@ -1576,6 +1578,7 @@ fn command(ctx: &Ctx, session: &mut Session, c: EngineCmd, now_ms: f64, out: &mu
             }
             session.set_share(&sys);
         }
+        EngineCmd::ShareNow(system) => session.share_now(system),
         EngineCmd::Shared { short_name, result } => session.share_done(&short_name, now_ms, result),
         EngineCmd::GainTuned(source) => session.gain_tuned(source),
         EngineCmd::Lost(l) => session.lost_by_platform(*l, out),

@@ -397,11 +397,13 @@ export interface RadioReferenceStatus {
   updates: Record<string, RadioReferenceUpdated>;
 }
 
-/** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error. */
+/** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error, until a share is taken. */
 export interface ShareStatus {
   state: "needsCallSign" | "waiting" | "shared" | "error";
   lastShared: number | null;
   error: string | null;
+  /** When a share that failed is tried again by itself, Unix s (`shareNow`: at once); null while it's being tried, and when none failed. */
+  retryS?: number | null;
 }
 
 /** A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list; "other": one a newer version names). */
@@ -3452,6 +3454,8 @@ export type ToRecorder =
   | { type: "releaseRadio"; source: number }
   /** System `system` (its id, trunked or conventional) switched on or off, as Setup's Record switch: saved, and while recording it acts at once, the others recording on. Off: its calls end and are saved and its channels close; its radios stay open (`releaseRadio` lets one go). On: it starts again when it's part of the recording (else at the next Start: the restart banner says so). */
   | { type: "setSystemEnabled"; system: number; enabled: boolean }
+  /** System `system`'s (its id) share with the directory failed (`status.systems[].share`: `state` `error`): try it again now, not at its `retryS`. One that isn't failing isn't sent sooner. */
+  | { type: "shareNow"; system: number }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */

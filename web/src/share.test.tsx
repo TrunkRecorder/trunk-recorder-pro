@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeSystem } from "./config.ts";
-import { snapshot, transport } from "./controller.ts";
+import { shareNow, snapshot, transport } from "./controller.ts";
 import type { Config, EngineStatus, ShareStatus, System } from "./protocol.ts";
 import { directoryUrl, ShareSystem } from "./ShareSystem.tsx";
 
@@ -73,9 +73,20 @@ test("Share: its error, and conventional-only protocols can't be shared", () => 
   let c = connected([p25({ share: true })], { state: "error", lastShared: null, error: "Too many shares" });
   const failed = renderToString(<ShareSystem c={c} i={0} />);
   assert.ok(failed.includes("Not shared</span>") && failed.includes("Too many shares"), failed);
+  assert.ok(failed.includes("Trying again") && !failed.includes("Try now"), failed);
   c = connected([normalizeSystem({ shortName: "ed", type: "edacs", fcc: { "851012500": { callSign: "WQAA123" } } })]);
   const html = renderToString(<ShareSystem c={c} i={0} />);
   assert.ok(html.includes("Not for EDACS yet"), html);
+});
+
+test("Share: one that failed says when it's tried again, and Try now asks for it", () => {
+  const c = connected([p25({ id: 4, share: true })], { state: "error", lastShared: null, error: "No answer.", retryS: Date.now() / 1000 + 1200 });
+  const html = renderToString(<ShareSystem c={c} i={0} />).replace(/<!-- -->/g, "");
+  assert.ok(html.includes('Retry in <span class="fig"><b>20 m</b>') && html.includes("Try now</button>"), html);
+  const sent: unknown[] = [];
+  transport.send = (m) => void sent.push(m);
+  shareNow(4);
+  assert.deepEqual(sent, [{ type: "shareNow", system: 4 }]);
 });
 
 test("Share: the config keeps the switch and the directory's link", () => {
