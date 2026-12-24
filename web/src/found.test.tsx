@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
-import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
+import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
 import { FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
-import { channelHz, ownerOf, signalSystem, systemLacks } from "./rules.ts";
+import { channelHz, fccKey, ownerOf, signalSystem, systemLacks } from "./rules.ts";
 import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
 
 /** What a page says, its icon buttons by their labels. */
@@ -144,6 +144,23 @@ test("each table scrolls in a box of its own, however many signals there are", (
   assert.equal(html.match(/class="table-wrap tall"><table class="calls">/g)?.length, 2);
 });
 
+test("each table's headings sort it: by frequency at first, one thing a column, a system looked for on top", () => {
+  const [low, high] = [foundSignal({ freqHz: 460_100_000, kind: "dmr", heard: 7 }), foundSignal({ freqHz: 461_100_000, kind: "dmr" })];
+  const site = (freqHz: number, n: number) => foundSignal({ freqHz, kind: "control", identity: { nac: n, wacn: 0xbee00, sysId: n, rfss: 1, site: 1 } });
+  const all = [site(857_987_500, 1), site(851_012_500, 2), high, low];
+  const page = () => renderToString(<FoundPanel c={config()} onSetUp={() => {}} />);
+  connect(defaultConfig(), all);
+  assert.deepEqual([...page().matchAll(/<th([^>]*)><button[^>]*>([^<]+)/g)].map((m) => [m[2], m[1].trim()].join(" ").trim()), [
+    "System", "Says", 'Control channels, MHz aria-sort="ascending"', "Signal", "Heard", "Last heard",
+    'MHz aria-sort="ascending"', "Signal", "What", "Says", "Heard", "Last heard",
+  ]);
+  assert.match(text(page()), /851\.0.*857\.9.*460\.1.*×7.*461\.1/);
+  lookFor({ name: "metro", type: "p25", fcc: { [fccKey(461_100_000)]: { callSign: "WPXT459" }, [fccKey(857_987_500)]: { callSign: "WPXT459" } }, sites: [], bundle: null, system: null });
+  const sought = text(page());
+  lookFor(null);
+  assert.match(sought, /Last heard Licensed to .*857\.9.*WPXT459.*851\.0.*461\.1.*WPXT459.*460\.1/);
+});
+
 test("a voice channel with a system's code in its band may be one of it", () => {
   const c = defaultConfig();
   c.systems = [normalizeSystem({ shortName: "metro", type: "p25", controlChannelsHz: [857_987_500], sites: [{ controlChannelsHz: [857_987_500], expect: { nac: 0x443 } }] })];
@@ -165,7 +182,7 @@ test("trunked systems come first, a site a row, each with Set up; one of a syste
   const all = [cc(857_987_500, 1), cc(858_987_500, 1), foundSignal({ freqHz: 155_752_500, kind: "fm" }), foundSignal({ freqHz: 855_012_500, kind: "smartnet" })];
   assert.equal(foundSites(all).length, 2);
   const html = connect(defaultConfig(), all);
-  assert.match(html, /Discovered.*Systems.*\[Set up\].*P25.*857\.9875\d*, 858\.9875\d*.*\[Set up\].*SmartNet.*Channels.*\[Add as a conventional channel\].*155\.7525/);
+  assert.match(html, /Discovered.*Systems.*\[Set up\].*SmartNet.*\[Set up\].*P25.*857\.9875\d*, 858\.9875\d*.*Channels.*\[Add as a conventional channel\].*155\.7525/);
   addFound(all[0], all);
   assert.match(connect(config(), [cc(851_012_500, 2)]), /\[Add site to p25-954-1-1\].*site of p25-954-1-1/);
   assert.match(connect(config(), [cc(859_987_500, 1)]), /\[Add to p25-954-1-1's site\]/);

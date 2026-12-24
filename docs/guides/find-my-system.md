@@ -271,7 +271,7 @@ Every signal a scan finds, and with **Find while recording** on every one heard 
 when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
 frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
 ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
-heard (once a scan, or once a pass, and each transmission while recording) and when it was last heard. Hover over the signal strength for the share of messages decoded.
+heard (once a scan, or once a pass, and each transmission while recording) and, in a column of its own, when it was last heard. Hover over the signal strength for the share of messages decoded.
 
 Voice and conventional channels you've set up, and the ones your systems use, aren't put on it: only control channels are,
 set up or not. One that was on the list when you added it stays, under **Set up**.
@@ -285,6 +285,10 @@ The list has up to four parts:
 
 Trunked systems that are new come first, under **Systems**: a site a row, with all of its control channels found.
 Everything else is under **Channels**. A long table scrolls in its own box, under its headings.
+
+Click a heading to sort its table by it, and again to turn the order round; the arrow shows which way. The signals of a
+system you're looking for stay on top. While the pointer is on the rows they keep their places, and new ones go at the
+end; they are sorted again when it leaves.
 
 What each row offers, as icons before it (point at one for its name):
 

@@ -194,6 +194,16 @@ table.calls td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertica
 table.calls tr.st-monitoring td { color: var(--muted); }
 table.calls tr.playing td { background: var(--panel-2); }
 table.calls tr.emergency td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+/* A heading that sorts its table (SortHead, sortTable.tsx). Its mark is in the space between columns: it takes none of its own. */
+/* (Above the next heading, which it reaches into.) */
+table.calls th[aria-sort], table.calls th:hover, table.calls th:focus-within { z-index: 2; }
+.sort-head { position: relative; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.sort-head:hover, .sort-head.on { color: var(--text); }
+.sort-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.sort-head svg { position: absolute; left: calc(100% + 5px); top: calc(50% - 4px); width: 8px; height: 8px; opacity: 0; }
+.sort-head:hover svg, .sort-head:focus-visible svg { opacity: 0.45; }
+.sort-head.on svg { opacity: 1; }
+.sort-head.down svg { transform: rotate(180deg); }
 td.actions { text-align: right; }
 .tg { font-family: var(--mono); font-weight: 600; }
 .tag { margin-left: 8px; color: var(--muted); }

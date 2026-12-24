@@ -22,6 +22,7 @@ import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
+import { sortRows, useSortedRows, type SortColumns } from "../sortTable.tsx";
 
 type Hours = "24" | "168";
 const HOURS: { v: Hours; label: string }[] = [
@@ -229,6 +230,15 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
 
 type TgFilter = "all" | "new" | "unknown" | "ignored" | "encrypted";
 
+/** What the talkgroups sort by. */
+const TG_SORTS: SortColumns<TgRow, "secs" | "calls" | "last" | "first" | "site"> = {
+  secs: { by: (r) => r.secs, first: "down" },
+  calls: { by: (r) => r.calls, first: "down" },
+  last: { by: (r) => r.last, first: "down" },
+  first: { by: (r) => r.first, first: "down" },
+  site: { by: (r) => r.site },
+};
+
 /**
  * A system's talkgroups heard in the span. Drawn again when its rows come (every 30 s), not on
  * every message the page re-renders for (#449): a week's is up to 300 rows of 168 hours.
@@ -240,17 +250,19 @@ function TalkgroupsCard({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; 
   useSelect((s) => s.access);
   const [filter, setFilter] = useState<TgFilter>("all");
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
   // A system of several sites says where each talkgroup is most active (when that's kept).
   const sited = !!sys.bySite;
   const titles = hourTitles(hours);
-  const shown = useMemo(() => {
+  // (By airtime first: it's what sets apart those of one site.)
+  const found = useMemo(() => {
     const f = q.trim().toLowerCase();
-    return rows
+    const its = rows
       .filter((r) => (filter === "all" ? true : filter === "new" ? r.new : filter === "unknown" ? !r.known : filter === "ignored" ? r.ignore : r.encPct > 50))
-      .filter((r) => !f || String(r.tg).includes(f) || r.alphaTag.toLowerCase().includes(f))
-      .sort((a, b) => (sort === "first" ? b.first - a.first : sort === "last" ? b.last - a.last : sort === "site" ? (a.site ?? "\uffff").localeCompare(b.site ?? "\uffff") || b.secs - a.secs : b[sort] - a[sort]));
-  }, [rows, filter, q, sort]);
+      .filter((r) => !f || String(r.tg).includes(f) || r.alphaTag.toLowerCase().includes(f));
+    return sortRows(its, TG_SORTS, { column: "secs", way: "down" });
+  }, [rows, filter, q]);
+  const table = useSortedRows(found, TG_SORTS, { start: { column: "secs", way: "down" }, id: (r) => r.tg, list: `${sys.name} ${filter} ${q}` });
+  const { sort, onSort } = table.heads;
   const n = (k: TgFilter) => rows.filter((r) => (k === "new" ? r.new : k === "unknown" ? !r.known : k === "ignored" ? r.ignore : r.encPct > 50)).length;
   return (
     <Card
@@ -276,8 +288,8 @@ function TalkgroupsCard({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; 
         />
         <span className="spacer" />
         <Choice
-          value={sort}
-          onChange={setSort}
+          value={sort.column}
+          onChange={(by) => by !== sort.column && onSort(by)}
           label="Sort"
           options={[
             { v: "secs", label: "Airtime" },
@@ -301,8 +313,8 @@ function TalkgroupsCard({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; 
               <th />
             </tr>
           </thead>
-          <tbody>
-            {shown.slice(0, 300).map((r) => (
+          <tbody {...table.body}>
+            {table.rows.slice(0, 300).map((r) => (
               <tr key={r.tg} className={r.ignore ? "ignored" : ""} onClick={() => setView("radio", sys.name, "tg", r.tg)}>
                 <td>
                   <TgName r={r} />
@@ -336,7 +348,7 @@ function TalkgroupsCard({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; 
           </tbody>
         </table>
       </TableWrap>
-      {shown.length > 300 && <p className="muted small">300 of {shown.length} shown.</p>}
+      {found.length > 300 && <p className="muted small">300 of {found.length} shown.</p>}
     </Card>
   );
 }
