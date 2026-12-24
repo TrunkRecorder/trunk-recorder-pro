@@ -2547,6 +2547,11 @@ export function setSystemEnabled(id: number, enabled: boolean): void {
   transport.send({ type: "setSystemEnabled", system: id, enabled });
 }
 
+/** Try system `id`'s (its config id) share with the directory, which failed, again now. */
+export function shareNow(id: number): void {
+  transport.send({ type: "shareNow", system: id });
+}
+
 /** Release the run's radio `source` (its id) while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
 export function releaseRadio(source: number, release: boolean): void {
   transport.send({ type: release ? "releaseRadio" : "resumeRadio", source });

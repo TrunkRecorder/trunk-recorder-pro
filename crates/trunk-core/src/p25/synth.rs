@@ -448,6 +448,8 @@ mod tests {
         voice: Vec<([u8; 88], bool)>,
         /// The air tap's frames, each with its note.
         air: Vec<(Vec<u8>, AirFrame)>,
+        /// How many frames were told to be filler, and how many had come by then.
+        filler: Vec<(usize, usize)>,
     }
 
     /// `frames` through the Phase 1 voice decoder (C4FM receivers, framer,
@@ -499,13 +501,14 @@ mod tests {
             v.push(c, &mut out);
         }
         v.flush(&mut out);
-        let mut h = Heard { cipher: Vec::new(), decrypted: 0, wrong_key: 0, voice: Vec::new(), air: Vec::new() };
+        let mut h = Heard { cipher: Vec::new(), decrypted: 0, wrong_key: 0, voice: Vec::new(), air: Vec::new(), filler: Vec::new() };
         for o in out {
             match o.out {
                 TrackerOut::Cipher(c) => h.cipher.push(c),
                 TrackerOut::Decrypted => h.decrypted += 1,
                 TrackerOut::WrongKey(_) => h.wrong_key += 1,
                 TrackerOut::Audio(_, f) => h.voice.push((f.bits.try_into().unwrap(), f.erased)),
+                TrackerOut::Filler(n) => h.filler.push((n, h.voice.len())),
                 TrackerOut::Tap(p) => {
                     assert_eq!(p.tap, Tap::VoiceAir);
                     let TapData::Frames { codec: Codec::Imbe, frames } = p.data else { panic!("not IMBE frames") };
@@ -521,6 +524,30 @@ mod tests {
         let mut k = Keyring::default();
         k.add(algid, Some(keyid), key.to_vec(), vec![]).unwrap();
         k
+    }
+
+    /// A radio that unkeys inside an LDU leaves its end to be filled, with frames no encoder sends (a pitch
+    /// over 207, as sites send them): the terminator tells how many, clear or encrypted. In the middle of
+    /// a transmission, or with no terminator heard, the same frames are damaged voice.
+    #[test]
+    fn a_terminator_tells_filler_through_the_voice_path() {
+        let mut filler = [0u8; 88];
+        filler[..5].copy_from_slice(&[1, 1, 0, 1, 1]);
+        for cipher in [None, Some((es(ALGID_ADP, 0x1B50), vec![1, 2, 3, 4, 5]))] {
+            let keys = || cipher.as_ref().map(|(e, k)| keyring(e.algid, e.keyid, k));
+            let mut t = tx(cipher.clone(), 3);
+            let n = t.voice.len();
+            t.voice[20] = filler;
+            t.voice[n - 2..].fill(filler);
+            let mut air = t.frames();
+            assert_eq!(hear(&air, keys(), 0.0).filler, [(2, n)]);
+            // The terminator lost, then the next transmission's heard.
+            air.pop();
+            assert_eq!(hear(&air, keys(), 0.0).filler, []);
+            air.extend(t.frames());
+            let h = hear(&air, keys(), 0.0);
+            assert_eq!((h.voice.len(), h.filler), (2 * n, vec![(2, 2 * n)]));
+        }
     }
 
     /// Every cipher: encrypted on the air, decrypted by the whole voice

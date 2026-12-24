@@ -242,6 +242,10 @@ impl WebSession {
             self.s.set_share(&sys);
         }
     }
+    /// The user asked for system `system`'s share (its id), which failed, to be tried again now.
+    pub fn share_now(&mut self, system: u32) {
+        self.s.share_now(trunk_core::trunk::SystemId(system));
+    }
     /// How system `short_name`'s share went: `error` when it didn't.
     /// `id` and `rev`: the directory's record and version for it (none: taken, not linked); `error`: why not.
     pub fn share_done(&mut self, short_name: &str, now_ms: f64, id: Option<String>, rev: f64, error: Option<String>) {

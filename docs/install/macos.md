@@ -34,6 +34,20 @@ changes at once.
 
 Now go to [Getting started](../getting-started.md) to set up your system.
 
+### More than one recorder
+
+Opening the app again shows the one that's running. To run another beside it, give it a config file and a
+port of its own, from Terminal:
+
+```bash
+open -n -a "Trunk Recorder Pro" --args --config ~/county/config.json --port 8081
+```
+
+Each has its own icon, whose menu controls that recorder alone. While there is more than one, each icon has
+its recorder's name in small letters under it (**Name** in **Setup → Access**), or its port if it has no name.
+A name of more than six letters is cut to its initials there (**DC Fire** is **DCF**); the menu starts with it in
+full. A recorder started from Terminal or as a service has no icon.
+
 ### Recording unattended
 
 To have a Mac record by itself after a restart:

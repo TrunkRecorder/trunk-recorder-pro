@@ -530,7 +530,12 @@ frame:
   RS(24,16,9). HDU: Golay(18,6) + RS(36,20,17). TDULC: Golay(24,12) + RS(24,12).
 - Voice: `VoiceTracker` (`trunk/tracker.rs`) follows HDU/LDU/TDU, reads talkgroup, source,
   emergency, encryption and talker aliases, and vocodes the best IMBE codewords. Encrypted frames
-  are not vocoded.
+  are not vocoded. A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
+  it with is no voice. When a terminator comes right after an LDU, the frames at that LDU's end that
+  are lost, name a pitch no encoder sends or have as many errors as TIA repeats a frame for were
+  filler, and the tracker says how many (`TrackerOut::Filler`). They were played as they came; the
+  call's frame counts leave them out from then on (`CallFrames::filler`), and its saved audio does
+  (`Recorded::trim`), after the length rules, which take a transmission as long as it was on the air.
 
 ### 4.2 P25 Phase 2 (TDMA voice)
 

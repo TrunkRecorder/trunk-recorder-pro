@@ -668,6 +668,8 @@ struct Heard {
     row: Option<usize>,
     /// The transmission's terminator came ([`TrackerOut::Ended`]).
     ended: bool,
+    /// Voice frames that were filler ([`TrackerOut::Filler`]): how many, and how many `frames` had come when told.
+    filler: Vec<(usize, usize)>,
 }
 
 impl Heard {
@@ -1399,6 +1401,7 @@ impl Conventional {
                 TrackerOut::Position(p) => h.positions.push(p),
                 TrackerOut::WrongKey(c) => out.push(ConvOut::WrongKey(ch.system as u16, c)),
                 TrackerOut::Ended => h.ended = true,
+                TrackerOut::Filler(n) => h.filler.push((n, h.frames.len())),
                 // (A conventional channel has no grants: the air's talkgroup is its own.)
                 TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
                 TrackerOut::BaseStationId(call_sign) => out.push(ConvOut::Event(Event::CallSign { system: ch.system as u16, freq_hz: ch.freq_hz.round() as u64, call_sign })),
@@ -1546,7 +1549,14 @@ impl Conventional {
     #[allow(clippy::too_many_arguments)]
     fn slot_call(ch: &mut Chan, slot: usize, h: Heard, now_s: f64, num: u32, ids: &CallIds, rules: &CallRules, out: &mut Vec<ConvOut>) {
         let ended = h.ended;
+        // (As the frames after it are counted back from.)
+        let filler: Vec<(usize, usize)> = h.filler.iter().map(|&(n, at)| (n, h.frames.len() - at)).collect();
         Self::slot_heard(ch, slot, h, now_s, num, ids, rules, out);
+        if let Some(l) = ch.open.as_mut().and_then(|o| o.live[slot].as_mut()) {
+            for (n, after) in filler {
+                l.rec.frames.filler(n, after);
+            }
+        }
         // Conversation mode off: the transmission's terminator ends its call
         // now, not on the call timeout (the next one's audio begins its own).
         let Some(o) = ch.open.as_mut().filter(|_| ended && !rules.calls.conversation) else { return };

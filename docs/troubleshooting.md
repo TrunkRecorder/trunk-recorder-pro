@@ -467,11 +467,13 @@ See [Plugins](plugins/README.md).
 
 Or **Sharing with the directory keeps failing**. The Events page says so when it has failed 3 times in a row, with what
 the service answered. Recording isn't affected, and it is tried again by itself: after 5 minutes, then waiting longer
-each time, up to 6 hours. It goes from the list when it next works.
+each time, up to 6 hours. It goes from the list when it next works. For a share, Setup → the system says when that is;
+**Try now** doesn't wait.
 
 - `RadioReference didn't take the login: …`: your premium subscription expired or your password changed. Setup → the
   system's **RadioReference** → **Sign out**, then sign in again.
 - `Couldn't reach …`: check the internet connection (Platform page).
+- `No answer from … in time`: the service was too slow. There's nothing to change here.
 - To stop it, turn off the system's **Keep updated**, or its **Share**.
 
 ## "reset after a panic"

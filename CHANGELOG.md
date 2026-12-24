@@ -15,12 +15,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   have is added to it.
 - **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
-  instead, in both or in neither (`server.macIcon`).
+  instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
+  recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
+
+- **A share with the directory that failed says when it's tried again**, and has **Try now** (Setup → the system).
+  Interfaces have both: `share.retryS` and `shareNow`.
 
 ### Changed
 
 - **Find my system** is now **Scan for systems**, and **Found on the air** is **Discovered**.
 
+- **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
+  what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
+- **A service that doesn't answer in time is said so**: `No answer from … in time.`, not `Couldn't reach … (timeout:
+  global).`
 - **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`
   filter's `system` is the system's `id`, the number every other command names a system by, so what an app listens to
   survives a rename. `status.systemIds` gives each system's id by the number its calls and audio carry, beside
@@ -42,6 +50,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - A SmartNet System ID is taken only from the message right before the one that marks it. With one lost between them, a
   scan could read another message's number as the System ID.
 - The setup guide's first page: the step icons line up when a label takes two lines.
+- **P25 Phase 1: the end of a transmission no longer counts as lost voice** (#473). A radio that unkeys partway
+  through a voice block leaves the rest of it to be filled, and what sites fill it with isn't voice. The recorder
+  counted it as lost, so a frequency's **Lost** had a floor however good the signal, and saved it, as up to 0.18 s of
+  repeats or noise. Now, when the end of the transmission is heard right after it, it is left out: of **Lost**,
+  `clean_voice_pct`, `errorList` and the choice between sites' copies, and of the saved audio. Saved calls can be up
+  to 0.18 s shorter for each transmission; the shortest call and transmission kept still go by the time on the air.
+  Voice lost anywhere else, or at an end that wasn't heard, counts as before, and live audio is unchanged.
 
 ## [0.8.2] — 2026-12-24
 

@@ -643,6 +643,11 @@ export class TrunkClient {
     this.send({ type: "setSystemEnabled", system, enabled });
   }
 
+  /** Try a system's (its `id`) share with the directory, which failed (status.systems[].share.state "error"), again now. */
+  shareNow(system) {
+    this.send({ type: "shareNow", system });
+  }
+
   /** While recording: close radio `source` (status.sources[].index) to swap or look at it, the others recording on. Not saved. */
   releaseRadio(source) {
     this.send({ type: "releaseRadio", source });

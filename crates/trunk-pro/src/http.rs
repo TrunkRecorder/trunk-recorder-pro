@@ -21,6 +21,14 @@ pub fn unreachable(whom: &str, e: impl std::fmt::Display) -> String {
     format!("Couldn't reach {whom} ({e}).")
 }
 
+/// Why [`agent`]'s request to `whom` has no answer, for the user: none in time, or it couldn't be reached.
+fn no_answer(whom: &str, e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Timeout(_) => format!("No answer from {whom} in time."),
+        e => unreachable(whom, e),
+    }
+}
+
 /// What a server answered.
 pub struct Answer {
     pub status: u16,
@@ -30,8 +38,8 @@ pub struct Answer {
 impl Answer {
     /// `r`'s status and body, at most `limit` bytes; `whom` was asked.
     pub fn read(whom: &str, limit: u64, r: Result<Response<Body>, ureq::Error>) -> Result<Answer, String> {
-        let mut r = r.map_err(|e| unreachable(whom, e))?;
-        let body = r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| unreachable(whom, e))?;
+        let mut r = r.map_err(|e| no_answer(whom, e))?;
+        let body = r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| no_answer(whom, e))?;
         Ok(Answer { status: r.status().as_u16(), body })
     }
 
@@ -117,6 +125,10 @@ mod tests {
         assert_eq!(say(502, "<html>"), "The lookup failed: HTTP 502");
         let e = post("the service", "http://127.0.0.1:1/", &Value::Null, 1000, S).err().unwrap();
         assert!(e.starts_with("Couldn't reach the service ("), "{e}");
+        // (Connected, and never answered.)
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = post("the service", &format!("http://{}", silent.local_addr().unwrap()), &Value::Null, 1000, Duration::from_millis(100)).err().unwrap();
+        assert_eq!(e, "No answer from the service in time.");
     }
 
     /// What isn't there is none, by its status and not by a "404" in some other error's words.

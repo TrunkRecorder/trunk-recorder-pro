@@ -1742,6 +1742,12 @@ impl Session {
         }
     }
 
+    /// The user asked for system `id`'s share, which failed, to be tried again now.
+    pub fn share_now(&mut self, id: SystemId) {
+        let name = self.short_name(id).to_string();
+        self.share.now(&name);
+    }
+
     /// How system `short_name`'s share went.
     pub fn share_done(&mut self, short_name: &str, now_ms: f64, result: Result<Option<crate::share::Linked>, String>) {
         self.share.done(short_name, now_ms, result);
