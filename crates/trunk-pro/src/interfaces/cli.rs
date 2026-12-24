@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::store;
 use super::{folder, interfaces_dir, Installed, Interfaces, Manifest};
-use crate::config::{ApiAccess, Config};
+use crate::config::{ApiAccess, Config, Interface};
 use crate::store::Provenance;
 use crate::{die, Args};
 
@@ -75,7 +75,8 @@ fn list(a: &Args) {
         };
         let access = if i.access == ApiAccess::Control { "control" } else { "listen" };
         let state = cfg.server.interface_problem(id).unwrap_or_else(|| if i.enabled { format!("{}://{host}:{}/", cfg.server.scheme(), i.port) } else { "off".into() });
-        println!("  {id} [{access}] port {} — {state}\n    {what} · {}", i.port, dir.display());
+        let under = if i.enabled && i.under_path { format!(", and {}://{host}:{}{}", cfg.server.scheme(), cfg.server.port, Interface::path_of(id)) } else { String::new() };
+        println!("  {id} [{access}] port {} — {state}{under}\n    {what} · {}", i.port, dir.display());
     }
 }
 

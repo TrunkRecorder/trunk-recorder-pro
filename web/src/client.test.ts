@@ -14,6 +14,25 @@ test("no field of a client hides one of its methods (this.calls once replaced ca
   assert.ok(Array.isArray(rec.calls), "rec.calls: the calls on the air");
 });
 
+test("an interface under a path on the recorder's port uses its own API there, not the built-in interface's", (t) => {
+  const at = (href: string, opts = {}) => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", { value: new URL(href), configurable: true });
+    try {
+      const rec = new TrunkClient(opts);
+      t.after(() => rec.close());
+      return [rec.wsUrl, rec.callUrl("dcfd/a")];
+    } finally {
+      if (before) Object.defineProperty(globalThis, "location", before);
+      else delete (globalThis as { location?: unknown }).location;
+    }
+  };
+  assert.deepEqual(at("https://localhost:1/ui/wall/"), ["wss://localhost:1/ui/wall/api/ws", "https://localhost:1/ui/wall/calls/dcfd/a.wav"]);
+  assert.deepEqual(at("http://localhost:1/ui/wall/sub/page.html?x=1"), ["ws://localhost:1/ui/wall/api/ws", "http://localhost:1/ui/wall/calls/dcfd/a.wav"]);
+  assert.deepEqual(at("http://localhost:1/sub/ui/wall/"), ["ws://localhost:1/api/ws", "http://localhost:1/calls/dcfd/a.wav"], "on its own port");
+  assert.deepEqual(at("http://localhost:1/ui/wall/", { server: "localhost:2" }), ["ws://localhost:2/api/ws", "http://localhost:2/calls/dcfd/a.wav"], "told which");
+});
+
 test("client.js names radios as the recorder does (units.rs, by the cases both are tested on)", () => {
   type Rows = [string, string][];
   const cases = JSON.parse(readFileSync(new URL("../../crates/trunk-core/src/trunk/unit_names.json", import.meta.url), "utf8")) as {

@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **An interface can be on the recorder's own port too**, at `/ui/<id>/`, so a reverse proxy or a tunnel has one port
+  to forward: switch on **Also at /ui/…** on its card in Setup → Interfaces. It keeps its own port and its access. It's
+  off unless you turn it on: the browser takes a page there for part of the dashboard, so an interface you wouldn't
+  trust with control should stay on its own port ([why](docs/interfaces/README.md#on-the-recorders-own-port)). Config:
+  an interface's `underPath`.
+
 ## [0.8.2] — 2026-12-24
 
 Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off

@@ -26,8 +26,11 @@ Unless the user asks otherwise, deliver an interface the recorder serves:
 - Refer to your own files with relative paths ("./app.js", "style.css"). The
   folder is served at the root of a port of its own (http://host:8081/), and
   the recorder's API beside it on that port.
-- Refer to the recorder with absolute paths: /api/…, /calls/…. Never
-  hard-code a port.
+- Import "/api/client.js" by that absolute path, and let TrunkClient make
+  the other URLs (callUrl). Never hard-code a port. Anything else you ask
+  the recorder for yourself, ask relative to your folder ("./api/v1/calls"
+  from index.html): it may be served at /ui/<id>/ on the recorder's own
+  port too, with its API under that.
 - Add an interface.json beside index.html:
     {"id": "<lowercase-id>", "name": "…", "version": "0.1.0", "description": "…", "api": 1, "access": "listen"}
   "listen" (the default) can see and play everything and change nothing:

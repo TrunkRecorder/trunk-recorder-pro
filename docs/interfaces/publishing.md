@@ -26,6 +26,12 @@ own files with relative paths (`./app.js`) and to the recorder with absolute one
 recorder's, and it answers them before looking in your folder. Hidden files (names starting with
 `.`) aren't served.
 
+**It may be served under a path too**: its user can have it on the recorder's own port, at `/ui/<id>/`
+([why](README.md#on-the-recorders-own-port)). An absolute `/api/ws` or `/calls/…` there is the dashboard's, with
+the dashboard's access. `TrunkClient` (its connection, `callUrl` and `session`) and `/api/client.js` work at both as they are.
+If you ask for anything else yourself (`/api/v1/…`, a WebSocket of your own), ask relative to your folder (`./api/v1/calls`
+from its `index.html`), which is right at both.
+
 Don't hard-code a host or port: `new TrunkClient()` connects to the page's own. Keep it
 self-contained. Load nothing from a CDN at run time, because a recorder may have no internet.
 

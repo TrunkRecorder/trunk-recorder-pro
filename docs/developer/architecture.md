@@ -2402,6 +2402,7 @@ socket to save bytes on, and sends PCM.
 | `/calls/<path>` | recordings (folder, then RAM spool), WAV ↔ M4A substitution, Range requests |
 | `/store/screenshots/<sha256>`, `/interfaces/<id>/screenshots/<n>` | store listings' screenshots (built-in port only) |
 | everything else | on `server.port` the embedded interface; on an interface's port, its folder (no hidden files) |
+| `/ui/<id>/…` | on `server.port`, an interface with `underPath`: all of the above as on its own port |
 
 These are served on the built-in interface's port and, the same, on each other interface's
 (`server.interfaces`, a listener each, kept by `interfaces::serve::reconcile` as the config
@@ -2409,6 +2410,12 @@ changes). The port a request came in on decides what a WebSocket may do (`access
 on the built-in port; on an interface's, its `access` — `listen` may only `subscribe`, query,
 page through calls and `listen`, gets no plugin, interface or key messages, and sees the config
 without plugin settings and key sources.
+
+An interface with `underPath` is on the built-in port as well, at `/ui/<id>/`: `server::by_path`, ahead of the
+built-in interface's guard, takes the prefix off and hands the request to that interface's own router (kept by
+the same `reconcile`), so its guard, its access and its API are those of its port. To the browser it's the
+built-in interface's origin, so its pages could ask `/api/ws` there instead: that's why it's off unless its
+user turns it on. `client.js` works out from the page's address which API is its own.
 
 Every request passes a guard. Programs that aren't browsers send no `Origin` and are let in. A
 browser page must be the recorder's own origin or listed in `server.allowedOrigins` (which also

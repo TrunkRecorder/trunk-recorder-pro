@@ -7,6 +7,12 @@
 //! reaches it at the same address it would on the built-in interface's port,
 //! with what its `access` allows ([`crate::access`]).
 //!
+//! One with `underPath` is served on the built-in interface's port as well,
+//! under `/ui/<id>/`, its API beside it there too (`/ui/wall/api/ws`), so a
+//! reverse proxy needs to forward one port. There it isn't a site of its own:
+//! its pages could use the built-in interface's API, so it's off unless the
+//! user trusts it with control.
+//!
 //! An interface comes from the interface store ([`store`],
 //! github.com/TrunkRecorder/interfaces; installed in `<config
 //! dir>/interfaces/<id>/`) or is a folder of the user's own (`path`). The
@@ -211,6 +217,7 @@ impl Installed {
         let e = c.server.interfaces.entry(self.id.clone()).or_insert(Interface { port, access: self.access, ..Default::default() });
         if self.new_source {
             e.access = self.access;
+            e.under_path = false;
         }
     }
 }
@@ -228,6 +235,8 @@ pub struct Interfaces {
     shelf: Shelf<store::Index>,
     /// The listeners running, by id ([`serve`]).
     pub(crate) serving: Mutex<BTreeMap<String, serve::Serving>>,
+    /// Those served on the built-in interface's port, by id ([`serve::under_path`]).
+    pub(crate) under_path: Mutex<BTreeMap<String, serve::UnderPath>>,
     /// Why one that should be served isn't (its port is taken, say), by id.
     pub(crate) problems: Mutex<BTreeMap<String, String>>,
     pub dev: Option<Dev>,
@@ -237,7 +246,7 @@ pub struct Interfaces {
 
 impl Interfaces {
     pub fn new(dev: Option<Dev>, builtin_port: u16) -> Interfaces {
-        Interfaces { shelf: Shelf::new(&store::REGISTRY), serving: Mutex::new(BTreeMap::new()), problems: Mutex::new(BTreeMap::new()), dev, builtin_port: builtin_port.into() }
+        Interfaces { shelf: Shelf::new(&store::REGISTRY), serving: Mutex::new(BTreeMap::new()), under_path: Mutex::new(BTreeMap::new()), problems: Mutex::new(BTreeMap::new()), dev, builtin_port: builtin_port.into() }
     }
 
     /// The built-in interface's port this run: where its pages are (passkeys' origin, [`crate::access::passkey::Rp`]).
@@ -278,7 +287,7 @@ impl Interfaces {
     pub fn all(&self, cfg: &Config, config_path: &Path) -> BTreeMap<String, (Interface, PathBuf)> {
         let mut all: BTreeMap<String, (Interface, PathBuf)> = cfg.server.interfaces.iter().map(|(id, i)| (id.clone(), (i.clone(), folder(config_path, id, i)))).collect();
         if let Some(d) = &self.dev {
-            all.insert(d.id.clone(), (Interface { port: d.port, enabled: true, access: ApiAccess::Control, path: d.folder.display().to_string() }, d.folder.clone()));
+            all.insert(d.id.clone(), (Interface { port: d.port, enabled: true, access: ApiAccess::Control, path: d.folder.display().to_string(), under_path: false }, d.folder.clone()));
         }
         all
     }
@@ -294,6 +303,7 @@ impl Interfaces {
     /// The `interfaces` message: each one, what it is, and how it's doing.
     pub fn list(&self, cfg: &Config, config_path: &Path) -> ToClient {
         let serving = self.serving.lock().unwrap();
+        let under_path = self.under_path.lock().unwrap();
         let problems = self.problems.lock().unwrap();
         let list: Vec<Value> = self
             .all(cfg, config_path)
@@ -319,6 +329,7 @@ impl Interfaces {
                     "port": i.port,
                     "access": i.access,
                     "serving": serving.get(&id).is_some_and(|s| s.port == i.port),
+                    "underPath": under_path.contains_key(&id).then(|| Interface::path_of(&id)),
                     "apiFit": fit,
                     "apiWhy": manifest.as_ref().and_then(|m| API.why(m.api)),
                     "problem": if i.enabled { problem } else { None },
@@ -472,12 +483,14 @@ mod tests {
     #[test]
     fn a_new_source_takes_its_own_access() {
         let mut c = Config::default();
-        c.server.interfaces.insert("wall".into(), Interface { port: 8081, access: ApiAccess::Control, ..Default::default() });
+        c.server.interfaces.insert("wall".into(), Interface { port: 8081, access: ApiAccess::Control, under_path: true, ..Default::default() });
         let unreviewed = |new_source| Installed { id: "wall".into(), access: ApiAccess::Listen, new_source };
         unreviewed(false).apply(&mut c, &[]);
         assert_eq!(c.server.interfaces["wall"].access, ApiAccess::Control, "an update from the same repository keeps it");
+        assert!(c.server.interfaces["wall"].under_path);
         unreviewed(true).apply(&mut c, &[]);
         assert_eq!(c.server.interfaces["wall"].access, ApiAccess::Listen);
+        assert!(!c.server.interfaces["wall"].under_path, "nor its place on the built-in interface's port");
         assert_eq!(c.server.interfaces["wall"].port, 8081);
         // A new one skips ports this run uses that the config doesn't know.
         Installed { id: "b".into(), access: ApiAccess::Listen, new_source: true }.apply(&mut c, &[8080, 8082]);

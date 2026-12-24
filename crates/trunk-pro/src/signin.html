@@ -40,7 +40,7 @@
 <script>
   const f = document.getElementById("f"), t = document.getElementById("t"), b = document.getElementById("b"), e = document.getElementById("e"), p = document.getElementById("p"), pl = document.getElementById("pl");
   // Asked for at /signin: on to the start page; in place of another page: that page again.
-  const signedIn = () => (location.pathname === "/signin" ? location.replace("/") : location.reload());
+  const signedIn = () => (location.pathname.endsWith("/signin") ? location.replace("./") : location.reload());
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     b.disabled = true;

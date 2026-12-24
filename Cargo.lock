@@ -3758,6 +3758,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tower",
  "trunk-app",
  "trunk-core",
  "trunk-recorder-plugin",

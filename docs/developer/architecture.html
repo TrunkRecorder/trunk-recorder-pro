@@ -1844,7 +1844,7 @@ const CFG = {
   "server": ["object", "", "The web server."],
   "server.bind": ["address", "127.0.0.1", "--bind overrides for one run."], "server.port": ["number", "8080", "--port overrides for one run."],
   "server.autoStart": ["bool", "false", "Start recording at launch (or --start)."], "server.allowedOrigins": ["array", "[]", "CORS origins for other web pages."],
-  "server.interfaces": ["{ id: { port, enabled, access, path } }", "{}", "Other interfaces, each on a port of its own with the API beside it; access listen (the default) or control. A port of 0 gets the next free one on load."],
+  "server.interfaces": ["{ id: { port, enabled, access, path, underPath } }", "{}", "Other interfaces, each on a port of its own with the API beside it; access listen (the default) or control. A port of 0 gets the next free one on load."],
   "server.auth": ["{ enabled, anonymous, users: { name: { access, token?: { hash, created } } } }", "off", "Signing in: a request gets the lower of its port's access and its user's role, the user signed in with their access token. Enabled needs a control user who can sign in."],
   "plugins": ["{ id: { enabled, settings, path } }", "{}", "Plugins on or off, their recorder-wide settings, an optional custom executable."],
   "plugins.*.enabled": ["bool", "false", ""], "plugins.*.settings": ["object", "null", "As the plugin's config schema describes."], "plugins.*.path": ["string", "\"\"", "Custom executable."], "plugins.*.shareDecrypted": ["bool", "false", "Give it calls decrypted with the recorder's keys."],

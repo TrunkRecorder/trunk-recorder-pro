@@ -3439,7 +3439,8 @@ impl Server {
 /// An interface served besides the built-in one: its own web page (static
 /// files, run in the browser), on a port of its own. The recorder's API is
 /// served beside it, so the page reaches it at `/api/` as it would on the
-/// built-in interface's port, with what `access` allows.
+/// built-in interface's port, with what `access` allows. With `under_path`,
+/// on the built-in interface's port too, at [`Interface::path_of`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Interface {
@@ -3453,15 +3454,29 @@ pub struct Interface {
     /// file's folder; empty: the copy installed from the store.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// Served on the built-in interface's port as well, under `/ui/<id>/`: one
+    /// port for a reverse proxy to forward. The browser then takes its pages
+    /// and the built-in interface's for one site, so they can do what that one
+    /// can whatever `access` says: only for an interface trusted with control.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub under_path: bool,
 }
 
 impl Default for Interface {
     fn default() -> Self {
-        Interface { port: 0, enabled: true, access: ApiAccess::Listen, path: String::new() }
+        Interface { port: 0, enabled: true, access: ApiAccess::Listen, path: String::new(), under_path: false }
     }
 }
 
 impl Interface {
+    /// Where interfaces served on the built-in interface's port are (docs/api/client.js knows it too).
+    pub const PATHS: &str = "/ui/";
+
+    /// Where interface `id` is on the built-in interface's port, with `under_path`: `/ui/<id>/`.
+    pub fn path_of(id: &str) -> String {
+        format!("{}{id}/", Self::PATHS)
+    }
+
     /// An id is its folder's name too: lowercase letters, digits and -.
     pub fn valid_id(id: &str) -> bool {
         !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')

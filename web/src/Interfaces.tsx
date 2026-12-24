@@ -22,8 +22,14 @@ import { confirmed } from "./asking.ts";
 /** Where interface `port` is, from this browser. */
 const urlOf = (port: number) => `${location.protocol}//${location.hostname}:${port}/`;
 
+/** Where to open an interface: under this page's address when it's served there (a proxy in front may forward no other port), else its port; null when it isn't served. */
+const openAt = (i: InterfaceInfo) => i.underPath ?? (i.serving ? urlOf(i.port) : null);
+
 const CONTROL_WARNING =
   "With control it can do anything this interface can: change settings, start and stop recording, install plugins (programs that run on this computer) and quit the recorder. Give control only to interfaces you trust.";
+
+const UNDER_PATH_WARNING =
+  "At this address the browser takes its pages for part of this interface. Opened by an Admin, or by anyone while signing in is off, they could do anything this interface can, even with Listen access. Do it only for interfaces you'd trust with control.";
 
 export function IconWindow() {
   return (
@@ -84,6 +90,7 @@ function ApiChip({ i }: { i: InterfaceInfo }) {
 
 function stateOf(i: InterfaceInfo, on: boolean): { tone: string; text: string } {
   if (!on) return { tone: "off", text: "Off" };
+  if (i.underPath) return { tone: "ok", text: i.serving ? `Serving on port ${i.port} and at ${i.underPath}` : `Serving at ${i.underPath}` };
   if (i.problem) return { tone: "bad", text: "Not served" };
   if (i.serving) return { tone: "ok", text: `Serving on port ${i.port}` };
   return { tone: "warn", text: "Starting…" };
@@ -103,6 +110,10 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
   const setAccess = async (a: ApiAccess) => {
     if (a === "control" && !(await confirmed({ title: `Give ${name} control?`, question: CONTROL_WARNING, action: "Give control" }))) return;
     setInterface(i.id, { access: a });
+  };
+  const setUnderPath = async (v: boolean) => {
+    if (v && !(await confirmed({ title: `Serve ${name} at this address too?`, question: UNDER_PATH_WARNING, action: "Serve it here" }))) return;
+    setInterface(i.id, { underPath: v || undefined });
   };
   return (
     <article className={`plugin-card${on ? "" : " off"}`} aria-labelledby={`if-${i.id}`}>
@@ -152,8 +163,8 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
         )}
       </p>
       <div className="row plugin-actions">
-        {on && i.serving && (
-          <a className="btn primary" href={urlOf(i.port)} target="_blank" rel="noreferrer">
+        {on && openAt(i) && (
+          <a className="btn primary" href={openAt(i)!} target="_blank" rel="noreferrer">
             Open
           </a>
         )}
@@ -165,6 +176,12 @@ function InterfaceCard(props: { i: InterfaceInfo; listing?: InterfaceListing; in
               <option value="control">Control</option>
             </select>
           </label>
+        )}
+        {!i.dev && setup && (
+          <span className="iface-access">
+            <Switch label={`Also at /ui/${i.id}/`} checked={!!setup.underPath} onChange={setUnderPath} />
+            <Info>On this interface&apos;s port as well as its own, so a reverse proxy only has to forward this one. {UNDER_PATH_WARNING}</Info>
+          </span>
         )}
         {install ? (
           <span className="small muted install-stage" role="status">
@@ -515,8 +532,8 @@ function InterfaceTile(props: { i: InterfaceInfo; c: Config }) {
             <ApiChip i={i} />
           </span>
         </div>
-        {on && i.serving ? (
-          <a className="btn primary" href={urlOf(i.port)} target="_blank" rel="noreferrer">
+        {on && openAt(i) ? (
+          <a className="btn primary" href={openAt(i)!} target="_blank" rel="noreferrer">
             Open
           </a>
         ) : (
