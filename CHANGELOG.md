@@ -5,6 +5,18 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.3] — 2026-12-24
+
+What a scan or the recorder discovers can be set up as a system from the list, a site at a time. The Mac app has a menu
+bar icon, and its download shows how to install it. P25 Phase 1 no longer counts the end of a transmission as lost
+voice, so **Lost** reads lower on a good signal and saved calls can be a little shorter. A share with the directory that
+failed says when it's tried again. **If you use Trunk City 2000 or Trunk-tris:**
+update them (to 0.5.2 and 0.4.2, in **Interfaces**), or live audio with one system on the screen doesn't change to it: it
+is now asked for by the system's id. Trunk Classic, Trunk Rain, TrunkAmp and the live console need the same from their
+authors, who have the fix; until then, choosing one system there (or holding a talkgroup, or a card's live audio)
+doesn't work, and all systems at once does. **For app makers:** what to change is under **Live audio** below and in
+`docs/developer/updating.md`.
+
 ### Added
 
 - **Set up a system from what was discovered.** Trunked systems a scan or the recorder found are listed first, a site a
@@ -17,14 +29,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
   instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
   recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
-
 - **A share with the directory that failed says when it's tried again**, and has **Try now** (Setup → the system).
   Interfaces have both: `share.retryS` and `shareNow`.
 
 ### Changed
 
 - **Find my system** is now **Scan for systems**, and **Found on the air** is **Discovered**.
-
 - **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
   what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
 - **A service that doesn't answer in time is said so**: `No answer from … in time.`, not `Couldn't reach … (timeout:
