@@ -59,9 +59,9 @@ In the config file (frequencies in Hz):
   "sites": [{ "nxdnRate": "nxdn48", "controlChannelsHz": [452012500, 452062500, 452112500] }] }
 ```
 
-**Find my system** recognises NXDN control channels, with their rate, RAN, system and site, and
+**Scan for systems** recognises NXDN control channels, with their rate, RAN, system and site, and
 adds a Type-C site from one. Then add its channel table or voice frequencies, as the notice says.
-It also offers busy NXDN carriers as conventional channels. See [Find my system](find-my-system.md).
+It also offers busy NXDN carriers as conventional channels. See [Scan for systems](find-my-system.md).
 
 Every listed frequency has to be inside a source's band, or the recorder won't start ("NXDN
 frequencies outside every source's bandwidth: … MHz").

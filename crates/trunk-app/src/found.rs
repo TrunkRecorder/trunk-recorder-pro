@@ -155,13 +155,17 @@ pub struct Found {
 impl Found {
     /// Heard again as `r`, which takes the place of what was known of it when it [should](Hearing::replaces); whether
     /// that is [news](Hearing::is_news), and so there is more to listen for.
-    fn heard_as(&mut self, r: Reading) -> bool {
+    fn heard_as(&mut self, mut r: Reading) -> bool {
         let (new, old) = (r.hearing(), self.reading.hearing());
         let news = new.is_news(&old);
         if news {
             self.dry = 0;
         }
         if new.replaces(&old) {
+            // (Heard too briefly to say whose it is: what it said before stands.)
+            if r.kind == self.reading.kind && r.identity == SiteIdentity::default() {
+                r.identity = self.reading.identity.clone();
+            }
             self.reading = r;
         }
         news
@@ -401,6 +405,18 @@ mod tests {
         // Another kind of system there now: it's that.
         f.scan([heard(851_012_500.0, Kind::Dmr, 9.0)], |_| false, 6.0);
         assert_eq!(list(&f)[1], (851_012_500.0, Kind::Dmr, 3));
+    }
+
+    /// A scan too short to hear whose a site is doesn't forget it; another kind of system there does.
+    #[test]
+    fn a_site_heard_without_its_name_keeps_it() {
+        let site = |sys_id, snr| Reading { identity: SiteIdentity { sys_id, ..Default::default() }, ..heard(855_012_500.0, Kind::SmartNet, snr) };
+        let mut f = FoundList::default();
+        for (r, id) in [(site(Some(0x8209), 10.0), Some(0x8209)), (site(None, 30.0), Some(0x8209)), (site(Some(0x8210), 40.0), Some(0x8210)), (heard(855_012_500.0, Kind::Control, 9.0), None)] {
+            f.scan([r], |_| false, 1.0);
+            f.end_scan();
+            assert_eq!(f.items()[0].reading.identity.sys_id, id);
+        }
     }
 
     #[test]

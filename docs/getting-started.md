@@ -11,7 +11,7 @@ recorded call. It assumes Trunk Recorder Pro is already installed; if it isn't, 
 > [Keeping the recorder safe](guides/security.md).
 
 It takes a little research to set up a trunked system, but once it's working you shouldn't have
-to touch it again. Most of the work is done for you: **Find my system** scans the air, finds the
+to touch it again. Most of the work is done for you: **Scan for systems** searches the air, finds the
 control channel, measures your radio's frequency error and gain, and fills in the settings.
 
 ## How trunking works, briefly
@@ -59,7 +59,7 @@ Search for your county, then pick the system you want to record. Take note of:
 - **System ID, WACN and NAC** (P25), if listed. You don't need to type them in, but they help you
   confirm you found the right system.
 
-You don't strictly need any of this: Find my system can find a system with nothing configured.
+You don't strictly need any of this: the scan can find a system with nothing configured.
 The research helps when the scan finds several systems, or when it finds nothing.
 
 ## Check your radios
@@ -143,13 +143,13 @@ Everything the guide does can be done on the **Setup** page, whose tabs are in t
 **Capture** (**Systems**, **Radios**), **Recordings** (**Recording**, **Data**) and **Connections**
 (**Access**, **Plugins**, **Interfaces**). **Find a setting**, at the top right, finds one by name.
 
-### Find my system
+### Scan for systems
 
-On the **Systems** tab, the **Find my system** panel runs the same scan as the guide. Pick the
+On the **Systems** tab, the **Scan for systems** panel runs the same scan as the guide. Pick the
 bands, press **Scan**, and when it's listening to a control channel and shows **Ready to record**,
 press **Add this system**. That adds the system with its control channels and a site lock, and
 sets the radio's frequency correction, gain and center frequency. The details, including the
-command-line version, are in [Find my system](guides/find-my-system.md).
+command-line version, are in [Scan for systems](guides/find-my-system.md).
 
 ### Entering a system by hand
 
@@ -184,7 +184,7 @@ Gain is how much the radio amplifies what the antenna picks up. With too little,
 channel is too weak to decode. With too much, strong signals overload the radio and distort
 everything else, and the noise comes up with the signal.
 
-If you used Find my system with an RTL-SDR, the gain is already set: it tries a range of gains
+If you used the scan with an RTL-SDR, the gain is already set: it tries a range of gains
 while listening to the control channel and keeps the lowest one that decodes as well as the best.
 Otherwise, start from the default (25.4 dB on an RTL-SDR) and leave **AGC** off; as the hint says,
 a fixed gain usually works better. Once recording, the dashboard warns you if the gain is too
@@ -197,7 +197,7 @@ Cheap SDRs don't tune exactly where they're told. The error is measured in parts
 (ppm): an error of 2 ppm at 858 MHz puts every signal about 1.7 kHz off. Digital control channels
 are narrow, so a few ppm can be the difference between decoding and not.
 
-Find my system measures this for you: the control channel announces its own frequency, and base
+The scan measures this for you: the control channel announces its own frequency, and base
 stations are locked to GPS, so how far off your radio hears it is your radio's error. It sets
 **Correction, ppm** (whole numbers on an RTL-SDR). You can also turn on **AutoTune**,
 which keeps measuring the error on the control channel while recording and corrects for drift.
@@ -208,7 +208,7 @@ See [ppm and AutoTune](guides/radios.md#frequency-correction-ppm-and-autotune).
 The **Center frequency, MHz** is the middle of the slice of spectrum the radio covers. Leave it
 blank (**Auto**) and the recorder places the radio over the system's control channels and the
 voice channels it knows about; the hint under the field shows where (`Auto: 858.3000 MHz`).
-Find my system sets a center that covers as many of the voice channels it saw as one radio can.
+The scan sets a center that covers as many of the voice channels it saw as one radio can.
 You only need to type a center if you want to place the radio yourself.
 
 The bar under each source card shows its usable range, with a tall tick for each control channel

@@ -366,6 +366,7 @@ plugin section, a TETRA speech codec). Don't use "Not set up".
 | Component | Class | Notes |
 | --- | --- | --- |
 | Button | `.btn` | `.primary` for the one main action on the screen (Start); `.ghost` for secondary; `.small` in rows and card heads; `.danger` text for destructive |
+| Icon button | `.icon-button` (`<IconButton>`, `SetupLayout.tsx`) | A table row's actions, in the row's first column (`td.row-icons`) so a long row can't push them out of sight. Muted until pointed at; the label shows beside it on hover or focus, and is its `aria-label` |
 | Chip | `.chip` | A short status or fact; `.ok` / `.warn` / `.bad` tint it. Two or three words ("CC → 3", "Voice 14/14") |
 | Pill | `.pill` | The recorder's state in the top bar |
 | Banner | `.banner` | A message across a page or card; `.bad` for errors; `.subtle` for a reminder. Has its action on the right ("Open setup", "Dismiss") |

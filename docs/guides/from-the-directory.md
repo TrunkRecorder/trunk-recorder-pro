@@ -39,7 +39,7 @@ frequencies. It has no talkgroups or history, since no one has recorded it yet.
 
 **Add to Trunk Recorder Pro** works the same way, but the system comes known only by its licenses: a
 license doesn't say which frequency is the control channel, or the system's identity. So instead of
-adding it, Trunk Recorder Pro looks for it with [Find my system](find-my-system.md):
+adding it, Trunk Recorder Pro looks for it with [Scan for systems](find-my-system.md):
 
 - **Start the survey** opens Setup → Systems and listens to its licensed frequencies, each probed
   whether or not a carrier stands out there. While recording, it uses a spare radio if there is
