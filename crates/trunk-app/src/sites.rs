@@ -21,9 +21,10 @@ pub struct ListedSite {
     pub directory_id: String,
     /// What it says of itself on the air, as the list has it.
     pub expect: SiteIdentity,
-    /// The control channels the list marks. Empty when it marks none: which of its frequencies is one isn't known, and
-    /// a voice channel says nothing of which site it is.
+    /// The control channels the list marks (empty: it marks none).
     pub control_channels_hz: Vec<f64>,
+    /// Its other frequencies: voice channels, or, with no control channel marked, any of which may be it.
+    pub unmarked_hz: Vec<f64>,
 }
 
 /// Which of `sys`'s sites (by place) each of `listed`, a list of that system's sites, is: none, one you don't have. In
@@ -33,19 +34,28 @@ pub struct ListedSite {
 /// 2. its address ([`Identity::same_site`]), as you expect it or as `heard` on the air. The list's NAC isn't held
 ///    against it: within a system the address says which site it is, and a list's NAC may be an old one;
 /// 3. a control channel that only one of the sites listed has, unless both have an address and they aren't the same: a
-///    system uses a frequency again at sites far apart.
+///    system uses a frequency again at sites far apart. Its voice channels say nothing;
+/// 4. where the list marks no control channel of it, its frequencies, among all of yours (control, watched or voice):
+///    one that only it has, unless another of your frequencies is another listed site's alone. The same of addresses.
 pub fn sites_listed(sys: &System, heard: &BTreeMap<SiteId, SiteIdentity>, listed: &[ListedSite]) -> Vec<Option<usize>> {
     let mine: Vec<Vec<Identity>> = sys.sites.iter().map(|s| [Some(&s.expect), heard.get(&s.id)].into_iter().flatten().map(Identity::of_site).filter(|id| id.site().is_some()).collect()).collect();
     let theirs: Vec<Identity> = listed.iter().map(|l| Identity::of_site(&SiteIdentity { nac: None, ..l.expect })).collect();
-    let same = |a: f64, b: f64| (a - b).abs() < SAME_CHANNEL_HZ;
-    let has = |l: &ListedSite, hz: f64| l.control_channels_hz.iter().any(|&f| same(f, hz));
+    let has = |list: &[f64], hz: f64| list.iter().any(|&f| (f - hz).abs() < SAME_CHANNEL_HZ);
     let by_address = |i: usize, k: usize| mine[i].iter().any(|id| id.same_site(&theirs[k]));
-    let rules: [&dyn Fn(usize, usize) -> bool; 3] = [
+    let another = |i: usize, k: usize| !mine[i].is_empty() && theirs[k].site().is_some() && !by_address(i, k);
+    // The one site listed with a frequency, as a control channel or as any.
+    let only = |hz: f64, any: bool| {
+        let mut with = (0..listed.len()).filter(|&k| has(&listed[k].control_channels_hz, hz) || any && has(&listed[k].unmarked_hz, hz));
+        with.next().filter(|_| with.next().is_none())
+    };
+    let rules: [&dyn Fn(usize, usize) -> bool; 4] = [
         &|i, k| !listed[k].directory_id.is_empty() && listed[k].directory_id == sys.sites[i].directory_id,
         &by_address,
+        &|i, k| !another(i, k) && sys.sites[i].control_channels_hz.iter().any(|&f| only(f, false) == Some(k)),
         &|i, k| {
-            let another = !mine[i].is_empty() && theirs[k].site().is_some() && !by_address(i, k);
-            !another && sys.sites[i].control_channels_hz.iter().any(|&f| has(&listed[k], f) && listed.iter().filter(|l| has(l, f)).count() == 1)
+            let s = &sys.sites[i];
+            let mut told = s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).filter_map(|f| only(f, true)).peekable();
+            listed[k].control_channels_hz.is_empty() && !another(i, k) && told.peek().is_some() && told.all(|x| x == k)
         },
     ];
     let mut out: Vec<Option<usize>> = vec![None; listed.len()];
@@ -127,7 +137,28 @@ mod tests {
         assert!(is(&sys(any(), &[851e6]), &none, l(id(1, 3), &[851_000_050.0])), "a control channel, no address of yours known");
         assert!(!is(&sys(id(1, 7), &[851e6]), &none, l(id(1, 3), &[851e6])), "the same channel at another site");
         assert!(!is(&sys(any(), &[851e6]), &heard(id(1, 7)), l(id(1, 3), &[851e6])), "another site is heard there");
-        assert!(!is(&sys(any(), &[851e6]), &none, l(id(1, 3), &[])), "no control channel marked: a voice channel says nothing");
+        assert!(!is(&sys(any(), &[851e6]), &none, l(id(1, 3), &[])), "nothing of it is yours");
+        // The list marks a control channel: its others are voice channels, and one says nothing, even of your control
+        // channel. It marks none: any of them may be it, among any of yours, whichever list a kind keeps them in.
+        let voice = |ccs: &[f64], others: &[f64]| ListedSite { unmarked_hz: others.to_vec(), ..l(any(), ccs) };
+        assert!(!is(&sys(any(), &[851e6]), &none, voice(&[852e6], &[851e6])), "a voice channel there is your control channel");
+        let of = |kind: &str, site: serde_json::Value| -> System { serde_json::from_value(json!({ "type": kind, "sites": [site] })).unwrap() };
+        for (kind, site) in [
+            ("smartnet", json!({ "controlChannelsHz": [851e6] })), ("smartnet", json!({ "voiceChannelsHz": [851e6] })),
+            ("dmr", json!({ "dmrChannelsHz": [851e6] })), ("dmr", json!({ "lcnTableHz": { "3": 851e6 } })), ("nxdn", json!({ "nxdnChannelsHz": [851e6] })),
+            ("edacs", json!({ "lcnTableHz": { "1": 851e6 } })), ("ltr", json!({ "lcnTableHz": { "1": 851e6 } })), ("tetra", json!({ "controlChannelsHz": [851e6] })),
+        ] {
+            let s = of(kind, site.clone());
+            assert!(is(&s, &none, voice(&[], &[850e6, 851e6])), "{kind} {site}: none marked");
+            assert!(!is(&s, &none, voice(&[], &[850e6])), "{kind} {site}: none of yours");
+            assert!(!is(&s, &none, voice(&[850e6], &[851e6])), "{kind} {site}: marked, and it isn't yours");
+        }
+        let own = sys(any(), &[851e6, 852e6]);
+        let listed = |x: &[ListedSite]| sites_listed(&own, &none, x);
+        assert_eq!(listed(&[voice(&[], &[851e6, 853e6]), voice(&[], &[851e6])]), [None, None], "two of them have it");
+        assert_eq!(listed(&[voice(&[], &[851e6]), voice(&[], &[852e6])]), [None, None], "one of yours in each");
+        assert_eq!(listed(&[voice(&[], &[851e6]), voice(&[852e6], &[])]), [None, Some(0)], "a control channel marked tells first");
+        assert!(!is(&sys(id(1, 7), &[851e6]), &none, ListedSite { expect: id(1, 3), ..voice(&[], &[851e6]) }), "another site by its address");
         assert!(is(&sys(id(1, 7), &[]), &none, ListedSite { directory_id: "site_a".into(), ..l(id(1, 3), &[]) }), "the directory's record of it");
         // A frequency two of the sites listed have tells neither; one that only one has does.
         let two = [l(any(), &[851e6, 852e6]), l(any(), &[851e6, 853e6])];
@@ -156,8 +187,8 @@ mod tests {
         ]));
         c.systems[0].preferred_site = "old name".into();
         let site = |name: &str, site: u16, hz: u64| RrSite { rfss: Some(1), site: Some(site), name: name.into(), freqs: vec![RrFreq { hz, control: true, ..Default::default() }], ..Default::default() };
-        let mut voice = site("Voice", 10, 865_987_500);
-        voice.freqs[0].control = false;
+        let mut voice = site("Voice", 10, 1);
+        voice.freqs.push(RrFreq { hz: 865_987_500, ..Default::default() });
         let listed = [
             site("North / Simulcast", 1, 857_987_500), site("Theirs", 2, 858_987_500), site("East", 3, 1), site("New Name", 4, 860_987_500), site("East", 5, 861_987_500),
             site("Theirs", 6, 862_987_500), site("Theirs", 7, 863_987_500), site("Theirs", 8, 864_987_500), voice, site("town", 11, 2),

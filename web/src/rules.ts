@@ -656,16 +656,20 @@ export function siteAgrees(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.site != null && a.site === b.site && rules().siteAgrees(JSON.stringify(a), JSON.stringify(b));
 }
 
-/** A site as somewhere else lists it: the control channels it marks (none, where it marks none). */
+/** A site as somewhere else lists it: the control channels it marks (none, where it marks none), and its other frequencies. */
 export interface ListedSite {
   directoryId?: string;
   expect: SiteIdentity;
   controlChannelsHz: number[];
+  unmarkedHz: number[];
 }
 
 /** Which of `sys`'s sites, by place, each of `listed` (a list of that system's sites) is; null: one it doesn't have. `heard`: what its running sites say of themselves, by site id. sites::sites_listed. */
 export function sitesListed(sys: System, heard: [number, SiteIdentity][], listed: ListedSite[]): (number | null)[] {
-  const own = { sites: sys.sites.map(({ id, directoryId, expect, controlChannelsHz }) => ({ id, directoryId, expect, controlChannelsHz })) };
+  const own = {
+    type: sys.type,
+    sites: sys.sites.map(({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz }) => ({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz })),
+  };
   return JSON.parse(rules().sitesListed(JSON.stringify(own), JSON.stringify(heard), JSON.stringify(listed))) as (number | null)[];
 }
 

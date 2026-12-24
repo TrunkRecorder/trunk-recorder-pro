@@ -100,14 +100,16 @@ pub struct RrSite {
 
 impl RrSite {
     /// It as a site of a system of `kind` to find among yours ([`crate::sites::sites_listed`]): the control channels it
-    /// marks, and its numbers where they're what the site says of itself on the air (P25's; the other kinds' are
+    /// marks, its other frequencies, and its numbers where they're what the site says of itself on the air (P25's; the other kinds' are
     /// RadioReference's own).
     pub fn listed(&self, kind: SystemKind) -> ListedSite {
         let expect = SiteIdentity { rfss: self.rfss.map(u32::from), site: self.site.map(u32::from), nac: self.nac, ..Default::default() };
+        let hz = |control| self.freqs.iter().filter(|f| f.control == control).map(|f| f.hz as f64).collect();
         ListedSite {
             directory_id: String::new(),
             expect: if kind == SystemKind::P25 { expect } else { Default::default() },
-            control_channels_hz: self.freqs.iter().filter(|f| f.control).map(|f| f.hz as f64).collect(),
+            control_channels_hz: hz(true),
+            unmarked_hz: hz(false),
         }
     }
 }

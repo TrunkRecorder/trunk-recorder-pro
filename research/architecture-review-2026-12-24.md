@@ -278,7 +278,8 @@ matcher and one free-name helper in trunk-app, exported to the import dialog.
   `names::may_name` is the one rule, for sites, neighbours and `merge_rows`. Every path stamps it (B7): typing, the
   directory, RadioReference, a sites file, the Trunk Recorder import, a neighbour added. Shares: `share::source`.
 - `sites::sites_listed` is the one matcher (B11): the directory's id, the address expected or heard, then a control channel
-  the list marks. So a site of a kind other than P25 with none marked isn't taken for one you have.
+  the list marks. (Corrected in step 5: a site with none marked is matched by any of its frequencies in yours, so it
+  isn't added twice; one with some marked never by its voice channels.)
 - `Config::free_site_name` (B9): two sites given one name are "East", "East 2" (the second was skipped). An update edits the
   config first, then merges talkgroups.
 - `asType` does every kind for every source (B12). A sites file's `a` frequencies are control channels, as the API's are.

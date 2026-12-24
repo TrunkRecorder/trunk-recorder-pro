@@ -1834,7 +1834,8 @@ the page `nameSite` (`web/src/origins.ts`) sets a recorded site's name and origi
 names. An update edits the config first (the link, `Config::name_sites`), and merges the talkgroups only once that's
 saved, so a refused edit changes nothing. Which of your sites one listed there, in the directory or in a sites file is:
 `trunk-app/src/sites.rs` `sites_listed` (the directory's id, then the address expected or heard, then a control channel
-the list marks), the import dialog's too. A site's new name is made one Start takes by `Config::free_site_name`.
+the list marks; for a site it marks none of, any of its frequencies that's in one of yours alone), the import dialog's
+too. A site's new name is made one Start takes by `Config::free_site_name`.
 
 ### 10.3 Per-system `recording`
 

@@ -272,14 +272,18 @@ export function addSystem(b: Bundle, shortName: string, sites: number[], talkgro
 
 /**
  * Which of system `sys`'s sites, by place, each of the bundle's is (null: one it doesn't have), as the recorder tells
- * (sitesListed), by what its sites say on the air too. A guessed control channel tells nothing.
+ * (sitesListed), by what its sites say on the air too. A guessed control channel is one of a site's frequencies like the others.
  */
 export function sitesHad(sys: System, b: Bundle): (number | null)[] {
   const heard = (snapshot().status?.systems ?? []).flatMap((y) => y.sites).filter((x) => !x.mismatch);
   return sitesListed(
     sys,
     heard.map((x) => [x.siteId, x.identity]),
-    b.system.sites.map((x, k) => ({ directoryId: x.directoryId ?? "", expect: x.expect ?? {}, controlChannelsHz: b.controlGuessed?.[k] ? [] : (x.controlChannelsHz ?? []) })),
+    b.system.sites.map((x, k) => {
+      const [marked, guessed] = b.controlGuessed?.[k] ? [[], x.controlChannelsHz ?? []] : [x.controlChannelsHz ?? [], []];
+      const others = [...guessed, ...(x.voiceChannelsHz ?? []), ...watchedChannels({ type: sys.type }, x as Site)];
+      return { directoryId: x.directoryId ?? "", expect: x.expect ?? {}, controlChannelsHz: marked, unmarkedHz: others };
+    }),
   );
 }
 

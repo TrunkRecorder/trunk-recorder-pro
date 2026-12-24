@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeSystem } from "./config.ts";
 import { radioReferencePreview, radioReferenceSystem, snapshot, transport } from "./controller.ts";
-import { addSystem, asType, findExisting, ImportDialog, radioReferenceBundle, sitesFileBundle, sitesTicked, updateSystem } from "./directoryImport.tsx";
+import { addSystem, asType, findExisting, ImportDialog, radioReferenceBundle, sitesFileBundle, sitesHad, sitesTicked, updateSystem } from "./directoryImport.tsx";
 import type { Config, RadioReferenceSite, RadioReferenceStatus, RadioReferencePreview, RadioReferenceSystem, Talkgroup, ToRecorder } from "./protocol.ts";
 import { changeLines, PreviewView, RadioReferenceAdd, RadioReferenceTrunked, sysIdTyped } from "./RadioReference.tsx";
 
@@ -196,17 +196,25 @@ test("a site you have gets the control channels its source marks; the others, or
     const what = `${kind} from ${from}, marked ${marked.map((f) => f / 1e6).join(" ") || "none"}`;
     updateSystem(b, i, [0], {});
     const [mine, ...more] = snapshot().config!.systems[i].sites;
-    if (kind !== "p25" && !marked.length) {
-      // Nothing says which of yours it is (a frequency you share may be a voice channel of another site): one more.
-      assert.deepEqual([mine.controlChannelsHz, mine.voiceChannelsHz, more.length], [[had], [], 1], `${what}: yours as it was`);
-    } else {
-      assert.equal(more.length, 0, `${what}: the site you have`);
-      assert.deepEqual(mine.controlChannelsHz, [...new Set([had, ...marked])], `${what}: control channels`);
-      assert.deepEqual(sorted(mine.voiceChannelsHz), sorted([other, voice, voice2].filter((f) => !marked.includes(f))), `${what}: voice channels, none of them also a control channel`);
-    }
+    assert.equal(more.length, 0, `${what}: the site you have`);
+    assert.deepEqual(mine.controlChannelsHz, [...new Set([had, ...marked])], `${what}: control channels`);
+    assert.deepEqual(sorted(mine.voiceChannelsHz), sorted([other, voice, voice2].filter((f) => !marked.includes(f))), `${what}: voice channels, none of them also a control channel`);
     addSystem(b, `new${i}`, [0], {});
     const added = snapshot().config!.systems.find((x) => x.shortName === `new${i}`)!.sites[0];
     assert.deepEqual(sorted(added.controlChannelsHz), sorted(marked.length ? marked : [had, other, voice, voice2]), `${what}: a new site's`);
+  });
+  await sent300();
+});
+
+// (B11: your site's control channel, a voice channel of another there, isn't that one.)
+test("a site whose control channels are marked is never one you have by its voice channels; one with none marked is, by any", async () => {
+  const [mine, cc, voice] = [855_462_500, 857_987_500, 769_906_250];
+  const kinds = ["smartnet", "dmr", "nxdn", "edacs", "ltr", "tetra"] as const;
+  const c = { ...defaultConfig(), systems: kinds.map((type) => normalizeSystem({ shortName: `had-${type}`, type, sites: [{ name: "North", controlChannelsHz: [mine] }] } as never)) };
+  connected(c);
+  kinds.forEach((kind, i) => {
+    const had = (marked: number[]) => sitesHad(c.systems[i], radioReferenceBundle(dcfd({ kind, sites: [site({ freqs: [cc, voice, mine].map((hz, k) => ({ hz, lcn: k + 1, control: marked.includes(hz) })) })] })));
+    assert.deepEqual([had([cc]), had([mine]), had([])], [[null], [0], [0]], kind);
   });
   await sent300();
 });
