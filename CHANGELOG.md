@@ -9,7 +9,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
-  instead, in both or in neither (`server.macIcon`).
+  instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
+  recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
 
 ### Changed
 
