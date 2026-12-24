@@ -1,7 +1,7 @@
 # macOS signing
 
-CI signs the macOS app and DMG with a Developer ID certificate and has Apple
-notarize the DMG, so the app opens without a trip to System Settings → Privacy &
+CI signs the macOS app and DMG with a Developer ID certificate and, for a
+release, has Apple notarize them, so the app opens without a trip to System Settings → Privacy &
 Security. The steps are in `.github/workflows/build.yml` ("Signing identity")
 and `packaging/package.sh` (`macos`); all they need is six repository secrets.
 Without them the app is signed ad hoc, as it is for pull requests from forks.
@@ -131,17 +131,19 @@ gh secret list -R $R
 gh workflow run build -R TrunkRecorder/trunk-recorder-pro --ref main
 ```
 
-A run on `main` builds the packages and releases nothing. In the macOS job:
+A run on `main` builds and signs the packages and releases nothing. It tests the
+certificate: in the macOS job, "Signing identity" says `1 identity imported`. A
+wrong `.p12` password fails here.
 
-- "Signing identity": `1 identity imported`. A wrong `.p12` password fails here.
-- "Package": `status: Accepted`, then `The staple and validate action worked!`
-
-Notarization can be slow: the first one for the account took about an hour,
-and the step waits. If it ends `Invalid`, Apple's log says why:
+It doesn't notarize: only a release tag (`v*`) does, since Apple can keep a build
+waiting for hours. So check the Apple ID and its app-specific password with
+`notarytool history` ([3](#3-make-the-app-specific-password)) before a release.
+In the release's macOS job, "Package" says `status: Accepted`, then `The staple
+and validate action worked!` for the DMG. If it ends `Invalid`, Apple's log says why:
 
 ```sh
 xcrun notarytool log <submission id> --apple-id <apple id> --team-id C6YB96DK77 --password '<app password>'
 ```
 
-To check a downloaded DMG: `spctl -a -vvv -t install trunk-pro-*-macos.dmg`
+To check a release's DMG after downloading it: `spctl -a -vvv -t install trunk-pro-*-macos.dmg`
 should say `source=Notarized Developer ID`.
