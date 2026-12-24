@@ -4,7 +4,7 @@
 // everything works the same without it. The recorder (or the browser build's
 // worker) asks the trunkrecorder.pro API (POST /api/v1/fcc/identify).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { formatMhz, trpBase } from "./config.ts";
 import { fccKey, hzOf } from "./rules.ts";
@@ -277,8 +277,8 @@ export function LookupStatus(props: { l: LicenseLookup | null }) {
   );
 }
 
-/** The survey's button: asks where, then looks up what it found. */
-export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify: boolean }) {
+/** The survey's button: asks where, then looks up what it found. `children` go at the row's other end. */
+export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify: boolean; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [where, setWhere] = useState(savedWhere);
   const go = () => {
@@ -293,6 +293,8 @@ export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify
         Identify surveyed sites
       </button>
       <LookupStatus l={props.licenses} />
+      <span className="spacer" />
+      {props.children}
       {open && (
         <Modal title="Identify surveyed sites" onClose={() => setOpen(false)}>
           <WhyLocation what="the systems you found" />

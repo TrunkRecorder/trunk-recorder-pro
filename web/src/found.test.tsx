@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
 import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
-import { FoundPanel } from "./Found.tsx";
+import { foundCsv, FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
 import { channelHz, fccKey, ownerOf, signalSystem, systemLacks } from "./rules.ts";
 import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
@@ -159,6 +159,23 @@ test("each table's headings sort it: by frequency at first, one thing a column, 
   const sought = text(page());
   lookFor(null);
   assert.match(sought, /Last heard Licensed to .*857\.9.*WPXT459.*851\.0.*461\.1.*WPXT459.*460\.1/);
+});
+
+test("the export: a line a signal, every code it carried, a name with a comma quoted", () => {
+  const nxdn = foundSignal({ freqHz: 155_752_500, kind: "nxdn", label: "NXDN voice", code: "RAN 1", heard: 3, bad: 30 });
+  const p25 = foundSignal({ freqHz: 857_987_500, kind: "control", label: "P25 control channel", modulation: "C4FM", identity: { nac: 0x443 }, good: 0 });
+  const codes = [1, 2, 3, 4, 5, 0].map((ran) => ({ code: ran ? `RAN ${ran}` : "", calls: 1, skipped: 0, lastMs: 1 }));
+  const csv = foundCsv([nxdn, p25], "new", { "155752500": codes }, (f) => (f === nxdn ? { name: "Metro, City of", callSign: "WPXT459" } : null));
+  const at = "2026-09-21T14:13:20.000Z";
+  assert.deepEqual(csv.split("\n"), [
+    "status,mhz,snr_db,decoded_pct,what,modulation,says,codes,heard,first_heard,last_heard,licensee,call_sign",
+    `New,155.75250,25,25,NXDN voice,,,RAN 1; RAN 2; RAN 3; RAN 4; RAN 5; no code,3,${at},${at},"Metro, City of",WPXT459`,
+    `New,857.98750,25,,P25 control channel,C4FM,NAC 443,,1,${at},${at},,`,
+    "",
+  ]);
+  const button = (signals: FoundSignal[], name: string) => (connect(defaultConfig(), signals), new RegExp(`<button([^>]*)>${name}<`).exec(renderToString(<FoundPanel c={config()} onSetUp={() => {}} />))![1]);
+  assert.doesNotMatch(button([p25], "Export new"), /disabled/);
+  assert.match(button([p25], "Export not identified"), /disabled/, "nothing to export");
 });
 
 test("a voice channel with a system's code in its band may be one of it", () => {

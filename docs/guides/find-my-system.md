@@ -290,6 +290,11 @@ Click a heading to sort its table by it, and again to turn the order round; the 
 system you're looking for stay on top. While the pointer is on the rows they keep their places, and new ones go at the
 end; they are sorted again when it leaves.
 
+**Export new** and **Export not identified**, under the tables, each save that part as a CSV file, in the order the tables
+are sorted. A line is a signal, so each of a site's control channels has its own. It has what the row says, with every
+code heard, the times in UTC, and the nearest licensee once you've [identified](#identify-surveyed-sites) them. Both files
+have the same columns, and `status` says which part a line is from.
+
 What each row offers, as icons before it (point at one for its name):
 
 - **Listen** (P25 and SmartNet control channels, while the scan has the radio) switches to listening to that one instead
