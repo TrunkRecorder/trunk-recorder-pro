@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use num_complex::Complex32;
+use trunk_app::backoff::Backoff;
 use trunk_app::session::OpenedRadio;
 
-use crate::backoff::{pause, Backoff};
+use crate::pause::pause;
 use crate::radio::priority;
 
 /// What a source thread sends.
@@ -33,7 +34,8 @@ pub enum SourceMsg {
     /// `center_hz`, and the radio made `gap` samples' worth of quiet on purpose
     /// for it (an RTL-SDR's halt), not lost.
     Tuned { center_hz: f64, gap: u64 },
-    Error { source: usize, error: String },
+    /// It failed; `retry`: it's tried again this long after (none: it isn't).
+    Error { source: usize, error: String, retry: Option<Duration> },
     /// The gain source `source`'s radio is set to (`set`: read back where it
     /// can say, else as its driver set it), as it opened or as it changed,
     /// and the gain it was asked for.
@@ -547,8 +549,9 @@ pub trait Tunable {
 
 /// A radio's driver: [`run_with`] keeps it streaming.
 pub trait Radio: Send + 'static {
-    /// How long to wait before opening it again after an error.
-    const BACKOFF: Backoff;
+    /// How long to wait before opening it again after an error, on this computer (one on the network
+    /// waits longer the longer it fails: [`Backoff::reopening`]).
+    const BACKOFF: Duration;
     /// Its sample rate (I/Q samples per second).
     fn rate_hz(&self) -> f64;
     /// It opens at `hz` from now on (where the survey last tuned it).
@@ -562,19 +565,20 @@ pub trait Radio: Send + 'static {
 
 /// Stream `radio` as source `source`, which asks `asked` of it ([`Source::gain`]), until `stop` is
 /// set; blocks go to `tx`. Reopens it after errors (a USB stall, a sleep/wake, an unplug, a
-/// stuck stream) after its back-off, at the centre and gain `ctl` last set.
+/// stuck stream, a server gone) after its back-off ([`Backoff::reopening`]: longer each time for one
+/// `on_network`), at the centre and gain `ctl` last set. A Stop or a Release ends the wait.
 /// This thread, and the threads the radio's driver starts, run real time
 /// ([`priority`]).
 ///
 /// Released ([`Control::hold`]), it's closed and isn't opened again until taken back: each is said
 /// once ([`SourceMsg::Released`]).
-pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, mut radio: R, asked: Option<Gain>, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<Control>>) {
+pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, on_network: bool, mut radio: R, asked: Option<Gain>, tx: SyncSender<SourceMsg>, stop: Arc<AtomicBool>, ctl: Option<Arc<Control>>) {
     priority::raise_self();
     let held = || ctl.as_ref().is_some_and(|c| c.held());
     let mut released = false;
     let mut may_reset = true;
     let mut opened = false;
-    let mut retry = R::BACKOFF;
+    let mut retry = Backoff::reopening(R::BACKOFF, on_network);
     while !stop.load(Ordering::Relaxed) {
         if held() {
             if !released {
@@ -624,11 +628,7 @@ pub fn run_with<R: Radio>(source: usize, id: trunk_app::config::SourceId, mut ra
             && !held()
         {
             let wait = retry.failed(streamed);
-            let mut error = crate::radio::usb_memory_hint(&e);
-            if retry.grows() {
-                error += &format!("; trying again in {} s", wait.as_secs());
-            }
-            let _ = tx.send(SourceMsg::Error { source, error });
+            let _ = tx.send(SourceMsg::Error { source, error: crate::radio::usb_memory_hint(&e), retry: Some(wait) });
             // (A stop waits for this thread to end.)
             pause(wait, || stop.load(Ordering::Relaxed) || held());
         }
@@ -1265,7 +1265,7 @@ mod tests {
     fn a_radio_opens_asked_its_sources_gain_or_the_last_it_was_set_to() {
         struct Says(Arc<AtomicBool>);
         impl Radio for Says {
-            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
+            const BACKOFF: Duration = Duration::from_millis(1);
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1287,7 +1287,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(64);
         let t = {
             let (fail, ctl, stop) = (fail.clone(), ctl.clone(), stop.clone());
-            std::thread::spawn(move || run_with(0, Default::default(), Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
+            std::thread::spawn(move || run_with(0, Default::default(), false, Says(fail), Some(Gain::Db(33.8)), tx, stop, Some(ctl)))
         };
         // The gain it opened at, and whether it was said to be opened again first (its decoding fills in the gap).
         let gain = |rx: &Receiver<SourceMsg>| {
@@ -1315,7 +1315,7 @@ mod tests {
     fn a_radio_nobody_takes_from_is_not_opened_again() {
         struct Opens(Arc<AtomicUsize>);
         impl Radio for Opens {
-            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
+            const BACKOFF: Duration = Duration::from_millis(1);
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1334,7 +1334,7 @@ mod tests {
         drop(rx);
         let t = {
             let (opens, stop) = (opens.clone(), stop.clone());
-            std::thread::spawn(move || run_with(0, Default::default(), Opens(opens), None, tx, stop, None))
+            std::thread::spawn(move || run_with(0, Default::default(), false, Opens(opens), None, tx, stop, None))
         };
         let until = Instant::now() + Duration::from_secs(5);
         while !t.is_finished() && Instant::now() < until {
@@ -1351,7 +1351,7 @@ mod tests {
         /// Each open: whether samples come before it stalls; and whether it was reset then.
         struct Stalls(Mutex<Vec<bool>>, Mutex<Vec<bool>>);
         impl Radio for Arc<Stalls> {
-            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
+            const BACKOFF: Duration = Duration::from_millis(1);
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1377,7 +1377,7 @@ mod tests {
         let resets = |script: &[bool]| {
             let radio = Arc::new(Stalls(Mutex::new(script.to_vec()), Mutex::new(Vec::new())));
             let (tx, _rx) = std::sync::mpsc::sync_channel(64);
-            run_with(0, Default::default(), radio.clone(), None, tx, Arc::new(AtomicBool::new(false)), None);
+            run_with(0, Default::default(), false, radio.clone(), None, tx, Arc::new(AtomicBool::new(false)), None);
             let r = radio.1.lock().unwrap().clone();
             r
         };
@@ -1401,7 +1401,7 @@ mod tests {
         /// Each open: the centre it opened at.
         struct Counted(Arc<Mutex<Vec<f64>>>, f64);
         impl Radio for Counted {
-            const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(1));
+            const BACKOFF: Duration = Duration::from_millis(1);
             fn rate_hz(&self) -> f64 {
                 1e6
             }
@@ -1431,7 +1431,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(64);
         let t = {
             let (opens, ctl, stop) = (opens.clone(), ctl.clone(), stop.clone());
-            std::thread::spawn(move || run_with(2, Default::default(), Counted(opens, 851e6), None, tx, stop, Some(ctl)))
+            std::thread::spawn(move || run_with(2, Default::default(), false, Counted(opens, 851e6), None, tx, stop, Some(ctl)))
         };
         let released = |rx: &Receiver<SourceMsg>| loop {
             match rx.recv_timeout(Duration::from_secs(5)) {

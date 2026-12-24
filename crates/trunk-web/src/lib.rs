@@ -258,7 +258,7 @@ impl WebSession {
         self.s.add_busy_ms(ms);
     }
     pub fn source_error(&mut self, source: usize, error: &str) {
-        self.s.source_error(source, error);
+        self.s.source_error(source, error, None);
     }
     /// True when every source has ended.
     pub fn source_ended(&mut self, source: usize) -> bool {

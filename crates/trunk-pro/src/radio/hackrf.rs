@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use sdr_core::TuneRequest;
 use trunk_app::config::Takes;
 
-use crate::backoff::Backoff;
 use crate::sdr::{Control, Gain, Radio, Sink, Stage, Stages, StreamCheck, Wire};
 
 #[derive(Clone, Debug)]
@@ -103,7 +102,7 @@ impl HackrfConfig {
 }
 
 impl Radio for HackrfConfig {
-    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(2));
+    const BACKOFF: Duration = Duration::from_secs(2);
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }

@@ -144,14 +144,16 @@ fn protocol_of(meta: &Value) -> String {
     g["trp:channel"]["spec"]["kind"].as_str().unwrap_or("unknown").to_string()
 }
 
+/// `f`, tried up to [`TRIES`] times: 1 s after the first failure, twice as long after each.
 fn with_retries<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut waits = trunk_app::backoff::Backoff::doubling(Duration::from_secs(1), Duration::MAX);
     let mut last = String::new();
-    for attempt in 0..TRIES {
+    for _ in 0..TRIES {
         match f() {
             Ok(v) => return Ok(v),
             Err(e) => last = e,
         }
-        std::thread::sleep(Duration::from_secs(2u64.pow(attempt)));
+        std::thread::sleep(waits.failed(Duration::ZERO));
     }
     Err(last)
 }

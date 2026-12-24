@@ -64,8 +64,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
   `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
   made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
-- **An internet stream that keeps failing is tried less often**: after 2 s, then 4, 8, 16 and every 30 s, and from 2 s
-  again once it has played for a minute. It was every 2 s for as long as it failed. The error says when the next try is.
+- **A source on the network that keeps failing is tried less often**: an internet stream, rtl_tcp, SpyServer or
+  SoapyRemote waits 2 s, then 4, 8, 16 and every 30 s, and from 2 s again once it has run for a minute. It was every
+  2–3 s for as long as it failed. A radio on this computer still waits its 2–3 s. The log says when the next try is
+  (`; trying again in 8 s`), and the RF page shows how long a source has been down and when it's tried again
+  (`downS`, `retryS` in its status). A Stop or a Release no longer waits for the wait.
 - **The log says when a source is back.** A radio or an internet stream that failed and sends samples again logs
   `connected again after 48 s`. Only its errors were logged. Its problem on the dashboard, and the one plugins are
   told of, lasts until then; it went a minute after an error, back or not.

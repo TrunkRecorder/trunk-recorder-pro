@@ -13,7 +13,6 @@ use libloading::Library;
 use trunk_app::config::WireFormat;
 
 use super::{cstr, ppm_corrected, Deadline, DriverState, Handed};
-use crate::backoff::Backoff;
 use crate::sdr::{pump, Block, Control, Gain, Regained, Retuned, Silence, Sink, Tunable};
 
 type Handle = *mut c_void;
@@ -239,7 +238,7 @@ pub struct UsrpConfig {
 }
 
 impl crate::sdr::Radio for UsrpConfig {
-    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
+    const BACKOFF: Duration = Duration::from_secs(3);
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }

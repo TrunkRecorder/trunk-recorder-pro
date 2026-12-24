@@ -21,7 +21,6 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions, ReadOnlyS
 use symphonia::core::meta::MetadataOptions;
 use trunk_core::dsp::fm::{AudioResampler, AUDIO_RATE};
 
-use crate::backoff::Backoff;
 use crate::sdr::{Control, Gain, Radio, Silence, Sink};
 
 /// How long connecting may take; and how often the stop is looked at while the server is waited for.
@@ -35,8 +34,8 @@ pub struct StreamConfig {
 }
 
 impl Radio for StreamConfig {
-    /// (Someone else's server: asked less often the longer it fails, and back within half a minute of it.)
-    const BACKOFF: Backoff = Backoff::doubling(Duration::from_secs(2), Duration::from_secs(30));
+    /// (Always on the network: [`trunk_app::backoff::Backoff::reopening`].)
+    const BACKOFF: Duration = Duration::from_secs(2);
 
     fn rate_hz(&self) -> f64 {
         AUDIO_RATE
@@ -350,7 +349,8 @@ mod tests {
     }
 
     /// A stream the server closes, or won't give, is an error each time and waited after, longer each
-    /// time, saying how long: an MP3 stream's end was no error, and it was asked again at once.
+    /// time (it's on the network), saying how long: an MP3 stream's end was no error, and it was asked
+    /// again at once.
     #[test]
     fn a_dropped_stream_is_asked_for_again_later_each_time() {
         let not_found = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
@@ -359,18 +359,18 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let stop = stop.clone();
-            std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), StreamConfig { url }, None, tx, stop, None))
+            std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), true, StreamConfig { url }, None, tx, stop, None))
         };
         let error = || loop {
             match rx.recv_timeout(Duration::from_secs(10)).expect("an error") {
-                SourceMsg::Error { error, .. } => return (error, Instant::now()),
+                SourceMsg::Error { error, retry, .. } => return ((error, retry), Instant::now()),
                 _ => {}
             }
         };
         let (first, at) = error();
-        assert_eq!(first, "the server closed the stream; trying again in 2 s");
+        assert_eq!(first, ("the server closed the stream".to_string(), Some(Duration::from_secs(2))));
         let (second, then) = error();
-        assert_eq!(second, "the server answered 404 Not Found; trying again in 4 s");
+        assert_eq!(second, ("the server answered 404 Not Found".to_string(), Some(Duration::from_secs(4))));
         assert!(then - at >= Duration::from_millis(1900), "{:?}", then - at);
         // Stopped while it waits: it ends at once.
         stop.store(true, Ordering::Relaxed);

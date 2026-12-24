@@ -193,8 +193,9 @@ A HackRF with firmware older than 2021.03 is refused when opened: update it with
 ### Internet stream errors
 
 An [internet audio stream](configuration/sources.md#type-stream) that fails is tried again by itself, less often
-the longer it fails, and never given up. The error ends with the wait (`; trying again in 8 s`), and when its
-audio is back the log says `connected again after 48 s`, counted from the first error:
+the longer it fails, and never given up. The log line ends with the wait (`; trying again in 8 s`), the RF page
+shows how long it has been down and when it's tried again, and when its audio is back the log says
+`connected again after 48 s`, counted from the first error:
 
 | Error | What it means |
 |---|---|

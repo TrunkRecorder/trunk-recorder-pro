@@ -151,10 +151,14 @@ receiver run on one head, on any channelizer, giving a `Signal` (kind, identity,
 Stages in order. Thread in brackets.
 
 1. **SDR driver** [`source-N`]. Each driver is a `Radio` (`sdr.rs`: `BACKOFF`, `retune_to`,
-   `stream_once`), run by one loop, `sdr::run_with`, that reopens it after an error, as its `Backoff`
-   (`backoff.rs`, which plugins restart by too) says: RTL-SDR and HackRF 2 s, the other radios 3 s, an internet
-   stream 2 s doubling to 30 s (from 2 s again after a run longer than 60 s). A stop or a release ends the wait.
-   The session, which has its errors and counts its samples, says when it's back (`Session::say_back`).
+   `stream_once`), run by one loop, `sdr::run_with`, that reopens it after an error, as
+   `Backoff::reopening` (`trunk-app/src/backoff.rs`, the one back-off: plugin restarts and directory shares
+   too) says: a radio on this computer its driver's `Radio::BACKOFF` (RTL-SDR and HackRF 2 s, the others 3 s),
+   one on the network (`Source::on_network`: a stream, rtl_tcp, SpyServer, SoapyRemote) 2 s doubling to 30 s
+   (from 2 s again after a run longer than 60 s). A stop or a release ends the wait (`pause.rs`). The error
+   carries the wait (`SourceMsg::Error::retry`); the session keeps a source down from its first error until its
+   samples come again (`Down`: the `radioError` problem while it lasts, `downS`/`retryS` in its status, and the
+   log line when it's back, `Session::say_back`).
    `runtime::spawn_source` starts a source this way for recording, the survey and profiling. A driver's read
    loop is `sdr::pump` (until stop it applies the controls, a retune or gain change or a release, then reads
    once; no samples for `Silence::BLOCKS`, `LINK` or `SLOW` is an error and a reopen; an RTL-SDR that went silent, got stuck or kept stalling its endpoint is first reset over USB, at most once until a
@@ -1303,7 +1307,7 @@ then, across restarts).
 
 ### 8.4 Supervision
 
-- Restart with back-off 1 s doubling to 60 s (`backoff.rs`, reset as a source's is: §2).
+- Restart with back-off 1 s doubling to 60 s (`Backoff`, reset as a source's is: §2).
 - Exit code 78 (config error): not restarted, and calls stop waiting on it.
 - Changed settings restart the plugins; new processes start once old ones have exited (they share
   data folders); events wait meanwhile. The engine thread takes the host once a turn
@@ -2385,7 +2389,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Interface protocol | `web/src/protocol.ts` → `docs/api/protocol.schema.json`; in Rust `trunk-app/src/protocol.rs` (`ToClient`, `Command`), checked against it by `trunk-pro/src/protocol_tests.rs` |
 | Who may hear and send what (listen / control access, signing in) | `trunk-app/src/protocol.rs` (`audience`, `needs`), `trunk-pro/src/access.rs`, `access/cli.rs`, `server.rs` (`guard`) |
 | Threads, lifecycle, deliver, finish | `trunk-pro/src/runtime.rs` |
-| SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/`; waits before trying again: `trunk-pro/src/backoff.rs` |
+| SDR drivers | `trunk-pro/src/sdr.rs` (`Radio`, `run_with`), `trunk-pro/src/radio/`; waits before trying again: `trunk-app/src/backoff.rs` (and `trunk-pro/src/pause.rs`) |
 | Web server | `trunk-pro/src/server.rs` |
 | Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |

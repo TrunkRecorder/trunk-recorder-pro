@@ -1346,6 +1346,10 @@ export interface SourceStatus {
   lastError: string | null;
   /** When it was, Unix seconds. */
   lastErrorS?: number | null;
+  /** Down: it failed and has sent no samples since. Since its first failure in a row, Unix seconds (null: it isn't down). Its `radioError` problem lasts while it is. */
+  downS?: number | null;
+  /** When it's opened again, Unix seconds: a source on the network waits longer each time it fails in a row (2 s, doubling to 30 s), a radio on this computer its driver's few seconds. Null: not down, being opened now, or not tried again (the browser build). */
+  retryS?: number | null;
   ended: boolean;
   /** Its radio released while recording (`releaseRadio`): closed, so it can be swapped or looked at, until `resumeRadio`. The engine treats it as a radio gone quiet. */
   released?: boolean;

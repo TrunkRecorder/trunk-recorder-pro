@@ -1,13 +1,14 @@
-//! Waiting before what failed is tried again: a source opened ([`crate::sdr::run_with`]), a plugin
-//! restarted ([`crate::plugins`]).
+//! Waiting before what failed is tried again: a source reopened (trunk-pro's `sdr::run_with`), a
+//! plugin restarted (its host), a system shared with the directory ([`crate::share`]). Only the
+//! waits: each caller keeps its own clock, and its way of waiting.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A run longer than this worked: a failure after it is the first in a row.
 const WORKED: Duration = Duration::from_secs(60);
 
 /// How long to wait before each try: `first`, then twice as long each time it fails in a row, up to `most`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backoff {
     first: Duration,
     most: Duration,
@@ -24,9 +25,13 @@ impl Backoff {
     pub const fn doubling(first: Duration, most: Duration) -> Backoff {
         Backoff { first, most, next: first }
     }
-    /// Whether its waits get longer (worth saying how long each is).
-    pub fn grows(&self) -> bool {
-        self.most > self.first
+    /// Reopening a source after an error. A radio on this computer: its driver's wait (`local`), each
+    /// time, as one unplugged comes back when it's plugged in. One on the network (an internet stream,
+    /// rtl_tcp, SpyServer, SoapyRemote: [`Source::on_network`](crate::config::Source::on_network)) is
+    /// someone else's server, maybe down or limiting its clients: asked less often the longer it
+    /// fails, and back within half a minute of its being there again.
+    pub const fn reopening(local: Duration, on_network: bool) -> Backoff {
+        if on_network { Backoff::doubling(Duration::from_secs(2), Duration::from_secs(30)) } else { Backoff::fixed(local) }
     }
     /// It failed after working for `ran`: how long to wait before the next try.
     pub fn failed(&mut self, ran: Duration) -> Duration {
@@ -34,24 +39,12 @@ impl Backoff {
             self.reset();
         }
         let wait = self.next;
-        self.next = (wait * 2).min(self.most);
+        self.next = wait.saturating_mul(2).min(self.most);
         wait
     }
     /// Started afresh (someone asked for it): the next failure is the first.
     pub fn reset(&mut self) {
         self.next = self.first;
-    }
-}
-
-/// Wait for `wait`, or until `ended`.
-pub fn pause(wait: Duration, ended: impl Fn() -> bool) {
-    let until = Instant::now() + wait;
-    while !ended() {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        std::thread::sleep(left.min(Duration::from_millis(50)));
     }
 }
 
@@ -73,14 +66,13 @@ mod tests {
         assert_eq!([0, 0, 90].map(|ran| r.failed(s(ran)).as_secs()), [3, 3, 3]);
     }
 
-    /// A long wait ends when it's told to, not at its end.
+    /// A radio here waits its driver's time every time; one on the network waits longer each time.
     #[test]
-    fn a_wait_is_cut_short() {
-        let t = Instant::now();
-        pause(Duration::from_secs(30), || t.elapsed() > Duration::from_millis(100));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-        let t = Instant::now();
-        pause(Duration::from_millis(120), || false);
-        assert!(t.elapsed() >= Duration::from_millis(120));
+    fn a_source_on_the_network_is_asked_less_often() {
+        let s = Duration::from_secs;
+        let mut here = Backoff::reopening(s(3), false);
+        let mut there = Backoff::reopening(s(3), true);
+        assert_eq!([0; 6].map(|ran| here.failed(s(ran)).as_secs()), [3; 6]);
+        assert_eq!([0; 6].map(|ran| there.failed(s(ran)).as_secs()), [2, 4, 8, 16, 30, 30]);
     }
 }

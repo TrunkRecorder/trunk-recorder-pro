@@ -407,8 +407,9 @@ playlist can name just one of them, which fails when that server is down or no l
 
 A stream is a source like a radio: it connects when recording starts, and its errors show on the RF page and in
 the log. When it drops, can't be reached, or sends nothing for 10 s, it connects again after 2 s, then 4 s, 8 s,
-16 s and every 30 s for as long as it fails; once it has played for a minute, the next wait is 2 s again. The
-error says how long it waits, and the log says when it's connected again ([Internet stream errors](../troubleshooting.md#internet-stream-errors)). Its clock is its audio, as
+16 s and every 30 s for as long as it fails; once it has played for a minute, the next wait is 2 s again (as for
+any source on the network: rtl_tcp, SpyServer, SoapyRemote). The log says how long it waits, the RF page how long
+it has been down, and the log when it's connected again ([Internet stream errors](../troubleshooting.md#internet-stream-errors)). Its clock is its audio, as
 a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. A feed's
 server sends its audio in bursts, a second or so apart: a pause is only that once it passes 5 s, and its rate
 on the RF page (in kS/s) is measured over 30 s. The RF page shows its **quiet floor** (its audio's level between

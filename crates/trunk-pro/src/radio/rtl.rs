@@ -11,7 +11,6 @@ use rtlsdr_nusb::{Device, DeviceDescriptor, GainConfig, MaybeFuture, RawIq, RxBu
 use trunk_app::config::Takes;
 
 use super::{Deadline, FoundRadio, Refused};
-use crate::backoff::Backoff;
 use crate::sdr::{pump, Control, Gain, Radio, Regained, Retuned, Silence, Sink, StreamCheck, Tunable, Wire};
 
 #[derive(Clone, Debug)]
@@ -106,7 +105,7 @@ pub fn found() -> Vec<FoundRadio> {
 }
 
 impl Radio for RtlConfig {
-    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(2));
+    const BACKOFF: Duration = Duration::from_secs(2);
     fn rate_hz(&self) -> f64 {
         self.rate_hz as f64
     }

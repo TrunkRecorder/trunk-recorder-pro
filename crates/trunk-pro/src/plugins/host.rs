@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use trunk_app::backoff::Backoff;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
     format, Action, Alert, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
@@ -27,8 +28,8 @@ use trunk_recorder_plugin::{
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
-use crate::backoff::{pause, Backoff};
 use crate::config::CopyId;
+use crate::pause::pause;
 
 use super::delay::Subject;
 use super::launch::{unset_required, Launch};

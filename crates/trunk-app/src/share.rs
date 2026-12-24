@@ -20,12 +20,14 @@
 //! system and its sites ([`crate::config::Config::link_shared`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
 use trunk_core::trunk::{Call, OriginKind, SiteStatus, Talkgroup, Talkgroups};
 
+use crate::backoff::Backoff;
 use crate::config::{FccFrom, System};
 
 /// The first share: after this long decoding it (Unix ms).
@@ -34,9 +36,8 @@ pub const FIRST_AFTER_MS: f64 = 5.0 * 60_000.0;
 pub const MIN_GAP_MS: f64 = 3600_000.0;
 /// At least this often while it's decoded (still heard).
 pub const HEARTBEAT_MS: f64 = 24.0 * 3600_000.0;
-/// After a failure: this, doubling each time, up to [`MAX_RETRY_MS`].
-pub const RETRY_MS: f64 = 5.0 * 60_000.0;
-pub const MAX_RETRY_MS: f64 = 6.0 * 3600_000.0;
+/// After a failure: 5 min, doubling each time, up to 6 h.
+const RETRY: Backoff = Backoff::doubling(Duration::from_secs(5 * 60), Duration::from_secs(6 * 3600));
 
 /// A system can be shared: the directory takes its kind, and its `share` is on.
 pub fn shareable(sys: &System) -> bool {
@@ -110,8 +111,8 @@ pub struct Evidence {
     link: Option<(String, u64)>,
     /// Its config has an FCC call sign (or one is in [`Evidence::call_signs`]; neither: not shared yet).
     fcc_call_sign: bool,
-    failures: u32,
-    retry_at_ms: f64,
+    /// Failing: its waits, and when it's tried again (Unix ms).
+    retry: Option<(Backoff, f64)>,
     error: Option<String>,
 }
 
@@ -231,7 +232,7 @@ impl Ledger {
     pub fn due(&self, short_name: &str, now_ms: f64) -> bool {
         let Some(e) = self.systems.get(short_name) else { return false };
         let Some(since) = e.since_ms else { return false };
-        if !e.has_call_sign() || e.pending || now_ms < e.retry_at_ms || now_ms - since < self.first_after_ms.unwrap_or(FIRST_AFTER_MS) {
+        if !e.has_call_sign() || e.pending || e.retry.is_some_and(|(_, at)| now_ms < at) || now_ms - since < self.first_after_ms.unwrap_or(FIRST_AFTER_MS) {
             return false;
         }
         let gap = now_ms - e.last_ms;
@@ -259,15 +260,14 @@ impl Ledger {
                 }
                 e.last_ms = now_ms;
                 e.changed = false;
-                e.failures = 0;
-                e.retry_at_ms = 0.0;
+                e.retry = None;
                 e.error = None;
                 e.talkgroups.clear();
                 e.voice.clear();
             }
             Err(err) => {
-                e.failures += 1;
-                e.retry_at_ms = now_ms + (RETRY_MS * 2f64.powi(e.failures as i32 - 1)).min(MAX_RETRY_MS);
+                let (waits, at) = e.retry.get_or_insert((RETRY, 0.0));
+                *at = now_ms + waits.failed(Duration::ZERO).as_secs_f64() * 1000.0;
                 e.error = Some(err);
             }
         }
@@ -530,7 +530,7 @@ mod tests {
         for _ in 0..10 {
             l.done("dcfd", t, Err("down".into()));
         }
-        assert!(l.due("dcfd", t + MAX_RETRY_MS), "never longer than its cap");
+        assert!(l.due("dcfd", t + 6.0 * 60.0 * MIN), "never longer than its cap");
     }
 
     #[test]

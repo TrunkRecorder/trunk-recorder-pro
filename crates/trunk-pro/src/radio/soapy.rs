@@ -21,7 +21,6 @@ use trunk_app::gain::{Reported, ReportedStage};
 
 use super::{cstr, ppm_corrected, Caps, Deadline, DriverState, FoundRadio, Handed, Rates};
 use trunk_app::protocol::SoapyState;
-use crate::backoff::Backoff;
 use crate::sdr::{pump, Block, Control, Gain, Pooled, Regained, Retuned, Silence, Sink, Stamps, Tunable};
 
 type Dev = *mut c_void;
@@ -435,7 +434,7 @@ pub struct SoapyConfig {
 }
 
 impl crate::sdr::Radio for SoapyConfig {
-    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
+    const BACKOFF: Duration = Duration::from_secs(3);
     fn retune_to(&mut self, hz: f64) {
         self.center_hz = hz;
     }
@@ -913,7 +912,7 @@ mod tests {
         empty: usize,
     }
     impl Radio for Remote {
-        const BACKOFF: Backoff = Backoff::fixed(Duration::from_millis(10));
+        const BACKOFF: Duration = Duration::from_millis(10);
         fn rate_hz(&self) -> f64 {
             1e6
         }
@@ -936,7 +935,7 @@ mod tests {
         let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let radio = Remote { opens: opens.clone(), empty: 500 };
         let s = stop.clone();
-        let t = std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), radio, None, tx, s, None));
+        let t = std::thread::spawn(move || crate::sdr::run_with(0, Default::default(), false, radio, None, tx, s, None));
         let first = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(SourceMsg::Samples { block, .. }) => break Ok(block.len()),

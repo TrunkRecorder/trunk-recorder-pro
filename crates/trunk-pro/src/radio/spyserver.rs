@@ -24,7 +24,6 @@ use trunk_core::dsp::iq16::I16Scale;
 
 use super::net::{timed_out, CONNECT, POLL};
 use super::{Caps, Deadline, Rates};
-use crate::backoff::Backoff;
 use crate::sdr::{pump, Block, Control, Gain, Radio, Regained, Retuned, Silence, Sink, Tunable};
 
 #[derive(Clone, Debug)]
@@ -560,7 +559,7 @@ fn start(c: &mut Client, cfg: &SpyserverConfig) -> Result<(), String> {
 }
 
 impl Radio for SpyserverConfig {
-    const BACKOFF: Backoff = Backoff::fixed(Duration::from_secs(3));
+    const BACKOFF: Duration = Duration::from_secs(3);
     fn rate_hz(&self) -> f64 {
         self.rate_hz
     }
