@@ -428,6 +428,8 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /Fire .* south \+2 /, "the most active, and how many others heard it");
   assert.match(text(dcfd), /EMS .* dcfd (?!\+)/, "heard on one site: no +");
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
+  const busier = rows.map((r) => ({ ...r, secs: r.tg }));
+  assert.match(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "dcfd")!} rows={busier} hours={24} />)), /Law .*EMS .*Fire /, "the most airtime first");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
   const lowWrite = { ...snapshot(), config: { ...snapshot().config!, storage: { ...snapshot().config!.storage!, lowWrite: true } } };

@@ -373,7 +373,7 @@ plugin section, a TETRA speech codec). Don't use "Not set up".
 | Segmented choice | `.seg` | A choice among 2–5 that changes what else is shown (a radio's kind); the chosen one filled with `--accent` |
 | Tabs | `.setup-tabs` | Text and icon on a rule, the current one underlined in `--accent`; a count and a to-do badge after the name |
 | Table | `<TableWrap>` (`scrollRow.tsx`) | Put a table in one: it scrolls sideways by itself, and fades out at an end with more past it. A list that can grow long gets `className="tall"`, so it scrolls in its box under its headings, with both scroll bars in reach. Under tabs, give it the tab as its `key`, so each list starts at its top |
-| Sorted table | `useSortedRows`, `<SortHead>` (`sortTable.tsx`) | Headings that sort: a click sorts by the column, another turns it round. Say what each column sorts by, one thing a column, and `first: "down"` where the most or the latest is wanted first. Rows that change while they're shown don't move under the pointer |
+| Sorted table | `useSortedRows`, `<SortHead>` (`sortTable.tsx`) | Headings that sort: a click sorts by the column, another turns it round. Say what each column sorts by, one thing a column, and `first: "down"` where the most or the latest is wanted first. A column can have no heading: something else picks it (Talkgroups' Sort buttons). Rows that change while they're shown don't move under the pointer |
 | Select | `select` | Every `<select>` gets `appearance: none` and the interface's own arrow from one rule in `styles.css`, so menus look the same in Safari. Don't restyle a select's `background-image` |
 | Empty state | `.set-empty`, `.empty`, `.chart-empty` | Says what's missing and what to do |
 

@@ -259,7 +259,8 @@ latest **Events** (its title opens the [Events](interface.md#events) page for th
 **Control channel log**, and last the **Tones** card (see [Signals](signals.md#the-tones-card)).
 
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
-than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**). In
+than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**).
+While the pointer is on the rows they keep their places; they are sorted again when it leaves. In
 such a system the table has a **Most active site** column: where the talkgroup had the most airtime in the
 range, and "+2" for the other sites it was heard on; "level" when two sites had the same airtime, "—" when none was heard yet. The
 **Ignore** button (trunked systems only, for people who may edit) stops recording a talkgroup by
