@@ -10,6 +10,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
   Setup → Systems keeps every one, between scans and restarts: what it is, how often and when it was last heard, and the
   codes it carried. **Add** sets one up, **Ignore** dismisses it for good, and the Systems tab counts what's new.
+- **Find signals while recording** (#461). Turn on **Find while recording** (Setup → Systems, on Found on the air) and
+  the recorder also watches the rest of what its radios receive. A transmission on a frequency you haven't set up is
+  listened to for a few seconds, named (P25, DMR, NXDN, TETRA, SmartNet, EDACS, FM or AM voice) and put on the list to
+  add. After that it is counted, and listened to a few more times to collect the codes it carries. Your systems' own
+  frequencies, granted voice channels too, and ones you ignored are left alone, and recording comes first: it
+  doesn't listen while the computer is busy. **Off** unless you turn it on, and then none of it runs. It starts and
+  stops at once, without a restart. Config: `findSignals`; `trunk-pro replay --find` does it with a capture.
+- **Scans name FM and AM voice**, with the CTCSS tone or DCS code, and **Add** sets it up as a conventional channel. They
+  were listed as not identified.
 - **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with
   no code, so everyone on it is recorded, and the codes it carries are listed for you to give rows of their own.
 - **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's

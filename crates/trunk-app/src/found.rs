@@ -10,7 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use trunk_core::identify::{Kind, Signal};
+use trunk_core::finder::Want;
+use trunk_core::identify::{Kind, Receivers, Signal};
 use trunk_core::survey::SAME_SIGNAL_HZ;
 use trunk_core::trunk::conventional::Access;
 use trunk_recorder_plugin::{SiteIdentity, SystemKind};
@@ -19,9 +20,21 @@ use trunk_recorder_plugin::{SiteIdentity, SystemKind};
 /// ignored one last (it would come back).
 const MAX_FOUND: usize = 500;
 
-/// The channel a carrier heard at `hz` is on: land mobile's rasters, 2.5 kHz on VHF, else 6.25 kHz.
+/// A signal nothing was made of is listened to this many times, and one that is known until this many
+/// listens running told nothing new (no code it wasn't heard with before).
+const TRIES: u32 = 3;
+const DRY: u32 = 10;
+/// Mere counts are shown this often, ms: a busy band has one every moment.
+const COUNTS_MS: f64 = 10_000.0;
+
+/// The channel a carrier heard at `hz` is on: land mobile's rasters, 2.5 kHz on VHF, else 6.25 kHz; the
+/// air band's 8.33 kHz.
 pub fn channel_hz(hz: f64) -> f64 {
-    let step = if (136e6..174e6).contains(&hz) { 2_500.0 } else { 6_250.0 };
+    let step = match hz {
+        118e6..137e6 => 25_000.0 / 3.0,
+        137e6..174e6 => 2_500.0,
+        _ => 6_250.0,
+    };
     (hz / step).round() * step
 }
 
@@ -64,6 +77,9 @@ pub struct Reading {
     pub dmr: Option<DmrRead>,
     pub nxdn: Option<NxdnRead>,
     pub tetra: Option<TetraRead>,
+    /// FM: its CTCSS tone or DCS code, as a row's Code has it ("151.4", "D023N").
+    #[serde(default)]
+    pub tone: Option<String>,
 }
 
 impl Reading {
@@ -82,6 +98,7 @@ impl Reading {
             dmr: x.dmr.map(|d| DmrRead { variant: d.variant.map(|v| v.name().to_string()), color_code: d.color_code }),
             nxdn: x.nxdn.map(|n| NxdnRead { rate: n.rate.name().to_string(), ran: n.ran, system: n.location.map(|l| l.0), site: n.location.map(|l| l.1) }),
             tetra: x.tetra.map(|t| TetraRead { main_hz: t.main_hz.map(f64::round) }),
+            tone: x.tone.map(|t| t.to_string()),
         }
     }
 
@@ -90,6 +107,7 @@ impl Reading {
     pub fn code(&self) -> Option<String> {
         let access = match self.kind.system()? {
             (_, true) => return None,
+            (SystemKind::Conventional, _) => return Some(self.tone.clone().unwrap_or_default()),
             (SystemKind::P25, _) => self.identity.nac.map(|n| Access::P25 { nac: Some(n), tg: None }),
             (SystemKind::Dmr, _) => self.dmr.as_ref().and_then(|d| d.color_code).map(|cc| Access::Dmr { cc: Some(cc), slot: None, tg: None }),
             (SystemKind::Nxdn, _) => self.nxdn.as_ref().and_then(|n| n.ran).map(|ran| Access::Nxdn { ran: Some(ran), tg: None }),
@@ -127,13 +145,16 @@ impl Reading {
 pub struct Found {
     #[serde(flatten)]
     pub reading: Reading,
-    /// How many times it was heard: once a scan.
+    /// How many times it was heard: once a scan, and each transmission heard while recording.
     pub heard: u32,
     /// Unix ms.
     pub first_ms: f64,
     pub last_ms: f64,
     /// Dismissed: it stays so however often it's heard.
     pub ignored: bool,
+    /// Listens to it running, while recording, that told nothing new.
+    #[serde(default)]
+    pub dry: u32,
 }
 
 /// The list. A scan's signals show in it from the start, but a scan learns as it goes (a better
@@ -147,6 +168,18 @@ pub struct FoundList {
     /// Changed since last saved / since last shown.
     unsaved: bool,
     unshown: bool,
+    counts_ms: f64,
+}
+
+/// No more than [`MAX_FOUND`] of `items`.
+fn trim(items: &mut Vec<Found>) {
+    while items.len() > MAX_FOUND {
+        let first = (0..items.len()).min_by(|&a, &b| {
+            let k = |x: &Found| (x.ignored, x.reading.kind != Kind::Other);
+            k(&items[a]).cmp(&k(&items[b])).then(items[a].last_ms.total_cmp(&items[b].last_ms))
+        });
+        items.remove(first.unwrap());
+    }
 }
 
 /// `r`, heard at `at_ms`, into `items`.
@@ -160,7 +193,7 @@ fn hear(items: &mut Vec<Found>, r: &Reading, at_ms: f64) {
             x.heard += 1;
             x.last_ms = x.last_ms.max(at_ms);
         }
-        None => items.push(Found { reading: r.clone(), heard: 1, first_ms: at_ms, last_ms: at_ms, ignored: false }),
+        None => items.push(Found { reading: r.clone(), heard: 1, first_ms: at_ms, last_ms: at_ms, ignored: false, dry: 0 }),
     }
 }
 
@@ -182,13 +215,7 @@ impl FoundList {
         for r in &self.scan {
             hear(&mut out, r, self.scan_ms);
         }
-        while out.len() > MAX_FOUND {
-            let first = (0..out.len()).min_by(|&a, &b| {
-                let k = |x: &Found| (x.ignored, x.reading.kind != Kind::Other);
-                k(&out[a]).cmp(&k(&out[b])).then(out[a].last_ms.total_cmp(&out[b].last_ms))
-            });
-            out.remove(first.unwrap());
-        }
+        trim(&mut out);
         out.sort_by(|a, b| a.reading.freq_hz.total_cmp(&b.reading.freq_hz));
         out
     }
@@ -233,6 +260,62 @@ impl FoundList {
         (std::mem::take(&mut self.scan), self.scan_ms)
     }
 
+    /// What is wanted of a transmission at `hz`, which isn't the recorder's own: to know what it is, till
+    /// that's known or can't be; then the codes it carries, till there are no new ones; then to count it.
+    pub fn want(&self, hz: f64) -> Want {
+        let Some(x) = nearest(&self.kept, hz).map(|i| &self.kept[i]) else { return Want::Listen(Receivers::ALL) };
+        let kind = x.reading.kind;
+        let tries = match kind.system() {
+            _ if x.ignored => return Want::Nothing,
+            // (A control channel says no more than it has.)
+            Some((_, true)) => 0,
+            Some(_) => DRY,
+            None => TRIES,
+        };
+        if x.dry < tries { Want::Listen(Receivers::again(kind)) } else { Want::Count }
+    }
+
+    /// A transmission at `hz` heard while recording: it `began`, or is still up. `r`: what it was made out to
+    /// be, when it was listened to; `new_code`: with a code it wasn't heard with before.
+    pub fn hear(&mut self, hz: f64, r: Option<Reading>, new_code: bool, began: bool, at_ms: f64) {
+        let known = nearest(&self.kept, hz);
+        let news = match (known, r) {
+            // (Never listened to, it is nothing to list.)
+            (None, None) => return,
+            (None, Some(mut r)) => {
+                r.freq_hz = channel_hz(r.freq_hz);
+                let dry = u32::from(r.kind == Kind::Other);
+                self.kept.push(Found { reading: r, heard: 1, first_ms: at_ms, last_ms: at_ms, ignored: false, dry });
+                trim(&mut self.kept);
+                true
+            }
+            (Some(i), r) => {
+                let x = &mut self.kept[i];
+                (x.heard, x.last_ms) = (x.heard + u32::from(began), x.last_ms.max(at_ms));
+                r.is_some_and(|r| {
+                    let named = r.kind > x.reading.kind;
+                    x.dry = if named || new_code { 0 } else { x.dry + 1 };
+                    if r.betters(&x.reading) {
+                        x.reading = Reading { freq_hz: x.reading.freq_hz, ..r };
+                    }
+                    named || new_code
+                })
+            }
+        };
+        self.unsaved = true;
+        if news || at_ms - self.counts_ms >= COUNTS_MS {
+            (self.unshown, self.counts_ms) = (true, at_ms);
+        }
+    }
+
+    /// `hz` turns out to be a set up system's own (a voice channel it granted): off the list, unless what was
+    /// found there is a control channel (a neighbouring site's, which may be added).
+    pub fn owned(&mut self, hz: f64) {
+        let Some(i) = nearest(&self.kept, hz).filter(|&i| !self.kept[i].reading.kind.system().is_some_and(|(_, control)| control)) else { return };
+        self.kept.remove(i);
+        (self.unsaved, self.unshown) = (true, true);
+    }
+
     /// Dismiss the signal at `freq_hz`, or (`on` false) take that back. False: none there.
     pub fn ignore(&mut self, freq_hz: f64, on: bool) -> bool {
         let i = match nearest(&self.kept, freq_hz) {
@@ -240,7 +323,7 @@ impl FoundList {
             // (Of the scan under way: on the list from now, heard when the scan ends.)
             None => {
                 let Some(r) = self.scan.iter().find(|r| (r.freq_hz - freq_hz).abs() < SAME_SIGNAL_HZ) else { return false };
-                self.kept.push(Found { reading: r.clone(), heard: 0, first_ms: self.scan_ms, last_ms: self.scan_ms, ignored: false });
+                self.kept.push(Found { reading: r.clone(), heard: 0, first_ms: self.scan_ms, last_ms: self.scan_ms, ignored: false, dry: 0 });
                 self.kept.len() - 1
             }
         };
@@ -342,5 +425,69 @@ mod tests {
         for k in Kind::ALL {
             assert_eq!(heard(460e6, k, 9.0).code().is_some(), k.system().is_some_and(|(_, control)| !control), "{k:?}");
         }
+    }
+
+    /// Heard while recording: listened to until it's known, then for its codes, then only counted.
+    #[test]
+    fn a_signal_is_listened_to_until_theres_nothing_more_to_learn() {
+        let hz = 460_100_000.0;
+        let mut f = FoundList::default();
+        assert_eq!(f.want(hz), Want::Listen(Receivers::ALL));
+        f.hear(hz, None, false, true, 1.0);
+        assert!(f.items().is_empty(), "never listened to: nothing to list");
+        let other = || Some(heard(hz + 300.0, Kind::Other, 20.0));
+        for i in 1..=TRIES {
+            assert_eq!(f.want(hz), Want::Listen(Receivers::ALL), "try {i}");
+            f.hear(hz, other(), false, true, 1.0);
+        }
+        assert_eq!((f.want(hz), list(&f)), (Want::Count, vec![(hz, Kind::Other, TRIES)]));
+        // A scan names it: its codes are wanted, by its own receiver.
+        f.scan([heard(hz, Kind::Dmr, 20.0)], 2.0);
+        f.end_scan();
+        assert!(matches!(f.want(hz), Want::Listen(r) if r.dmr && !r.p25 && !r.analog));
+        f.hear(hz, Some(heard(hz, Kind::Dmr, 20.0)), true, true, 3.0);
+        for _ in 0..DRY {
+            assert!(matches!(f.want(hz), Want::Listen(_)));
+            f.hear(hz, Some(heard(hz, Kind::Dmr, 20.0)), false, true, 4.0);
+        }
+        assert_eq!(f.want(hz), Want::Count);
+        // Still up isn't heard again; ignored, nothing is wanted of it.
+        let n = f.items()[0].heard;
+        f.hear(hz, None, false, false, 9.0);
+        assert_eq!((f.items()[0].heard, f.items()[0].last_ms), (n, 9.0));
+        f.ignore(hz, true);
+        assert_eq!(f.want(hz), Want::Nothing);
+        // A control channel has said it all.
+        f.hear(851_012_500.0, Some(heard(851_012_500.0, Kind::Control, 20.0)), false, true, 9.0);
+        assert_eq!(f.want(851_012_500.0), Want::Count);
+    }
+
+    #[test]
+    fn a_channel_a_system_grants_leaves_the_list_and_a_neighbours_control_channel_doesnt() {
+        let mut f = FoundList::default();
+        f.hear(851_100_000.0, Some(heard(851_100_000.0, Kind::P25, 20.0)), true, true, 1.0);
+        f.hear(851_200_000.0, Some(heard(851_200_000.0, Kind::Control, 20.0)), false, true, 1.0);
+        f.owned(851_100_000.0);
+        f.owned(851_200_000.0);
+        assert_eq!(list(&f), [(851_200_000.0, Kind::Control, 1)]);
+    }
+
+    /// A busy band's counts are shown now and then; news at once.
+    #[test]
+    fn counts_are_shown_now_and_then() {
+        let hz = 460_100_000.0;
+        let mut f = FoundList::default();
+        f.hear(hz, Some(heard(hz, Kind::Fm, 20.0)), true, true, 1_000.0);
+        assert!(f.take_unshown());
+        f.hear(hz, None, false, true, 2_000.0);
+        assert!(!f.take_unshown());
+        f.hear(hz, None, false, true, 12_000.0);
+        assert!(f.take_unshown());
+    }
+
+    #[test]
+    fn channels_are_on_their_bands_raster() {
+        assert_eq!([155_752_600.0, 460_103_000.0, 851_011_900.0].map(channel_hz), [155_752_500.0, 460_100_000.0, 851_012_500.0]);
+        assert_eq!(channel_hz(118_008_000.0).round(), 118_008_333.0);
     }
 }

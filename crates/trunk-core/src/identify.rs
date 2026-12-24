@@ -3,7 +3,8 @@
 //! what it says of itself (NAC, system and site, colour code, RAN).
 //!
 //! It works on any [`Channelizer`], so whoever has a carrier to put a name to asks here: the survey
-//! ([`crate::survey`]), of each carrier its scan finds.
+//! ([`crate::survey`]), of each carrier its scan finds, and the recorder as it records
+//! ([`crate::finder`]), of each transmission on a channel it knows nothing of.
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -11,7 +12,12 @@ use std::f64::consts::PI;
 use num_complex::Complex32;
 use trunk_recorder_plugin::SystemKind;
 
-use crate::dsp::{Channelizer, HeadId};
+use crate::dsp::am::{self, Am};
+use crate::dsp::content;
+use crate::dsp::floor::NoiseFloor;
+use crate::dsp::fm::{ChannelFilter, Nbfm, AUDIO_RATE};
+use crate::dsp::inband::subaudible::{Tone, ToneDetector};
+use crate::dsp::{AnalogTuning, Channelizer, HeadId};
 use crate::p25::diversity::{best_frame, control_frame, Bank, BankConfig, Group};
 use crate::p25::frame::{LDU1, LDU2};
 use crate::smartnet::{self as sn, Word};
@@ -29,6 +35,10 @@ const TETRA_MIN_WIDTH_HZ: f64 = 15_000.0;
 pub enum Kind {
     /// A continuous signal that isn't P25 (another trunking type, data, …).
     Other,
+    /// Analog FM voice ([`Signal::tone`]: its CTCSS tone or DCS code).
+    Fm,
+    /// AM voice, on the air band.
+    Am,
     /// DMR bursts but no trunking control blocks (a conventional repeater, data).
     Dmr,
     /// NXDN frames but no control channel (a conventional repeater, a busy traffic channel).
@@ -51,13 +61,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [Kind::Other, Kind::Dmr, Kind::Nxdn, Kind::P25, Kind::DmrControl, Kind::NxdnControl, Kind::Edacs, Kind::SmartNet, Kind::Tetra, Kind::Control];
+    pub const ALL: [Kind; 12] = [Kind::Other, Kind::Fm, Kind::Am, Kind::Dmr, Kind::Nxdn, Kind::P25, Kind::DmrControl, Kind::NxdnControl, Kind::Edacs, Kind::SmartNet, Kind::Tetra, Kind::Control];
 
     /// The kind of system a signal of this kind is of, and whether it is a site's control channel (else a
     /// channel with voice or data only, or a conventional one); None: not known.
     pub fn system(self) -> Option<(SystemKind, bool)> {
         Some(match self {
             Kind::Other => return None,
+            Kind::Fm | Kind::Am => (SystemKind::Conventional, false),
             Kind::Control => (SystemKind::P25, true),
             Kind::P25 => (SystemKind::P25, false),
             Kind::SmartNet => (SystemKind::Smartnet, true),
@@ -82,6 +93,8 @@ impl Kind {
             Kind::Dmr => "DMR (conventional / data)",
             Kind::NxdnControl => "NXDN control channel",
             Kind::Nxdn => "NXDN (conventional / voice)",
+            Kind::Fm => "FM voice",
+            Kind::Am => "AM voice",
             Kind::Other => "Other",
         }
     }
@@ -89,6 +102,8 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Other => "other",
+            Kind::Fm => "fm",
+            Kind::Am => "am",
             Kind::Dmr => "dmr",
             Kind::Nxdn => "nxdn",
             Kind::NxdnControl => "nxdnControl",
@@ -120,12 +135,14 @@ pub struct Signal {
     pub nxdn: Option<NxdnFound>,
     /// TETRA: what its cell says of itself.
     pub tetra: Option<TetraFound>,
+    /// FM: the CTCSS tone or DCS code it was sent with.
+    pub tone: Option<Tone>,
 }
 
 impl Signal {
     /// One at `freq_hz` that nothing is known of.
     pub fn unknown(freq_hz: f64) -> Signal {
-        Signal { freq_hz, kind: Kind::Other, frames: 0, good: 0, bad: 0, modulation: "", identity: Identity::default(), dmr: None, nxdn: None, tetra: None }
+        Signal { freq_hz, kind: Kind::Other, frames: 0, good: 0, bad: 0, modulation: "", identity: Identity::default(), dmr: None, nxdn: None, tetra: None, tone: None }
     }
 
     /// The share of its messages that decoded.
@@ -164,19 +181,31 @@ pub struct Receivers {
     pub dmr: bool,
     pub nxdn: bool,
     pub tetra: bool,
+    /// FM voice (AM on the air band).
+    pub analog: bool,
 }
 
 impl Receivers {
-    pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true };
+    pub const ALL: Receivers = Receivers { p25: true, smartnet: true, edacs: true, dmr: true, nxdn: true, tetra: true, analog: true };
 
     /// Just the receivers of a kind of system; every one for a kind there is none for (LTR,
     /// conventional), to show what else is there.
     pub fn of(kind: SystemKind) -> Receivers {
-        if !Kind::ALL.iter().any(|k| k.system().is_some_and(|(s, _)| s == kind)) {
+        if kind == SystemKind::Conventional || !Kind::ALL.iter().any(|k| k.system().is_some_and(|(s, _)| s == kind)) {
             return Receivers::ALL;
         }
         let on = |k: SystemKind| k == kind;
-        Receivers { p25: on(SystemKind::P25), smartnet: on(SystemKind::Smartnet), edacs: on(SystemKind::Edacs), dmr: on(SystemKind::Dmr), nxdn: on(SystemKind::Nxdn), tetra: on(SystemKind::Tetra) }
+        Receivers { p25: on(SystemKind::P25), smartnet: on(SystemKind::Smartnet), edacs: on(SystemKind::Edacs), dmr: on(SystemKind::Dmr), nxdn: on(SystemKind::Nxdn), tetra: on(SystemKind::Tetra), analog: false }
+    }
+
+    /// Just the receiver a signal of `kind` was made out by (one not known: every one), to hear
+    /// what else it says.
+    pub fn again(kind: Kind) -> Receivers {
+        match kind.system() {
+            None => Receivers::ALL,
+            Some((SystemKind::Conventional, _)) => Receivers { p25: false, smartnet: false, edacs: false, dmr: false, nxdn: false, tetra: false, analog: true },
+            Some((s, _)) => Receivers::of(s),
+        }
     }
 }
 
@@ -185,6 +214,8 @@ pub struct Identifier {
     /// Where the carrier is, in the radio's frame, Hz.
     freq_hz: f64,
     head: HeadId,
+    /// Its samples a second.
+    rate: f64,
     runs: Receivers,
     bank: Bank,
     est: FreqEst,
@@ -197,25 +228,30 @@ pub struct Identifier {
     nxdn: [NxdnRx; 2],
     /// The TETRA side, on a wide head of its own.
     tetra: Option<(HeadId, crate::tetra::cell::Carrier)>,
+    analog: Option<AnalogRx>,
     groups: Vec<Group>,
     msgs: Vec<Message>,
 }
 
 impl Identifier {
     /// On the carrier `offset_hz` from `center_hz`, `chz`'s centre: a head on it, and the receivers `runs`
-    /// (TETRA's where the carrier, `width_hz` wide, may be it, or its width isn't known).
-    pub fn new(chz: &mut Channelizer, center_hz: f64, offset_hz: f64, width_hz: Option<f64>, runs: Receivers) -> Self {
+    /// (TETRA's where the carrier, `width_hz` wide, may be it, or its width isn't known). They hear
+    /// `preroll_s` of what went before first, as much of it as `chz` keeps.
+    pub fn new(chz: &mut Channelizer, center_hz: f64, offset_hz: f64, width_hz: Option<f64>, runs: Receivers, preroll_s: f64) -> Self {
         let rate = chz.output_rate();
         let freq_hz = center_hz + offset_hz;
-        let (head, _, _) = chz.add_head(offset_hz, CUTOFF_HZ, 0.0);
+        let (head, pre, _) = chz.add_head(offset_hz, CUTOFF_HZ, preroll_s);
         let tetra = (runs.tetra && width_hz.is_none_or(|w| w >= TETRA_MIN_WIDTH_HZ)).then(|| {
             let w = crate::tetra::WIDTH;
-            let (head, _, _) = chz.add_wide_head(offset_hz, w.cutoff_hz, 0.0, w.min_rate);
-            (head, crate::tetra::cell::Carrier::new(chz.rate_for(w.min_rate)))
+            let (head, pre, _) = chz.add_wide_head(offset_hz, w.cutoff_hz, preroll_s, w.min_rate);
+            let mut rx = crate::tetra::cell::Carrier::new(chz.rate_for(w.min_rate));
+            rx.push(&pre, &mut Vec::new());
+            (head, rx)
         });
-        Identifier {
+        let mut id = Identifier {
             freq_hz,
             head,
+            rate,
             runs,
             bank: Bank::new(rate, BANK),
             est: FreqEst::default(),
@@ -225,21 +261,37 @@ impl Identifier {
             dmr: crate::dmr::Site::new(&[freq_hz], rate, Default::default()),
             nxdn: [NxdnRx::new(crate::nxdn::Rate::N48, rate), NxdnRx::new(crate::nxdn::Rate::N96, rate)],
             tetra,
+            analog: runs.analog.then(|| AnalogRx::new(chz, freq_hz, offset_hz)),
             groups: Vec::new(),
             msgs: Vec::new(),
-        }
+        };
+        id.take(&pre, false);
+        id
+    }
+
+    /// Its heads, to be taken off the channelizer when it is done with.
+    pub fn heads(&self) -> impl Iterator<Item = HeadId> {
+        [Some(self.head), self.tetra.as_ref().map(|t| t.0)].into_iter().flatten()
     }
 
     /// The block `chz` just ran, through the receivers (`last`: no more is coming, so the P25
     /// receivers give up what they hold).
     pub fn feed(&mut self, chz: &Channelizer, last: bool) {
-        let rate = chz.output_rate();
         if let Some((head, rx)) = &mut self.tetra {
             rx.push(chz.output(*head).unwrap_or(&[]), &mut Vec::new());
         }
-        let iq = chz.output(self.head).unwrap_or(&[]);
-        let r = self.runs;
-        if r.p25 || r.smartnet {
+        self.take(chz.output(self.head).unwrap_or(&[]), last);
+    }
+
+    /// No more is coming: the P25 receivers give up what they hold.
+    pub fn finish(&mut self) {
+        self.take(&[], true);
+    }
+
+    /// `iq` of its head's.
+    fn take(&mut self, iq: &[Complex32], last: bool) {
+        let (r, rate) = (self.runs, self.rate);
+        if r.p25 || r.smartnet || r.analog {
             self.est.push(iq);
         }
         if r.smartnet {
@@ -256,6 +308,9 @@ impl Identifier {
                 n.push(iq);
             }
         }
+        if let Some(a) = &mut self.analog {
+            a.push(iq);
+        }
         if !r.p25 {
             return;
         }
@@ -270,8 +325,8 @@ impl Identifier {
         }
     }
 
-    /// What the receivers made of it so far, `chz` the one it's on.
-    pub fn signal(&self, chz: &Channelizer) -> Signal {
+    /// What the receivers made of it so far.
+    pub fn signal(&self) -> Signal {
         let p = self;
         // DMR: a continuous carrier frames ~33 bursts a second, most with a sync.
         let dmr_syncs = p.dmr.syncs(0);
@@ -298,7 +353,8 @@ impl Identifier {
         } else if nx.lich >= 4 {
             Kind::Nxdn
         } else {
-            Kind::Other
+            // (Last: a digital signal, too weak to frame, isn't voice either.)
+            p.analog.as_ref().and_then(AnalogRx::kind).unwrap_or(Kind::Other)
         };
         let base = Signal { kind, ..Signal::unknown(p.freq_hz) };
         match kind {
@@ -336,18 +392,81 @@ impl Identifier {
             },
             _ => {
                 // A decoding signal's own carrier beats the spectrum's centroid.
-                let fine = if kind == Kind::Other { 0.0 } else { p.est.hz(chz.output_rate()).filter(|r| r.abs() < 3000.0).unwrap_or(0.0) };
+                let fine = if kind == Kind::Other { 0.0 } else { p.est.hz(p.rate).filter(|r| r.abs() < 3000.0).unwrap_or(0.0) };
                 Signal {
                     freq_hz: base.freq_hz + fine,
                     frames: p.dec.frames,
                     good: p.dec.good as u32,
                     bad: p.dec.bad as u32,
-                    modulation: p.bank.modulation(),
+                    modulation: if matches!(kind, Kind::Fm | Kind::Am) { "" } else { p.bank.modulation() },
                     identity: p.dec.id.clone(),
+                    tone: p.analog.as_ref().filter(|_| kind == Kind::Fm).and_then(|a| a.tone()),
                     ..base
                 }
             }
         }
+    }
+}
+
+/// Audio this long, s, before it says whether it is speech.
+const SPEECH_S: f64 = 1.0;
+/// The analog squelch, dB over the noise.
+const ANALOG_OPEN_DB: f64 = 8.0;
+
+/// The analog receiver: FM, or AM on the air band, and whether what comes out is speech.
+struct AnalogRx {
+    demod: Demod,
+    open_power: f32,
+    audio: Vec<f32>,
+}
+
+enum Demod {
+    /// With its CTCSS / DCS reader, and the audio that takes.
+    Fm(Box<Nbfm>, Box<ToneDetector>, Vec<f32>),
+    Am(Box<Am>),
+}
+
+impl AnalogRx {
+    /// `offset_hz` from the centre of `chz`, whose latest block says what the noise is.
+    fn new(chz: &Channelizer, freq_hz: f64, offset_hz: f64) -> Self {
+        let rate = chz.output_rate();
+        let mut floor = NoiseFloor::new(false, chz.fs());
+        floor.take(chz);
+        let demod = if am::airband(freq_hz) {
+            Demod::Am(Box::new(Am::new(rate, &AnalogTuning::am(freq_hz), &[])))
+        } else {
+            Demod::Fm(Box::new(Nbfm::new(rate)), Default::default(), Vec::new())
+        };
+        AnalogRx { demod, open_power: chz.threshold(floor.under(offset_hz, None, None), ChannelFilter::noise_bandwidth(), ANALOG_OPEN_DB), audio: Vec::new() }
+    }
+
+    fn push(&mut self, iq: &[Complex32]) {
+        match &mut self.demod {
+            Demod::Fm(rx, tones, low) => {
+                low.clear();
+                rx.push_low(iq, self.open_power, &mut self.audio, Some(low));
+                tones.push(low);
+            }
+            Demod::Am(rx) => {
+                rx.push(iq, self.open_power, &mut self.audio);
+            }
+        }
+    }
+
+    fn tone(&self) -> Option<Tone> {
+        match &self.demod {
+            Demod::Fm(_, tones, _) => tones.heard().map(|h| h.tone),
+            Demod::Am(_) => None,
+        }
+    }
+
+    /// FM or AM, once it is known to be voice.
+    fn kind(&self) -> Option<Kind> {
+        // (A tone or code alone isn't enough: data heard as FM reads as one now and then.)
+        (self.audio.len() as f64 >= SPEECH_S * AUDIO_RATE && content::speech(&self.audio)).then_some(match self.demod {
+            Demod::Fm(..) => Kind::Fm,
+            Demod::Am(_) => Kind::Am,
+        })
     }
 }
 

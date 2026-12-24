@@ -24,16 +24,19 @@ pub mod radio;
 pub mod ring;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use trunk_core::metrics::{system_key, Device, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
+use trunk_core::finder::{self, Want};
+use trunk_core::survey::SAME_SIGNAL_HZ;
 use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
-use crate::found::FoundList;
+use crate::found::{channel_hz, FoundList, Reading};
 use crate::heard::HeardCodes;
 use crate::problems::{self, About, List, SiteFacts, SourceFacts};
 use crate::protocol::ToClient;
@@ -70,10 +73,29 @@ pub struct Shared {
     /// go into the same ones. Loaded with [`Shared::load_lists`].
     pub heard: Mutex<HeardCodes>,
     pub found: Mutex<FoundList>,
+    /// The recorder's own frequencies, so not to be found.
+    ours: Mutex<Ours>,
+    /// Finding signals while recording is on (`findSignals`); and the computer too busy to listen to one now.
+    pub finding: AtomicBool,
+    pub busy: AtomicBool,
     /// The dashboard's minutes, earlier runs' too (the desktop app's [`History`], read from its
     /// store at startup): each control channel's usual rate starts from them. None in the
     /// browser build, whose history is this session's only.
     pub history: std::sync::OnceLock<Arc<Mutex<History>>>,
+}
+
+/// The frequencies the recorder has a use for: those set up, and those its systems were heard to use.
+#[derive(Default)]
+struct Ours {
+    listed: Vec<f64>,
+    /// Voice channels granted and control channels announced (its sites', their neighbours').
+    told: BTreeSet<u64>,
+}
+
+impl Ours {
+    fn has(&self, hz: f64) -> bool {
+        self.listed.iter().any(|f| (f - hz).abs() < SAME_SIGNAL_HZ) || self.told.range((hz - SAME_SIGNAL_HZ) as u64 + 1..).next().is_some_and(|&f| (f as f64) < hz + SAME_SIGNAL_HZ)
+    }
 }
 
 impl Shared {
@@ -87,6 +109,54 @@ impl Shared {
     pub fn set_config(&self, cfg: &crate::Config, names: &crate::config::NameLists) {
         self.names.lock().unwrap().set_config(cfg, names);
         self.radio.lock().unwrap().set_caps(radio::Caps::of(&cfg.storage));
+        self.set_finding(cfg);
+    }
+
+    /// The config is now `cfg`: whether signals are found while recording, and the frequencies set up.
+    pub fn set_finding(&self, cfg: &crate::Config) {
+        self.ours.lock().unwrap().listed = cfg.listed_hz();
+        self.finding.store(cfg.find_signals, Ordering::Relaxed);
+    }
+
+    /// A recording of `cfg` starts: its systems' own frequencies are those they were heard to use before.
+    pub fn start_finding(&self, cfg: &crate::Config) {
+        self.set_finding(cfg);
+        let told = {
+            let radio = self.radio.lock().unwrap();
+            cfg.system_ids().filter_map(|(id, _)| radio.systems.get(&id)).flat_map(|s| s.freqs.keys().copied().collect::<Vec<_>>()).collect()
+        };
+        self.ours.lock().unwrap().told = told;
+    }
+
+    /// A system said `hz` is a channel of its own (a grant) or of a neighbouring site: not to be found.
+    pub fn told_of(&self, hz: u64) {
+        if hz != 0 && self.ours.lock().unwrap().told.insert(hz) {
+            self.found.lock().unwrap().owned(hz as f64);
+        }
+    }
+
+    /// What is wanted of a transmission at `hz` ([`trunk_core::finder::Wants`]).
+    pub fn want(&self, hz: f64) -> Want {
+        if self.ours.lock().unwrap().has(hz) {
+            return Want::Nothing;
+        }
+        match self.found.lock().unwrap().want(hz) {
+            Want::Listen(_) if self.busy.load(Ordering::Relaxed) => Want::Later,
+            w => w,
+        }
+    }
+
+    /// A transmission was found while recording, at `at_ms`.
+    pub fn found_signal(&self, h: &finder::Heard, at_ms: f64) {
+        let r = h.signal.as_ref().map(|s| Reading::new(s, h.snr_db, h.width_hz));
+        let new_code = r.as_ref().is_some_and(|r| self.note_code(&Reading { freq_hz: channel_hz(r.freq_hz), ..r.clone() }, at_ms));
+        self.found.lock().unwrap().hear(h.freq_hz, r, new_code, h.began, at_ms);
+    }
+
+    /// The code found signal `r` was sent with, if it's a conventional channel's, among those its frequency
+    /// carried; whether it's a new one there.
+    pub fn note_code(&self, r: &Reading, at_ms: f64) -> bool {
+        r.code().is_some_and(|code| self.heard.lock().unwrap().note(r.freq_hz.round() as u64, &code, false, at_ms))
     }
 
     /// The heard codes and the signals found, as [`Shared::unsaved_lists`] gave them on an earlier run.
@@ -860,6 +930,45 @@ pub fn tg_info(tables: &HashMap<SystemId, trunk_core::trunk::Talkgroups>, system
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's found while recording leaves alone: what's set up, on or off, what a system was heard to use,
+    /// before or now, and what was dismissed; and a busy computer listens later.
+    #[test]
+    fn the_recorders_own_arent_wanted() {
+        use crate::config::{Channel, Conventional, Site, System};
+        use trunk_core::identify::{Kind, Signal};
+        let sys = System { enabled: false, ..System::one_site("metro", Site { control_channels_hz: vec![851_012_500.0], voice_channels_hz: vec![852_012_500.0], ..Default::default() }) };
+        let conv = Conventional { channels: vec![serde_json::from_str::<Channel>(r#"{ "freqHz": 460100000, "mode": "fm" }"#).unwrap()], ..Default::default() };
+        let mut cfg = Config { systems: vec![sys], conventional: vec![conv], find_signals: true, ..Default::default() };
+        cfg.assign_system_ids();
+        let shared = Shared::new();
+        for id in [cfg.systems[0].id, SystemId(99)] {
+            let hz = if id == SystemId(99) { 855_000_000 } else { 853_012_500 };
+            shared.radio.lock().unwrap().systems.entry(id).or_default().freqs.insert(hz, Default::default());
+        }
+        shared.start_finding(&cfg);
+        assert!(shared.finding.load(Ordering::Relaxed));
+        for hz in [851_012_500.0, 852_012_500.0, 460_100_000.0, 460_102_000.0, 853_012_500.0, 853_010_000.0] {
+            assert_eq!(shared.want(hz), Want::Nothing, "{hz}");
+        }
+        assert!(matches!(shared.want(855_000_000.0), Want::Listen(_)), "a removed system's");
+        // Found, then granted: it was a system's, and leaves the list.
+        let heard = |hz: f64, kind| finder::Heard { freq_hz: hz, snr_db: 20.0, width_hz: 12_500.0, began: true, signal: Some(Signal { kind, ..Signal::unknown(hz) }) };
+        shared.found_signal(&heard(854_012_600.0, Kind::P25), 1.0);
+        assert_eq!(shared.found.lock().unwrap().items().len(), 1);
+        shared.told_of(854_012_500);
+        assert_eq!((shared.want(854_012_500.0), shared.found.lock().unwrap().items().len()), (Want::Nothing, 0));
+        // An FM channel's code goes with those heard on it; busy, the next listen waits, a count doesn't.
+        shared.found_signal(&heard(461_100_000.0, Kind::Fm), 1.0);
+        assert_eq!(shared.heard.lock().unwrap().json()["461100000"][0]["code"], "");
+        shared.found_signal(&heard(851_500_000.0, Kind::Control), 1.0);
+        shared.busy.store(true, Ordering::Relaxed);
+        assert_eq!([461_100_000.0, 470_000_000.0, 851_500_000.0].map(|hz| shared.want(hz)), [Want::Later, Want::Later, Want::Count]);
+        // The config's rows changed while recording: they are.
+        cfg.conventional[0].channels.clear();
+        shared.set_finding(&cfg);
+        assert_ne!(shared.want(460_100_000.0), Want::Nothing);
+    }
 
     /// A radio is named by its unit tags and the aliases heard, by the tags'
     /// mode, as its calls' talkers are (the Radio pages took the aliases alone).

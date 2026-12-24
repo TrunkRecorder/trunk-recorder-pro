@@ -1954,6 +1954,10 @@
           "$ref": "#/definitions/StorageSettings",
           "description": "What's kept on disk beside the config (desktop app): the call store."
         },
+        "findSignals": {
+          "type": "boolean",
+          "description": "Find signals while recording: transmissions on frequencies that aren't set up are named and listed (the `found` message). Off (the default), nothing of it runs."
+        },
         "diagnostics": {
           "$ref": "#/definitions/Diagnostics",
           "description": "Rules that record what the radios receive when something happens."
@@ -2759,9 +2763,16 @@
           ],
           "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
         },
+        "tone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "FM: its CTCSS tone or DCS code, as a row's Code has it; null: none heard."
+        },
         "heard": {
           "type": "number",
-          "description": "Times heard: once a scan."
+          "description": "Times heard: once a scan, and each transmission heard while recording."
         },
         "firstMs": {
           "type": "number",
@@ -2772,6 +2783,10 @@
         },
         "ignored": {
           "type": "boolean"
+        },
+        "dry": {
+          "type": "number",
+          "description": "Listens to it running, while recording, that told nothing new."
         },
         "code": {
           "type": [
@@ -2784,6 +2799,7 @@
       "required": [
         "bad",
         "code",
+        "dry",
         "firstMs",
         "frames",
         "freqHz",
@@ -2799,7 +2815,7 @@
         "widthHz"
       ],
       "additionalProperties": false,
-      "description": "A signal found on the air, by any scan: kept between runs, a suggestion until it's set up or ignored."
+      "description": "A signal found on the air, by any scan or while recording (the config's `findSignals`): kept between runs, a suggestion until it's set up or ignored."
     },
     "FreqRow": {
       "type": "object",
@@ -12038,6 +12054,13 @@
           ],
           "description": "TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet)."
         },
+        "tone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "FM: its CTCSS tone or DCS code, as a row's Code has it; null: none heard."
+        },
         "correctedHz": {
           "type": [
             "number",
@@ -12098,6 +12121,8 @@
         "dmr",
         "nxdnControl",
         "nxdn",
+        "fm",
+        "am",
         "other"
       ],
       "description": "What a signal the survey found is, as the recorder names it (`survey::Kind`; the server's tests check the list)."

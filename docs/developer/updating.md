@@ -38,6 +38,13 @@ survey's signals, kept after the scan and between runs. `survey.candidates` is a
   already isn't in it: compare its `freqHz` with the config.
 - The codes of a found conventional channel are in `heard`, which can now have frequencies no row is on.
 
+**Signals are found while recording too, and may be analog (optional).** With `findSignals` in the config (off by
+default), `found` also grows while recording, with no scan.
+
+- A signal's `kind` can be `fm` or `am`, in `found` and in `survey.candidates`. FM's `tone` is its CTCSS tone or DCS code.
+- `found.signals[].dry` counts the listens running that told nothing new. Nothing needs it.
+- A signal can leave the list: a system set up turned out to use its frequency.
+
 **`rfDetail.profile` isn't always 64 long.** The noise floor of a radio sampling under 1.92 MS/s comes in fewer slices
 (32 at 1.024 MS/s), still equal and across the whole band. Draw it by its length, not by 64.
 

@@ -248,18 +248,18 @@ and you add a radio there yourself.
 
 ### Found on the air
 
-Every signal a scan finds goes on the **Found on the air** list, on **Setup → Systems** under the scan. It stays there
+Every signal a scan finds, and with **Find while recording** on every one heard as you record, goes on the **Found on the air** list, on **Setup → Systems** under the scan. It stays there
 when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
 frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
-ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many scans heard it and
-when it was last heard. Hover over the signal strength for the share of messages decoded.
+ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
+heard (once a scan, and each transmission while recording) and when it was last heard. Hover over the signal strength for the share of messages decoded.
 
 The list has up to four parts:
 
 - **New**: not set up yet.
 - **Set up**: in one of your systems already, which the row names. Take it out of the system and it's new again.
 - **Ignored**: ones you dismissed with **Ignore**. They stay here however often they're heard; **Restore** takes that back.
-- **Not identified**: carriers nothing decoded.
+- **Not identified**: carriers nothing decoded, and that weren't speech.
 
 What each row offers:
 
@@ -273,11 +273,30 @@ What each row offers:
 - **Add** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
   table or voice frequencies next. See [NXDN](nxdn.md).
 - **Add** on a TETRA carrier adds a TETRA system on its cell's main carrier.
-- **Add** on anything else (P25, DMR or NXDN with no control channel) adds a conventional channel with no code, so
+- **Add** on anything else (P25, DMR or NXDN with no control channel, FM or AM voice) adds a conventional channel with no code, so
   everyone on it is recorded. It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
-  colour code or RAN, add that instead.
+  colour code or RAN, add that instead. One with a code and band of a system you have says *maybe* and its name.
 
-Frequencies are rounded to the channel raster: 2.5 kHz on VHF, 6.25 kHz elsewhere.
+Frequencies are rounded to the channel raster: 2.5 kHz on VHF, 8.33 kHz on the air band, 6.25 kHz elsewhere.
+
+#### Find while recording
+
+Turn on **Find while recording**, at the top of the list, to find signals without giving a radio up to a scan. While it
+records, the recorder then also watches the rest of the band each radio receives:
+
+- A transmission on a frequency you haven't set up is listened to for up to 4 seconds, by every kind of receiver, and
+  goes on the list as what it is.
+- Once it's known, its transmissions are counted. A conventional channel is listened to some more, by its own kind of
+  receiver, to collect the codes it carries, until ten listens in a row bring no new one. One that can't be identified is
+  tried three times.
+- Left alone: frequencies in your config, ones your systems grant calls on or announce, and ones you ignored.
+- One signal is listened to at a time on each radio, and none while decoding keeps a processor core over 60 % busy.
+
+It hears only what your radios are tuned to, at least 10 dB over the noise and on for half a second or more. P25 Phase 2
+voice channels, paging and other data, and a channel that only sent its Morse ID, show as not identified.
+
+It uses some CPU, so it is off until you turn it on. Off, none of it runs. It starts and stops at once, while recording.
+In the config it is `findSignals`.
 
 **Add** on a neighbouring site adds it as a system of its own, locked to that site. It needs a
 source that covers its control channel.

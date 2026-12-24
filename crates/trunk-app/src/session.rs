@@ -964,6 +964,9 @@ pub struct RadioClock {
     pub valid: bool,
 }
 
+/// Signals found are listened to only while the busiest decoding thread is busy less than this share of the time.
+const FIND_LOAD: f64 = 0.6;
+
 pub struct Session {
     cfg: Config,
     engine: Engine,
@@ -983,6 +986,8 @@ pub struct Session {
     caller_pct: Option<f64>,
     /// The busiest thread's share of the last window each was measured in (the load: the status's, and `eng/load`).
     load: f64,
+    /// The engine finds signals ([`Session::follow_finding`]).
+    finding: bool,
     /// The dashboard's measurements ([`crate::stats`]).
     meas: Stats,
     log: Vec<LogLine>,
@@ -1089,6 +1094,7 @@ impl Session {
             })
             .collect();
         let recordings = cfg.recordings();
+        shared.start_finding(&cfg);
         let meas = Stats::new(&cfg, shared, local_offset);
         {
             let mut book = meas.shared().names.lock().unwrap();
@@ -1112,6 +1118,7 @@ impl Session {
             caller_at_ms: 0.0,
             caller_pct: None,
             load: 0.0,
+            finding: false,
             start_ms: None,
             last_status_ms: 0.0,
             last_spec_ms: 0.0,
@@ -1146,7 +1153,21 @@ impl Session {
         }
         session.left_out = aside;
         session.key_sources();
+        session.follow_finding();
         Ok(session)
+    }
+
+    /// Signals are found while recording, or not, as the config says now ([`Shared::set_finding`]), and
+    /// listened to while no thread is busier than [`FIND_LOAD`].
+    fn follow_finding(&mut self) {
+        let shared = self.meas.shared();
+        shared.busy.store(self.load > FIND_LOAD, Ordering::Relaxed);
+        let on = shared.finding.load(Ordering::Relaxed);
+        if on != self.finding {
+            self.finding = on;
+            let shared = shared.clone();
+            self.engine.find_signals(on.then(|| Arc::new(move |hz| shared.want(hz)) as trunk_core::finder::Wants));
+        }
     }
 
     pub fn config(&self) -> &Config {
@@ -1535,6 +1556,7 @@ impl Session {
             if let Some(p) = busiest {
                 self.load = p / 100.0;
             }
+            self.follow_finding();
             // (Once its windows have closed, so a minute's summary has the one that ended with it.)
             self.sum_up_minutes(now_ms);
             out.extend(self.records.drain(..).map(Output::Log));
@@ -2144,7 +2166,12 @@ impl Session {
             self.meas.observe(&ev, self.system_id(sys), &name, site, &self.engine, out);
         }
         match ev {
+            Event::Found(h) => {
+                let ms = self.wall(self.engine.status().now_s) * 1000.0;
+                self.meas.shared().found_signal(&h, ms);
+            }
             Event::Message { site, msg: m } => {
+                self.meas.shared().told_of(m.freq_hz);
                 let system = self.system_of(site);
                 let name = self.system_name(system).to_string();
                 if let Some((unit, what)) = m.unit_what() {

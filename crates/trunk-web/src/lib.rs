@@ -39,6 +39,14 @@ fn shared() -> Arc<Shared> {
     SHARED.with(Arc::clone)
 }
 
+/// The config is now `config`: whether signals are found while recording, and which frequencies are set up ([`Shared::set_finding`]).
+#[wasm_bindgen]
+pub fn follow_config(config: &str) {
+    if let Ok(c) = serde_json::from_str(config) {
+        shared().set_finding(&c);
+    }
+}
+
 /// The heard codes and the signals found kept by earlier visits (what [`unsaved_lists`] gave). Once, before anything runs.
 #[wasm_bindgen]
 pub fn load_lists(heard: &str, found: &str) {

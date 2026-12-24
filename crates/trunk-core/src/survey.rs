@@ -324,6 +324,15 @@ pub enum Stage {
     Done,
 }
 
+/// The cells [`find_peaks`] takes a spectrum of `chz` in: ~1 kHz or wider (a power of two dividing the FFT).
+pub fn spectrum_cells(chz: &Channelizer) -> usize {
+    let mut cells = chz.fft_size();
+    while cells > 16 && chz.fs() / (cells as f64) < 900.0 {
+        cells /= 2;
+    }
+    cells
+}
+
 /// A narrowband signal in a hop's spectrum.
 #[derive(Clone, Copy, Debug)]
 pub struct Peak {
@@ -335,10 +344,29 @@ pub struct Peak {
     pub score: f64,
 }
 
+/// The lower quartile of the `w` values either side of each of `v` and itself (at least 1e-30). The window is kept
+/// sorted as it slides: one value goes and one comes.
+fn lower_quartiles(v: &[f64], w: usize) -> Vec<f64> {
+    let mut win: Vec<f64> = v[..w.min(v.len())].to_vec();
+    win.sort_unstable_by(f64::total_cmp);
+    let at = |win: &[f64], x: f64| win.partition_point(|y| y.total_cmp(&x).is_lt());
+    (0..v.len())
+        .map(|c| {
+            if c > w {
+                win.remove(at(&win, v[c - w - 1]));
+            }
+            if let Some(&x) = v.get(c + w) {
+                win.insert(at(&win, x), x);
+            }
+            win[win.len() / 4].max(1e-30)
+        })
+        .collect()
+}
+
 /// The narrowband carriers that stayed on through `rows` (spectra from
 /// [`Channelizer::cell_powers`], `cells` each, oldest first), strongest first,
-/// within ±`max_offset_hz` of the centre.
-pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_hz: f64) -> Vec<Peak> {
+/// within ±`max_offset_hz` of the centre, `most` of them.
+pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_hz: f64, most: usize) -> Vec<Peak> {
     let kept = rows.len() / cells.max(1);
     if kept == 0 || cells < 16 {
         return vec![];
@@ -364,18 +392,7 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     }
     // Local floor: the lower quartile of ±80 kHz (follows the passband shape).
     let w = ((80_000.0 / cell_hz).round() as usize).max(8);
-    let floor = |v: &[f64]| -> Vec<f64> {
-        let mut win = Vec::with_capacity(2 * w + 1);
-        (0..cells)
-            .map(|c| {
-                win.clear();
-                win.extend_from_slice(&v[c.saturating_sub(w)..(c + w + 1).min(cells)]);
-                let q = win.len() / 4;
-                win.select_nth_unstable_by(q, f64::total_cmp).1.max(1e-30)
-            })
-            .collect()
-    };
-    let (f20, fmean) = (floor(&p20), floor(&mean));
+    let (f20, fmean) = (lower_quartiles(&p20, w), lower_quartiles(&mean, w));
     let r: Vec<f64> = (0..cells).map(|c| p20[c] / f20[c]).collect();
     let k = ((3500.0 / cell_hz).round() as usize).max(1);
     let s: Vec<f64> = (0..cells)
@@ -389,7 +406,7 @@ pub fn find_peaks(rows: &[f32], cells: usize, fs: f64, fft_n: usize, max_offset_
     let h = ((6000.0 / cell_hz).round() as usize).max(1);
     let mut taken = vec![false; cells];
     let mut peaks = Vec::new();
-    while peaks.len() < MAX_PROBES {
+    while peaks.len() < most {
         let Some(c) = (0..cells).filter(|&c| !taken[c] && off(c).abs() <= max_offset_hz).max_by(|&a, &b| s[a].total_cmp(&s[b])) else { break };
         if s[c] < thr {
             break;
@@ -441,10 +458,10 @@ struct Probe {
 
 impl Probe {
     /// What it found, on `chz`.
-    fn candidate(&self, chz: &Channelizer, band: Option<ScanRange>) -> Candidate {
+    fn candidate(&self, band: Option<ScanRange>) -> Candidate {
         // A target's level: where a peak stood out, the peak's; else what the meter saw.
         let snr_db = if self.peak.width_hz > 0.0 || self.looks == 0 { self.peak.snr_db } else { self.peak_db.max(0.0) };
-        Candidate { signal: self.rx.signal(chz), band, snr_db, width_hz: self.peak.width_hz, target: self.target, up: (self.looks > 0).then(|| self.up as f64 / self.looks as f64) }
+        Candidate { signal: self.rx.signal(), band, snr_db, width_hz: self.peak.width_hz, target: self.target, up: (self.looks > 0).then(|| self.up as f64 / self.looks as f64) }
     }
 }
 
@@ -511,7 +528,7 @@ impl ProbePart {
     fn add(&mut self, center: f64, peak: Peak, runs: Receivers, target: Option<f64>) {
         // (A frequency looked for with no peak on it has no width.)
         let width = (peak.width_hz > 0.0).then_some(peak.width_hz);
-        let rx = Identifier::new(&mut self.chz, center, peak.offset_hz, width, runs);
+        let rx = Identifier::new(&mut self.chz, center, peak.offset_hz, width, runs, 0.0);
         self.probes.push(Probe { peak, rx, target, up: 0, looks: 0, peak_db: f64::NEG_INFINITY });
     }
 
@@ -542,11 +559,7 @@ impl HopScan {
     fn new(center: f64, band: Option<ScanRange>, cfg: &SurveyConfig, targets: Vec<f64>) -> Self {
         let rate = cfg.rate_hz;
         let chz = Channelizer::new(rate, MIN_CHANNEL_RATE, 0.01);
-        // Cells of ~1 kHz or wider (a power of two dividing the FFT).
-        let mut cells = chz.fft_size();
-        while cells > 16 && rate / (cells as f64) < 900.0 {
-            cells /= 2;
-        }
+        let cells = spectrum_cells(&chz);
         let bs = chz.block_seconds();
         HopScan {
             center,
@@ -615,7 +628,7 @@ impl HopScan {
         if self.parts.iter().any(|p| p.blocks < until) {
             return None;
         }
-        let mut found: Vec<Candidate> = self.parts.iter().flat_map(|p| p.probes.iter().map(|x| x.candidate(&p.chz, self.band))).collect();
+        let mut found: Vec<Candidate> = self.parts.iter().flat_map(|p| p.probes.iter().map(|x| x.candidate(self.band))).collect();
         found.sort_by(|a, b| a.signal.freq_hz.total_cmp(&b.signal.freq_hz));
         Some(found)
     }
@@ -624,7 +637,7 @@ impl HopScan {
     /// out; false when there is nothing to probe.
     fn start_probes(&mut self) -> bool {
         let fs = self.parts[0].chz.fs();
-        let mut peaks: Vec<(Peak, Option<f64>)> = find_peaks(&self.rows, self.row.len(), fs, self.parts[0].chz.fft_size(), fs / 2.0 * USABLE).into_iter().map(|p| (p, None)).collect();
+        let mut peaks: Vec<(Peak, Option<f64>)> = find_peaks(&self.rows, self.row.len(), fs, self.parts[0].chz.fft_size(), fs / 2.0 * USABLE, MAX_PROBES).into_iter().map(|p| (p, None)).collect();
         // Each target is the carrier standing out there, else gets a probe of its own.
         for &t in &self.targets {
             let off = t - self.center;
@@ -1569,7 +1582,7 @@ mod tests {
                 rows.extend_from_slice(&row);
             }
         }
-        let peaks = find_peaks(&rows, cells, fs, chz.fft_size(), fs / 2.0 * USABLE);
+        let peaks = find_peaks(&rows, cells, fs, chz.fft_size(), fs / 2.0 * USABLE, MAX_PROBES);
         assert!(!peaks.is_empty(), "nothing found");
         let p = peaks[0];
         assert!((p.offset_hz - 300_000.0).abs() < 800.0, "centre {:.0}", p.offset_hz);
@@ -1578,6 +1591,22 @@ mod tests {
         // The intermittent one is below the continuity threshold; the spur too narrow.
         assert!(peaks.iter().all(|p| (p.offset_hz + 500_000.0).abs() > 20_000.0), "voice counted: {peaks:?}");
         assert!(peaks.iter().all(|p| (p.offset_hz - 100_000.0).abs() > 20_000.0), "spur counted: {peaks:?}");
+    }
+
+    #[test]
+    fn the_sliding_quartile_is_the_windows() {
+        let mut u = rng(7);
+        let v: Vec<f64> = (0..300).map(|i| if i % 7 == 0 { 0.5 } else { u() }).collect();
+        for w in [1, 8, 40, 299, 400] {
+            let each: Vec<f64> = (0..v.len())
+                .map(|c| {
+                    let mut x = v[c.saturating_sub(w)..(c + w + 1).min(v.len())].to_vec();
+                    x.sort_by(f64::total_cmp);
+                    x[x.len() / 4]
+                })
+                .collect();
+            assert_eq!(lower_quartiles(&v, w), each, "{w}");
+        }
     }
 
     /// A capture of a DMR repeater 150 kHz above the centre, with a little noise.

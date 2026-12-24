@@ -1,15 +1,15 @@
-// The signals found on the air: every scan's, kept between runs (the recorder's crates/trunk-app/src/found.rs), each a
+// The signals found on the air: every scan's, and those heard while recording (Listen for signals), kept between runs (the recorder's crates/trunk-app/src/found.rs), each a
 // suggestion to add until it's set up or ignored. Whether it's set up is the config's to say (`foundPlace`).
 
 import { useState } from "react";
 import { Fig } from "./charts.tsx";
 import { formatMhz, ownerOf } from "./config.ts";
-import { addFound, foundHz, foundPlace, ignoreFound, notAdded, setNotice, surveyListen, useApp, type FoundPlace } from "./controller.ts";
+import { addFound, foundHz, foundPlace, ignoreFound, maybeOf, notAdded, setNotice, surveyListen, updateConfig, useApp, type FoundPlace } from "./controller.ts";
 import { ago } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { hex, idText, isControl, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
-import { SubTabs } from "./SetupLayout.tsx";
+import { SubTabs, Switch } from "./SetupLayout.tsx";
 import { TableWrap } from "./scrollRow.tsx";
 
 const PLACES: { v: FoundPlace; label: string }[] = [
@@ -55,7 +55,6 @@ export function FoundPanel(props: { c: Config }) {
   const s = useApp();
   const { c } = props;
   const [picked, setPicked] = useState<FoundPlace>("new");
-  if (!s.found.length) return null;
   const sv = s.survey;
   const sought = s.surveyFor?.fcc ?? null;
   const isSought = (f: FoundSignal) => !!soughtOn(sought, f.freqHz);
@@ -76,77 +75,93 @@ export function FoundPanel(props: { c: Config }) {
     <section className="panel found" id="found">
       <header className="panel-head">
         <h2>Found on the air</h2>
-        <SubTabs label="Signals found" value={shown} options={PLACES.filter((x) => count(x.v)).map((x) => ({ ...x, count: count(x.v) }))} onChange={setPicked} />
+        {s.found.length > 0 && <SubTabs label="Signals found" value={shown} options={PLACES.filter((x) => count(x.v)).map((x) => ({ ...x, count: count(x.v) }))} onChange={setPicked} />}
+        <Switch
+          label="Find while recording"
+          checked={!!c.findSignals}
+          title="Lists transmissions on frequencies that aren't set up. Uses some CPU; listens only while the computer keeps up"
+          onChange={(v) => updateConfig((x) => void (x.findSignals = v))}
+        />
       </header>
-      <div className="stack">
-        <TableWrap>
-          <table className="calls">
-            <thead>
-              <tr>
-                <th>MHz</th>
-                <th>Signal</th>
-                <th>What</th>
-                <th>Says</th>
-                <th>Heard</th>
-                {licensed && <th>Licensed to</th>}
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((f) => {
-                const own = ownerOf(c, foundHz(f));
-                const why = notAdded(f);
-                const listen = heardAt(f);
-                const on = listen !== undefined && listening !== null && Math.abs(listening - listen) < 6_000;
-                const mine = soughtOn(sought, f.freqHz);
-                return (
-                  <tr key={f.freqHz} className={mine ? "sought" : undefined}>
-                    <td className="mono">{formatMhz(f.freqHz)}</td>
-                    <td className="mono" title={f.good + f.bad ? `${Math.round((100 * f.good) / (f.good + f.bad))} % decoded` : undefined}>
-                      {f.snrDb.toFixed(0)} dB
-                    </td>
-                    <td>
-                      {f.label}
-                      {f.modulation && <span className="tag">{f.modulation}</span>}
-                    </td>
-                    <td className="mono small">{f.code === null ? said(f) : <Codes f={f} heard={s.heard[String(f.freqHz)]} />}</td>
-                    <td className="small" title={`First ${new Date(f.firstMs).toLocaleString()}`}>
-                      <Fig v={`×${f.heard}`} /> <span className="muted">{ago(f.lastMs / 1000)}</span>
-                    </td>
-                    {licensed && <td>{mine ? <Sought l={mine} /> : <LicenseCell found={licensesOn(s.surveyLicenses, f.freqHz)} />}</td>}
-                    <td className="actions">
-                      {own ? (
-                        <span className="muted small">in {own.shortName}</span>
-                      ) : why ? (
-                        f.kind !== "other" && <span className="muted small">{why}</span>
-                      ) : (
-                        <button
-                          className="btn ghost small"
-                          onClick={() => add(f)}
-                          title={f.kind === "control" ? "With the site's other control channels" : f.code !== null ? "As a conventional channel, every code (it may be a trunked system's voice channel)" : undefined}
-                        >
-                          Add
-                        </button>
-                      )}
-                      {listen !== undefined && (
-                        <button className="btn ghost small" disabled={on} onClick={() => surveyListen(listen)}>
-                          {on ? "Listening" : "Listen"}
-                        </button>
-                      )}
-                      {!own && (
-                        <button className="btn ghost small" onClick={() => ignoreFound(f, !f.ignored)}>
-                          {f.ignored ? "Restore" : "Ignore"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </TableWrap>
-        <IdentifyBar licenses={s.surveyLicenses} canIdentify={s.connected} />
-      </div>
+      {s.found.length === 0 ? (
+        <p className="set-empty">{c.findSignals ? "Nothing found yet." : "Scan, or find while recording."}</p>
+      ) : (
+        <div className="stack">
+          <TableWrap>
+            <table className="calls">
+              <thead>
+                <tr>
+                  <th>MHz</th>
+                  <th>Signal</th>
+                  <th>What</th>
+                  <th>Says</th>
+                  <th>Heard</th>
+                  {licensed && <th>Licensed to</th>}
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((f) => {
+                  const own = ownerOf(c, foundHz(f));
+                  const why = notAdded(f);
+                  const trunk = own ? undefined : maybeOf(c, s.status?.systems ?? [], f);
+                  const listen = heardAt(f);
+                  const on = listen !== undefined && listening !== null && Math.abs(listening - listen) < 6_000;
+                  const mine = soughtOn(sought, f.freqHz);
+                  return (
+                    <tr key={f.freqHz} className={mine ? "sought" : undefined}>
+                      <td className="mono">{formatMhz(f.freqHz)}</td>
+                      <td className="mono" title={f.good + f.bad ? `${Math.round((100 * f.good) / (f.good + f.bad))} % decoded` : undefined}>
+                        {f.snrDb.toFixed(0)} dB
+                      </td>
+                      <td>
+                        {f.label}
+                        {f.modulation && <span className="tag">{f.modulation}</span>}
+                        {trunk && (
+                          <span className="tag" title="Its code and band are this system's: likely one of its voice channels">
+                            maybe {trunk.shortName}
+                          </span>
+                        )}
+                      </td>
+                      <td className="mono small">{f.code === null ? said(f) : <Codes f={f} heard={s.heard[String(f.freqHz)]} />}</td>
+                      <td className="small" title={`First ${new Date(f.firstMs).toLocaleString()}`}>
+                        <Fig v={`×${f.heard}`} /> <span className="muted">{ago(f.lastMs / 1000)}</span>
+                      </td>
+                      {licensed && <td>{mine ? <Sought l={mine} /> : <LicenseCell found={licensesOn(s.surveyLicenses, f.freqHz)} />}</td>}
+                      <td className="actions">
+                        {own ? (
+                          <span className="muted small">in {own.shortName}</span>
+                        ) : why ? (
+                          f.kind !== "other" && <span className="muted small">{why}</span>
+                        ) : (
+                          <button
+                            className="btn ghost small"
+                            onClick={() => add(f)}
+                            title={f.kind === "control" ? "With the site's other control channels" : f.code !== null ? "As a conventional channel, every code (it may be a trunked system's voice channel)" : undefined}
+                          >
+                            Add
+                          </button>
+                        )}
+                        {listen !== undefined && (
+                          <button className="btn ghost small" disabled={on} onClick={() => surveyListen(listen)}>
+                            {on ? "Listening" : "Listen"}
+                          </button>
+                        )}
+                        {!own && (
+                          <button className="btn ghost small" onClick={() => ignoreFound(f, !f.ignored)}>
+                            {f.ignored ? "Restore" : "Ignore"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableWrap>
+          <IdentifyBar licenses={s.surveyLicenses} canIdentify={s.connected} />
+        </div>
+      )}
     </section>
   );
 }

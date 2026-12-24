@@ -31,7 +31,7 @@ const config = () => snapshot().config!;
 
 test("every kind of signal has an Add, or says why not", () => {
   const kinds: Record<SurveyKind, "system" | "channel" | "none"> = {
-    control: "system", dmrControl: "system", nxdnControl: "system", tetra: "system", p25: "channel", dmr: "channel", nxdn: "channel", smartnet: "none", edacs: "none", other: "none",
+    control: "system", dmrControl: "system", nxdnControl: "system", tetra: "system", p25: "channel", dmr: "channel", nxdn: "channel", fm: "channel", am: "channel", smartnet: "none", edacs: "none", other: "none",
   };
   for (const [kind, as] of Object.entries(kinds) as [SurveyKind, string][]) {
     connect(defaultConfig(), []);
@@ -91,7 +91,22 @@ test("new, ignored and unidentified signals are apart; one taken out of the conf
   c.conventional = [normalizeConventional({ shortName: "county", channels: [{ freqHz: 460_100_000, mode: "dmr", name: "", enabled: true }] })];
   assert.equal(foundPlace(c, f), "setUp");
   assert.equal(foundPlace(defaultConfig(), f), "new");
-  assert.equal(connect(defaultConfig(), []), "", "nothing found: no list");
+  assert.match(connect(defaultConfig(), []), /Find while recording Scan, or find/, "nothing found: only the switch");
   ignoreFound(f, true);
   assert.deepEqual(sent.at(-1), { type: "foundIgnore", freqHz: 460_100_000, ignore: true });
+});
+
+test("a voice channel with a system's code in its band may be one of it", () => {
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ shortName: "metro", type: "p25", controlChannelsHz: [857_987_500], sites: [{ controlChannelsHz: [857_987_500], expect: { nac: 0x443 } }] })];
+  const p25 = (freqHz: number, nac: number) => foundSignal({ freqHz, kind: "p25", identity: { nac } });
+  assert.match(connect(c, [p25(853_012_500, 0x443)]), /maybe metro/);
+  assert.doesNotMatch(connect(c, [p25(853_012_500, 0x293), p25(155_752_500, 0x443)]), /maybe/, "another code, another band");
+});
+
+test("finding while recording is off until it is switched on", () => {
+  connect(defaultConfig(), []);
+  assert.ok(!config().findSignals);
+  assert.doesNotMatch(renderToString(<FoundPanel c={config()} />), /checked/);
+  assert.match(renderToString(<FoundPanel c={{ ...config(), findSignals: true }} />), /checked/);
 });

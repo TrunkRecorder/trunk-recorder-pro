@@ -411,7 +411,7 @@ export type VoiceModeName = "p25" | "p25_phase2" | "dmr" | "nxdn48" | "nxdn96" |
 export type CodecName = "imbe" | "ambe" | "acelp";
 
 /** What a signal the survey found is, as the recorder names it (`survey::Kind`; the server's tests check the list). */
-export type SurveyKind = "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "other";
+export type SurveyKind = "control" | "smartnet" | "edacs" | "tetra" | "p25" | "dmrControl" | "dmr" | "nxdnControl" | "nxdn" | "fm" | "am" | "other";
 
 /**
  * A site's identity (NAC, WACN, System ID are hex on the air): what a site in
@@ -897,6 +897,8 @@ export interface Config {
   log?: LogSettings;
   /** What's kept on disk beside the config (desktop app): the call store. */
   storage?: StorageSettings;
+  /** Find signals while recording: transmissions on frequencies that aren't set up are named and listed (the `found` message). Off (the default), nothing of it runs. */
+  findSignals?: boolean;
   /** Rules that record what the radios receive when something happens. */
   diagnostics?: Diagnostics;
   /** What the dashboard watches on the computer (desktop app). */
@@ -1851,16 +1853,20 @@ export interface SignalReading {
   nxdn?: { rate: "nxdn48" | "nxdn96"; ran: number | null; system: number | null; site: number | null } | null;
   /** TETRA: what its cell says of itself: its main carrier, where the control channel is (null: not said yet). */
   tetra?: { mainHz: number | null } | null;
+  /** FM: its CTCSS tone or DCS code, as a row's Code has it; null: none heard. */
+  tone?: string | null;
 }
 
-/** A signal found on the air, by any scan: kept between runs, a suggestion until it's set up or ignored. */
+/** A signal found on the air, by any scan or while recording (the config's `findSignals`): kept between runs, a suggestion until it's set up or ignored. */
 export interface FoundSignal extends SignalReading {
-  /** Times heard: once a scan. */
+  /** Times heard: once a scan, and each transmission heard while recording. */
   heard: number;
   /** Unix ms. */
   firstMs: number;
   lastMs: number;
   ignored: boolean;
+  /** Listens to it running, while recording, that told nothing new. */
+  dry: number;
   /** A conventional channel's code, as a row's Code has it ("" none heard); null: not one's. Every code heard on it: the `heard` message. */
   code: string | null;
 }
