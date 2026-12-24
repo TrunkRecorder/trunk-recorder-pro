@@ -5612,19 +5612,6 @@
             "name"
           ],
           "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "quit"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
         }
       ]
     },

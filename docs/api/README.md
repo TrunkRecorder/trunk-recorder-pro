@@ -304,8 +304,9 @@ const conn = new Connection(`ws://${location.host}/api/ws`, {
 conn.send({ type: "listen", on: true }); // queued until it's open
 ```
 
-`conn.open` says whether it's open now; `conn.close()` stops for good. `encode` (optional) makes
-each command as it's sent, so one queued while disconnected is sent as things are when it opens.
+`conn.open` says whether it's open now; `conn.close()` stops for good. A `listen` for audio goes
+as PCM until the connection's `hello` says the recorder [sends Opus](#opus-to-save-bandwidth) and
+the browser can decode it; then the last one is sent again as Opus (`"codec": "pcm"` in it keeps it PCM).
 
 ### `new LivePlayer(opts?)`
 
@@ -930,8 +931,8 @@ with signing in off too. Removing a user is a `setConfig` without them in
    A new greeting brings you up to date, `hello.access` included.
    Per-connection settings (live audio, subscriptions) must be sent again
    after it.
-7. **A quit** (Quit, Ctrl-C, a service stop or restart): a `quit` message, then
-   the close with code `4000`. The built-in interface stops there. A display
+7. **A quit** (Quit, Ctrl-C, a service stop or restart): the connection closes
+   with code `4000`, after whatever was sent before it. The built-in interface stops there. A display
    that should come back after a restart keeps trying, more slowly. client.js
    retries every 5 s and sets `exited`.
 
@@ -1077,7 +1078,6 @@ Every message is a JSON object with a `type`. Exact fields are in
 | `dataCompacted` | Answers `compactData` | `id`, `beforeBytes`, `afterBytes`: the store's size (SQLite: its files; PostgreSQL: its tables and indexes); `error`: it couldn't |
 | `error` | A command failed | `message`, for the user; `save: true` when it is of a change that couldn't be saved (the config, a talkgroup edit) |
 | `notice` | A command worked and has something to say | `message` |
-| `quit` | The recorder is exiting (it may be restarted); the connection then closes with `4000` ([why](#why-a-connection-closed)) | — |
 
 ## Commands to the recorder
 
@@ -1162,7 +1162,7 @@ older one ignores the option, so ask any recorder and take both.
 
 A binary message's first byte says what it is: `2` and `3` are [live audio](#live-audio), `4`
 compressed text. Inflating is asynchronous in a browser (`DecompressionStream("deflate-raw")`),
-so keep the messages in the order they came, and the close after the last of them (a `quit` may be
+so keep the messages in the order they came, and the close after the last of them (a reply may be
 behind one still inflating), as client.js's `Inbox` does. `Connection` does that for you:
 
 ```js
@@ -1234,9 +1234,10 @@ Decode each call with a decoder of its own (its first packets may be a little ro
 mid-call), and play the samples as you would the PCM's. In a browser that's WebCodecs'
 `AudioDecoder` (`{ codec: "opus", sampleRate: 8000, numberOfChannels: 1 }`, which a browser has only on
 `https:` or `localhost`; ask `AudioDecoder.isConfigSupported` first); client.js's `AudioReceiver` does it,
-and `listen()` asks for Opus when the recorder offers it and the browser can decode it.
+and `listen()` asks for Opus when the recorder offers it and the browser can decode it (client.js's
+`Connection` does that for any `listen` sent on it).
 
-Ask only when both are so; otherwise ask for nothing, and PCM is sent. A `codec` the recorder
+Ask only when both are so; otherwise ask for nothing (or `"codec": "pcm"`), and PCM is sent. A `codec` the recorder
 doesn't know is PCM too, not an error, and so is a call the recorder doesn't encode (it
 encodes at most 64 at a time, only while a connection wants Opus): a connection that asked for
 Opus can be sent type `2` frames for any call, among the `3`s, so handle both for every call,

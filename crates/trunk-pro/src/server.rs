@@ -126,8 +126,8 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
         }
         let ctx3 = ctx2.clone();
         let _ = tokio::task::spawn_blocking(move || ctx3.quit()).await;
-        publish(&ctx2.hub, ToClient::Quit);
-        // Let the sessions deliver it before the connections close.
+        let _ = ctx2.hub.send(Arc::new(Out::Quit));
+        // Let the sessions close theirs, saying why, before the server stops.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         crate::interfaces::serve::stop_all(&ctx2);
     };
@@ -1634,15 +1634,18 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                             }
                             _ => continue,
                         },
-                        Out::Quit => Message::Text(ToClient::Quit.to_json().into()),
+                        // After whatever came before it: the close says why.
+                        Out::Quit => {
+                            close(&mut socket, Closing::Quit).await;
+                            return;
+                        }
                         out => match text_for(out, control) {
                             Some(text) => wire(text, deflate),
                             None => continue,
                         },
                     };
-                    let quit = matches!(&*out, Out::Quit);
-                    if !send(&mut socket, m).await || quit {
-                        close(&mut socket, if quit { Closing::Quit } else { Closing::Behind }).await;
+                    if !send(&mut socket, m).await {
+                        close(&mut socket, Closing::Behind).await;
                         return;
                     }
                 }
@@ -2865,7 +2868,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A recorder that quits says so in the close itself (`Closing::Quit`), after its `quit`.
+    /// A recorder that quits says so in the close itself (`Closing::Quit`), and with nothing else.
     #[tokio::test]
     async fn a_quit_closes_saying_so() {
         use futures_util::StreamExt;
@@ -2882,11 +2885,9 @@ mod tests {
                     Ws::Text(t) => {
                         let v: serde_json::Value = serde_json::from_str(&t).unwrap();
                         if v["type"] == "hello" {
-                            super::publish(&ctx.hub, trunk_app::protocol::ToClient::Quit);
+                            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Quit));
                         }
-                        if v["type"] == "quit" {
-                            seen.push("quit".to_string());
-                        }
+                        seen.push(v["type"].as_str().unwrap_or_default().to_string());
                     }
                     Ws::Close(f) => {
                         let f = f.unwrap();
@@ -2900,7 +2901,8 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(seen, ["quit", "4000 quit"]);
+        assert_eq!(seen.last().map(String::as_str), Some("4000 quit"), "{seen:?}");
+        assert!(seen.contains(&"hello".to_string()) && !seen.contains(&"quit".to_string()), "no quit message: {seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

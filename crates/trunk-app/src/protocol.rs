@@ -641,7 +641,6 @@ pub enum ToClient {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    Quit,
 }
 
 /// An access token's secret, on its way to whoever made it: written out as
@@ -1367,7 +1366,6 @@ mod tests {
         assert_eq!(m.to_json(), r#"{"type":"unitAlias","system":"dcfd","unit":7,"alias":"E1"}"#);
         let m = ToClient::MdcUnits { system: "conv".into(), units: vec![1795, 7187] };
         assert_eq!(m.to_json(), r#"{"type":"mdcUnits","system":"conv","units":[1795,7187]}"#);
-        assert_eq!(ToClient::Quit.to_json(), r#"{"type":"quit"}"#);
         let s = ToClient::Spectrum { source: 1, center_hz: 2.0, rate_hz: 3.0, bins: vec![] };
         assert_eq!(s.to_json(), r#"{"type":"spectrum","source":1,"centerHz":2.0,"rateHz":3.0,"bins":[]}"#);
         // A body's own "type" never doubles the message's.
@@ -1479,13 +1477,13 @@ mod tests {
         let everyone = [
             "hello", "history", "units", "state", "config", "configSaved", "talkgroups", "talkgroupEdited", "unitNames", "unitNameEdited", "status", "voice", "unitEvent", "spectrum", "log", "concluded", "callDropped", "callFiles", "product",
             "unitAlias", "mdcUnits", "heard", "found", "survey", "surveySpectrum", "licenseResult", "callSignResult", "radioReferenceFound", "radioReferenceDone", "radioReferenceSystem", "radioReferencePreview", "sourceProfile", "dir", "trConfig", "error", "notice", "pluginActionResult", "stats", "host", "rfDetail",
-            "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated", "quit",
+            "decodeDetail", "monitorEvent", "subscribed", "statsResult", "radioResult", "callsResult", "dataSummary", "iqCaptures", "iqCaptureReview", "iqRuleChecked", "dataDeleted", "dataCompacted", "tokenCreated",
         ];
         let mut decided: Vec<&str> = control.iter().map(ToClient::kind).chain(everyone).collect();
         decided.sort();
         let mut all = ToClient::TYPES.to_vec();
         all.sort();
         assert_eq!(decided, all, "every message, once: a new one needs deciding here");
-        assert_eq!((ToClient::notice("x").audience(), ToClient::Quit.audience()), (Audience::Everyone, Audience::Everyone));
+        assert_eq!(ToClient::notice("x").audience(), Audience::Everyone);
     }
 }
