@@ -10,7 +10,7 @@ import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { canListen, maybeOf, ownerOf, signalSystem } from "./rules.ts";
 import { idText, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
-import { SubTabs, Switch } from "./SetupLayout.tsx";
+import { IconButton, SubTabs, Switch } from "./SetupLayout.tsx";
 import { TableWrap } from "./scrollRow.tsx";
 
 const PLACES: { v: FoundPlace; label: string }[] = [
@@ -78,9 +78,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     const on = hz !== undefined && listening !== null && sameSignal(listening, hz);
     return (
       hz !== undefined && (
-        <button className="btn ghost small" disabled={on} onClick={() => surveyListen(hz)}>
-          {on ? "Listening" : "Listen"}
-        </button>
+        <IconButton icon="listen" label={on ? "Listening" : "Listen"} disabled={on} onClick={() => surveyListen(hz)} />
       )
     );
   };
@@ -94,6 +92,11 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     const mine = site.map((f) => soughtOn(sought, f.freqHz)).find(Boolean);
     return (
       <tr key={site[0].freqHz} className={mine ? "sought" : undefined}>
+        <td className="row-icons">
+          <IconButton icon="add" label={!home ? "Set up" : home.site === null ? `Add site to ${of}` : `Add to ${of}'s site`} onClick={() => setUp(x, !home)} />
+          <IconButton icon="ignore" label="Ignore" onClick={() => site.forEach((f) => ignoreFound(f, true))} />
+          {listenButton(site.map(heardAt).find((hz) => hz !== undefined))}
+        </td>
         <td>
           <b>{best.dmr?.variant ?? SYSTEM_KINDS[x.type].label}</b>
           {of && <span className="tag">{home.site === null ? `site of ${of}` : of}</span>}
@@ -105,15 +108,6 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
           <Fig v={`×${Math.max(...site.map((f) => f.heard))}`} /> <span className="muted">{ago(last.lastMs / 1000)}</span>
         </td>
         {licensed && <td>{mine ? <Sought l={mine} /> : <LicenseCell found={licensesOn(s.surveyLicenses, best.freqHz)} />}</td>}
-        <td className="actions">
-          <button className="btn primary small" onClick={() => setUp(x, !home)}>
-            {!home ? "Set up" : home.site === null ? "Add site" : "Add to site"}
-          </button>
-          {listenButton(site.map(heardAt).find((hz) => hz !== undefined))}
-          <button className="btn ghost small" onClick={() => site.forEach((f) => ignoreFound(f, true))}>
-            Ignore
-          </button>
-        </td>
       </tr>
     );
   };
@@ -140,13 +134,13 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                 <table className="calls">
                   <thead>
                     <tr>
+                      <th aria-label="Actions" />
                       <th>System</th>
                       <th>Says</th>
                       <th>Control channels, MHz</th>
                       <th>Signal</th>
                       <th>Heard</th>
                       {licensed && <th>Licensed to</th>}
-                      <th />
                     </tr>
                   </thead>
                   <tbody>{systems.map(systemRow)}</tbody>
@@ -160,13 +154,13 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
             <table className="calls">
               <thead>
                 <tr>
+                  <th aria-label="Actions" />
                   <th>MHz</th>
                   <th>Signal</th>
                   <th>What</th>
                   <th>Says</th>
                   <th>Heard</th>
                   {licensed && <th>Licensed to</th>}
-                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -176,6 +170,11 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                   const mine = soughtOn(sought, f.freqHz);
                   return (
                     <tr key={f.freqHz} className={mine ? "sought" : undefined}>
+                      <td className="row-icons">
+                        {!own && (signalSystem(f.kind)?.control === false ? <IconButton icon="add" label="Add as a conventional channel" onClick={() => add(f)} /> : <i />)}
+                        {!own && <IconButton icon={f.ignored ? "restore" : "ignore"} label={f.ignored ? "Restore" : "Ignore"} onClick={() => ignoreFound(f, !f.ignored)} />}
+                        {listenButton(heardAt(f))}
+                      </td>
                       <td className="mono">{formatMhz(f.freqHz)}</td>
                       <td className="mono" title={f.good + f.bad ? `${Math.round((100 * f.good) / (f.good + f.bad))} % decoded` : undefined}>
                         {f.snrDb.toFixed(0)} dB
@@ -183,6 +182,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                       <td>
                         {f.label}
                         {f.modulation && <span className="tag">{f.modulation}</span>}
+                        {own && <span className="tag">in {own.shortName}</span>}
                         {trunk && (
                           <span className="tag" title="Its code and band are this system's: likely one of its voice channels">
                             maybe {trunk}
@@ -194,25 +194,6 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                         <Fig v={`×${f.heard}`} /> <span className="muted">{ago(f.lastMs / 1000)}</span>
                       </td>
                       {licensed && <td>{mine ? <Sought l={mine} /> : <LicenseCell found={licensesOn(s.surveyLicenses, f.freqHz)} />}</td>}
-                      <td className="actions">
-                        {own ? (
-                          <span className="muted small">in {own.shortName}</span>
-                        ) : signalSystem(f.kind)?.control === false && (
-                          <button
-                            className="btn ghost small"
-                            onClick={() => add(f)}
-                            title="As a conventional channel, every code (it may be a trunked system's voice channel)"
-                          >
-                            Add
-                          </button>
-                        )}
-                        {listenButton(heardAt(f))}
-                        {!own && (
-                          <button className="btn ghost small" onClick={() => ignoreFound(f, !f.ignored)}>
-                            {f.ignored ? "Restore" : "Ignore"}
-                          </button>
-                        )}
-                      </td>
                     </tr>
                   );
                 })}

@@ -11,7 +11,8 @@ import { foundSignal } from "./foundTest.ts";
 import { channelHz, ownerOf, signalSystem, systemLacks } from "./rules.ts";
 import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
 
-const text = (h: string) => h.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+/** What a page says, its icon buttons by their labels. */
+const text = (h: string) => h.replace(/<button[^>]*class="icon-button"[^>]*data-label="([^"]*)"[^>]*>/g, " [$1] ").replace(/&#x27;/g, "'").replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const sent: ToRecorder[] = [];
 let version = 1;
 
@@ -158,10 +159,10 @@ test("trunked systems come first, a site a row, each with Set up; one of a syste
   const all = [cc(857_987_500, 1), cc(858_987_500, 1), foundSignal({ freqHz: 155_752_500, kind: "fm" }), foundSignal({ freqHz: 855_012_500, kind: "smartnet" })];
   assert.equal(foundSites(all).length, 2);
   const html = connect(defaultConfig(), all);
-  assert.match(html, /Discovered.*Systems.*P25.*857\.9875\d*, 858\.9875\d*.*Set up.*SmartNet.*Set up.*Channels.*155\.7525.* Add /);
+  assert.match(html, /Discovered.*Systems.*\[Set up\].*P25.*857\.9875\d*, 858\.9875\d*.*\[Set up\].*SmartNet.*Channels.*\[Add as a conventional channel\].*155\.7525/);
   addFound(all[0], all);
-  assert.match(connect(config(), [cc(851_012_500, 2)]), /site of p25-954-1-1.*Add site/);
-  assert.match(connect(config(), [cc(859_987_500, 1)]), /Add to site/);
+  assert.match(connect(config(), [cc(851_012_500, 2)]), /\[Add site to p25-954-1-1\].*site of p25-954-1-1/);
+  assert.match(connect(config(), [cc(859_987_500, 1)]), /\[Add to p25-954-1-1's site\]/);
 });
 
 test("another control channel of a site set up goes on that site, not on a copy of it", () => {
@@ -213,7 +214,7 @@ test("a site is known by all its control channels say between them, and takes on
   const strong = foundSignal({ freqHz: 852_012_500, kind: "control", snrDb: 40, identity: { nac: 0x443, sysId: 0x954, rfss: 1, site: 2 } });
   const weak = foundSignal({ freqHz: 853_012_500, kind: "control", snrDb: 12, identity: { ...id, site: 2 } });
   const html = connect(config(), [strong, weak, foundSignal({ freqHz: 854_012_500, kind: "control", identity: { ...id, site: 2 }, ignored: true })]);
-  assert.match(html, /site of p25-954-1-1.*Add site/);
+  assert.match(html, /\[Add site to p25-954-1-1\].*site of p25-954-1-1/);
   addFoundSite(newFound(config(), snapshot().found).sites[0]);
   assert.equal(config().systems.filter((x) => x.sites[0].expect.sysId === 0x954).length, 1);
   assert.deepEqual(config().systems.at(-1)!.sites[1].controlChannelsHz, [852_012_500, 853_012_500], "not the one ignored");
@@ -237,7 +238,7 @@ test("SmartNet and NXDN: one site's control channels are a row; another site of 
     const systems = config().systems.length;
     assert.equal(addFound(all[0], all), name);
     if (kind === "smartnet") updateConfig((c) => void (c.systems.at(-1)!.sites[0].bandplan = "800_standard"));
-    assert.match(connect(config(), [all[2]]), new RegExp(`site of ${name}.*Add site`));
+    assert.match(connect(config(), [all[2]]), new RegExp(`Add site to ${name}.*site of ${name}`));
     addFound(all[2]);
     assert.equal(config().systems.length, systems + 1, kind);
     const [a, b] = config().systems.at(-1)!.sites;

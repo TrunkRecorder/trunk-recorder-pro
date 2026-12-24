@@ -286,14 +286,14 @@ The list has up to four parts:
 Trunked systems that are new come first, under **Systems**: a site a row, with all of its control channels found.
 Everything else is under **Channels**.
 
-What each row offers:
+What each row offers, as icons before it (point at one for its name):
 
 - **Listen** (P25 and SmartNet control channels, while the scan has the radio) switches to listening to that one instead
   of the one the scan picked. For SmartNet it is the best way in: listening learns the band plan.
 - **Set up**, on a trunked system, adds it and opens its card, for its name, its talkgroups and whatever else it needs. It
   doesn't set the radio.
 - **Set up** on a P25 system takes the site's control channels (same System ID, RFSS and site) and a site lock. When its
-  system is one you have, the button is **Add site**; when the site is too, **Add to site** gives it the control channel.
+  system is one you have, it is **Add site**; when the site is too, it gives that site the control channel.
 - **Set up** on a SmartNet system takes the band plan its band usually has (800 MHz: rebanded). That is a guess: check it, or
   use **Listen**. Off 800 and 900 MHz, fill in the [plan's numbers](smartnet.md#custom-obt-band-plans).
 - A SmartNet system is known by its System ID, and an NXDN one by its system and site codes, so another site of one you

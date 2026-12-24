@@ -734,6 +734,17 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 .tab-count { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
 .setup-tabs .on .tab-count { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 /* Signals discovered and not set up yet. */
+/* A row's quiet actions (IconButton), before what the row says; each one's label beside it on hover or focus. */
+.row-icons { width: 1px; white-space: nowrap; }
+/* (An icon this row has no use for: the rest stay in line.) */
+.row-icons > i { display: inline-block; width: 28px; }
+.icon-button { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.icon-button svg { width: 16px; height: 16px; opacity: 0.75; }
+.icon-button:hover, .icon-button:focus-visible { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.icon-button:hover svg, .icon-button:focus-visible svg { opacity: 1; }
+.icon-button[aria-disabled="true"] { color: var(--accent); cursor: default; }
+.icon-button::after { content: attr(data-label); display: none; position: absolute; z-index: 5; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); padding: 3px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: var(--text); font: 500 13px/1.4 system-ui, sans-serif; white-space: nowrap; pointer-events: none; box-shadow: 0 4px 14px rgb(0 0 0 / 0.3); }
+.icon-button:hover::after, .icon-button:focus-visible::after { display: block; }
 .found h3 { margin: 0; font-size: var(--fs-group); font-weight: 650; }
 #found, .set-card { scroll-margin-top: 152px; }
 @media (max-width: 900px) { #found, .set-card { scroll-margin-top: 64px; } }
