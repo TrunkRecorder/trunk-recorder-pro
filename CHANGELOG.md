@@ -28,6 +28,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   after that, in place of a plain folder. The README, license and third-party notices are now inside the app
   (`Contents/Resources`).
 
+### Fixed
+
+- **P25 Phase 1: the end of a transmission no longer counts as lost voice** (#473). A radio that unkeys partway
+  through a voice block leaves the rest of it to be filled, and what sites fill it with isn't voice. The recorder
+  counted it as lost, so a frequency's **Lost** had a floor however good the signal, and saved it, as up to 0.18 s of
+  repeats or noise. Now, when the end of the transmission is heard right after it, it is left out: of **Lost**,
+  `clean_voice_pct`, `errorList` and the choice between sites' copies, and of the saved audio. Saved calls can be up
+  to 0.18 s shorter for each transmission; the shortest call and transmission kept still go by the time on the air.
+  Voice lost anywhere else, or at an end that wasn't heard, counts as before, and live audio is unchanged.
+
 ## [0.8.2] — 2026-12-24
 
 Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off

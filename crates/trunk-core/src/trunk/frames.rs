@@ -116,11 +116,13 @@ struct FrameStat {
     /// Bit errors corrected; None when it was lost.
     errs: Option<u32>,
     bad: bool,
+    /// No voice of its call's: neither counted nor saved ([`CallFrames::filler`]).
+    filler: bool,
 }
 
 impl FrameStat {
     fn of(f: &VoiceFrame) -> FrameStat {
-        FrameStat { errs: (!f.erased).then_some(f.errs), bad: f.bad() }
+        FrameStat { errs: (!f.erased).then_some(f.errs), bad: f.bad(), filler: false }
     }
 }
 
@@ -135,6 +137,45 @@ impl CallFrames {
         self.stats.len()
     }
 
+    /// The last `n` frames, before the last `after`, filled the end of a voice block and were no voice
+    /// ([`super::voice::TrackerOut::Filler`]): from now on they aren't counted, and the saved call leaves
+    /// them out ([`super::recorded::Recorded::trim`]). They stay until then, so the audio's frames are in step.
+    pub fn filler(&mut self, n: usize, after: usize) {
+        let end = self.stats.len().saturating_sub(after);
+        for st in &mut self.stats[end.saturating_sub(n)..end] {
+            st.filler = true;
+        }
+        self.sum();
+    }
+
+    /// `ranges` of the call's `audio_len` samples without the filler's ([`Self::filler`]); None: it has none.
+    pub fn without_filler(&self, ranges: &[std::ops::Range<usize>], audio_len: usize) -> Option<Vec<std::ops::Range<usize>>> {
+        let frame = self.errors.frame_samples();
+        if !self.stats.iter().any(|s| s.filler) || self.stats.len() * frame != audio_len {
+            return None;
+        }
+        let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+        for r in ranges {
+            let from = out.len();
+            for k in (r.start / frame..r.end.div_ceil(frame)).filter(|&k| !self.stats[k].filler) {
+                let f = (k * frame).max(r.start)..((k + 1) * frame).min(r.end);
+                match out[from..].last_mut() {
+                    Some(l) if l.end == f.start => l.end = f.end,
+                    _ => out.push(f),
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The error summary, of the frames that are its voice.
+    fn sum(&mut self) {
+        self.errors = FrameErrors { intervals: Vec::new(), codec: self.errors.codec };
+        for &st in self.stats.iter().filter(|s| !s.filler) {
+            self.errors.add_stat(st);
+        }
+    }
+
     /// Keep only the frames whose audio is in `ranges` (sample ranges of the
     /// call's `audio_len` samples), the error summary redone for them. A
     /// call's digital audio is its frames one after another; when it isn't
@@ -147,10 +188,7 @@ impl CallFrames {
         let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * frame)));
         let mut k = 0;
         self.stats.retain(|_| (kept(k), k += 1).0);
-        self.errors = FrameErrors { intervals: Vec::new(), codec: self.errors.codec };
-        for &st in &self.stats {
-            self.errors.add_stat(st);
-        }
+        self.sum();
     }
 }
 
@@ -158,6 +196,29 @@ impl CallFrames {
 mod tests {
     use super::*;
     use crate::mbe::Kind;
+
+    /// Filler isn't counted once told, and is left out of what's kept, with other parts or alone.
+    #[test]
+    fn filler_is_no_voice() {
+        let mut f = CallFrames::default();
+        for k in 0..20 {
+            let kind = if k % 10 >= 7 { Kind::Repeat } else { Kind::Voice };
+            f.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 1, erased: false, kind, tone: None });
+        }
+        let len = 20 * FRAME_SAMPLES;
+        assert_eq!(f.without_filler(&[0..len], len), None);
+        assert_eq!(f.errors.clean_share(), Some(14.0 / 20.0));
+        // Two transmissions' ends: the first's told with the second's voice already in.
+        f.filler(3, 10);
+        f.filler(3, 0);
+        assert_eq!((f.errors.clean_share(), f.errors.total_errors(), f.count()), (Some(1.0), 14, 20));
+        let at = |k: usize| k * FRAME_SAMPLES;
+        assert_eq!(f.without_filler(&[0..len], len), Some(vec![0..at(7), at(10)..at(17)]));
+        assert_eq!(f.without_filler(&[at(5)..at(10), at(10)..at(20)], len), Some(vec![at(5)..at(7), at(10)..at(17)]));
+        // More than there is: all of it.
+        f.filler(99, 0);
+        assert_eq!((f.errors.clean_share(), f.without_filler(&[0..len], len)), (None, Some(vec![])));
+    }
 
     fn frame(errs: u32, kind: Kind) -> VoiceFrame {
         VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs, erased: false, kind, tone: None }

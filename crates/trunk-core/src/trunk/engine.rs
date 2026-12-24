@@ -2955,6 +2955,11 @@ impl Core {
                         }
                     }
                 }
+                TrackerOut::Filler(n) => {
+                    if let Some(rec) = rec {
+                        rec.rec.frames.filler(n, 0);
+                    }
+                }
                 // (Only conventional FM asks for it.)
                 TrackerOut::Subaudible(_) => {}
                 // (Handled above.)
