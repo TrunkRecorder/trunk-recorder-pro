@@ -58,10 +58,11 @@ export function listenWants(filters, shortName, tg) {
 
 /**
  * A message as sent on a connection: a `listen` for audio asks for Opus (`codec: "opus"`) when
- * `opus` (the recorder offers it and this browser decodes it: opusOffered()); anything else as it is.
+ * `opus` (the recorder offers it and this browser decodes it: opusOffered()), unless it names a
+ * codec of its own (`"pcm"`); anything else as it is.
  */
 export function withOpus(msg, opus) {
-  return msg.type === "listen" && msg.on && opus && msg.audio !== false ? { ...msg, codec: "opus" } : msg;
+  return msg.type === "listen" && msg.on && opus && msg.audio !== false && msg.codec == null ? { ...msg, codec: "opus" } : msg;
 }
 
 const OPUS = { codec: "opus", sampleRate: 8000, numberOfChannels: 1 };
@@ -357,6 +358,9 @@ export const behind = (least, lag) => lag - least > BEHIND_MS;
  * (CLOSING's names, or "lost"). Then it reconnects: sooner at first, every 5 s at most, and 5 s
  * after a quit (a restart takes a while). A tab that wasn't running isn't given the backlog it
  * wakes to as if live: that connection closes ("behind") and the next is greeted afresh.
+ * A `listen` for audio goes as PCM, which any recorder sends, until the connection's `hello` says
+ * the recorder sends Opus and this browser can decode it (opusOffered()); then the last one is
+ * sent again as Opus (`codec: "pcm"` in it keeps it PCM). Each new connection starts as PCM again.
  * TrunkClient is made on one; this is for a client of your own.
  *
  *   const conn = new Connection(url, {
@@ -372,8 +376,7 @@ export class Connection {
   /**
    * @param {string} url
    * @param {{ open?: () => void, message: (m: any) => void, binary?: (buf: ArrayBuffer) => void,
-   *   closed?: (why: ClosedWhy) => void, encode?: (msg: any) => any }} on `encode`: what's sent for
-   *   a command, as it's sent (a queued one is sent as things are when it opens)
+   *   closed?: (why: ClosedWhy) => void }} on
    */
   constructor(url, on) {
     this.url = url;
@@ -383,6 +386,12 @@ export class Connection {
     this._queue = [];
     this._retryMs = 500;
     this._closed = false;
+    /** The last `listen` sent, to send again as Opus once that's known. */
+    this._listen = null;
+    /** Whether this connection's recorder sends this browser Opus (known a moment after its hello). */
+    this._opus = false;
+    /** Hellos so far: an Opus probe answers for the connection that asked, not a later one. */
+    this._greetings = 0;
     this._connect();
   }
 
@@ -393,6 +402,7 @@ export class Connection {
 
   /** Send a command (an object, as JSON); queued while it isn't open. */
   send(msg) {
+    if (msg.type === "listen") this._listen = msg;
     if (this.open) this._write(this._ws, msg);
     else this._queue.push(msg);
   }
@@ -404,8 +414,20 @@ export class Connection {
     this._ws?.close();
   }
 
+  /** `msg` on `ws`, as Opus when it's a listen for audio and this connection can (withOpus). */
   _write(ws, msg) {
-    ws.send(JSON.stringify(this.on.encode ? this.on.encode(msg) : msg));
+    ws.send(JSON.stringify(withOpus(msg, this._opus)));
+  }
+
+  /** After a hello: if its recorder sends Opus and this browser decodes it, the last listen again, as Opus. */
+  _offerOpus(ws, capabilities) {
+    const greeted = ++this._greetings;
+    opusOffered(capabilities).then((ok) => {
+      if (!ok || greeted !== this._greetings || this._ws !== ws || !this.open) return;
+      this._opus = true;
+      const l = this._listen;
+      if (l && withOpus(l, true) !== l) this._write(ws, l);
+    });
   }
 
   _connect() {
@@ -423,11 +445,13 @@ export class Connection {
           if (behind(leastLag, lag)) return this._drop(ws, inbox);
         }
         this.on.message(m);
+        if (m.type === "hello") this._offerOpus(ws, m.capabilities);
       },
       (buf) => this.on.binary?.(buf),
     );
     ws.onopen = () => {
       this._retryMs = 500;
+      this._opus = false;
       this.on.open?.();
       for (const m of this._queue.splice(0)) this._write(ws, m);
     };
@@ -439,7 +463,7 @@ export class Connection {
       last = now;
       inbox.handle(ev.data);
     };
-    // After its last messages (a quit's `quit` may be behind one still inflating), saying why.
+    // After its last messages (a reply may be behind one still inflating), saying why.
     ws.onclose = (ev) => {
       const why = closedWhy(ev?.code);
       inbox.drain(() => {
@@ -535,15 +559,11 @@ export class TrunkClient {
     this._unitCache = new WeakMap();
     /** The latest `error` message from the recorder (a command that failed). */
     this.error = null;
-    /** The recorder said it was exiting (`quit`); cleared when it's back. */
+    /** The recorder quit (its connection closed saying so); cleared when it's back. */
     this.exited = false;
 
     this._handlers = new Map();
     this._listen = null;
-    // Whether this connection asks for the audio as Opus: the recorder has it and this browser can decode it.
-    this._opus = false;
-    /** Hellos so far: an Opus probe answers for the connection that asked, not a later one. */
-    this._greetings = 0;
     this._audio = new AudioReceiver((chunk) => this._emit("audio", chunk));
     this._topics = [];
     this._conn = new Connection(this.wsUrl, {
@@ -654,11 +674,11 @@ export class TrunkClient {
     this._sendListen();
   }
 
-  /** The `listen` message as it stands: what's asked for, and Opus when this connection can. */
+  /** The `listen` message as it stands: what's asked for (as Opus when the connection can, unless `opus: false`). */
   _sendListen() {
     if (!this._listen) return this.send({ type: "listen", on: false });
     const { opus, ...want } = this._listen;
-    this.send(withOpus({ type: "listen", on: true, ...want }, opus && this._opus));
+    this.send({ type: "listen", on: true, ...want, ...(opus ? {} : { codec: "pcm" }) });
   }
 
   /**
@@ -812,18 +832,8 @@ export class TrunkClient {
           this.connected = true;
           this._emit("connection", true);
         }
-        // Listening is per connection: ask again. As PCM first, which any recorder sends; then as
-        // Opus, once it's known that this recorder offers it and this browser can decode it.
-        this._opus = false;
+        // Listening is per connection: ask again (as Opus once Connection knows it can).
         if (this._listen) this._sendListen();
-        {
-          const greeted = ++this._greetings;
-          opusOffered(this.capabilities).then((ok) => {
-            if (!ok || this._greetings !== greeted || !this.connected) return;
-            this._opus = true;
-            if (this._listen) this._sendListen();
-          });
-        }
         if (this._topics.length) this.send({ type: "subscribe", topics: this._topics });
         break;
       case "state":

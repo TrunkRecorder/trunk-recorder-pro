@@ -3,7 +3,7 @@
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { behind } from "../../docs/api/client.js";
+import { TrunkClient, behind } from "../../docs/api/client.js";
 import { WsTransport } from "./transport.ts";
 
 /** The sockets opened, newest last: each says what it was told and whether it was closed. */
@@ -245,4 +245,19 @@ test("audio comes out as chunks, from PCM frames and from Opus ones, in order", 
     { callId: 8, talkgroup: 202, samples: 160 },
   ]);
   tr.close();
+});
+
+test("TrunkClient's live audio goes as Opus the same way, once its connection knows; opus: false keeps PCM", async (t) => {
+  webCodecs(t);
+  const rec = new TrunkClient({ server: "pi.invalid:1" });
+  const ws = wires.at(-1)!;
+  ws.onopen!();
+  rec.listen({ system: "dcfd" });
+  ws.say({ type: "hello", capabilities: ["audioOpus"] });
+  await settle();
+  assert.deepEqual(codecs(ws), [undefined, undefined, "opus"], "PCM, again at hello, then as Opus");
+  rec.listen({ opus: false });
+  await settle();
+  assert.deepEqual(codecs(ws).slice(3), ["pcm"], "asked for PCM: kept PCM");
+  rec.close();
 });

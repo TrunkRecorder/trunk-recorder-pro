@@ -90,10 +90,10 @@ class FakeSocket {
   close(code = 1005) {
     this.closedWith = code;
   }
-  /** A long (so compressed) message, `quit`, and the close right behind them, saying why. */
+  /** A long (so compressed) message, a short one, and the close right behind them, saying it quit. */
   quit() {
     this.onmessage?.({ data: deflated(JSON.stringify({ type: "padding", pad: "x".repeat(4000) })) });
-    this.onmessage?.({ data: JSON.stringify({ type: "quit" }) });
+    this.onmessage?.({ data: JSON.stringify({ type: "notice", message: "Stopping" }) });
     this.onclose?.({ code: CLOSING.quit });
   }
 }
@@ -111,7 +111,7 @@ test("a close says why: its code's name in CLOSING, else lost", () => {
   assert.deepEqual([1000, 1005, 1006, undefined].map(closedWhy), ["lost", "lost", "lost", "lost"]);
 });
 
-test("a quit behind a compressed message is heard before the close, which says it quit: the interface and TrunkClient", async (t) => {
+test("the close comes after what was still inflating, and says the recorder quit: the interface and TrunkClient", async (t) => {
   fakeSockets(t);
   const got: string[] = [];
   const ui = new WsTransport("ws://pi.invalid/api/ws?deflate=1");
@@ -120,16 +120,16 @@ test("a quit behind a compressed message is heard before the close, which says i
   FakeSocket.last.quit();
   await settle();
   ui.close();
-  assert.deepEqual(got, ["padding", "quit", "down: quit"]);
+  assert.deepEqual(got, ["padding", "notice", "down: quit"]);
 
   const client = new TrunkClient({ server: "pi.invalid:1" });
   t.after(() => client.close());
   const seen: string[] = [];
-  client.on("quit", () => seen.push("quit"));
+  client.on("notice", () => seen.push("notice"));
   client.on("closed", (why: string) => seen.push(`closed: ${why}, exited ${client.exited}`));
   FakeSocket.last.quit();
   await settle();
-  assert.deepEqual(seen, ["quit", "closed: quit, exited true"]);
+  assert.deepEqual(seen, ["notice", "closed: quit, exited true"]);
 });
 
 test("a connection closed for good gives nothing more, not even what was inflating, and doesn't reconnect", async (t) => {
