@@ -85,6 +85,7 @@ archivers.
 | `call` | The call's JSON file (`CallRecord`), in Trunk Recorder's format so existing tools and services understand it. Every field is in [The call JSON](../../guides/recordings.md#the-call-json). `CallRecord` names every field the recorder writes; fields it doesn't know (from another recorder's file) are in `call.extra` |
 | `files.json`, `files.wav` | Full paths. The WAV is 16-bit mono, 8 kHz. A call without an M4A always has it; with an M4A it may not have been written ([Audio](../../plugins/writing-plugins.md#audio)) |
 | `files.m4a` | There only when the plugin asked for M4A and the recorder could make it |
+| `files.frames` | A digital call's [vocoder frames](#a-calls-vocoder-frames). There only when a plugin asked for them; never on an analog call. Since SDK 0.26.0 |
 
 What the SDK adds to `CallRecord`:
 
@@ -123,6 +124,48 @@ Fields worth knowing:
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
+
+### A call's vocoder frames
+
+With `"frames"` in its manifest's `audio_formats` (`format::FRAMES`), a plugin gets `files.frames`
+with each digital call: a file, `<path>.frames.jsonl`, of the vocoder frames the call's WAV was made
+from. For a plugin that needs the coded voice and the audio side by side (a speech dataset, say).
+Since SDK 0.26.0.
+
+It is JSON lines, one frame a line, with no header:
+
+```json
+{"pos_ms":0,"unit":1116707,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}
+{"pos_ms":20,"unit":1116707,"codec":"imbe","bits":"8421084210842108421084","e0":0,"errs":0,"erased":false,"kind":"voice"}
+```
+
+| Field | |
+|---|---|
+| `pos_ms` | Where the frame's audio starts in the WAV, ms: 0, 20, 40, … (`acelp`: 0, 30, 60, …). At the WAV's 8 kHz, sample `pos_ms * 8` |
+| `unit` | Who was talking, as the call's `srcList` places its radios in the audio; 0 when not known. A radio named late is placed where it was named, so the first frames of its transmission can carry the talker before it, or 0 |
+| `codec`, `bits`, `errs`, `e0`, `erased`, `kind`, `tone` | As in the [`voice`](#voice) topic's frames |
+
+- **It matches the WAV frame for frame.** Every frame of the saved audio has a line, in order and with
+  no gaps, bad ones too. What the recorder left out of the audio (short transmissions, encrypted ones
+  it couldn't decrypt, the filler after a radio unkeys) is left out here too. So the lines times the
+  length of a frame is exactly the WAV's length. As in the WAV, the silence between transmissions isn't
+  there: `pos_ms` is a place in the audio, not a time on the air.
+- **The bits are the vocoder's, after error correction** (and decryption): 88 for IMBE, 49 for
+  AMBE+2, 137 for ACELP, the hex padded with zeros to a whole byte. They aren't the codewords sent over
+  the air; those can't be had back from them.
+- **A bad frame** is one with `erased` set, or a `kind` other than `voice` and `tone`
+  (`VoiceFrame::bad()`): the vocoder repeated the frame before it, or was silent. Its `bits` are what
+  was received, not what is heard at that place in the WAV.
+- **The WAV isn't the bits' exact decode**: its level is set after the vocoder (**Normalize**, the
+  gain), and the vocoder's own profile is a setting.
+- `files.frames` is missing on an analog call, a call with no audio, one that began before the plugin
+  was running, and when the file couldn't be written: handle a call without it.
+- It's shared by every plugin the call goes to, so one that didn't ask can see it when another did. It
+  is deleted once they're all done with the call, whatever the user keeps (but for a failure, with
+  **Keep when a plugin fails** on): copy what you need before you report on the call.
+
+`CallFrame::from_jsonl` reads it in Rust, each line a `CallFrame`: `pos_ms`, `unit` and `frame` (the
+`VoiceFrame`). `setup.has_format(format::FRAMES)` is `false` on a recorder too old to send them.
 
 ## `call.start`, `call.update` and `call.end`
 

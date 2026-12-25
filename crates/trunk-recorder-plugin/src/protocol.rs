@@ -40,6 +40,9 @@ pub mod format {
     /// The WAV file as well as the M4A: with an .m4a made, the WAV is
     /// otherwise written only when it's kept.
     pub const WAV: &str = "wav";
+    /// Not audio: the vocoder frames a digital call's WAV was made from, as a
+    /// file of their own ([`CallFiles::frames`](super::CallFiles::frames)).
+    pub const FRAMES: &str = "frames";
 }
 
 /// Who a plugin is and what it wants — printed by `plugin --describe`.
@@ -57,8 +60,9 @@ pub struct Manifest {
     pub api: u32,
     /// Topics ([`Topic`]) to receive. Nothing else is sent — or even built. In JSON their names (`call.concluded`, `tap.voice.air`, …).
     pub subscribe: Vec<Topic>,
-    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`. The recorder
-    /// encodes each call once for every plugin that asks, when it can.
+    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`, its vocoder
+    /// frames among them. The recorder makes each once a call for every plugin that asks,
+    /// when it can.
     pub audio_formats: Vec<String>,
     /// JSON Schema of the plugin's settings (an object), for the settings form.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -572,6 +576,10 @@ pub struct CallFiles {
     /// When the plugin asked for M4A and the recorder could encode it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub m4a: Option<PathBuf>,
+    /// The vocoder frames the WAV was made from, a [`CallFrame`] a line, when a plugin asked
+    /// for them ([`format::FRAMES`]) and the call has them (an analog one has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<PathBuf>,
 }
 
 /// A call's JSON, in Trunk Recorder's format: the `.json` file beside its
@@ -1245,13 +1253,46 @@ impl VoiceFrame {
     /// Frames as JSON lines: one a line, in order (frame k
     /// covers the call's audio from k × 20 ms; ACELP k × 30 ms).
     pub fn to_jsonl(frames: &[VoiceFrame]) -> String {
-        frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+        to_jsonl(frames)
     }
 
     /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
     pub fn from_jsonl(text: &str) -> Result<Vec<VoiceFrame>, String> {
-        text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
+        from_jsonl(text)
     }
+}
+
+/// A line of a call's frames file ([`CallFiles::frames`]): a [`VoiceFrame`], where it is in the
+/// call's audio and who was talking. The file has one for every frame of the saved audio, in
+/// order and with no gaps: what was left out of the WAV is left out of it too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallFrame {
+    /// Where its audio starts in the call's WAV, ms. It lasts [`Codec::samples`] at 8 kHz.
+    pub pos_ms: u64,
+    /// Who was talking, as the call's `srcList` places its radios in the audio (0: not known).
+    pub unit: u32,
+    #[serde(flatten)]
+    pub frame: VoiceFrame,
+}
+
+impl CallFrame {
+    /// A frames file's contents.
+    pub fn to_jsonl(frames: &[CallFrame]) -> String {
+        to_jsonl(frames)
+    }
+
+    /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
+    pub fn from_jsonl(text: &str) -> Result<Vec<CallFrame>, String> {
+        from_jsonl(text)
+    }
+}
+
+fn to_jsonl<T: Serialize>(frames: &[T]) -> String {
+    frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+}
+
+fn from_jsonl<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
 }
 
 fn serialize_bits<S: serde::Serializer>(bits: &[u8], s: S) -> Result<S::Ok, S::Error> {
@@ -2148,6 +2189,25 @@ mod tests {
             assert_eq!(base64::decode(&base64::encode(&b)), b);
         }
         assert_eq!(base64::encode(b"hello"), "aGVsbG8=");
+    }
+
+    /// A frames file's line is a voice frame with its place and talker; the file is told of only when
+    /// there is one, and what an older recorder sends still reads.
+    #[test]
+    fn a_calls_frames_file() {
+        let voice = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None };
+        let tone = VoiceFrame { codec: Codec::Ambe, bits: vec![1; 49], e0: 0, errs: 0, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)) };
+        let frames = [CallFrame { pos_ms: 0, unit: 0, frame: voice.clone() }, CallFrame { pos_ms: 20, unit: 1116707, frame: tone.clone() }];
+        let text = CallFrame::to_jsonl(&frames);
+        assert_eq!(text.lines().next(), Some(r#"{"pos_ms":0,"unit":0,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}"#));
+        assert_eq!(CallFrame::from_jsonl(&text), Ok(frames.to_vec()));
+        assert_eq!(VoiceFrame::from_jsonl(&text), Ok(vec![voice, tone]), "read as bare frames too");
+        assert!(CallFrame::from_jsonl("{}\n").unwrap_err().starts_with("line 1"));
+        let old = r#"{"json":"/c/a.json","wav":"/c/a.wav"}"#;
+        let files: CallFiles = serde_json::from_str(old).unwrap();
+        assert_eq!((files.frames.as_ref(), serde_json::to_string(&files).unwrap().as_str()), (None, old));
+        let files = CallFiles { frames: Some("/c/a.frames.jsonl".into()), ..files };
+        assert!(serde_json::to_string(&files).unwrap().ends_with(r#","frames":"/c/a.frames.jsonl"}"#));
     }
 
     #[test]

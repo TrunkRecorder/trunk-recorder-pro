@@ -48,6 +48,11 @@ impl Recorded {
         Recorded { audio: Vec::new(), frames: CallFrames::default(), tx: Transmissions::default(), inband: InBand::new(inband), reception: Reception::default(), steady: None, freq_error: (0.0, 0), seams: Vec::new(), filler: 0 }
     }
 
+    /// Its vocoder frames kept too, if `on` ([`CallFrames::keeping`]).
+    pub fn keeping_frames(self, on: bool) -> Self {
+        Recorded { frames: CallFrames::keeping(on), ..self }
+    }
+
     /// Voice heard by air time `now_s`: `samples`, and (digital) the frames
     /// they were vocoded from. What it carried besides speech, newly found.
     pub fn push(&mut self, samples: &[f32], frames: &[VoiceFrame], now_s: f64) -> News {
@@ -171,6 +176,32 @@ mod tests {
         assert_eq!((r.audio.len(), r.frames.count(), r.filler), (72 * FRAME_SAMPLES, 72, 9 * FRAME_SAMPLES));
         assert_eq!(r.frames.errors.clean_share(), Some(1.0));
         assert_eq!(r.seams[0].at_sample, 50 * FRAME_SAMPLES);
+        // Its frames, when they're kept, are cut as its audio is, and each placed in what's left.
+        let mut r = Recorded::new(InBandSpec::default()).keeping_frames(true);
+        let mut sources = [CallSource { src: 7, time_s: 1.0, ..Default::default() }, CallSource { src: 9, time_s: 5.0, ..Default::default() }];
+        // (Frame k's errors are k, and its audio.)
+        let mut k = 0;
+        for (frames, filler, at_s) in [(54, 4, 1.0), (5, 0, 3.0), (27, 5, 5.0)] {
+            for _ in 0..frames {
+                let f = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: k, erased: false, kind: Kind::Voice, tone: None };
+                r.push(&[k as f32; FRAME_SAMPLES], &[f], at_s);
+                k += 1;
+            }
+            r.frames.filler(filler, 0);
+        }
+        r.trim(&mut sources, 0.5);
+        let placed = r.frames.clone().placed(r.audio.len(), &sources).unwrap();
+        assert_eq!(placed.iter().map(|f| f.frame.errs).collect::<Vec<_>>(), (0..50).chain(59..81).collect::<Vec<_>>(), "no filler, nor the short one");
+        for (i, f) in placed.iter().enumerate() {
+            assert_eq!((f.pos_ms, f.unit), (i as u64 * 20, if i < 50 { 7 } else { 9 }));
+            assert_eq!(r.audio[f.pos_ms as usize * 8], f.frame.errs as f32, "the audio at its place is its own");
+        }
+        assert_eq!(placed.len() * FRAME_SAMPLES, r.audio.len());
+        assert!(r.frames.placed(r.audio.len() + 1, &sources).is_none(), "out of step with the audio: none, not wrong ones");
+        // Not asked for: none are kept.
+        let mut r = Recorded::new(InBandSpec::default());
+        say(&mut r, 9, 0, 1.0);
+        assert!(r.frames.placed(r.audio.len(), &[]).is_none());
         // Nothing but filler: no voice.
         let mut r = Recorded::new(InBandSpec::default());
         say(&mut r, 9, 9, 1.0);

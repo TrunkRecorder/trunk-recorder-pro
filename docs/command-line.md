@@ -646,7 +646,10 @@ building one.
 
 `plugin run` is a plugin author's test bench. It sends each call to the plugin as a
 `call.concluded` event; a folder means its newest calls. An id runs an installed plugin with its
-settings from the config.
+settings from the config. A plugin that takes calls' vocoder frames gets a call's from
+`<call>.frames.jsonl` beside its JSON, when there is one. The recorder deletes those files once its
+plugins are done, so to have some to replay, copy them from a running plugin
+([A call's vocoder frames](developer/plugins/events.md#a-calls-vocoder-frames)).
 
 | Option | Default | What it does |
 |---|---|---|

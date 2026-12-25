@@ -8,6 +8,15 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Unreleased (SDK 0.26.0)
+
+### Plugins
+
+**A digital call's vocoder frames can come with it, as a file**: `"frames"` in `audio_formats`
+(`format::FRAMES`) adds `files.frames` to `call.concluded`
+([A call's vocoder frames](plugins/events.md#a-calls-vocoder-frames)). Nothing to change. Code that builds a `CallFiles`
+itself, in a test say, needs `frames: None`, or `..Default::default()`.
+
 ## Recorder 0.8.3
 
 ### Interfaces and apps

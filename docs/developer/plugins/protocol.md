@@ -58,7 +58,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
 | `name`, `version`, `description` | yes | The display name, the plugin's semver, one sentence for the plugin store |
 | `api` | yes | The plugin API version it speaks. The recorder refuses a manifest with none, or a higher one than it knows |
 | `subscribe` | yes | Topics: `call.start`, `call.update`, `call.end`, `call.concluded`, `unit`, `audio`, `voice`, `status`, `totals`, `tone_pattern`, `log` ([Plugin events](events.md)) |
-| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well |
+| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well. `"frames"`: a digital call's [vocoder frames](events.md#a-calls-vocoder-frames) too, as a file |
 | `config`, `system_config` | no | [Settings schemas](#settings-schemas): the plugin's own settings, and those it takes for each system. Leave them out for none |
 | `system_overrides` | no | Top-level keys of `config` a system may set again for itself (another server, say). None: every system has the plugin's settings |
 | `site_overrides` | no | Top-level keys of `system_config` a site of a system may set again for itself (an account for that site). None: a system's sites have its settings |
@@ -110,7 +110,7 @@ The first message is always `hello`, once.
 | `systems` | The systems calls can come from, conventional ones included, but not those the user turned the plugin off for: nothing about those is sent |
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
 | `data_dir` | The plugin's own folder, kept across restarts and upgrades (queues, state) |
-| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make |
+| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make (`m4a`, `frames`) |
 | `sources` | The radios it receives with (Setup's Sources), in Setup's order, as recording started: the same as `totals`' `sources`, less the `key` (known once a radio opens). Missing from a recorder before it: none |
 | `copy` | Which copy of the plugin this process is: its `number` (1 for the first, the copy's for good), its `name` (left out when it's the only copy and has none) and its `label` (the plugin's id for copy 1, `<id>#<number>` for the others: what the recorder's log, delay rules and data folder call it). The user sets a plugin up more than once to upload to two servers, say: each copy is a process of its own, with its own `config`, `systems` and `data_dir`. Most plugins needn't care; one whose copies meet outside the recorder (an MQTT client id) tells them apart by it. Missing from a recorder before copies: the first |
 

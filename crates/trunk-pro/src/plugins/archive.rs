@@ -23,6 +23,9 @@
 //! not there (no .m4a could be made), the other is kept in its place: a
 //! call whose audio is to be kept never loses it all.
 //!
+//! The vocoder frames written for a plugin that takes them ([`FRAMES_EXT`]) have no Keep setting
+//! of their own: they're deleted once the plugins are done, but for a failure that keeps every file.
+//!
 //! With a RAM spool ([`crate::spool`]), the files that may be deleted wait
 //! there: those kept after all (a failure) move to the recordings folder.
 //!
@@ -83,6 +86,8 @@ pub struct Plan {
     /// An .m4a is encoded: to keep (archiveM4a), or for a plugin that wants
     /// one. Should that fail, the WAV is written instead, when it wasn't.
     pub make_m4a: bool,
+    /// Its vocoder frames, for a plugin that takes them (never kept for themselves).
+    pub write_frames: bool,
     /// What isn't kept may go to the RAM spool.
     pub spool: bool,
 }
@@ -96,7 +101,12 @@ pub struct PluginAudio {
     pub wav: bool,
     /// One wants an .m4a.
     pub m4a: bool,
+    /// One takes its vocoder frames.
+    pub frames: bool,
 }
+
+/// The extension of a call's vocoder frames file ([`trunk_recorder_plugin::CallFiles::frames`]).
+pub const FRAMES_EXT: &str = "frames.jsonl";
 
 /// A call's [`Plan`], the one place that says which of its files are
 /// written: by its system's `rules`, what its `plugins` take, and whether
@@ -115,7 +125,8 @@ pub fn plan(rules: FileRules, plugins: &PluginAudio, encoder: bool) -> Plan {
         write_wav: keep_wav || (keep_m4a && !encoder) || (to_plugins && (plugins.wav || (plugins.m4a && !encoder))),
         write_json: keep_json || to_plugins,
         make_m4a: encoder && (keep_m4a || (to_plugins && plugins.m4a)),
-        spool: to_plugins && !rules.keeps_all(),
+        write_frames: to_plugins && plugins.frames,
+        spool: to_plugins && (plugins.frames || !rules.keeps_all()),
     }
 }
 
@@ -497,7 +508,7 @@ fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !x.wav));
     let audio = r.archive_wav || r.archive_m4a || keep_all;
     let json = r.call_log || keep_all;
-    let keep = [("wav", keep_wav), ("m4a", keep_m4a), ("json", json)];
+    let keep = [("wav", keep_wav), ("m4a", keep_m4a), ("json", json), (FRAMES_EXT, keep_all)];
     for (ext, kept) in keep {
         if !kept {
             for p in places(ext) {
@@ -541,7 +552,7 @@ mod tests {
         }
     }
     fn left(base: &Path) -> Vec<&'static str> {
-        ["wav", "m4a", "json"].into_iter().filter(|e| Path::new(&format!("{}.{e}", base.display())).exists()).collect()
+        ["wav", "m4a", "json", FRAMES_EXT].into_iter().filter(|e| Path::new(&format!("{}.{e}", base.display())).exists()).collect()
     }
     /// The plugins `labels`, owing a report.
     fn owe(labels: &[&str]) -> BTreeSet<String> {
@@ -618,7 +629,7 @@ mod tests {
                 n += 1;
                 let rel = format!("c{n}");
                 let base = dir.join(&rel);
-                write(&base, &["wav", "m4a", "json"]);
+                write(&base, &["wav", "m4a", "json", FRAMES_EXT]);
                 let a = Archive::default();
                 let told = std::sync::Arc::new(Mutex::new(None));
                 let t = told.clone();
@@ -636,7 +647,7 @@ mod tests {
                     a.expect("next", &owe(&[]), rules(true, true, true, true), &dir.join("next"), None, false, None);
                 }
                 let (keep_wav, keep_m4a, keep_json) = kept(r, failed);
-                let want: Vec<&str> = [("wav", keep_wav), ("m4a", keep_m4a), ("json", keep_json)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
+                let want: Vec<&str> = [("wav", keep_wav), ("m4a", keep_m4a), ("json", keep_json), (FRAMES_EXT, failed && on_failure)].into_iter().filter(|x| x.1).map(|x| x.0).collect();
                 let case = format!("wav {wav} m4a {m4a} json {json} keep-on-failure {on_failure}, answers {answers:?}");
                 assert_eq!(left(&base), want, "{case}");
                 assert_eq!(*told.lock().unwrap(), Some((keep_wav || keep_m4a, keep_json)), "{case}");
@@ -834,8 +845,8 @@ mod tests {
             assert_eq!(left(&base), want, "audio {audio} json {json} keep-on-failure {on_failure}");
             assert!(a.pending.lock().unwrap().is_empty());
             for (wav, m4a, encoder) in [(false, false, false), (true, true, true), (false, true, true)] {
-                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a }, encoder);
-                assert_eq!((p.write_wav, p.write_json, p.make_m4a, p.spool), (audio, json, false, false));
+                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a, frames: true }, encoder);
+                assert_eq!((p.write_wav, p.write_json, p.make_m4a, p.write_frames, p.spool), (audio, json, false, false, false));
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -851,7 +862,8 @@ mod tests {
             let r = rules(wav, m4a, json, on_failure);
             for takers in [0, 1, 2] {
                 for (takes_wav, wants_m4a, encoder) in BOOLS.iter().flat_map(|&w| BOOLS.iter().flat_map(move |&m| BOOLS.map(|e| (w, m, e)))) {
-                    let p = plan(r, &PluginAudio { takers: plugins(takers), wav: takes_wav, m4a: wants_m4a }, encoder);
+                    let asked = PluginAudio { takers: plugins(takers), wav: takes_wav, m4a: wants_m4a, frames: false };
+                    let p = plan(r, &asked, encoder);
                     let plugins = takers > 0;
                     let case = format!("wav {wav} m4a {m4a} json {json} keep-on-failure {on_failure}, {takers} plugins taking WAV {takes_wav} M4A {wants_m4a}, encoder {encoder}: {p:?}");
                     assert_eq!((p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio), (wav, m4a, json, wav || m4a), "{case}");
@@ -860,6 +872,9 @@ mod tests {
                     assert_eq!(p.write_json, json || plugins, "{case}");
                     assert_eq!(p.make_m4a, encoder && (m4a || (plugins && wants_m4a)), "{case}");
                     assert_eq!(p.spool, plugins && !(wav && m4a && json), "{case}");
+                    // With its frames asked for: they're all that changes, never kept, so there's always something for the spool.
+                    let f = plan(r, &PluginAudio { frames: true, ..asked }, encoder);
+                    assert_eq!((p.write_frames, f), (false, Plan { write_frames: plugins, spool: plugins, ..p }), "{case}");
                 }
             }
         }

@@ -42,7 +42,7 @@ pub mod store;
 pub mod subject;
 mod timing;
 
-pub use archive::{plan, Archive, FileRules};
+pub use archive::{plan, Archive, FileRules, FRAMES_EXT};
 pub use encode::Encoder;
 pub use host::{Calls, Note, PluginHost, Products, Saves, Spec};
 
@@ -66,6 +66,11 @@ pub const API: crate::store::Api = crate::store::Api { of: "plugin", oldest: 1, 
 /// Whether a plugin with manifest `m` takes an .m4a of each call (made for it whether or not it's kept).
 pub fn takes_m4a(m: &Manifest) -> bool {
     m.subscribes(&trunk_recorder_plugin::Topic::CallConcluded) && m.wants_format(trunk_recorder_plugin::format::M4A)
+}
+
+/// Whether a plugin with manifest `m` takes the vocoder frames of each digital call.
+pub fn takes_frames(m: &Manifest) -> bool {
+    m.subscribes(&trunk_recorder_plugin::Topic::CallConcluded) && m.wants_format(trunk_recorder_plugin::format::FRAMES)
 }
 
 /// The M4A settings (the config's `recording.m4a`).

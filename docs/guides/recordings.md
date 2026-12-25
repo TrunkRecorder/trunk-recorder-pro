@@ -315,6 +315,8 @@ Some examples:
 Also:
 
 - **An M4A made only for a plugin** (with **Keep .m4a** off) is deleted once the plugins are done.
+- **The vocoder frames some plugins ask for** (`.frames.jsonl`) are deleted once the plugins are done,
+  unless one fails and **Keep when a plugin fails** is on.
 - **A call's audio is never all lost** when some of it is to be kept: if the M4A is to be kept and
   none could be made, the WAV stays in its place.
 - **Nothing that won't be kept is written** when no plugin takes calls. With plugins, the files

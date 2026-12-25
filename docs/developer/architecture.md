@@ -1334,7 +1334,7 @@ calls, for "Share decrypted calls" and delays, is `trunk_app::plugins::Takes`.
    calls with `calls.query` (answered `calls`, by request number), not by opening the store.
 2. Plugin → `ready` (or `status: error` and exit 78 for a config error).
 3. Host → events for subscribed topics: `call.start`, `call.update`, `call.end`, `call.concluded`
-   (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s, with the problems list), `totals` (every
+   (with json / wav / m4a / frames paths), `unit`, `audio`, `voice`, `status` (every 5 s, with the problems list), `totals` (every
    10 s), `tone_pattern` and `log`.
 4. Plugin → `log`, `status` { ok | warning | error }, `metrics`, and `call.result` { path,
    ok | skipped | declined | failed, message, url } for each `call.concluded`.
@@ -1394,6 +1394,12 @@ waiting and the plugin's own upload (`took_ms`, when it says), per plugin as run
 its files are written. The WAV, or a denoised call's cleaned copy, goes to the
 encoder on stdin (afconvert gets a temporary file), so the WAV is written only when it's kept, a
 plugin takes WAV, or encoding failed; `call.concluded`'s `wav` path may not exist for a plugin that asked for M4A.
+
+**Vocoder frames only when asked for.** While a running plugin has `frames` in its `audio_formats`
+(`PluginTopics::frames` → `Engine::keep_frames`), the calls that begin keep their `VoiceFrame`s
+(`CallFrames::keeping`), cut with the audio by `Recorded::trim`; `save_call` places them in it
+(`Concluded::frames`: none if they aren't exactly the audio's length). The finisher writes them as
+`<rel>.frames.jsonl` (`Plan::write_frames`), which the archive deletes once the plugins are done.
 
 **Writing files** (`trunk_app::files`). Every file the app writes, and every folder it makes,
 moves or deletes, goes through `files`: `make_dir`, `write`, `write_atomic`, `write_private`
@@ -1647,7 +1653,8 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 
 **`Concluded`** (`trunk/record.rs`): `call: Call`, `record: CallRecord` (the call JSON),
 `short_name`, `site`, `base_name` (`<tg>-<startEpoch>_<freq>[.slot]`), `audio: Vec<f32>`
-(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is).
+(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is),
+`frames: Option<Vec<CallFrame>>` (its vocoder frames, when plugins take them).
 
 ### 9.4 Engine output
 

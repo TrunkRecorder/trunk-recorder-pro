@@ -195,7 +195,7 @@ fn manifest() -> Manifest {
 |---|---|
 | `name` | The display name |
 | `subscribe` | The [topics](#topics) to receive |
-| `audio_formats` | `["m4a"]` for M4A with recorded calls ([Audio](#audio)) |
+| `audio_formats` | `["m4a"]` for M4A with recorded calls ([Audio](#audio)), `["frames"]` for their [vocoder frames](../developer/plugins/events.md#a-calls-vocoder-frames) |
 | `system_overrides`, `site_overrides` | The settings a system may set again for itself, and a site ([Settings](#settings-a-system-overrides)) |
 | `page`, `contribute`, `live_settings` | A page of its own, buttons elsewhere in the interface, new settings taken while it runs ([More room, buttons and live settings](#more-room-buttons-and-live-settings)) |
 
@@ -359,13 +359,13 @@ Add the crate, and `schemars` for the settings form:
 
 ```toml
 [dependencies]
-trunk-recorder-plugin = "0.25.0"
+trunk-recorder-plugin = "0.26.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.25.0 when
+Use the latest version on [crates.io](https://crates.io/crates/trunk-recorder-plugin) (0.26.0 when
 this was written). The recorder's
 [CHANGELOG](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/CHANGELOG.md) notes each SDK release beside
 the recorder's, and [Updating a plugin or an app](../developer/updating.md) is the checklist of what a plugin must change for each. Both sides ignore what they don't know, so a
@@ -728,6 +728,10 @@ the WAV (`files.m4a`). Encoding happens off the recorder's main thread, so M4A c
 moment later than WAV-only calls would. When a call comes with an M4A, its WAV may not have been
 written: the recorder then writes it only when the user keeps WAVs or a plugin asks for it too. Use
 the M4A. A plugin that needs both lists both: `vec![format::M4A.into(), format::WAV.into()]`.
+
+**Vocoder frames.** `format::FRAMES` in the same list adds a file of the frames a digital call's
+WAV was made from (`files.frames`), in step with it
+([A call's vocoder frames](../developer/plugins/events.md#a-calls-vocoder-frames)).
 
 **M4A might not be there.** The recorder doesn't include an AAC encoder; it uses ffmpeg,
 afconvert (part of macOS) or fdkaac when one is on the computer, and the user can turn M4A off.
