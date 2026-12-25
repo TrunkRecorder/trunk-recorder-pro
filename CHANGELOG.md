@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **A DMR system shared with the directory takes its colour code and channel numbers with it**, and an NXDN one its channel
+  numbers: whoever adds it can follow its calls from the first one, without waiting for the numbers to be learned. A site
+  you have already gets those it lacks when you **Update** it from the directory.
+
 ### Changed
 
 - **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
