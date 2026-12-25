@@ -226,8 +226,8 @@ pub struct PluginHost {
     /// The M4A encoder this host's plugins are told of (the finish threads encode).
     encoder: Option<(Encoder, u32)>,
     supervisors: Vec<JoinHandle<()>>,
-    /// What the session should build for plugins.
-    pub topics: PluginTopics,
+    /// What the session should build for plugins, but for what goes by each one's systems ([`Self::topics`]).
+    topics: PluginTopics,
     /// Some plugin wants calls' live media ([`Topic::is_live`]: audio, voice).
     pub live: bool,
     /// The log's tap that hands its lines to the plugins taking `log` ([`crate::logging::tap`]).
@@ -371,7 +371,6 @@ impl PluginHost {
         let mut queues = Vec::new();
         for (s, m, launch) in ready {
             m.subscribe.iter().for_each(|t| topics.add(t));
-            topics.frames |= super::takes_frames(&m);
             live |= m.subscribe.iter().any(Topic::is_live);
             let data_dir = s.data_dir.clone().unwrap_or_else(|| super::data_dir(&s.id));
             if let Err(p) = trunk_app::files::make_dir(&data_dir) {
@@ -623,6 +622,16 @@ impl PluginHost {
         }
     }
 
+    /// What the session should build for plugins now: frames only for the systems whose calls go to a
+    /// plugin that takes them (its systems change with its settings, [`Self::renew`]).
+    pub fn topics(&self) -> PluginTopics {
+        let sh = &self.shared;
+        let of = |id: SystemId| Subject { system: id, ..Default::default() };
+        let taking: Vec<&Plugin> = sh.plugins.iter().filter(|p| super::takes_frames(&p.manifest)).collect();
+        let frames = sh.systems.iter().map(|s| s.id).filter(|&id| taking.iter().any(|p| sh.takes_call(p, &of(id)))).collect();
+        PluginTopics { frames, ..self.topics.clone() }
+    }
+
     /// What the plugins take of finished call `record`: which (their labels: each reports on it,
     /// and it's given to these alone: nobody else is waited on, whatever changes meanwhile), and
     /// whether one takes the WAV, one wants an .m4a, one its vocoder frames ([`super::archive::plan`] says what's written
@@ -634,7 +643,7 @@ impl PluginHost {
         let takers: Vec<&Plugin> = sh
             .plugins
             .iter()
-            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
+            .filter(|p| about.as_ref().is_some_and(|a| sh.takes_call(p, a)))
             .collect();
         super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)), frames: takers.iter().any(|p| super::takes_frames(&p.manifest)) }
     }
@@ -770,7 +779,7 @@ pub fn files_on_disk(base: &Path) -> CallFiles {
     CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a, frames }
 }
 
-fn with_ext(base: &Path, ext: &str) -> PathBuf {
+pub(super) fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
@@ -1001,6 +1010,11 @@ impl Shared {
     /// queried ([`Self::may_have`]) and waited on ([`PluginHost::call_takers`]).
     fn may_take(&self, p: &Plugin, about: &Subject) -> bool {
         self.may_take_scoped(&p.scope(), about)
+    }
+
+    /// Whether `p` takes a finished call about `about`: not once it has given up (a config error).
+    fn takes_call(&self, p: &Plugin, about: &Subject) -> bool {
+        p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && self.may_take(p, about)
     }
 
     /// [`Self::may_take`] for a plugin of scope `sc` (its lock already held).
@@ -1480,6 +1494,24 @@ mod tests {
         assert!(matches!(alert(2), Note::Alert { system, alert, .. } if system == "b" && alert.system_id == 2));
         assert!(matches!(alert(3), Note::Alert { system, alert, .. } if system.is_empty() && alert.system_id == 0 && alert.title == "Emergency"));
         assert_eq!(Outlet::offer(&*host.shared, "mqtt", &"x\n".into(), &off), Offer::Sent);
+    }
+
+    /// The engine keeps calls' frames for the systems a plugin that takes them is on for, as its
+    /// settings are now, and for none once it has given up.
+    #[test]
+    fn frames_are_asked_for_by_system() {
+        let (mut taker, _rx) = test_plugin("taker", false);
+        taker.manifest.audio_formats = vec![format::FRAMES.into()];
+        let (other, _other_rx) = test_plugin("other", false);
+        let systems = [1, 2].map(|id| RunSystem { id: SystemId(id), info: SystemInfo::default() }).to_vec();
+        let sh = Shared { plugins: vec![taker, other], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let asked = || host.topics().frames.into_iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(asked(), [1, 2]);
+        host.shared.plugins[0].scope.write().unwrap().off.insert(SystemId(1));
+        assert_eq!(asked(), [2], "not one it's off for, though another plugin takes its calls");
+        drop(host.shared.plugins[0].tx.lock().unwrap().take());
+        assert!(asked().is_empty());
     }
 
     /// A finished call is given to the plugins decided as takers when its files were planned, and

@@ -140,8 +140,12 @@ impl CallFrames {
     pub fn placed(self, audio_len: usize, sources: &[super::calls::CallSource]) -> Option<Vec<CallFrame>> {
         let frame = self.errors.frame_samples();
         let voice = self.voice.filter(|v| !v.is_empty() && v.len() * frame == audio_len)?;
-        let at = |k: usize| k * frame;
-        Some(voice.into_iter().enumerate().map(|(k, f)| CallFrame { pos_ms: (at(k) * 1000 / SAMPLE_RATE as usize) as u64, unit: super::record::talking_at(sources, at(k)), frame: f }).collect())
+        let mut talker = super::record::talkers(sources);
+        let place = |(k, f)| {
+            let at: usize = k * frame;
+            CallFrame { pos_ms: (at * 1000 / SAMPLE_RATE as usize) as u64, unit: talker(at), frame: f }
+        };
+        Some(voice.into_iter().enumerate().map(place).collect())
     }
 
     pub fn push(&mut self, f: &VoiceFrame) {

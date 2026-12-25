@@ -159,10 +159,12 @@ It is JSON lines, one frame a line, with no header:
 - **The WAV isn't the bits' exact decode**: its level is set after the vocoder (**Normalize**, the
   gain), and the vocoder's own profile is a setting.
 - `files.frames` is missing on an analog call, a call with no audio, one that began before the plugin
-  was running, and when the file couldn't be written: handle a call without it.
+  was running or on for its system, and when the file couldn't be written: handle a call without it.
 - It's shared by every plugin the call goes to, so one that didn't ask can see it when another did. It
   is deleted once they're all done with the call, whatever the user keeps (but for a failure, with
-  **Keep when a plugin fails** on): copy what you need before you report on the call.
+  **Keep when a plugin fails** on): copy what you need before you report on the call. If the recorder
+  itself crashes first, the file is deleted when it next starts, so a call in a queue you saved can
+  name one that's gone.
 
 `CallFrame::from_jsonl` reads it in Rust, each line a `CallFrame`: `pos_ms`, `unit` and `frame` (the
 `VoiceFrame`). `setup.has_format(format::FRAMES)` is `false` on a recorder too old to send them.

@@ -8,12 +8,22 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
-## Unreleased (SDK 0.26.0)
+## Unreleased (SDK 0.26.1)
 
 ### Plugins
 
+**0.26.1 fixes two faults in the SDK: rebuild on it if you use `CallQueue`, `Attempt::from_status` or
+`http::parse_retry_after`.** Nothing to change in the code, and the plugin API is the same.
+
+- `CallQueue::shutdown` returns within its grace period even while an upload is still going, with every call saved
+  (before, it waited for the upload, and a plugin ended meanwhile lost its queue). The upload's call is among those
+  saved, and leaves the file if the upload ends well before the process does. So a call is sent at least once, and twice only when
+  the process ends between the service taking it and the plugin hearing so. Your upload function may still be running
+  when `shutdown` returns: don't take away what it uses there.
+- A `Retry-After` too big for a `Duration` (`1e30`) no longer panics the upload's thread. `parse_retry_after` gives a day at most.
+
 **A digital call's vocoder frames can come with it, as a file**: `"frames"` in `audio_formats`
-(`format::FRAMES`) adds `files.frames` to `call.concluded`
+(`format::FRAMES`) adds `files.frames` to `call.concluded` (SDK 0.26.0)
 ([A call's vocoder frames](plugins/events.md#a-calls-vocoder-frames)). Nothing to change. Code that builds a `CallFiles`
 itself, in a test say, needs `frames: None`, or `..Default::default()`.
 

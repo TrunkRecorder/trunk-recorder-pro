@@ -34,6 +34,7 @@
 mod archive;
 pub mod cli;
 mod encode;
+mod frames;
 pub mod hold;
 mod host;
 mod launch;

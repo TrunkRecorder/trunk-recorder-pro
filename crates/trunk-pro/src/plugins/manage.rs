@@ -502,11 +502,13 @@ impl Plugins {
 
     /// Keep held calls on disk from now on, take back those the run before
     /// left there, and time them by `cfg`'s delays. The same for the calls a plugin
-    /// still had when the run before stopped ([`Archive::keep_in`]).
+    /// still had when the run before stopped ([`Archive::keep_in`]); then the frames files of calls
+    /// neither has are deleted ([`Archive::keep_frames_in`]).
     pub fn open_hold(&self, cfg: &Config) {
         self.set_delays(cfg);
         self.archive.keep_in(&crate::paths::data_dir().join("plugin-waiting.json"));
         self.hold.open(&crate::paths::data_dir().join("plugin-hold"));
+        self.archive.keep_frames_in(&crate::paths::data_dir().join("plugin-frames.jsonl"), Path::new(&cfg.recording.capture_dir));
     }
 
     /// The config's plugin delays changed (or may have): what's held is timed by them.

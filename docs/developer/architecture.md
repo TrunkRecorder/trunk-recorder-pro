@@ -1289,6 +1289,7 @@ U+FFFD), so a stray byte never stops the reading.
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
+| `frames.rs` | the list of vocoder frames files written and not deleted yet, kept on disk, so what a crash leaves is deleted at the next start |
 | `encode.rs` | ffmpeg / afconvert / fdkaac M4A (the finish pool calls it) |
 | `subject.rs` | `Subject`: what a message is about (its system, site, talkgroup, decrypted or not) |
 | `hold.rs` | what is held back from a plugin until it's due; how long is `trunk-app/src/delay.rs`'s |
@@ -1395,11 +1396,16 @@ its files are written. The WAV, or a denoised call's cleaned copy, goes to the
 encoder on stdin (afconvert gets a temporary file), so the WAV is written only when it's kept, a
 plugin takes WAV, or encoding failed; `call.concluded`'s `wav` path may not exist for a plugin that asked for M4A.
 
-**Vocoder frames only when asked for.** While a running plugin has `frames` in its `audio_formats`
-(`PluginTopics::frames` → `Engine::keep_frames`), the calls that begin keep their `VoiceFrame`s
+**Vocoder frames only when asked for.** While a running plugin has `frames` in its `audio_formats`,
+the calls that begin on the systems it's on for (`PluginHost::topics` → `PluginTopics::frames` →
+`Engine::keep_frames`, for each system) keep their `VoiceFrame`s
 (`CallFrames::keeping`), cut with the audio by `Recorded::trim`; `save_call` places them in it
 (`Concluded::frames`: none if they aren't exactly the audio's length). The finisher writes them as
 `<rel>.frames.jsonl` (`Plan::write_frames`), which the archive deletes once the plugins are done.
+Each is in `plugin-frames.jsonl` (`plugins/frames.rs`: a line as it's written, another as it's settled) until then. At
+startup those of calls that neither `plugin-waiting.json` nor `plugin-hold/` has are deleted
+(`Archive::keep_frames_in`). It goes by that list, never by the name: a frames file a plugin's failure kept,
+or one copied beside a call, stays.
 
 **Writing files** (`trunk_app::files`). Every file the app writes, and every folder it makes,
 moves or deletes, goes through `files`: `make_dir`, `write`, `write_atomic`, `write_private`
