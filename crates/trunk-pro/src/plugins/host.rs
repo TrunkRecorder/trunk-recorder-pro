@@ -371,6 +371,7 @@ impl PluginHost {
         let mut queues = Vec::new();
         for (s, m, launch) in ready {
             m.subscribe.iter().for_each(|t| topics.add(t));
+            topics.frames |= super::takes_frames(&m);
             live |= m.subscribe.iter().any(Topic::is_live);
             let data_dir = s.data_dir.clone().unwrap_or_else(|| super::data_dir(&s.id));
             if let Err(p) = trunk_app::files::make_dir(&data_dir) {
@@ -379,6 +380,9 @@ impl PluginHost {
             let mut formats = vec!["wav".to_string()];
             if encoder.is_some() && m.wants_format(format::M4A) {
                 formats.push(format::M4A.into());
+            }
+            if m.wants_format(format::FRAMES) {
+                formats.push(format::FRAMES.into());
             }
             let hello = Hello {
                 api: API_VERSION,
@@ -621,7 +625,7 @@ impl PluginHost {
 
     /// What the plugins take of finished call `record`: which (their labels: each reports on it,
     /// and it's given to these alone: nobody else is waited on, whatever changes meanwhile), and
-    /// whether one takes the WAV, one wants an .m4a ([`super::archive::plan`] says what's written
+    /// whether one takes the WAV, one wants an .m4a, one its vocoder frames ([`super::archive::plan`] says what's written
     /// for them). Not a plugin that gave up (a config error), nor one off for its system, nor, for
     /// a call decrypted with our keys, one without `shareDecrypted`.
     pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
@@ -632,7 +636,7 @@ impl PluginHost {
             .iter()
             .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
             .collect();
-        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
+        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)), frames: takers.iter().any(|p| super::takes_frames(&p.manifest)) }
     }
 
     /// The encoder and bitrate this host's plugins get .m4a files from, if any.
@@ -762,7 +766,8 @@ fn takes_wav(m: &Manifest) -> bool {
 /// The files of a call already on disk at `base` (its path without the extension).
 pub fn files_on_disk(base: &Path) -> CallFiles {
     let m4a = Some(with_ext(base, "m4a")).filter(|p| p.exists());
-    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a }
+    let frames = Some(with_ext(base, super::archive::FRAMES_EXT)).filter(|p| p.exists());
+    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a, frames }
 }
 
 fn with_ext(base: &Path, ext: &str) -> PathBuf {
@@ -1282,6 +1287,22 @@ mod tests {
         // No plugin is known by its id: one that passes the WAV on says so, as upload-script's manifest does.
         assert!(!takes_wav(&m("upload-script", &[format::M4A])));
         assert!(takes_wav(&m("upload-script", &[format::M4A, format::WAV])));
+    }
+
+    /// A call's frames file beside its others is found, and none is none; only a plugin that takes
+    /// finished calls takes them.
+    #[test]
+    fn a_calls_frames_file_is_found_on_disk() {
+        let dir = crate::db::TestDir::new("frames-on-disk");
+        let base = dir.join("101-1_851012500.0");
+        assert_eq!(files_on_disk(&base).frames, None);
+        let at = dir.join("101-1_851012500.0.frames.jsonl");
+        std::fs::write(&at, "").unwrap();
+        assert_eq!(files_on_disk(&base).frames, Some(at));
+        let m = |t: Topic, formats: &[&str]| Manifest { subscribe: vec![t], audio_formats: formats.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        assert!(super::super::takes_frames(&m(Topic::CallConcluded, &[format::FRAMES])));
+        assert!(!super::super::takes_frames(&m(Topic::Audio, &[format::FRAMES])) && !super::super::takes_frames(&m(Topic::CallConcluded, &[format::M4A])));
+        assert!(takes_wav(&m(Topic::CallConcluded, &[format::FRAMES])), "with its audio");
     }
 
     /// A call concluded, to the plugins that take it as its planning decides.

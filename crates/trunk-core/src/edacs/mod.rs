@@ -307,6 +307,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();
+        e.keep_frames(true);
         for chunk in iq.chunks(4096) {
             e.push_iq(0, chunk);
         }
@@ -331,6 +332,11 @@ pub(crate) mod tests {
             assert_eq!(k.call.sources.first().map(|s| s.src), Some(4321), "seed {seed}");
             let secs = k.audio.len() as f64 / 8000.0;
             assert!(secs > 1.0, "seed {seed}: {secs:.2} s of audio");
+            // (The engine keeps its frames: one for each 20 ms of what's saved.)
+            let frames = k.frames.expect("digital");
+            assert_eq!(frames.len() * crate::mbe::FRAME_SAMPLES, k.audio.len(), "seed {seed}");
+            assert!(frames.iter().enumerate().all(|(i, f)| f.pos_ms == i as u64 * 20 && [0, 4321].contains(&f.unit)), "seed {seed}");
+            assert_eq!(frames.last().map(|f| f.unit), Some(4321), "seed {seed}");
         }
     }
 
@@ -339,6 +345,7 @@ pub(crate) mod tests {
         for seed in SEEDS {
             let k = engine_call(false, seed);
             assert!(k.call.voice == crate::trunk::Voice::Fm && k.call.talkgroup == 457, "seed {seed}: {:?}", k.call);
+            assert!(k.frames.is_none(), "seed {seed}: analog has none");
             let secs = k.audio.len() as f64 / 8000.0;
             assert!(secs > 1.0, "seed {seed}: {secs:.2} s of audio");
         }

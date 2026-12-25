@@ -708,6 +708,9 @@ pub struct Concluded {
     /// Its .m4a's cleaned copy, to be made where the .m4a is ([`Cleaning::cleaned`]). None: not asked
     /// for ([`denoise_asked`]), or not analog.
     pub cleaning: Option<Cleaning>,
+    /// The vocoder frames `audio` was made from, all of them in order. None: not asked for
+    /// ([`super::engine::Engine::keep_frames`]), or analog.
+    pub frames: Option<Vec<super::frames::CallFrame>>,
 }
 
 /// How far a call's steady noise is reduced in its .m4a, dB: an analog one's, as its channel says, else
@@ -829,5 +832,6 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level });
     level.apply(&mut audio);
     let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
-    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning })
+    let frames = frames.placed(audio.len(), &call.sources);
+    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning, frames })
 }

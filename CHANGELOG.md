@@ -10,6 +10,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A DMR system shared with the directory takes its colour code and channel numbers with it**, and an NXDN one its channel
   numbers: whoever adds it can follow its calls from the first one, without waiting for the numbers to be learned. A site
   you have already gets those it lacks when you **Update** it from the directory.
+- **Plugins can have a digital call's vocoder frames** with its audio, as a file in step with the WAV (`"frames"` in a
+  plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks.
 
 ### Changed
 

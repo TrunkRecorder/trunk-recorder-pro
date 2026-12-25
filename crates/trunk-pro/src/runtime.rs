@@ -1621,6 +1621,8 @@ struct Finish {
     wav: Vec<u8>,
     /// Its .m4a is made from a cleaned copy, made here if an .m4a is (none: from `wav`).
     cleaning: Option<trunk_core::denoise::Cleaning>,
+    /// Its vocoder frames, for the plugins that take them (none: not asked for, or analog).
+    frames: Option<Vec<trunk_recorder_plugin::CallFrame>>,
     record: trunk_recorder_plugin::CallRecord,
     rules: FileRules,
     /// Its system's calls are data (`dataOnly`): kept for what was decoded from it, without its audio.
@@ -1736,7 +1738,8 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     // Tags on its audio: the WAV's here, the .m4a's as it's made.
     let tags = trunk_app::tags::Tags::of(&f.record, local_offset(f.record.start_time));
     tags.onto_wav(&mut f.wav);
-    let need = json.len() + f.wav.len() / 4 + if p.write_wav && !keep_wav { f.wav.len() } else { 0 };
+    let frames = f.frames.take().filter(|_| p.write_frames).map(|l| trunk_recorder_plugin::CallFrame::to_jsonl(&l));
+    let need = json.len() + frames.as_ref().map_or(0, String::len) + f.wav.len() / 4 + if p.write_wav && !keep_wav { f.wav.len() } else { 0 };
     let spooled = spool.filter(|s| p.spool && s.room_for(need as u64)).map(|s| s.dir.join(&f.rel));
     // Each file through the folder it goes to, which says why when one can't
     // be written (crate::folder); what the spool can't take goes to the
@@ -1765,9 +1768,10 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
             Err(e) => break 'w Err(e),
             Ok(j) => j,
         };
-        Ok((wav, json))
+        // (Without them the call is still a call: the folder said why, and the plugins go without.)
+        Ok((wav, json, frames.and_then(|l| put(false, plugins::FRAMES_EXT, l.as_bytes()).ok())))
     };
-    let (wav_at, json_at) = match written {
+    let (wav_at, json_at, frames) = match written {
         Ok(w) => w,
         // Not saved after all.
         Err(e) => {
@@ -1814,6 +1818,9 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         if let Some(j) = p.write_json.then_some(&json_at) {
             let _ = fs::remove_file(j);
         }
+        if let Some(l) = &frames {
+            let _ = fs::remove_file(l);
+        }
         return lose(told, f, NotSaved::WriteFailed, wav_error);
     }
     // Whether its audio and JSON stay once the plugins are done (a plugin's failure may keep them after all: archive::settle).
@@ -1827,7 +1834,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
     if let Some(h) = host {
         // (A plugin that can't be given it after all has skipped it, its scope having changed since,
         // or failed on it, too far behind to take it.)
-        for (label, outcome) in h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a }, &to_plugins.takers) {
+        for (label, outcome) in h.concluded(f.call.system, &f.rel, f.record, trunk_recorder_plugin::CallFiles { json: json_at, wav: wav_at, m4a, frames }, &to_plugins.takers) {
             ctx.plugins.archive.result(&f.rel, &label, outcome, None);
         }
     }
@@ -1933,9 +1940,9 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                 let ctx = ctx.clone();
                 let _ = std::thread::Builder::new().name("share".into()).spawn(move || share(&ctx, short_name, observation, site_names));
             }
-            Output::File { rel, call, wav, cleaning, record } => {
+            Output::File { rel, call, wav, cleaning, frames, record } => {
                 let ((rules, data_only), system_id) = rules(call.system);
-                finish(Finish { rel, call, system_id, wav, cleaning, record, rules, data_only })
+                finish(Finish { rel, call, system_id, wav, cleaning, frames, record, rules, data_only })
             }
         }
     }
@@ -2668,7 +2675,7 @@ mod folder_tests {
         fs::write(&dir, b"in the way").unwrap();
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/22/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, frames: None, record: Default::default(), rules, data_only: false };
         let (told, said) = mpsc::channel();
         finish_one(&ctx, &dir, None, call(1), None, &told);
         let r = ctx.folders.report();
@@ -2734,7 +2741,7 @@ mod audio_tests {
         let ctx = test_ctx(&dir);
         ctx.folders.recordings.set_path(&dir);
         let rules = FileRules { archive_wav: false, archive_m4a: true, call_log: true, archive_files_on_failure: true };
-        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record: Default::default(), rules, data_only: false };
+        let call = |n: u32| Finish { rel: format!("ohmarcs/2026/11/29/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, frames: None, record: Default::default(), rules, data_only: false };
         // (An encoder that isn't there.)
         let encoder = (plugins::Encoder::Ffmpeg(PathBuf::from("/nonexistent/ffmpeg")), 64);
         let (told, said) = mpsc::channel();
@@ -2749,6 +2756,54 @@ mod audio_tests {
         assert!(said.try_recv().is_err(), "and not saved as well");
         assert_eq!(ctx.recent.lock().unwrap().len(), 1, "not listed");
         assert!(!dir.join("ohmarcs/2026/11/29/2-1.json").exists(), "its JSON doesn't make a call of it");
+    }
+
+    /// A digital call's vocoder frames go to disk with it for a plugin that takes them, and the plugin is
+    /// told where; not an analog call's (it has none), nor for a plugin that didn't ask.
+    #[cfg(unix)]
+    #[test]
+    fn frames_are_written_for_a_plugin_that_takes_them() {
+        use std::os::unix::fs::PermissionsExt;
+        use trunk_recorder_plugin::{CallFrame, Codec, FrameKind, VoiceFrame};
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 2, erased: false, kind: FrameKind::Voice, tone: None };
+        let frames: Vec<CallFrame> = (0..3).map(|k| CallFrame { pos_ms: k * 20, unit: 7, frame: frame.clone() }).collect();
+        for asks in [true, false] {
+            let dir = crate::db::TestDir::new(if asks { "finish-frames" } else { "finish-no-frames" });
+            let ctx = test_ctx(&dir);
+            ctx.folders.recordings.set_path(&dir);
+            let (exe, got) = (dir.join("taker"), dir.join("got.jsonl"));
+            let formats = if asks { r#""frames""# } else { "" };
+            let manifest = format!(r#"{{"id":"taker","name":"Taker","version":"1.0.0","api":2,"subscribe":["call.concluded"],"audio_formats":[{formats}]}}"#);
+            fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\necho '{{\"type\":\"ready\"}}'\ncat >> '{}'\n", got.display())).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut cfg = ctx.config.lock().unwrap().clone();
+            cfg.systems[0].sites[0].control_channels_hz = vec![851_350_000.0];
+            cfg.plugins = serde_json::from_value(serde_json::json!({ "taker": { "path": exe, "copies": [{ "id": 1, "enabled": true }] } })).unwrap();
+            ctx.plugins.start(&cfg, plugin_calls(&ctx), plugin_saves(&ctx), plugin_products(&ctx));
+            let host = ctx.plugins.host().expect("it runs");
+            assert_eq!(host.topics.frames, asks, "the engine keeps them only when asked");
+            drop(host);
+            let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
+            let (told, _said) = mpsc::channel();
+            for (n, frames) in [(1, Some(frames.clone())), (2, None)] {
+                let f = Finish { rel: format!("ohmarcs/2026/12/25/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, frames, record: trunk_recorder_plugin::CallRecord { short_name: "ohmarcs".into(), system_id: cfg.systems[0].id.0, ..Default::default() }, rules, data_only: false };
+                finish_one(&ctx, &dir, None, f, None, &told);
+            }
+            let lines = || fs::read_to_string(&got).unwrap_or_default();
+            let t0 = Instant::now();
+            while lines().matches("call.concluded").count() < 2 && t0.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let sent: Vec<serde_json::Value> = lines().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            let hello = sent.iter().find(|m| m["type"] == "hello").unwrap();
+            assert_eq!(hello["audio_formats"], if asks { serde_json::json!(["wav", "frames"]) } else { serde_json::json!(["wav"]) });
+            let files: Vec<&serde_json::Value> = sent.iter().filter(|m| m["type"] == "call.concluded").map(|m| &m["files"]).collect();
+            let at = dir.join("ohmarcs/2026/12/25/1-1.frames.jsonl");
+            assert_eq!((files.len(), files[0]["frames"].as_str()), (2, asks.then(|| at.to_str().unwrap())));
+            assert_eq!(fs::read_to_string(&at).ok(), asks.then(|| CallFrame::to_jsonl(&frames)));
+            assert!(files[1].get("frames").is_none() && !dir.join("ohmarcs/2026/12/25/2-1.frames.jsonl").exists(), "analog");
+            ctx.plugins.stop(Duration::from_secs(1));
+        }
     }
 
     /// An .m4a is made from the call's cleaned audio, if it has some, else from its WAV; the WAV is as
@@ -2779,7 +2834,7 @@ mod audio_tests {
         let made = |n: u32, archive_wav: bool, cleaning: Option<&trunk_core::denoise::Cleaning>, encoder| {
             let rules = FileRules { archive_wav, archive_m4a: true, call_log: true, archive_files_on_failure: true };
             let rel = format!("fire/2026/12/22/{n}-1");
-            let f = Finish { rel: rel.clone(), call: Default::default(), system_id: None, wav: wav.clone(), cleaning: cleaning.cloned(), record: Default::default(), rules, data_only: false };
+            let f = Finish { rel: rel.clone(), call: Default::default(), system_id: None, wav: wav.clone(), cleaning: cleaning.cloned(), frames: None, record: Default::default(), rules, data_only: false };
             finish_one(&ctx, &dir, None, f, Some(encoder), &told);
             // Each file there, and whether it's the cleaned audio.
             ["m4a", "wav"].map(|ext| fs::read(dir.join(format!("{rel}.{ext}"))).ok().map(|b| b == clean))
@@ -2800,7 +2855,7 @@ mod product_tests {
 
     fn call(n: u64, rules: FileRules, data_only: bool) -> Finish {
         let record = CallRecord { call_num: n, transmission_id: format!("ohmarcs-1-0-{n}"), short_name: "ohmarcs".into(), talkgroup: 1, start_time: 1000 + n as i64, ..Default::default() };
-        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, record, rules, data_only }
+        Finish { rel: format!("ohmarcs/2026/11/28/{n}-1"), call: Default::default(), system_id: None, wav: b"RIFF".to_vec(), cleaning: None, frames: None, record, rules, data_only }
     }
 
     fn page(text: &str) -> Page {

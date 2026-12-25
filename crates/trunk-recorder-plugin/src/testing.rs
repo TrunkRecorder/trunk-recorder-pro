@@ -192,7 +192,8 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
 
 /// A 3-second call on talkgroup `tg` of `short_name` (system 0, id 1: [`hello`]'s), with its
 /// files written under `dir`: the JSON, a WAV of silence, and an "M4A"
-/// (placeholder bytes, not real audio) in `files.m4a`.
+/// (placeholder bytes, not real audio) in `files.m4a`. No `files.frames`: write one with
+/// [`crate::CallFrame::to_jsonl`] for a plugin that takes them.
 pub fn call(dir: &Path, short_name: &str, tg: u32) -> ConcludedCall {
     let start = 1_700_000_000 + tg as i64;
     let path = format!("{short_name}/2023/11/14/{tg}-{start}_851012500");
@@ -205,7 +206,7 @@ pub fn call(dir: &Path, short_name: &str, tg: u32) -> ConcludedCall {
         "freqList": [{ "freq": 851012500u64, "time": start, "pos": 0, "len": 3, "error_count": 2, "spike_count": 0 }],
         "srcList": [{ "src": 1234, "time": start, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "" }],
     });
-    let files = CallFiles { json: ext(&base, "json"), wav: ext(&base, "wav"), m4a: Some(ext(&base, "m4a")) };
+    let files = CallFiles { json: ext(&base, "json"), wav: ext(&base, "wav"), m4a: Some(ext(&base, "m4a")), frames: None };
     std::fs::write(&files.json, record.to_string()).expect("json");
     std::fs::write(&files.wav, silent_wav(8000, 3)).expect("wav");
     std::fs::write(files.m4a.as_ref().unwrap(), b"\0\0\0\x18ftypM4A test").expect("m4a");

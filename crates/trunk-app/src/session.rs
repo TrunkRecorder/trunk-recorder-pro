@@ -40,10 +40,11 @@ pub enum Output {
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
     /// `cleaning`: its .m4a is made from a cleaned copy, made where the .m4a is (none: from `wav`).
+    /// `frames`: the vocoder frames `wav` was made from, while plugins take them ([`PluginTopics::frames`]; none: analog).
     /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
     /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
     /// [`Session::saved`], or [`Session::lost`] when they can't be written.
-    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, record: trunk_recorder_plugin::CallRecord },
+    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, frames: Option<Vec<trunk_recorder_plugin::CallFrame>>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -205,6 +206,8 @@ pub struct PluginTopics {
     pub voice: bool,
     /// The signal taps subscribed to (topic `tap.<id>`): turned on for every system.
     pub taps: TapSet,
+    /// A plugin takes concluded calls' vocoder frames (no topic: its manifest's `audio_formats`).
+    pub frames: bool,
 }
 
 impl PluginTopics {
@@ -1002,6 +1005,8 @@ pub struct Session {
     pub plugin_topics: PluginTopics,
     /// Each system's signal taps, as the engine was last told ([`Session::set_taps`]).
     taps: Vec<TapSet>,
+    /// Whether the engine was told to keep calls' vocoder frames ([`Self::set_keep_frames`]).
+    keep_frames: bool,
     /// The tap streams being saved, each with its files' path ([`Output::Tap`]).
     tap_files: std::collections::HashMap<u64, String>,
     /// How the computer's clock is kept ([`trunk_recorder_plugin::ClockState::sync`]), as the
@@ -1120,6 +1125,7 @@ impl Session {
             recordings,
             plugin_topics: PluginTopics::default(),
             taps: Vec::new(),
+            keep_frames: false,
             tap_files: Default::default(),
             clock_sync: None,
             epoch_ms,
@@ -1255,6 +1261,16 @@ impl Session {
                 self.engine.set_taps(i as u16, set);
             }
             self.taps = now;
+        }
+    }
+
+    /// Whether calls keep their vocoder frames for plugins, told to the engine when it changes:
+    /// calls begun from then on do.
+    fn set_keep_frames(&mut self) {
+        let now = self.plugin_topics.frames;
+        if now != self.keep_frames {
+            self.engine.keep_frames(now);
+            self.keep_frames = now;
         }
     }
 
@@ -1486,6 +1502,7 @@ impl Session {
         self.meas.set_now(now_ms / 1000.0);
         self.fill_quiet(now_ms);
         self.set_taps();
+        self.set_keep_frames();
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
@@ -2258,7 +2275,7 @@ impl Session {
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
-                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, record: k.record, call: k.call });
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, frames: k.frames, record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {

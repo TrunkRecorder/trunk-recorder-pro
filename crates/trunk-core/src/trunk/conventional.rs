@@ -1593,6 +1593,7 @@ impl Conventional {
         let fm = mode == ConvMode::Fm;
         let o = ch.open.as_mut().unwrap();
         let spec = o.decoding.inband(fm, fm);
+        let keep_frames = o.decoding.keep_frames;
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
         let row = &ch.rows[r];
@@ -1627,7 +1628,7 @@ impl Conventional {
                 };
                 let next = carry_on.filter(|_| !(new_tg || new_row)).map(|(talking, how)| {
                     let call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
-                    Live { rec: Recorded::new(spec), call, row: l.row }
+                    Live { rec: Recorded::new(spec).keeping_frames(keep_frames), call, row: l.row }
                 });
                 Open::judged(&mut o.judged, Self::end(l, why, on, tune, out));
                 if let Some(n) = next {
@@ -1667,7 +1668,7 @@ impl Conventional {
             // Recorded as a trunked call is: not an ignored talkgroup, nor (asked so) an unknown or encrypted one.
             CallManager::admit(&mut call, rules.calls, rules.policy, &mut Channel);
             out.push(ConvOut::Call(CallEvent::Start(call.clone())));
-            o.live[slot] = Some(Live { call, rec: Recorded::new(spec), row: r });
+            o.live[slot] = Some(Live { call, rec: Recorded::new(spec).keeping_frames(keep_frames), row: r });
         }
         let l = o.live[slot].as_mut().unwrap();
         l.call.last_update_s = now_s;

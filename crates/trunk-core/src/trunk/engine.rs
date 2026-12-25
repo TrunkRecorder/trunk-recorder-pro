@@ -233,6 +233,8 @@ pub struct SystemConfig {
     pub keys: Option<Arc<Keyring>>,
     /// The signal taps on for its channels ([`super::taps`]).
     pub taps: TapSet,
+    /// Its calls keep their vocoder frames, to be saved with ([`Concluded::frames`]).
+    pub keep_frames: bool,
     /// Trunked: its sites (one at least). Conventional: none.
     pub sites: Vec<SiteConfig>,
     /// The tone signals it sends, by id.
@@ -263,6 +265,7 @@ impl SystemConfig {
             unit_tags: UnitTags::default(),
             keys: None,
             taps: TapSet::NONE,
+            keep_frames: false,
             sites: Vec::new(),
             signals: Vec::new(),
             pins: Pins::any(),
@@ -282,7 +285,7 @@ impl SystemConfig {
     /// What its voice channels are decoded with, trunked or conventional: its keys, taps and tone
     /// steadiness, with the receivers, vocoder, analog tuning and codec tables of the channel's radio.
     pub fn decoding(&self, vocoder: mbe::Profile, bank: BankConfig, analog: crate::dsp::AnalogTuning, codecs: CodecTables) -> Decoding {
-        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, tone_steady_db: self.tone_steady_db, codecs }
+        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, keep_frames: self.keep_frames, tone_steady_db: self.tone_steady_db, codecs }
     }
 
     /// How its site `site` is named outside the engine.
@@ -1478,7 +1481,7 @@ impl SysHost<'_> {
             call.id,
             Recording {
                 // Analog: who is talking, by the unit IDs it sends.
-                rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)),
+                rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)).keeping_frames(self.decoding.keep_frames),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -3520,6 +3523,12 @@ impl Engine {
         if let Some(s) = c.systems.get_mut(system as usize) {
             s.cfg.taps = taps;
         }
+        *self.shared.systems.held() = Arc::new(c.system_configs());
+    }
+    /// Whether calls keep their vocoder frames ([`Concluded::frames`]): those begun from now on.
+    pub fn keep_frames(&self, on: bool) {
+        let mut c = self.core();
+        c.systems.iter_mut().for_each(|s| s.cfg.keep_frames = on);
         *self.shared.systems.held() = Arc::new(c.system_configs());
     }
     pub fn set_keys(&self, system: u16, keys: Option<Arc<Keyring>>) -> bool {

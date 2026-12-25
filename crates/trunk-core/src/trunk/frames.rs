@@ -1,10 +1,11 @@
 //! Per-call vocoder frame records: the FEC error summary written to the call
-//! JSON (in intervals, so bursts stand out). (The frames themselves are a
+//! JSON (in intervals, so bursts stand out), and the frames themselves when a
+//! plugin takes them with the finished call. (As they're decoded they are a
 //! signal tap, `voice.frames`: [`super::taps`].)
 
 use crate::mbe::{FRAME_SAMPLES, SAMPLE_RATE};
 // (The plugin SDK's, which plugins get on the `voice` topic.)
-pub use trunk_recorder_plugin::{Codec, VoiceFrame};
+pub use trunk_recorder_plugin::{CallFrame, Codec, VoiceFrame};
 
 /// Seconds of audio per [`ErrorInterval`].
 pub const ERROR_INTERVAL_S: f64 = 10.0;
@@ -101,13 +102,15 @@ impl FrameErrors {
     }
 }
 
-/// A call's frame bookkeeping: the error summary.
+/// A call's frame bookkeeping: the error summary, and (asked for) the frames.
 #[derive(Clone, Debug, Default)]
 pub struct CallFrames {
     pub errors: FrameErrors,
     /// Each frame's errors, in order (so the summary can be redone for
     /// the frames a call keeps: [`CallFrames::keep`]).
     stats: Vec<FrameStat>,
+    /// The frames, in step with `stats` (none: not asked for, [`CallFrames::keeping`]).
+    voice: Option<Vec<VoiceFrame>>,
 }
 
 /// What [`FrameErrors`] needs of a frame.
@@ -127,7 +130,24 @@ impl FrameStat {
 }
 
 impl CallFrames {
+    /// Of a new call, the frames themselves kept too if `on`, for its frames file ([`CallFrames::placed`]).
+    pub fn keeping(on: bool) -> CallFrames {
+        CallFrames { voice: on.then(Vec::new), ..Default::default() }
+    }
+
+    /// The frames kept, each where it is in the call's `audio_len` samples as saved, with which of
+    /// `sources` (placed in it) was talking. None: not kept, none (analog), or not in step with the audio.
+    pub fn placed(self, audio_len: usize, sources: &[super::calls::CallSource]) -> Option<Vec<CallFrame>> {
+        let frame = self.errors.frame_samples();
+        let voice = self.voice.filter(|v| !v.is_empty() && v.len() * frame == audio_len)?;
+        let at = |k: usize| k * frame;
+        Some(voice.into_iter().enumerate().map(|(k, f)| CallFrame { pos_ms: (at(k) * 1000 / SAMPLE_RATE as usize) as u64, unit: super::record::talking_at(sources, at(k)), frame: f }).collect())
+    }
+
     pub fn push(&mut self, f: &VoiceFrame) {
+        if let Some(v) = &mut self.voice {
+            v.push(f.clone());
+        }
         self.stats.push(FrameStat::of(f));
         self.errors.add(f);
     }
@@ -188,6 +208,10 @@ impl CallFrames {
         let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * frame)));
         let mut k = 0;
         self.stats.retain(|_| (kept(k), k += 1).0);
+        if let Some(v) = &mut self.voice {
+            let mut k = 0;
+            v.retain(|_| (kept(k), k += 1).0);
+        }
         self.sum();
     }
 }

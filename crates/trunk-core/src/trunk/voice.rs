@@ -528,6 +528,8 @@ pub struct Decoding {
     pub keys: Option<Arc<Keyring>>,
     /// Its signal taps.
     pub taps: TapSet,
+    /// Its calls keep their vocoder frames ([`super::frames::CallFrames::keeping`]).
+    pub keep_frames: bool,
     /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
     /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
     pub tone_steady_db: f32,
