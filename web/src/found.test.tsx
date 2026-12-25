@@ -155,7 +155,7 @@ test("each table's headings sort it: by frequency at first, one thing a column, 
     'MHz aria-sort="ascending"', "Signal", "What", "Says", "Heard", "Last heard",
   ]);
   assert.match(text(page()), /851\.0.*857\.9.*460\.1.*×7.*461\.1/);
-  lookFor({ name: "metro", type: "p25", fcc: { [fccKey(461_100_000)]: { callSign: "WPXT459" }, [fccKey(857_987_500)]: { callSign: "WPXT459" } }, sites: [], bundle: null, system: null });
+  lookFor({ name: "metro", type: "p25", fcc: { [fccKey(461_100_000)]: { callSign: "WPXT459" }, [fccKey(857_987_500)]: { callSign: "WPXT459" } }, listenS: 60, sites: [], bundle: null, system: null });
   const sought = text(page());
   lookFor(null);
   assert.match(sought, /Last heard Licensed to .*857\.9.*WPXT459.*851\.0.*461\.1.*WPXT459.*460\.1/);

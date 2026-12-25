@@ -22,7 +22,10 @@ export interface LookSite {
 export interface LookingFor {
   /** What it's called. */
   name: string;
+  /** Its kind, where that's known (a license's is a guess, so every kind is listened for: null). */
   type: System["type"] | null;
+  /** How long each frequency is listened to when no other time is chosen, s. */
+  listenS: number;
   /** Its licenses by frequency: the signals on them are marked as its own. Null: none known. */
   fcc: FccLicenses | null;
   /** Its sites (none: known only by its licenses, which are scanned instead). */
@@ -52,10 +55,12 @@ export const bundleSiteName = (x: Partial<Site>, k: number) => x.name || (x.expe
 /** Looking for a bundle's system: its sites (`only`: these of them), else its licensed frequencies. */
 export function lookForBundle(b: Bundle, name: string, only?: number[]): LookingFor {
   const sys = { type: b.system.type ?? "p25" };
+  const type = b.system.type ?? null;
   const sites = b.system.sites.map((x, k) => ({ x, k })).filter(({ k }) => !only || only.includes(k));
   return {
     name,
-    type: b.system.type ?? null,
+    type,
+    listenS: type ? SYSTEM_KINDS[type].listenS : licenseListenS(b.likely),
     fcc: Object.keys(b.system.fcc ?? {}).length ? b.system.fcc! : null,
     sites: sites.map(({ x, k }) => lookSite(sys, x, k, bundleSiteName(x, k))).filter((s) => s.freqsHz.length > 0),
     bundle: b,
@@ -68,6 +73,7 @@ export function lookForSystem(sys: System): LookingFor {
   return {
     name: sys.name?.trim() || sys.shortName,
     type: sys.type,
+    listenS: SYSTEM_KINDS[sys.type].listenS,
     fcc: Object.keys(sys.fcc ?? {}).length ? sys.fcc! : null,
     sites: sys.sites.map((x, k) => lookSite(sys, x, k, siteNameOf(sys, x))).filter((s) => s.freqsHz.length > 0),
     bundle: null,
@@ -75,14 +81,21 @@ export function lookForSystem(sys: System): LookingFor {
   };
 }
 
-/** Each frequency's listen the recorder takes when none is chosen, s (its kind's listenS; not known: LISTEN_S). */
-export const defaultListenS = (type: System["type"] | null) => (type ? SYSTEM_KINDS[type].listenS : 2);
+/**
+ * How long a licensed frequency is listened to, s, for a system its license makes `likely`: as long as the slowest kind
+ * it may be needs. Analog FM alone is SmartNet, EDACS or LTR; a digital one may be any (a license lists more than is used).
+ */
+function licenseListenS(likely: string | undefined): number {
+  const kinds: System["type"][] = likely === "analog" ? ["smartnet", "edacs", "ltr"] : (Object.keys(SYSTEM_KINDS) as System["type"][]);
+  return Math.max(...kinds.map((k) => SYSTEM_KINDS[k].listenS));
+}
 
 /** What surveyStart says to look for: its sites' frequencies, else its licensed ones. */
-export function lookForMessage(l: LookingFor, listenS?: number) {
-  const freqsHz = l.sites.length ? [] : Object.keys(l.fcc ?? {}).map(Number);
+export function lookForMessage(l: LookingFor, listenS: number = l.listenS) {
+  const licensed = !l.sites.length;
+  const freqsHz = !licensed ? [] : Object.keys(l.fcc ?? {}).map(Number);
   const sites = l.sites.map(({ label, freqsHz, expect, colorCode }) => ({ label, freqsHz, expect, ...(colorCode != null ? { colorCode } : {}) }));
-  return { freqsHz, sites, ...(l.type ? { type: l.type } : {}), ...(listenS ? { listenS } : {}) };
+  return { freqsHz, sites, ...(l.type ? { type: l.type } : {}), listenS, ...(licensed ? { untilFound: true } : {}) };
 }
 
 /** Every frequency it scans. */

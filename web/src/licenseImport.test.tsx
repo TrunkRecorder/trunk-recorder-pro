@@ -26,7 +26,7 @@ const bundle = (): Bundle => ({
 });
 
 /** Looking for it, as its import does. */
-const looking = () => lookForBundle(bundle(), "District of Columbia");
+const looking = () => lookForBundle(parseBundle(bundle())!, "District of Columbia");
 
 const BANDS: SurveyBand[] = [
   { id: "700", label: "700 MHz", loHz: 769e6, hiHz: 775e6, defaultOn: true },
@@ -67,10 +67,28 @@ test("the dialog says what's known, and starting the survey scans its bands from
   // Just its licensed frequencies, with every receiver (its kind is P25, but a license doesn't say which frequency is what).
   assert.deepEqual(start.lookFor?.freqsHz, [855_462_500, 857_987_500, 858_987_500, 859_987_500]);
   assert.deepEqual(start.lookFor?.sites, []);
+  assert.ok(!("type" in start.lookFor!), "a guess isn't its kind: the recorder would run that kind's receiver alone");
+  assert.deepEqual([start.lookFor?.listenS, start.lookFor?.untilFound], [60, true]);
   assert.equal(snapshot().view, "setup");
   assert.equal(snapshot().setupTab, "systems");
   assert.equal(snapshot().surveyFor?.bundle?.source.id, "fcc_wpxt459");
   lookFor(null);
+});
+
+test("whatever kind its license makes likely, known here or not: every kind is listened for, and its page renders", () => {
+  for (const [likely, listenS] of [["dmr", 60], ["p25", 60], ["nxdn", 60], ["analog", 5], ["", 60], ["a kind to come", 60]] as const) {
+    const sent = connected();
+    const b = parseBundle({ ...bundle(), system: { ...bundle().system, type: likely } })!;
+    assert.equal(b.system.type, undefined);
+    assert.equal(b.likely, likely);
+    assert.ok(!renderToString(<ImportDialog bundle={b} onClose={() => {}} />).includes("Kind of system"), "nothing to choose: the scan tells");
+    assert.equal(findOnAir(lookForBundle(b, "it")), null);
+    const start = sent.findLast((m) => m.type === "surveyStart");
+    assert.ok(start?.type === "surveyStart" && !("type" in start.lookFor!));
+    assert.equal(start.lookFor!.listenS, listenS, likely);
+    assert.ok(renderToString(<SurveyPanel c={snapshot().config!} />).includes("Looking for"));
+    lookFor(null);
+  }
 });
 
 test("you have it already: by its call sign, updated with the licenses it lacks", () => {

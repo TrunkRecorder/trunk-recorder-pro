@@ -291,7 +291,7 @@ trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--gain dB | --n
                  [--rate 2400000] [--buflen n] [--buffers n] [--repeat]
 trunk-pro survey <capture> --center Hz [--rate Hz] [--format cu8|cs16|cf32]
 trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5
-                 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
+                 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s] [--until-found]
     any of these: [--identify lat,lon[,km]] [--api URL]
 ```
 
@@ -322,6 +322,7 @@ settings (`suggest`) and how long it took.
 | `--freqs list` | | Don't scan: listen to just these frequencies, commas between, each in MHz (under 10 000) or Hz, each probed, and say which of a system's sites are heard here |
 | `--type t` | | With `--freqs`: look for only this protocol (`p25`, `smartnet`, `edacs`, `dmr` or `nxdn`), with its receivers only |
 | `--listen s` | by `--type` | With `--freqs`: how many seconds to listen to each |
+| `--until-found` | off | With `--freqs`: once a control channel is heard on one, stop listening to those scanned with it (after 5 s at least) |
 | `<capture>` `--center` `--format` | format from the extension | Look at a capture instead of scanning with a dongle. `--center` is required, and `--rate` is the capture's. An unknown `--format` is refused |
 
 ```bash

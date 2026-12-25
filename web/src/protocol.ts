@@ -1902,6 +1902,8 @@ export interface SurveyLookFor {
   sites: { label: string; freqsHz: number[]; expect: SiteIdentity; colorCode?: number }[];
   type?: System["type"];
   listenS?: number;
+  /** Any one frequency will do (licensed ones: which is the control channel isn't known): once a control channel is heard on one, those scanned with it aren't listened to for all of `listenS`. */
+  untilFound?: boolean;
 }
 
 export interface SurveyMonitor {

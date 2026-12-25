@@ -39,6 +39,8 @@ export interface Bundle {
   talkgroupsCsv: string;
   /** Its talkgroups as rows (RadioReference's), instead of a file. */
   talkgroups?: Talkgroup[];
+  /** Known only by its licenses: what kind they make it likely to be ("dmr", "analog"). A guess (parseBundle keeps it out of `system.type`): every kind is listened for. */
+  likely?: string;
   /** What its source calls its kind of system ("Project 25 Phase II"). */
   kindWords?: string;
   /** Whether each site's control channels are a guess: its source marked none, so they're every frequency it has (siteChannels). Absent: none is. */
@@ -54,12 +56,19 @@ export interface Bundle {
 /** The page was opened to import a system (#import=…): the first-run guide waits. (Read as it loads: the import takes the link off.) */
 export const ARRIVED_TO_IMPORT = typeof location !== "undefined" && location.hash.startsWith("#import=");
 
-/** A directory bundle, or null when `x` isn't one. */
+/**
+ * A directory bundle, or null when `x` isn't one. Its kind of system is one this version knows, or left out (the import
+ * asks): a system known only by its licenses has a guess of one instead (`likely`). A site's frequencies go where its kind uses them (placed).
+ */
 export function parseBundle(x: unknown): Bundle | null {
   const b = x as Partial<Bundle> | null;
   if (!b || typeof b !== "object" || b.format !== "trp-system" || b.v !== 1) return null;
   if (!b.system || typeof b.system !== "object" || !Array.isArray(b.system.sites) || !b.source?.id) return null;
-  return { ...(b as Bundle), talkgroupsCsv: typeof b.talkgroupsCsv === "string" ? b.talkgroupsCsv : "" };
+  const { type: said, ...rest } = b.system;
+  const type = typeof said === "string" && Object.hasOwn(SYSTEM_KINDS, said) ? said : undefined;
+  const got: Bundle = { ...(b as Bundle), system: rest, talkgroupsCsv: typeof b.talkgroupsCsv === "string" ? b.talkgroupsCsv : "" };
+  if (toFind(got)) return { ...got, likely: typeof said === "string" ? said : "" };
+  return type ? { ...got, system: { ...rest, type, sites: rest.sites.map((x) => placed(x, type)) } } : got;
 }
 
 /**
@@ -134,17 +143,27 @@ const WATCHED: Partial<Record<System["type"], (rest: number[], lcns: Record<stri
 };
 
 /**
+ * A site as its source lists it (its control channels, the others as voice channels), its others where a system of kind
+ * `type` watches them. One that says which it watches is as it is.
+ */
+function placed(x: Partial<Site>, type: System["type"], lcns: Record<string, number> = {}): Partial<Site> {
+  if (watchedChannels({ type }, x as Site).length) return x;
+  const cc = new Set(x.controlChannelsHz ?? []);
+  const watched = WATCHED[type]?.((x.voiceChannelsHz ?? []).filter((f) => !cc.has(f)), lcns);
+  return watched ? { ...x, ...watched, voiceChannelsHz: [] } : x;
+}
+
+/**
  * A bundle's system as `type`, for one whose kind its source said apart from its sites (RadioReference), or not at all
  * (a sites file): its sites keep their site lock only as P25 (its other kinds' numbers aren't what their air says), their
  * other frequencies go where that kind is watched on them (WATCHED), and a SmartNet site gets its band's plan.
  */
 export function asType(b: Bundle, type: NonNullable<SystemInput["type"]>): Bundle {
-  if (b.system.type) return b;
+  if (b.system.type || toFind(b)) return b;
   const site = (x: Partial<Site>, k: number): Partial<Site> => {
     if (type === "p25") return x;
-    const watched = WATCHED[type]?.(x.voiceChannelsHz ?? [], b.byPosition?.[k] ?? {});
     const plan = type === "smartnet" ? smartnetFixedPlan(x.controlChannelsHz ?? [], !!b.bands?.[k]?.rebanded, !!b.bands?.[k]?.splinter) : undefined;
-    return { ...x, expect: {}, ...(watched ? { ...watched, voiceChannelsHz: [] } : {}), ...(plan ? { bandplan: plan } : {}) };
+    return { ...placed(x, type, b.byPosition?.[k]), expect: {}, ...(plan ? { bandplan: plan } : {}) };
   };
   return { ...b, system: { ...b.system, type, sites: b.system.sites.map(site) } };
 }
@@ -523,7 +542,7 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
             </span>
           </div>
           )}
-          {!props.bundle.system.type && (
+          {!find && !props.bundle.system.type && (
             <label className="field">
               <span className="field-label">Kind of system</span>
               <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>

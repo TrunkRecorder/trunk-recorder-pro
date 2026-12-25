@@ -12382,6 +12382,10 @@
         },
         "listenS": {
           "type": "number"
+        },
+        "untilFound": {
+          "type": "boolean",
+          "description": "Any one frequency will do (licensed ones: which is the control channel isn't known): once a control channel is heard on one, those scanned with it aren't listened to for all of `listenS`."
         }
       },
       "required": [

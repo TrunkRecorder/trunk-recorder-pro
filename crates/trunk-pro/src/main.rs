@@ -61,7 +61,7 @@
 //!
 //! trunk-pro survey [--serial S | --index N] [--bands 800,700,…] [--ranges 420-450,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
 //! trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
-//! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
+//! trunk-pro survey [--radio '{"type":"bladerf",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s] [--until-found]
 //!     either: [--identify lat,lon[,km]] [--api URL] (FCC licenses near there, from trunkrecorder.pro)
 //!     Find P25, SmartNet, trunked DMR and NXDN systems: scan the bands (800,
 //!     700, 900, uhf, vhf, uhf-fed, uhf-420, biz-uhf, biz-vhf, t-band) and
@@ -186,7 +186,7 @@ pub struct Args {
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
     "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions",
+    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "until-found",
 ];
 
 impl Args {
@@ -282,7 +282,7 @@ usage:
       control channel blocks as JSON), --quiet.
   trunk-pro survey [--serial S | --index N] [--bands 800,700,900,uhf,vhf,uhf-fed,uhf-420,biz-uhf,biz-vhf,t-band] [--ranges LO-HI,…] [--gain dB | --no-gain] [--ppm 0] [--rate Hz] [--seconds 30] [--repeat]
   trunk-pro survey <capture> --center Hz --rate Hz [--format cu8|cs16|cf32]
-  trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s]
+  trunk-pro survey [--radio '{\"type\":\"bladerf\",…}'] --freqs 851.0125,852.5 [--type p25|smartnet|edacs|dmr|nxdn] [--listen s] [--until-found]
                    (just these frequencies, MHz: which of a system's sites are heard here)
       either: [--identify lat,lon[,km]] [--api URL]
       Find P25, SmartNet, trunked DMR and NXDN systems from scratch: scan for

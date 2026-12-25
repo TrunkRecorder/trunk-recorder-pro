@@ -147,6 +147,10 @@ readings of a carrier is better is said beside it, `identify::Hearing`, for two 
 (`replaces`) and for whether it's news (`is_news`); so is how near two carriers are one signal (`same_signal`, the
 web's `sameSignal` by the generated `signals.gen.ts`).
 
+A system known only by its licenses is looked for with every receiver, its kind being a guess (`Bundle.likely`, never
+`system.type`), for as long as the slowest kind needs; `SurveyConfig::found_s` (`lookFor.untilFound`) ends a hop sooner
+once a control channel decodes on one of its frequencies.
+
 **Finding signals while recording** (`findSignals`; `trunk-core/src/finder.rs`) runs in each source's decoding, on its
 channelizer, only while it's on: `SourceRx::finder` is none otherwise. Four times a second a `Finder` picks the
 carriers out of the spectrum as the survey does (`survey::find_peaks`), asks what is wanted of each new one, and runs one

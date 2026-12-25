@@ -90,6 +90,11 @@ impl Kind {
         })
     }
 
+    /// Whether it is a trunked site's control channel.
+    pub fn control(self) -> bool {
+        self.system().is_some_and(|(_, control)| control)
+    }
+
     /// Whether the survey's monitor can listen to one ([`crate::survey::Survey::listen`]): a control channel
     /// that tells of its system, P25's or SmartNet's.
     pub fn monitored(self) -> bool {
