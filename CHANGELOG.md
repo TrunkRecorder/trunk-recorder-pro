@@ -15,6 +15,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **A licensed system imported from the directory is found whatever kind it is.** The scan listened only for the kind its
+  license made likely, so a DMR system whose license also lists P25 was never detected. It now listens for every kind, up
+  to a minute on each frequency, and less once a control channel is heard.
+- **Looking for a system with an analog license** (SmartNet, EDACS, LTR) no longer breaks the Setup page.
+- **A scan that finds a DMR, NXDN, EDACS or TETRA control channel says so**, and where to set it up, instead of that there is no
+  P25 or SmartNet one. Looking for a system, it no longer goes on to listen to another system's control channel instead.
+- **A DMR or NXDN system added from the directory watches all of its frequencies**, not only its control channels. One
+  added before: move its **Voice channels** to **Watched frequencies** on its card, or remove and import it again.
 - **Talkgroups pasted from RadioReference** no longer have "Copy" at the end of their category: it came from the button
   beside each heading on RadioReference's page (#484).
 

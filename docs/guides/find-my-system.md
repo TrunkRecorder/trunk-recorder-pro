@@ -139,10 +139,9 @@ identity beyond what the scan saw, no frequency correction, no gain search.
 
 If there's no P25 or SmartNet control channel, the scan ends with one of:
 
-- *Found 1 trunked DMR control / rest channel(s) — add one below. No P25 or SmartNet control
-  channel.*
-- *P25, DMR or NXDN signals were found, but no control channel. Scan again, or add more bands.*
-- *No P25 or SmartNet control channel found. Check the antenna and gain, and add more bands.*
+- *Found 1 DMR control / rest channel. Set up a system from Discovered, below.* (Or an NXDN, EDACS or TETRA one.)
+- *Digital signals were found, but no control channel. Scan again, or add more bands.*
+- *No control channel found. Check the antenna and gain, and add more bands.*
 
 ## What it reports
 

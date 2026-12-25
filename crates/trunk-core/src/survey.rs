@@ -168,6 +168,10 @@ pub struct SurveyConfig {
     pub targets: Vec<f64>,
     /// How long each hop's signals are probed, s.
     pub probe_s: f64,
+    /// A hop is over after this long, s, once a control channel (of any kind of system) decodes on one of the
+    /// frequencies looked for: what was looked for is found. The other carriers near them are listened to for no longer
+    /// than this either way. None: every one is listened to for all of `probe_s`.
+    pub found_s: Option<f64>,
     /// The receivers a probe runs (a system of a known kind: its own).
     pub receivers: Receivers,
     /// CPU cores a hop's probes may be shared out over (1: this thread
@@ -188,6 +192,7 @@ impl Default for SurveyConfig {
             bank: BankConfig::default(),
             targets: Vec::new(),
             probe_s: DECODE_S,
+            found_s: None,
             receivers: Receivers::ALL,
             threads: 1,
         }
@@ -222,6 +227,11 @@ pub struct Candidate {
 impl Candidate {
     fn hearing(&self) -> Hearing {
         self.signal.hearing(self.snr_db)
+    }
+
+    /// A control channel, of any kind of system, on a frequency looked for.
+    fn sought(&self) -> bool {
+        self.target.is_some() && self.signal.kind.control()
     }
 }
 
@@ -489,6 +499,8 @@ struct HopScan {
     stride: u64,
     spectrum_blocks: u64,
     decode_blocks: u64,
+    /// Blocks after which it's over once a control channel looked for decodes ([`SurveyConfig::found_s`]).
+    found_blocks: Option<u64>,
     decoding: bool,
     targets: Vec<f64>,
     runs: Receivers,
@@ -522,13 +534,14 @@ impl ProbePart {
     }
 
     /// Samples through the probes, until `until` blocks have run (the rest dropped).
-    fn push(&mut self, mut iq: &[Complex32], until: u64) {
+    /// The carriers not looked for: until `others` have.
+    fn push(&mut self, mut iq: &[Complex32], until: u64, others: u64) {
         while !iq.is_empty() && self.blocks < until {
             let (used, ran) = self.chz.feed(iq);
             iq = &iq[used..];
             if ran {
                 self.blocks += 1;
-                self.on_block(self.blocks >= until);
+                self.on_block(until, others);
             }
         }
     }
@@ -542,9 +555,18 @@ impl ProbePart {
         self.probes.push(Probe { peak, rx, target, wide: shape.wide(), up: 0, looks: 0, peak_db: f64::NEG_INFINITY });
     }
 
-    fn on_block(&mut self, last: bool) {
+    fn on_block(&mut self, until: u64, others: u64) {
         for p in &mut self.probes {
-            p.rx.feed(&self.chz, last);
+            let end = if p.target.is_some() { until } else { others.min(until) };
+            if self.blocks > end {
+                continue;
+            }
+            p.rx.feed(&self.chz, self.blocks == end);
+            if self.blocks == end && end < until {
+                for h in p.rx.heads() {
+                    self.chz.remove_head(h);
+                }
+            }
         }
         if !self.blocks.is_multiple_of(self.meter_stride) || !self.probes.iter().any(|p| p.target.is_some()) {
             return;
@@ -575,6 +597,7 @@ impl HopScan {
             stride: ((0.0035 / bs).ceil() as u64).max(1),
             spectrum_blocks: (SPECTRUM_S / bs).ceil() as u64,
             decode_blocks: (cfg.probe_s / bs).ceil().max(1.0) as u64,
+            found_blocks: cfg.found_s.map(|s| (s / bs).ceil().max(1.0) as u64),
             decoding: false,
             targets,
             runs: cfg.receivers,
@@ -613,8 +636,9 @@ impl HopScan {
             }
         }
         let until = self.decode_blocks;
+        let others = self.found_blocks.unwrap_or(until);
         if self.parts.len() == 1 {
-            self.parts[0].push(iq, until);
+            self.parts[0].push(iq, until, others);
         } else {
             self.held.extend_from_slice(iq);
             if self.held.len() >= self.batch {
@@ -622,19 +646,24 @@ impl HopScan {
                 std::thread::scope(|s| {
                     for p in self.parts.iter_mut() {
                         let h = &held;
-                        s.spawn(move || p.push(h, until));
+                        s.spawn(move || p.push(h, until, others));
                     }
                 });
                 self.held = held;
                 self.held.clear();
             }
         }
-        if self.parts.iter().any(|p| p.blocks < until) {
+        if self.parts.iter().any(|p| p.blocks < until) && !self.found_early() {
             return None;
         }
         let mut found: Vec<Candidate> = self.parts.iter().flat_map(|p| p.probes.iter().map(|x| x.candidate(self.band))).collect();
         found.sort_by(|a, b| a.signal.freq_hz.total_cmp(&b.signal.freq_hz));
         Some(found)
+    }
+
+    /// Whether what was looked for is found already, so the hop needn't be listened to any longer.
+    fn found_early(&self) -> bool {
+        self.found_blocks.is_some_and(|n| self.parts.iter().all(|p| p.blocks >= n) && self.parts.iter().flat_map(|p| &p.probes).any(|p| p.target.is_some() && p.rx.signal().kind.control()))
     }
 
     /// After the spectrum: a probe on each carrier and each target, shared
@@ -1494,30 +1523,48 @@ impl Survey {
             None => {
                 self.stage = Stage::Done;
                 self.work = Work::None;
-                let dmr = self.candidates.iter().filter(|c| c.signal.kind == Kind::DmrControl).count();
-                let nxdn = self.candidates.iter().filter(|c| c.signal.kind == Kind::NxdnControl).count();
-                let found: Vec<String> = [(dmr, "trunked DMR control / rest"), (nxdn, "NXDN control")].iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what} channel(s)")).collect();
-                let looked = self.cfg.targets.len();
-                self.message = if looked > 0 && !found.is_empty() {
-                    format!("Found {} on the {looked} frequencies looked for: no P25 or SmartNet control channel to listen to.", found.join(" and "))
-                } else if looked > 0 {
-                    format!("No P25 or SmartNet control channel on the {looked} frequencies looked for.")
-                } else if !found.is_empty() {
-                    format!("Found {} — add one below. No P25 or SmartNet control channel.", found.join(" and "))
-                } else if self.candidates.iter().any(|c| c.signal.kind != Kind::Other) {
-                    "P25, DMR or NXDN signals were found, but no control channel. Scan again, or add more bands.".into()
-                } else {
-                    "No P25 or SmartNet control channel found. Check the antenna and gain, and add more bands.".into()
-                };
+                self.message = self.nothing_to_listen_to();
             }
         }
     }
 
+    /// What to say of a scan that found no control channel to monitor: the other kinds of system's it did find
+    /// (set up from the list as they are), else what to try.
+    fn nothing_to_listen_to(&self) -> String {
+        let looked = self.cfg.targets.len();
+        // (Looking for frequencies: what is on them, not what else the hops held.)
+        let any_sought = self.candidates.iter().any(Candidate::sought);
+        let heard = || self.candidates.iter().filter(|c| !any_sought || c.target.is_some()).map(|c| c.signal.kind);
+        let found: Vec<String> = Kind::ALL
+            .iter()
+            .filter(|k| k.control() && !k.monitored())
+            .map(|&k| (heard().filter(|&x| x == k).count(), k.label()))
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
+        if !found.is_empty() {
+            let place = if any_sought { " on the frequencies looked for" } else { "" };
+            return format!("Found {}{place}. Set up a system from Discovered, below.", found.join(" and "));
+        }
+        let signals = heard().any(|k| !matches!(k, Kind::Other | Kind::Fm | Kind::Am));
+        match (looked > 0, signals) {
+            (true, true) => format!("Digital signals, but no control channel, on the {looked} frequencies looked for. Listen longer: a quiet DMR site's shows only when it's used."),
+            (true, false) => format!("No control channel on the {looked} frequencies looked for."),
+            (false, true) => "Digital signals were found, but no control channel. Scan again, or add more bands.".into(),
+            (false, false) => "No control channel found. Check the antenna and gain, and add more bands.".into(),
+        }
+    }
+
     /// The control channel worth monitoring: one looked for first, then the
-    /// best SNR among those decoding.
+    /// best SNR among those decoding. None when what was looked for is a kind
+    /// that isn't monitored: another system's isn't listened to in its place.
     pub fn best(&self) -> Option<f64> {
+        let monitored = |c: &Candidate| c.signal.kind.monitored();
+        if self.candidates.iter().any(Candidate::sought) && !self.candidates.iter().any(|c| c.sought() && monitored(c)) {
+            return None;
+        }
         let rank = |c: &Candidate| (c.target.is_some(), c.hearing().score());
-        self.candidates.iter().filter(|c| c.signal.kind.monitored()).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.signal.freq_hz)
+        self.candidates.iter().filter(|c| monitored(c)).max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).map(|c| c.signal.freq_hz)
     }
 
     /// The targets probed so far ([`SurveyConfig::targets`]; one out of the radio's range never is).
@@ -1736,17 +1783,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_edacs_control_channel_is_recognised() {
+    /// An EDACS control channel at 850.8 MHz in noise, `messages` long, about 851 MHz.
+    fn edacs_air(fs: f64, messages: usize) -> Vec<Complex32> {
         use crate::edacs::{framer, parser};
-        let fs = 1_200_000.0;
         let mut bits = Vec::new();
-        for _ in 0..60 {
+        for _ in 0..messages {
             let (m1, m2) = parser::site_id(5, 1);
             bits.extend(framer::encode(m1, m2));
         }
         let mut iq = crate::edacs::tests::modulate(&bits, fs, 2600.0, -200_000.0);
         crate::edacs::tests::noise(&mut iq, 0.1, 9);
+        iq
+    }
+
+    /// Found on a frequency looked for, a hop is over before its full listen, and the scan says what it is; not
+    /// found, all of the listen is had.
+    #[test]
+    fn a_hop_is_over_once_what_it_looks_for_is_found() {
+        let fs = 1_200_000.0;
+        let iq = edacs_air(fs, 60);
+        let survey = |target: f64, found_s| {
+            let mut s = Survey::new(SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![target], probe_s: 60.0, found_s, ..Default::default() });
+            s.push_iq(&iq[..]);
+            s
+        };
+        let found = survey(850_800_000.0, Some(0.5));
+        assert_eq!(found.stage(), Stage::Done);
+        assert!(found.message().contains("1 EDACS control channel on the frequencies looked for"), "{}", found.message());
+        assert_eq!(survey(850_800_000.0, None).stage(), Stage::Scanning, "asked to listen for all of it");
+        assert_eq!(survey(851_300_000.0, Some(0.5)).stage(), Stage::Scanning, "nothing there yet");
+    }
+
+    /// What was looked for is another kind than the survey listens to: a P25 system beside it isn't listened to instead.
+    #[test]
+    fn another_systems_control_channel_isnt_listened_to_in_place_of_the_one_found() {
+        let mut s = Survey::new(SurveyConfig { targets: vec![452.1e6], ..Default::default() });
+        let heard = |freq_hz: f64, kind: Kind, target: Option<f64>| Candidate { signal: Signal { kind, ..Signal::unknown(freq_hz) }, band: None, snr_db: 20.0, width_hz: 0.0, target, up: None };
+        s.candidates = vec![heard(452.5e6, Kind::Control, None)];
+        assert_eq!(s.best(), Some(452.5e6), "nothing looked for heard: it gives the radio's error");
+        s.candidates.push(heard(452.1e6, Kind::DmrControl, Some(452.1e6)));
+        assert_eq!(s.best(), None);
+        assert_eq!(s.nothing_to_listen_to(), "Found 1 DMR control / rest channel on the frequencies looked for. Set up a system from Discovered, below.");
+        s.candidates.push(heard(452.2e6, Kind::Control, Some(452.2e6)));
+        assert_eq!(s.best(), Some(452.2e6));
+    }
+
+    #[test]
+    fn an_edacs_control_channel_is_recognised() {
+        let fs = 1_200_000.0;
+        let iq = edacs_air(fs, 60);
         let secs = iq.len() as f64 / fs;
         let cfg = SurveyConfig { rate_hz: fs, fixed_center_hz: Some(851_000_000.0), targets: vec![850_800_000.0], probe_s: secs - SPECTRUM_S - 0.1, receivers: Receivers::of(trunk_recorder_plugin::SystemKind::Edacs), ..Default::default() };
         let mut s = Survey::new(cfg);

@@ -40,7 +40,7 @@ import {
 import { canListen, fccKey, ownerOf } from "./rules.ts";
 import { findExisting, openImport, toFind } from "./directoryImport.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
-import { defaultListenS, lookedFreqs, type LookingFor } from "./lookFor.ts";
+import { lookedFreqs, type LookingFor } from "./lookFor.ts";
 import type { Config, FccLicense, FccLicenses, SignalReading, SiteIdentity, Source, SurveyCandidate, SurveyMonitor, SurveySite, SurveySuggestion } from "./protocol.ts";
 import { BiasT } from "./inputs.tsx";
 import { Fig, Figs, Info, levelOf } from "./charts.tsx";
@@ -508,14 +508,14 @@ export function SurveyPanel(props: { c: Config }) {
             {lookingFor && (
               <label className="field">
                 <span className="field-label">Listen to each frequency for</span>
-                <select value={listenS ?? defaultListenS(lookingFor.type)} onChange={(e) => setListenS(Number(e.target.value))}>
+                <select value={listenS ?? lookingFor.listenS} onChange={(e) => setListenS(Number(e.target.value))}>
                   {LISTEN.map((x) => (
                     <option key={x.s} value={x.s}>
                       {x.label}
                     </option>
                   ))}
                 </select>
-                <span className="field-hint">{lookingFor.type === "dmr" ? "Quiet DMR sites need longer" : "Control channels answer within seconds"}</span>
+                <span className="field-hint">{!lookingFor.sites.length ? "Less once its control channel is heard" : lookingFor.type === "dmr" ? "Quiet DMR sites need longer" : "Control channels answer within seconds"}</span>
               </label>
             )}
             {spare && (
@@ -580,7 +580,7 @@ export function SurveyPanel(props: { c: Config }) {
                         inline
                         items={[
                           { k: "Frequencies", v: `${sv.lookFor.probed}/${sv.lookFor.freqs}` },
-                          { k: "Each", v: sv.lookFor.listenS, u: "s" },
+                          { k: sv.sites?.length ? "Each" : "Each, up to", v: sv.lookFor.listenS, u: "s" },
                           { k: "Around", v: formatMhz(sv.progress.centerHz, 3), u: "MHz" },
                         ]}
                       />

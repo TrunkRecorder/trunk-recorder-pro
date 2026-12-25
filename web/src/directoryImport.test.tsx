@@ -58,6 +58,17 @@ test("a bundle is the directory's trp-system v1; anything else isn't one", () =>
   assert.equal(parseBundle(null), null);
 });
 
+test("a shared DMR or NXDN system's other frequencies are watched; a kind not known here is asked", () => {
+  const of = (type: string, more: object = {}) =>
+    parseBundle({ ...bundle(), system: { shortName: "x", type, sites: [{ controlChannelsHz: [451_875_000], voiceChannelsHz: [451_875_000, 452_462_500], ...more }] } })!.system;
+  const { dmrChannelsHz, voiceChannelsHz } = of("dmr").sites[0];
+  assert.deepEqual([dmrChannelsHz, voiceChannelsHz], [[452_462_500], []], "its control channel once");
+  assert.deepEqual(of("nxdn").sites[0].nxdnChannelsHz, [452_462_500]);
+  assert.deepEqual(of("p25").sites[0].voiceChannelsHz, [451_875_000, 452_462_500], "granted, not watched");
+  assert.deepEqual(of("dmr", { dmrChannelsHz: [453e6] }).sites[0].dmrChannelsHz, [453e6], "one that says which it watches");
+  assert.equal(of("a kind to come").type, undefined);
+});
+
 test("a link's import: the bundle's URL, and nothing else", () => {
   const url = "https://trunkrecorder.pro/directory/api/v1/systems/sys_dcfd/config?sites=site_13";
   assert.equal(importUrl(`#import=${encodeURIComponent(url)}`), url);

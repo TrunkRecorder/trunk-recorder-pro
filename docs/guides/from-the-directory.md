@@ -44,9 +44,14 @@ adding it, Trunk Recorder Pro looks for it with [Scan for systems](find-my-syste
 - **Start the survey** opens Setup → Systems and listens to its licensed frequencies, each probed
   whether or not a carrier stands out there. While recording, it uses a spare radio if there is
   one.
+- It listens for every kind of system: the directory's **Likely DMR** or **Likely P25** is a guess from
+  what the license allows. Each frequency gets up to a minute, since a quiet DMR site says little (5
+  seconds if the license is analog only), and less once a control channel is heard near it.
 - The signals it finds on those frequencies are marked as the system's, and listed first.
 - Once the radio's frequency error is known, if the survey is listening to another system's control
   channel, it switches to the strongest one on the system's licenses.
+- P25 and SmartNet are listened to further. A DMR, NXDN or EDACS control channel is listed under
+  **Discovered** instead: press **Set up** there.
 - Add the system as usual. It gets its licenses on its frequencies, and the licensee's name. Then
   **Share it**, so the system shows on the directory's map for others.
 
