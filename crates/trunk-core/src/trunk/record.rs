@@ -401,6 +401,21 @@ pub fn talking_at(sources: &[super::calls::CallSource], at: usize) -> u32 {
     sources.iter().filter(|s| s.audio_pos.is_some_and(|p| p <= at)).max_by_key(|s| s.audio_pos).map_or(0, |s| s.src)
 }
 
+/// [`talking_at`] for one place after another, each no earlier than the last: the sources are gone
+/// through once in all, not for each.
+pub fn talkers(sources: &[super::calls::CallSource]) -> impl FnMut(usize) -> u32 {
+    let mut placed: Vec<(usize, u32)> = sources.iter().filter_map(|s| Some((s.audio_pos?, s.src))).collect();
+    // (Stable: of two at one place, the later one is talking.)
+    placed.sort_by_key(|p| p.0);
+    let (mut next, mut src) = (0, 0);
+    move |at| {
+        while let Some(p) = placed.get(next).filter(|p| p.0 <= at) {
+            (next, src) = (next + 1, p.1);
+        }
+        src
+    }
+}
+
 /// A tone as the call JSON has it: its sender is the source talking where it starts.
 fn tone_entry(t: &ToneSeg, sources: &[super::calls::CallSource]) -> ToneEntry {
     ToneEntry {
@@ -439,6 +454,25 @@ pub fn tone_pattern(p: &inband::pattern::Pattern, src: u32, signals: Vec<String>
 mod tests {
     use super::*;
     use super::super::calls::Voice;
+
+    /// Going through the sources once finds who was talking at each place as looking each up does:
+    /// whatever order they're in, two at one place, one not placed, none.
+    #[test]
+    fn talkers_in_turn_are_those_at_each_place() {
+        use super::super::calls::CallSource;
+        let mut rand = 1u32;
+        let mut next = |n: u32| {
+            rand = rand.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rand >> 16) % n
+        };
+        for _ in 0..500 {
+            let sources: Vec<CallSource> = (0..next(9)).map(|i| CallSource { src: 100 + i, audio_pos: (next(5) > 0).then(|| next(20) as usize * 80), ..Default::default() }).collect();
+            let mut talker = talkers(&sources);
+            for at in (0..20).map(|k| k * 160) {
+                assert_eq!(talker(at), talking_at(&sources, at), "at {at} of {sources:?}");
+            }
+        }
+    }
 
     /// `secs` of a call on `voice` in hiss, a 1 kHz tone held through its second half, saved with its
     /// channel's `denoise_db` and its system's `system_db`.

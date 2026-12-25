@@ -194,7 +194,7 @@ const STEP_TOLD_MS: f64 = 500.0;
 const MAX_GAP_S: f64 = 10.0;
 
 /// What plugins subscribe to, so nothing else is built ([`PluginTopics::add`] each one's topics).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PluginTopics {
     pub calls: bool,
     pub call_updates: bool,
@@ -206,8 +206,9 @@ pub struct PluginTopics {
     pub voice: bool,
     /// The signal taps subscribed to (topic `tap.<id>`): turned on for every system.
     pub taps: TapSet,
-    /// A plugin takes concluded calls' vocoder frames (no topic: its manifest's `audio_formats`).
-    pub frames: bool,
+    /// The systems a plugin takes concluded calls' vocoder frames of (no topic: its manifest's
+    /// `audio_formats`, and the systems it's on for).
+    pub frames: std::collections::BTreeSet<SystemId>,
 }
 
 impl PluginTopics {
@@ -1005,8 +1006,8 @@ pub struct Session {
     pub plugin_topics: PluginTopics,
     /// Each system's signal taps, as the engine was last told ([`Session::set_taps`]).
     taps: Vec<TapSet>,
-    /// Whether the engine was told to keep calls' vocoder frames ([`Self::set_keep_frames`]).
-    keep_frames: bool,
+    /// Whether each system's calls keep their vocoder frames, as the engine was last told ([`Self::set_keep_frames`]).
+    keep_frames: Vec<bool>,
     /// The tap streams being saved, each with its files' path ([`Output::Tap`]).
     tap_files: std::collections::HashMap<u64, String>,
     /// How the computer's clock is kept ([`trunk_recorder_plugin::ClockState::sync`]), as the
@@ -1125,7 +1126,7 @@ impl Session {
             recordings,
             plugin_topics: PluginTopics::default(),
             taps: Vec::new(),
-            keep_frames: false,
+            keep_frames: Vec::new(),
             tap_files: Default::default(),
             clock_sync: None,
             epoch_ms,
@@ -1264,12 +1265,14 @@ impl Session {
         }
     }
 
-    /// Whether calls keep their vocoder frames for plugins, told to the engine when it changes:
-    /// calls begun from then on do.
+    /// Whether each system's calls keep their vocoder frames for plugins, told to the engine when
+    /// it changes: calls begun from then on do.
     fn set_keep_frames(&mut self) {
-        let now = self.plugin_topics.frames;
+        let now: Vec<bool> = self.cfg.call_systems().iter().map(|s| self.plugin_topics.frames.contains(&s.id)).collect();
         if now != self.keep_frames {
-            self.engine.keep_frames(now);
+            for (i, &on) in now.iter().enumerate() {
+                self.engine.keep_frames(i as u16, on);
+            }
             self.keep_frames = now;
         }
     }
@@ -4139,6 +4142,29 @@ mod tone_tests {
         assert!(s.meas.problems().is_empty(), "{:?}", s.meas.problems());
         s.gain_tuned(None);
         assert_eq!(seconds(&mut s, &iq(3), 11), [quiet("problem")]);
+    }
+
+    /// Only the systems a plugin takes the frames of keep them: the engine is told each one's as they change.
+    #[test]
+    fn frames_are_kept_for_the_systems_asked_for() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [
+                { "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "p25", "name": "Fire Dispatch" }] },
+                { "shortName": "iron", "channels": [{ "freqHz": 155400000, "mode": "p25", "name": "Police" }] }
+            ]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let kept = |s: &mut Session| {
+            s.set_keep_frames();
+            s.engine.systems().iter().map(|c| c.keep_frames).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&mut s), [false, false]);
+        s.plugin_topics.frames = [s.system_id(1)].into();
+        assert_eq!(kept(&mut s), [false, true]);
+        s.plugin_topics.frames.clear();
+        assert_eq!(kept(&mut s), [false, false]);
     }
 
     /// Live voice's frames are built only while plugins take topic `voice` or

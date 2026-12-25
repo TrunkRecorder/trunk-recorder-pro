@@ -25,6 +25,7 @@
 //!
 //! The vocoder frames written for a plugin that takes them ([`FRAMES_EXT`]) have no Keep setting
 //! of their own: they're deleted once the plugins are done, but for a failure that keeps every file.
+//! Each is written down until then ([`super::frames`]), so one left by a crash goes at the next start.
 //!
 //! With a RAM spool ([`crate::spool`]), the files that may be deleted wait
 //! there: those kept after all (a failure) move to the recordings folder.
@@ -51,7 +52,8 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Outcome;
 use trunk_core::metrics::Sink;
 
-use super::host::{Note, Notes};
+use super::frames::FramesLog;
+use super::host::{with_ext, Note, Notes};
 use super::timing::Totals;
 
 /// A call not settled after this counts as failed (a plugin lost it).
@@ -109,11 +111,13 @@ pub struct PluginAudio {
 pub const FRAMES_EXT: &str = "frames.jsonl";
 
 /// A call's [`Plan`], the one place that says which of its files are
-/// written: by its system's `rules`, what its `plugins` take, and whether
-/// there's an `encoder` (for an .m4a). The finish thread writes them, and
-/// the plugins are handed them as they are.
-pub fn plan(rules: FileRules, plugins: &PluginAudio, encoder: bool) -> Plan {
+/// written: by its system's `rules`, what its `plugins` take, whether it has
+/// `frames` (an analog call has none), and whether there's an `encoder` (for
+/// an .m4a). The finish thread writes them, and the plugins are handed them
+/// as they are.
+pub fn plan(rules: FileRules, plugins: &PluginAudio, frames: bool, encoder: bool) -> Plan {
     let to_plugins = !plugins.takers.is_empty();
+    let write_frames = to_plugins && plugins.frames && frames;
     let (keep_wav, keep_m4a, keep_json) = (rules.archive_wav, rules.archive_m4a, rules.call_log);
     let keep_audio = keep_wav || keep_m4a;
     Plan {
@@ -125,8 +129,8 @@ pub fn plan(rules: FileRules, plugins: &PluginAudio, encoder: bool) -> Plan {
         write_wav: keep_wav || (keep_m4a && !encoder) || (to_plugins && (plugins.wav || (plugins.m4a && !encoder))),
         write_json: keep_json || to_plugins,
         make_m4a: encoder && (keep_m4a || (to_plugins && plugins.m4a)),
-        write_frames: to_plugins && plugins.frames,
-        spool: to_plugins && (plugins.frames || !rules.keeps_all()),
+        write_frames,
+        spool: to_plugins && (write_frames || !rules.keeps_all()),
     }
 }
 
@@ -164,6 +168,10 @@ impl Pending {
     /// The call of ticket `t`, no plugin owing it yet.
     fn of(t: Ticket) -> Pending {
         Pending { owed: BTreeSet::new(), held: BTreeSet::new(), failed: t.failed, rules: t.rules, base: t.base, spooled: t.spooled, wav: t.wav, since: Instant::now(), ended_ms: t.ended_ms, held_ms: Vec::new() }
+    }
+    /// A plugin failed on it, and its rules keep every file then.
+    fn keeps_every_file(&self) -> bool {
+        self.failed && self.rules.archive_files_on_failure
     }
     /// What the next run needs of it.
     fn ticket(&self) -> Ticket {
@@ -227,6 +235,8 @@ pub struct Archive {
     kept_in: Mutex<Option<PathBuf>>,
     /// They're written down now ([`Self::closing`]): each report that comes meanwhile writes them again.
     written: std::sync::atomic::AtomicBool,
+    /// The calls' frames files, until they're deleted or kept.
+    pub frames: FramesLog,
 }
 
 impl Archive {
@@ -289,6 +299,14 @@ impl Archive {
         }
     }
 
+    /// Keep the list of calls' frames files in `file`, and delete those the run before left for no
+    /// call followed again: once every one is ([`Self::keep_in`], [`Self::restore`]). `dir`: the recordings folder.
+    pub fn keep_frames_in(&self, file: &Path, dir: &Path) {
+        self.frames.keep_in(file);
+        let owned = self.pending.lock().unwrap().values().map(|x| x.base.clone()).collect();
+        self.frames.drop_orphans(&owned, dir);
+    }
+
     /// Call `rel` of the run before, as ticket `t` says it was: followed already or not (it may be
     /// both written down and held, [`Self::keep_in`] and [`Self::restore`], and either come first).
     fn take_up(p: &mut HashMap<String, Pending>, rel: String, t: Ticket) -> &mut Pending {
@@ -339,7 +357,16 @@ impl Archive {
     }
 
     fn settle(&self, x: &Pending) -> (bool, bool) {
-        settle(x, self.folder.lock().unwrap().clone().as_deref())
+        let kept = x.keeps_every_file();
+        // (Said before they're moved: ended in between, what's in the spool is moved by its sweep, not deleted.)
+        if kept {
+            self.frames.settled(&x.base, true);
+        }
+        let done = settle(x, self.folder.lock().unwrap().clone().as_deref());
+        if !kept {
+            self.frames.settled(&x.base, false);
+        }
+        done
     }
 
     fn settled(&self, rel: &str, audio: bool, json: bool) {
@@ -500,8 +527,8 @@ impl Archive {
 /// `folder`, which says when it can't be); (audio kept, JSON kept).
 fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     let r = x.rules;
-    let keep_all = x.failed && r.archive_files_on_failure;
-    let at = |base: &Path, ext: &str| PathBuf::from(format!("{}.{ext}", base.display()));
+    let keep_all = x.keeps_every_file();
+    let at = with_ext;
     let places = |ext: &str| [Some(at(&x.base, ext)), x.spooled.as_ref().map(|s| at(s, ext))].into_iter().flatten().collect::<Vec<_>>();
     let m4a = places("m4a").iter().any(|p| p.exists());
     // One kind of audio kept and not there: the other in its place.
@@ -721,6 +748,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The recorder ended without stopping (a crash, a power cut) with calls at their plugins: the next
+    /// run deletes the frames files of those nobody follows any more, in the recordings folder and the
+    /// spool, and no other: not one a call still waiting has, one a failure kept, nor one it didn't write.
+    #[test]
+    fn frames_files_a_crash_left_are_deleted_at_the_next_start() {
+        let dir = folder("crash");
+        let (file, waiting) = (dir.join("plugin-frames.jsonl"), dir.join("plugin-waiting.json"));
+        let (capture, spool) = (dir.join("capture"), dir.join("spool"));
+        let a = Archive::default();
+        a.keep_in(&waiting);
+        a.keep_frames_in(&file, &capture);
+        let r = rules(true, false, true, true);
+        let call = |name: &str, spooled: bool| {
+            let (b, s) = (capture.join(name), spooled.then(|| spool.join(name)));
+            write(&b, &["wav", "json"]);
+            a.frames.writing(&b, s.as_deref());
+            write(s.as_ref().unwrap_or(&b), &[FRAMES_EXT]);
+            a.expect(name, &owe(&["p"]), r, &b, s.as_deref(), true, None);
+        };
+        for (name, spooled) in [("done", false), ("kept", true), ("lost", false), ("lost-spooled", true), ("held", false)] {
+            call(name, spooled);
+        }
+        a.result("done", "p", Outcome::Ok, None);
+        a.result("kept", "p", Outcome::Failed, None);
+        write(&capture.join("copied"), &[FRAMES_EXT]);
+        assert_eq!(a.frames.open(), 3, "deleted, or kept: done with");
+        // (No pause: nothing is written down of those waiting. The hold has its own, with its ticket.)
+        let next = |dir: &Path| {
+            let b = Archive::default();
+            b.keep_in(&waiting);
+            b.restore("held", owe(&["p"]), a.ticket("held").unwrap());
+            b.keep_frames_in(&file, dir);
+            b
+        };
+        let there = || ["done", "kept", "copied", "lost", "held"].map(|n| left(&capture.join(n)).contains(&FRAMES_EXT));
+        assert_eq!(next(&dir.join("not mounted")).frames.open(), 3, "its drive isn't there: at the next start");
+        assert_eq!((there(), left(&spool.join("lost-spooled"))), ([false, true, true, true, true], vec![FRAMES_EXT]));
+        let b = next(&capture);
+        assert_eq!((there(), left(&spool.join("lost-spooled"))), ([false, true, true, false, true], vec![]));
+        assert_eq!(left(&capture.join("lost")), ["wav", "json"], "its other files as they were");
+        b.result("held", "p", Outcome::Ok, None);
+        assert!(!there()[4] && b.frames.open() == 0, "settled as any call");
+        // Stopped, not crashed: the calls written down keep theirs.
+        call("waits", false);
+        a.pause();
+        let b = Archive::default();
+        b.keep_in(&waiting);
+        b.keep_frames_in(&file, &capture);
+        assert_eq!(left(&capture.join("waits")), ["wav", "json", FRAMES_EXT]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Skipped and Declined are the same as Ok, whatever the settings.
     #[test]
     fn skipped_counts_as_done() {
@@ -845,7 +924,7 @@ mod tests {
             assert_eq!(left(&base), want, "audio {audio} json {json} keep-on-failure {on_failure}");
             assert!(a.pending.lock().unwrap().is_empty());
             for (wav, m4a, encoder) in [(false, false, false), (true, true, true), (false, true, true)] {
-                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a, frames: true }, encoder);
+                let p = plan(r, &PluginAudio { takers: owe(&[]), wav, m4a, frames: true }, true, encoder);
                 assert_eq!((p.write_wav, p.write_json, p.make_m4a, p.write_frames, p.spool), (audio, json, false, false, false));
             }
         }
@@ -863,7 +942,7 @@ mod tests {
             for takers in [0, 1, 2] {
                 for (takes_wav, wants_m4a, encoder) in BOOLS.iter().flat_map(|&w| BOOLS.iter().flat_map(move |&m| BOOLS.map(|e| (w, m, e)))) {
                     let asked = PluginAudio { takers: plugins(takers), wav: takes_wav, m4a: wants_m4a, frames: false };
-                    let p = plan(r, &asked, encoder);
+                    let p = plan(r, &asked, true, encoder);
                     let plugins = takers > 0;
                     let case = format!("wav {wav} m4a {m4a} json {json} keep-on-failure {on_failure}, {takers} plugins taking WAV {takes_wav} M4A {wants_m4a}, encoder {encoder}: {p:?}");
                     assert_eq!((p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio), (wav, m4a, json, wav || m4a), "{case}");
@@ -873,8 +952,11 @@ mod tests {
                     assert_eq!(p.make_m4a, encoder && (m4a || (plugins && wants_m4a)), "{case}");
                     assert_eq!(p.spool, plugins && !(wav && m4a && json), "{case}");
                     // With its frames asked for: they're all that changes, never kept, so there's always something for the spool.
-                    let f = plan(r, &PluginAudio { frames: true, ..asked }, encoder);
+                    let asked = PluginAudio { frames: true, ..asked };
+                    let f = plan(r, &asked, true, encoder);
                     assert_eq!((p.write_frames, f), (false, Plan { write_frames: plugins, spool: plugins, ..p }), "{case}");
+                    // Asked for of an analog call, which has none: as if they weren't.
+                    assert_eq!(plan(r, &asked, false, encoder), p, "{case}");
                 }
             }
         }

@@ -3525,10 +3525,12 @@ impl Engine {
         }
         *self.shared.systems.held() = Arc::new(c.system_configs());
     }
-    /// Whether calls keep their vocoder frames ([`Concluded::frames`]): those begun from now on.
-    pub fn keep_frames(&self, on: bool) {
+    /// Whether system `system`'s calls keep their vocoder frames ([`Concluded::frames`]): those begun from now on.
+    pub fn keep_frames(&self, system: u16, on: bool) {
         let mut c = self.core();
-        c.systems.iter_mut().for_each(|s| s.cfg.keep_frames = on);
+        if let Some(s) = c.systems.get_mut(system as usize) {
+            s.cfg.keep_frames = on;
+        }
         *self.shared.systems.held() = Arc::new(c.system_configs());
     }
     pub fn set_keys(&self, system: u16, keys: Option<Arc<Keyring>>) -> bool {

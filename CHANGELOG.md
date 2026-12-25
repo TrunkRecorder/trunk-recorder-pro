@@ -11,7 +11,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   numbers: whoever adds it can follow its calls from the first one, without waiting for the numbers to be learned. A site
   you have already gets those it lacks when you **Update** it from the directory.
 - **Plugins can have a digital call's vocoder frames** with its audio, as a file in step with the WAV (`"frames"` in a
-  plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks.
+  plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks, nor for a system it's off
+  for. One a crash or power cut left behind is deleted at the next start.
 
 ### Changed
 
@@ -33,6 +34,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   added before: move its **Voice channels** to **Watched frequencies** on its card, or remove and import it again.
 - **Talkgroups pasted from RadioReference** no longer have "Copy" at the end of their category: it came from the button
   beside each heading on RadioReference's page (#484).
+- **Plugin SDK 0.26.1: a plugin stopped in the middle of a slow upload keeps its queue.** `CallQueue::shutdown` waited for
+  the upload however long it took, so a plugin could be ended before it saved the calls still waiting, and lose them all. It now
+  saves them in time, the one being uploaded too. And a service answering with a huge `Retry-After` no longer
+  stops a plugin's uploads. Plugins get both once rebuilt on it.
 
 ## [0.8.3] — 2026-12-24
 

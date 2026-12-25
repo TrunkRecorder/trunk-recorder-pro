@@ -307,7 +307,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();
-        e.keep_frames(true);
+        e.keep_frames(0, true);
         for chunk in iq.chunks(4096) {
             e.push_iq(0, chunk);
         }

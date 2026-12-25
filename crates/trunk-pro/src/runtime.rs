@@ -1481,7 +1481,7 @@ fn engine_thread(ctx: Arc<Ctx>, cfg: Config, mut session: Session, queues: Vec<m
         }
         // (The plugins can be swapped meanwhile: their settings changed. This iteration's, held by no lock.)
         let plugins = ctx.plugins.host();
-        session.plugin_topics = plugins.as_ref().map_or(Default::default(), |p| p.topics);
+        session.plugin_topics = plugins.as_ref().map_or(Default::default(), |p| p.topics());
         session.want_audio = ctx.hub.receiver_count() > 0 || plugins.as_ref().is_some_and(|p| p.live);
         session.correct_wall_clock(wall_less(now_ms()));
         session.poll(now_ms(), &mut out);
@@ -1727,7 +1727,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         (r.archive_wav, r.archive_m4a, host) = (false, false, None);
     }
     let to_plugins = host.as_ref().map_or(Default::default(), |h| h.plugin_audio(&f.record));
-    let p = plugins::plan(r, &to_plugins, encoder.is_some());
+    let p = plugins::plan(r, &to_plugins, f.frames.is_some(), encoder.is_some());
     let (keep_wav, keep_m4a, keep_json, keep_audio) = (p.keep_wav, p.keep_m4a, p.keep_json, p.keep_audio);
     let base = dir.join(&f.rel);
     // Stamped while the clock was off: said with it, for whoever matches it with others' calls.
@@ -1769,7 +1769,11 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
             Ok(j) => j,
         };
         // (Without them the call is still a call: the folder said why, and the plugins go without.)
-        Ok((wav, json, frames.and_then(|l| put(false, plugins::FRAMES_EXT, l.as_bytes()).ok())))
+        let frames = frames.and_then(|l| {
+            ctx.plugins.archive.frames.writing(&base, spooled.as_deref());
+            put(false, plugins::FRAMES_EXT, l.as_bytes()).ok()
+        });
+        Ok((wav, json, frames))
     };
     let (wav_at, json_at, frames) = match written {
         Ok(w) => w,
@@ -1821,6 +1825,7 @@ fn finish_one(ctx: &Ctx, dir: &Path, spool: Option<&crate::spool::Spool>, mut f:
         if let Some(l) = &frames {
             let _ = fs::remove_file(l);
         }
+        ctx.plugins.archive.frames.settled(&base, false);
         return lose(told, f, NotSaved::WriteFailed, wav_error);
     }
     // Whether its audio and JSON stay once the plugins are done (a plugin's failure may keep them after all: archive::settle).
@@ -2781,7 +2786,7 @@ mod audio_tests {
             cfg.plugins = serde_json::from_value(serde_json::json!({ "taker": { "path": exe, "copies": [{ "id": 1, "enabled": true }] } })).unwrap();
             ctx.plugins.start(&cfg, plugin_calls(&ctx), plugin_saves(&ctx), plugin_products(&ctx));
             let host = ctx.plugins.host().expect("it runs");
-            assert_eq!(host.topics.frames, asks, "the engine keeps them only when asked");
+            assert_eq!(host.topics().frames.contains(&cfg.systems[0].id), asks, "the engine keeps them only when asked");
             drop(host);
             let rules = FileRules { archive_wav: true, archive_m4a: false, call_log: true, archive_files_on_failure: true };
             let (told, _said) = mpsc::channel();

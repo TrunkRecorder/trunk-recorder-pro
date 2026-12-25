@@ -243,6 +243,7 @@ plans, talker aliases, the Heard list, the radio registry and the dashboard's hi
 | `interfaces/<id>/` | Interfaces installed from the interface store |
 | `interface-registry.json` | The interface store's cached index |
 | `plugin-hold/` | Finished calls waiting out a [plugin delay](plugins.md#delays), one `.json` each. Deleting one drops that call for its plugin |
+| `plugin-frames.jsonl` | The calls' vocoder frames files written for plugins and not deleted yet, so what a crash leaves is deleted at the next start |
 | `session-key` | What browsers' sign-ins are signed with ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it signs every browser out |
 | `access-state.json` | When each user was last signed out everywhere, and each passkey's count of sign-ins ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it lets sessions signed out everywhere count again until they expire |
 | `logs/` | Log files, when `log.file` is on and `log.dir` is empty |
