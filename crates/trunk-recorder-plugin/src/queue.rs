@@ -22,9 +22,16 @@
 //! which place each call goes to: each place is a lane of its own, with its
 //! own workers, retries, capacity and endpoint status, so one that's down
 //! doesn't hold up the others.
+//!
+//! **Each call is sent at least once**, a stop in between or not. [`CallQueue::shutdown`] returns by
+//! its deadline whatever the workers are doing, and saves what's still being tried with what waits.
+//! A try that ends after that takes its call out of the file again, if the process is still there,
+//! so it's sent twice only when the process ends between the service taking it and that: as a call is
+//! whose answer never came, and is retried. (While the plugin runs, its calls are in memory: killed
+//! without a shutdown, it loses them.)
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -130,7 +137,8 @@ impl QueueOptions {
 }
 
 struct Item {
-    call: ConcludedCall,
+    /// (Shared with [`Lane::working`] or [`Inner::saved`]: the same one is the same call.)
+    call: Arc<ConcludedCall>,
     tries: usize,
     due: Instant,
     last_error: String,
@@ -141,7 +149,8 @@ struct Item {
 struct Lane {
     ready: VecDeque<Item>,
     waiting: Vec<Item>,
-    busy: usize,
+    /// Those being worked on.
+    working: Vec<Arc<ConcludedCall>>,
     last_error: String,
     stats: Tally,
 }
@@ -150,6 +159,8 @@ struct Lane {
 struct Inner {
     lanes: BTreeMap<String, Lane>,
     closing: Option<Instant>,
+    /// What [`CallQueue::shutdown`] left in the save file.
+    saved: Vec<Arc<ConcludedCall>>,
     /// The waiting count last reported in a status.
     reported: usize,
     /// The last error of any lane, for the status line.
@@ -228,7 +239,7 @@ impl Inner {
             let t = &l.stats;
             add(&mut m.queued, l.ready.len() + l.waiting.len());
             add(&mut m.retrying, l.waiting.len());
-            add(&mut m.in_flight, l.busy);
+            add(&mut m.in_flight, l.working.len());
             add(&mut m.retries, t.retries as usize);
             add(&mut m.bytes_sent, t.bytes as usize);
             let latency = t.latency_ms.map(|l| (l * 10.0).round() / 10.0);
@@ -302,16 +313,26 @@ impl CallQueue {
         let shared = Arc::new(Shared { inner: Mutex::new(Inner::default()), wake: Condvar::new() });
         let q = CallQueue { shared, workers: Mutex::new(Vec::new()), host, opts, work: Arc::new(work), lane_of: Box::new(lane) };
         if let Some(path) = &q.opts.save_to {
-            let saved = load(path);
+            let saved = load(path).unwrap_or_else(|e| {
+                // (Put aside, not deleted, nor written over by the next shutdown.)
+                let aside = beside(path, ".unread");
+                let kept = match std::fs::rename(path, &aside) {
+                    Ok(()) => format!("kept as {}", aside.display()),
+                    Err(e) => format!("and couldn't be put aside ({e})"),
+                };
+                q.host.error(format!("the {}s left from last time can't be read ({e}): {} is {kept}", q.opts.noun, path.display()));
+                Vec::new()
+            });
             if !saved.is_empty() {
                 q.host.info(format!("{} {}(s) left from last time", saved.len(), q.opts.noun));
                 let now = Instant::now();
                 let mut g = q.shared.inner.lock().unwrap();
                 for call in saved {
                     let key = (q.lane_of)(&call);
-                    q.lane(&mut g, &key).ready.push_back(Item { call, tries: 0, due: now, last_error: String::new() });
+                    q.lane(&mut g, &key).ready.push_back(Item { call: Arc::new(call), tries: 0, due: now, last_error: String::new() });
                 }
             }
+            // (Only now that they're queued.)
             let _ = std::fs::remove_file(path);
         }
         q
@@ -347,7 +368,7 @@ impl CallQueue {
             self.host.call_result(&call.path, Outcome::Failed, format!("too many {}s waiting", self.opts.noun), "");
             return Report::Later;
         }
-        lane.ready.push_back(Item { call, tries: 0, due: Instant::now(), last_error: String::new() });
+        lane.ready.push_back(Item { call: Arc::new(call), tries: 0, due: Instant::now(), last_error: String::new() });
         g.changed = true;
         drop(g);
         self.shared.wake.notify_all();
@@ -357,15 +378,16 @@ impl CallQueue {
     /// Calls queued or being worked on.
     pub fn len(&self) -> usize {
         let g = self.shared.inner.lock().unwrap();
-        g.lanes.values().map(|l| l.ready.len() + l.waiting.len() + l.busy).sum()
+        g.lanes.values().map(|l| l.ready.len() + l.waiting.len() + l.working.len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Work what's ready until `grace` is nearly up; save the rest (or fail it).
-    /// Call it from [`crate::Plugin::shutdown`]; calls pushed after it are refused.
+    /// Work what's ready until `grace` is nearly up; save the rest (or fail it), the calls still
+    /// being tried then too: it returns by then even if a try doesn't, so `work` may still be running
+    /// after it. Call it from [`crate::Plugin::shutdown`]; calls pushed after it are refused.
     pub fn shutdown(&mut self, grace: Duration) {
         // Leave a little of the grace period for saving.
         let deadline = Instant::now() + grace.mul_f64(0.8);
@@ -377,24 +399,63 @@ impl CallQueue {
             g.closing = Some(deadline);
         }
         self.shared.wake.notify_all();
-        for w in std::mem::take(&mut *self.workers.lock().unwrap()) {
-            let _ = w.join();
+        // (Not joined: a try can take longer than the process has left.)
+        let workers = std::mem::take(&mut *self.workers.lock().unwrap());
+        while Instant::now() < deadline && !workers.iter().all(JoinHandle::is_finished) {
+            std::thread::sleep(Duration::from_millis(5));
         }
         let mut g = self.shared.inner.lock().unwrap();
-        let left: Vec<Item> = g.lanes.values_mut().flat_map(|l| l.ready.drain(..).chain(l.waiting.drain(..)).collect::<Vec<_>>()).collect();
+        // (Those being tried first: they've been here longest. Their workers find them gone, and end: [`late`].)
+        let left: Vec<Arc<ConcludedCall>> = g
+            .lanes
+            .values_mut()
+            .flat_map(|l| {
+                let queued = l.ready.drain(..).chain(l.waiting.drain(..)).map(|i| i.call);
+                l.working.drain(..).chain(queued).collect::<Vec<_>>()
+            })
+            .collect();
         if left.is_empty() {
             return;
         }
-        match &self.opts.save_to {
-            Some(path) => match save(path, &left) {
-                Ok(()) => self.host.info(format!("{} {}(s) saved for next time", left.len(), self.opts.noun)),
-                Err(e) => {
-                    self.host.error(format!("couldn't save {} waiting {}(s): {e}", left.len(), self.opts.noun));
-                    left.iter().for_each(|i| self.host.call_result(&i.call.path, Outcome::Failed, "recorder stopped", ""));
+        if let Some(path) = &self.opts.save_to {
+            match save(path, &left) {
+                Ok(()) => {
+                    self.host.info(format!("{} {}(s) saved for next time", left.len(), self.opts.noun));
+                    g.saved = left;
+                    return;
                 }
-            },
-            None => left.iter().for_each(|i| self.host.call_result(&i.call.path, Outcome::Failed, "recorder stopped", "")),
+                Err(e) => self.host.error(format!("couldn't save {} waiting {}(s): {e}", left.len(), self.opts.noun)),
+            }
         }
+        left.iter().for_each(|c| self.host.call_result(&c.path, Outcome::Failed, "recorder stopped", ""));
+    }
+}
+
+/// A try at `call` that ended after [`CallQueue::shutdown`] gave up waiting for it: settled after
+/// all, it's reported and leaves the save file, so it isn't sent again next time. To be retried,
+/// it's there for that. (Reported as failed already, with nowhere to save it: nothing more to say.)
+fn late(g: &mut Inner, host: &Host, o: &QueueOptions, call: &Arc<ConcludedCall>, r: Attempt, took: Duration) {
+    let (Some(path), Some(i)) = (&o.save_to, g.saved.iter().position(|c| Arc::ptr_eq(c, call))) else { return };
+    // (The file is another queue's by now, started in the same process: the call is that one's.)
+    if matches!(r, Attempt::Retry(_) | Attempt::Wait(..)) || std::fs::read(path).ok() != Some(lines(&g.saved)) {
+        return;
+    }
+    g.saved.remove(i);
+    let written = if g.saved.is_empty() { std::fs::remove_file(path) } else { save(path, &g.saved) };
+    if let Err(e) = written {
+        host.warn(format!("a {} finished while stopping is still among those saved, and goes again next time: {e}", o.noun));
+    }
+    report(host, call, r, took);
+}
+
+/// Report what became of `call`, unless it's to be tried again.
+fn report(host: &Host, call: &ConcludedCall, r: Attempt, took: Duration) {
+    match r {
+        Attempt::Done { url } => host.call_result_took(&call.path, Outcome::Ok, "", url, took),
+        Attempt::Skip(m) => host.call_result(&call.path, Outcome::Skipped, m, ""),
+        Attempt::Declined(m) => host.call_result(&call.path, Outcome::Declined, m, ""),
+        Attempt::Fail(m) => host.call_result(&call.path, Outcome::Failed, m, ""),
+        Attempt::Retry(_) | Attempt::Wait(..) => {}
     }
 }
 
@@ -428,16 +489,20 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
             g = sh.wake.wait_timeout(g, wait).unwrap().0;
             continue;
         };
-        lane.busy += 1;
+        lane.working.push(it.call.clone());
         drop(g);
         let started = Instant::now();
         let r = work(&it.call);
         let took = started.elapsed();
         let took_ms = took.as_secs_f64() * 1000.0;
         g = sh.inner.lock().unwrap();
+        let lane = g.lanes.get_mut(key).expect("lane");
+        let Some(i) = lane.working.iter().position(|c| Arc::ptr_eq(c, &it.call)) else {
+            return late(&mut g, host, o, &it.call, r, took);
+        };
+        lane.working.swap_remove(i);
         g.changed = true;
         let lane = g.lanes.get_mut(key).expect("lane");
-        lane.busy -= 1;
         {
             let t = &mut lane.stats;
             t.first_try.get_or_insert_with(unix_now);
@@ -468,14 +533,6 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
         // How long the service asked for, if it did: the next try waits for it.
         let wait = if let Attempt::Wait(_, w) = &r { (*w).min(LONGEST_WAIT) } else { Duration::ZERO };
         match r {
-            Attempt::Done { url } => host.call_result_took(&it.call.path, Outcome::Ok, "", url, took),
-            Attempt::Skip(m) => host.call_result(&it.call.path, Outcome::Skipped, m, ""),
-            Attempt::Declined(m) => host.call_result(&it.call.path, Outcome::Declined, m, ""),
-            Attempt::Fail(m) => {
-                lane.last_error = m.clone();
-                error = Some(said(&m));
-                host.call_result(&it.call.path, Outcome::Failed, m, "");
-            }
             Attempt::Retry(m) | Attempt::Wait(m, _) => match o.retry_after.get(it.tries) {
                 Some(d) => {
                     it.tries += 1;
@@ -487,6 +544,13 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
                 }
                 None => host.call_result(&it.call.path, Outcome::Failed, format!("gave up after {} tries: {m}", it.tries + 1), ""),
             },
+            r => {
+                if let Attempt::Fail(m) = &r {
+                    lane.last_error = m.clone();
+                    error = Some(said(m));
+                }
+                report(host, &it.call, r, took);
+            }
         }
         if let Some(e) = error {
             g.last_error = e;
@@ -506,28 +570,41 @@ fn worker(sh: &Shared, key: &str, host: &Host, work: &Work, o: &QueueOptions) {
     }
 }
 
-fn load(path: &Path) -> Vec<ConcludedCall> {
-    let Ok(f) = std::fs::File::open(path) else {
-        return Vec::new();
+/// The calls saved in `path` (none: no file). Err: it's there and can't be read.
+fn load(path: &Path) -> std::io::Result<Vec<ConcludedCall>> {
+    let text = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
     };
-    BufReader::new(f)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str::<ConcludedCall>(&l).ok())
-        // (The user may have deleted the call meanwhile.)
-        .filter(|c| c.files.wav.exists() || c.files.m4a.as_ref().is_some_and(|m| m.exists()))
-        .collect()
+    // (By the bytes: a line that's no call is passed over, and none after it is.)
+    let calls = text.split(|&b| b == b'\n').filter_map(|l| serde_json::from_slice::<ConcludedCall>(l).ok());
+    // (The user may have deleted the call meanwhile.)
+    Ok(calls.filter(|c| c.files.wav.exists() || c.files.m4a.as_ref().is_some_and(|m| m.exists())).collect())
 }
 
-fn save(path: &Path, items: &[Item]) -> std::io::Result<()> {
+/// What's written of `calls`: one a line.
+fn lines(calls: &[Arc<ConcludedCall>]) -> Vec<u8> {
+    calls.iter().map(|c| serde_json::to_string(&**c).unwrap_or_default() + "\n").collect::<String>().into_bytes()
+}
+
+/// `path` with `end` after its name.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(end);
+    path.with_file_name(name)
+}
+
+/// Save `calls` in `path`: ended meanwhile, what was there before is still there whole.
+fn save(path: &Path, calls: &[Arc<ConcludedCall>]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    for it in items {
-        writeln!(f, "{}", serde_json::to_string(&it.call).unwrap_or_default())?;
-    }
-    f.flush()
+    let tmp = beside(path, ".tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(&lines(calls))?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -708,6 +785,106 @@ mod tests {
         q.shutdown(Duration::from_secs(1));
         assert_eq!(out.output().results()[0].1, Outcome::Ok);
         assert!(!dir.join("queue.jsonl").exists());
+    }
+
+    /// A queue of three calls whose first is being tried as it's shut down: what `shutdown` leaves,
+    /// and the way to end that try. (Its one worker answers with what it's sent.)
+    fn stopped_mid_try(dir: &Path, opts: QueueOptions) -> (CallQueue, testing::Captured, std::sync::mpsc::Sender<Attempt>, Vec<String>) {
+        let (host, out) = testing::capture();
+        let (end, ended) = std::sync::mpsc::channel();
+        let (began, begun) = std::sync::mpsc::channel();
+        let ended = Mutex::new(ended);
+        let mut q = CallQueue::start(host, opts, move |_| {
+            let _ = began.send(());
+            ended.lock().unwrap().recv().unwrap_or(Attempt::Retry("gone".into()))
+        });
+        let calls: Vec<ConcludedCall> = (1..=3).map(|tg| testing::call(dir, "sys1", tg)).collect();
+        calls.iter().for_each(|c| drop(q.push(c.clone())));
+        begun.recv_timeout(Duration::from_secs(5)).unwrap();
+        let t0 = Instant::now();
+        q.shutdown(Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(3), "it doesn't wait for the try: {:?}", t0.elapsed());
+        (q, out, end, calls.into_iter().map(|c| c.path).collect())
+    }
+
+    fn saved(dir: &Path) -> Vec<String> {
+        load(&dir.join("queue.jsonl")).unwrap().into_iter().map(|c| c.path).collect()
+    }
+
+    fn within_5_s(what: &str, mut done: impl FnMut() -> bool) {
+        let t0 = Instant::now();
+        while !done() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// An upload that outlasts the grace period doesn't lose the queue: every call is saved by the
+    /// deadline, the one being tried too, and that one goes from the file if the try ends well after all.
+    #[test]
+    fn a_try_that_outlasts_the_grace_period_loses_no_call() {
+        let dir = testing::temp_dir("queue");
+        let (_q, out, end, paths) = stopped_mid_try(&dir, quick(&dir));
+        assert_eq!(saved(&dir), paths, "ended now, the next start has them all");
+        assert!(out.output().results().is_empty(), "nothing's become of them yet");
+        end.send(Attempt::Done { url: "u".into() }).unwrap();
+        within_5_s("reported", || !out.output().results().is_empty());
+        assert_eq!(out.output().results(), vec![(paths[0].clone(), Outcome::Ok, String::new(), "u".into())]);
+        assert_eq!(saved(&dir), paths[1..], "not sent twice");
+        // The next start sends the others, once each.
+        let (host, out) = testing::capture();
+        let mut q = CallQueue::start(host, quick(&dir), |_| Attempt::Done { url: String::new() });
+        within_5_s("sent", || q.is_empty());
+        q.shutdown(Duration::from_secs(1));
+        assert_eq!(out.output().results().into_iter().map(|r| r.0).collect::<Vec<_>>(), paths[1..]);
+        assert!(!dir.join("queue.jsonl").exists());
+    }
+
+    /// One that ends to be retried stays saved; with the file taken by another queue meanwhile, a late
+    /// end leaves that alone.
+    #[test]
+    fn a_late_retry_stays_saved() {
+        let dir = testing::temp_dir("queue");
+        let (q, out, end, paths) = stopped_mid_try(&dir, quick(&dir));
+        let ended = |q: &CallQueue| Arc::strong_count(&q.shared) == 1;
+        end.send(Attempt::Retry("down".into())).unwrap();
+        within_5_s("the worker ends", || ended(&q));
+        assert_eq!((saved(&dir), out.output().results().len()), (paths, 0));
+        let dir = testing::temp_dir("queue");
+        let (q, out, end, _) = stopped_mid_try(&dir, quick(&dir));
+        std::fs::remove_file(dir.join("queue.jsonl")).unwrap();
+        end.send(Attempt::Done { url: String::new() }).unwrap();
+        within_5_s("the worker ends", || ended(&q));
+        assert!(!dir.join("queue.jsonl").exists() && out.output().results().is_empty(), "not written back: they'd be sent again");
+    }
+
+    /// With nowhere to save them they all fail, the one being tried too, and each is reported once.
+    #[test]
+    fn with_nowhere_to_save_them_each_fails_once() {
+        let dir = testing::temp_dir("queue");
+        let (q, out, end, paths) = stopped_mid_try(&dir, QueueOptions { save_to: None, ..quick(&dir) });
+        end.send(Attempt::Done { url: String::new() }).unwrap();
+        within_5_s("the worker ends", || Arc::strong_count(&q.shared) == 1);
+        let results = out.output().results();
+        assert_eq!(results.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), paths);
+        assert!(results.iter().all(|r| r.1 == Outcome::Failed));
+    }
+
+    /// A saved file is deleted once its calls are queued: one that can't be read is put aside, and a
+    /// line of one that's no call loses only itself.
+    #[test]
+    fn saved_calls_are_not_deleted_unread() {
+        let dir = testing::temp_dir("queue");
+        let file = dir.join("queue.jsonl");
+        // (A folder in its place stands for a file that can't be read.)
+        std::fs::create_dir_all(&file).unwrap();
+        let (host, _) = testing::capture();
+        let mut q = CallQueue::start(host, quick(&dir), |_| Attempt::Done { url: String::new() });
+        q.shutdown(Duration::from_secs(1));
+        assert!(!file.exists() && dir.join("queue.jsonl.unread").exists());
+        let call = |tg| serde_json::to_string(&testing::call(&dir, "sys1", tg)).unwrap();
+        std::fs::write(&file, [call(1).as_bytes(), b"\n\xff\xfe\n", call(2).as_bytes()].concat()).unwrap();
+        assert_eq!(saved(&dir).len(), 2);
     }
 
     /// Two places: one that hangs and is down doesn't hold up the other,

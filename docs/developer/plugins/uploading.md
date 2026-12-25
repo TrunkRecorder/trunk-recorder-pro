@@ -98,7 +98,10 @@ SDK's `CallQueue` does the rest:
 - It reports each call's result for you, with how long the upload took (`took_ms`).
 - At shutdown, it keeps working until the grace period is nearly up. With
   `QueueOptions::saved_in(data_dir)`, it saves calls still waiting to `queue.jsonl` and sends them
-  first at the next start.
+  first at the next start. An upload still going by then isn't waited for: its call is saved too, and
+  taken out again if the upload ends while the process is still there. So each call is sent at least
+  once; the service may see one twice when the plugin ends in the middle of its upload, as when
+  an answer is lost and the call is retried.
 - It reports its health to the Plugins page (`metrics`): how many calls wait, how long an upload
   takes, bytes sent, and whether the service is **up**, **degraded** (retries) or **down** (three
   failures in a row, or five minutes without a success while calls wait). Name the service with
