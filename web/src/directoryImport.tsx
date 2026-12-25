@@ -332,10 +332,20 @@ function addChannels(have: Site, n: Partial<Site>, type: System["type"], guessed
   have.voiceChannelsHz = [...new Set([...have.voiceChannelsHz, ...others])];
 }
 
+/** Give DMR or NXDN site `have` the channel numbers and colour code of `n` it lacks: not one for a frequency it numbers itself. (EDACS and LTR sites listen to all their table has.) */
+function addNumbers(have: Site, n: Partial<Site>, type: System["type"]): void {
+  if (type !== "dmr" && type !== "nxdn") return;
+  const own = have.lcnTableHz ?? {};
+  const numbered = new Set(Object.values(own));
+  const more = Object.entries(n.lcnTableHz ?? {}).filter(([k, hz]) => !(k in own) && !numbered.has(hz));
+  if (more.length) have.lcnTableHz = { ...own, ...Object.fromEntries(more) };
+  if (type === "dmr" && n.colorCode != null) have.colorCode ??= n.colorCode;
+}
+
 /**
  * Update system `i` of the config with the bundle's: its directory link,
  * these sites (a site it has: sitesHad, gets the
- * link and any channels it lacks: addChannels; others are added), licenses and talkgroups
+ * link and any channels and channel numbers it lacks: addChannels, addNumbers; others are added), licenses and talkgroups
  * it lacks. Nothing of the user's is replaced. Returns the talkgroups added; null: they're the recorder's to update
  * (trunk_core's merge_rows, by Update now and Keep updated), the system being linked to this one of RadioReference's already.
  */
@@ -357,6 +367,7 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
         const have = s.sites[at];
         if (n.directoryId) have.directoryId = n.directoryId;
         addChannels(have, n, s.type, !!b.controlGuessed?.[k]);
+        addNumbers(have, n, s.type);
         have.expect = { ...(n.expect ?? {}), ...have.expect };
       } else {
         s.sites.push(newSiteFrom(b, k, x, s));

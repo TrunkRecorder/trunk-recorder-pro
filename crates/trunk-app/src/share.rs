@@ -4,7 +4,8 @@
 //!
 //! What's shared is what the radio heard: the sites' identities and control
 //! channels, the voice channels granted (and of those grants, how many no
-//! source here covered: out of band), the talkgroups granted (their numbers,
+//! source here covered: out of band), a DMR site's colour code, a DMR or NXDN site's channel
+//! numbers (which frequency each is, the config's beside those learned), the talkgroups granted (their numbers,
 //! how often, where, whether encrypted), the neighbours announced, the call
 //! signs sent on the air. Of what people typed or loaded: the names given to
 //! its sites, each saying where it came from as a row does, unless the system's `shareSiteNames` is off; its name and its
@@ -406,6 +407,14 @@ pub fn observation(recorder: &str, app: &str, sys: &System, sites: &[&SiteStatus
             if !cfg.directory_id.is_empty() {
                 site["directoryId"] = json!(cfg.directory_id);
             }
+            // Which frequency each channel number is: the air's, and (apart: they may be a guess, or the directory's own) the config's.
+            let learned: Vec<Value> = st.protocol.channels().iter().filter(|c| !c.configured).map(|c| json!({ "number": c.number, "freqHz": c.hz })).collect();
+            if !learned.is_empty() {
+                site["heard"]["channels"] = json!(learned);
+            }
+            if !cfg.lcn_table_hz.is_empty() {
+                site["lcnTableHz"] = json!(cfg.lcn_table_hz);
+            }
             if !cfg.bandplan.is_empty() {
                 site["bandplan"] = json!({ "bandplan": cfg.bandplan, "bandplanBaseHz": cfg.bandplan_base_hz, "bandplanSpacingHz": cfg.bandplan_spacing_hz, "bandplanOffset": cfg.bandplan_offset, "bandplanHighHz": cfg.bandplan_high_hz });
             }
@@ -649,6 +658,28 @@ mod tests {
         assert!(!l.due("dcfd", NOW + 30.0 * MIN), "shared half an hour ago, before the restart");
         assert!(l.due("dcfd", NOW + 60.0 * MIN));
         assert_eq!(l.evidence("dcfd").unwrap().link, Some(("sys_1".into(), 3)));
+    }
+
+    /// A DMR site's colour code and channel numbers: what the air taught apart from what the config says.
+    #[test]
+    fn a_dmr_site_is_shared_with_its_colour_code_and_channel_numbers() {
+        use trunk_core::trunk::message::ChannelEntry;
+        let mut c = config(true);
+        let sys = &mut c.systems[0];
+        sys.kind = crate::config::SystemKind::Dmr;
+        sys.sites.truncate(1);
+        sys.sites[0].lcn_table_hz = [("9".to_string(), 452_700_000.0)].into();
+        let l = Ledger::new(&c.systems);
+        let entry = |number, hz, configured| ChannelEntry { number, hz, configured };
+        let mut north = site(0, "dcfd", 50);
+        north.site_name = c.systems[0].site_name(&c.systems[0].sites[0]).to_string();
+        north.identity = trunk_core::trunk::Identity::default().with(trunk_core::trunk::identity::IdField::ColorCode, 3);
+        north.protocol = trunk_core::trunk::ProtocolStatus::Dmr(trunk_core::dmr::SiteStatus { channels: vec![entry(7, 452_462_500, false), entry(9, 452_700_000, true)], ..Default::default() });
+        let (o, _) = observation("r_0123456789abcdef", "t", &c.systems[0], &[&north], l.evidence("dcfd").unwrap(), None, &|_| None).unwrap();
+        let s = &o["system"]["sites"][0];
+        assert_eq!(s["heard"]["identity"]["colorCode"], 3);
+        assert_eq!(s["heard"]["channels"], json!([{ "number": 7, "freqHz": 452_462_500u64 }]));
+        assert_eq!(s["lcnTableHz"], json!({ "9": 452_700_000.0 }));
     }
 
     #[test]

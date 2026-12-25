@@ -127,6 +127,8 @@ the file waits for one.
 What it sends is what the radio heard of the system, and the names in your config:
 - each site that's decoded: its identity, control channels, modulation, band plan, and the neighbours it
   announces;
+- a DMR site's colour code, and which frequency each of a DMR or NXDN site's channel numbers is: those learned
+  from the air, and those in its `lcnTableHz`;
 - the voice channels granted there, with how many grants, and of those how many no source here covered
   (out of band);
 - the talkgroups granted: their numbers, how many grants, at which sites, whether encrypted;
