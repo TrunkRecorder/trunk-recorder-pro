@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.5] — 2026-12-26
+
+Three things for plugins' settings, which the Radio2Text plugin uses: a code to match is shown large in a box of its
+own, a button is greyed while it doesn't apply, and a plugin knows what the recorder is called. There is nothing to
+change in your settings.
+
 ### Added
 
 - **A plugin can make a value it fills in stand out** in its settings: large, in a box of its own, with a copy button
