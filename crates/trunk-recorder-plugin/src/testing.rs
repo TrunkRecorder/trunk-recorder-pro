@@ -179,7 +179,7 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
     let _ = std::fs::create_dir_all(&data_dir);
     Hello {
         api: API_VERSION,
-        host: HostInfo { name: "test".into(), version: "0".into() },
+        host: HostInfo { name: "test".into(), version: "0".into(), ..Default::default() },
         config,
         systems: vec![SystemInfo { index: 0, id: 1, short_name: "sys1".into(), kind: SystemKind::P25, config: Value::Null, ..Default::default() }],
         capture_dir: dir.to_path_buf(),

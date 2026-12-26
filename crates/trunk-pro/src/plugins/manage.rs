@@ -786,6 +786,7 @@ impl Plugins {
         if specs.is_empty() {
             return None;
         }
+        super::host::set_recorder_name(&cfg.server);
         let host = PluginHost::start_when(specs, &cfg.recording.m4a, &systems, &sources, &capture_dir, notes, go, Some(self.hold.clone()), Some(calls), Some(saves), Some(products));
         (!host.is_empty()).then_some(host)
     }
