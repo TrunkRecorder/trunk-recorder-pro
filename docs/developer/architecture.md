@@ -1385,7 +1385,8 @@ takers, `archive::plan` writes only what the Keep rules keep, and the call settl
 **Across a restart** a call is what its `Ticket` says: its rules, its files, and whether a plugin has `failed` on it.
 Those a plugin still has are written to `plugin-waiting.json` as recording stops (`Archive::keep_in`); one held back
 by a delay has its ticket in its `plugin-hold/` file from the start, written again when another plugin fails on it
-(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. A held call's file is
+(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. (`SavedWaiting` reads what
+v0.8.1 wrote, `failed` beside the ticket.) A held call's file is
 deleted once it's given; one that can't be is emptied, so the next run doesn't give the call again
 (`Hold::done_with`).
 

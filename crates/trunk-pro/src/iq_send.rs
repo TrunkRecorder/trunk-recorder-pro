@@ -261,6 +261,12 @@ pub fn resume(ctx: &Arc<Ctx>, root: &Path) {
 mod tests {
     use super::*;
 
+    /// How far a send had got, as v0.8.1 wrote it, is read whole.
+    #[test]
+    fn a_send_of_an_earlier_release_is_read_whole() {
+        crate::saved::read_whole::<SendState>(r#"{ "state": "sending", "id": "i", "receipt": "r", "error": "e", "files": [{ "name": "a", "sha256": "ab", "bytes": 5, "done": true, "parts": 2 }] }"#, &[]);
+    }
+
     #[test]
     fn progress_counts_parts_and_whole_files() {
         let s = SendState { files: vec![SendFile { bytes: PART_BYTES * 2 + 5, parts: 1, ..Default::default() }, SendFile { bytes: 100, done: true, ..Default::default() }], ..Default::default() };

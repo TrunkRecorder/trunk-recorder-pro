@@ -21,6 +21,10 @@ How to run the tests, and which ones a change needs. Building comes first: see
 - **Docs are part of the change.** A change to what the recorder does, a setting, a message or a
   command updates the page that documents it in the same pull request (see [docs/](../README.md)).
 - **A UI feature users rely on gets an assertion** in the dashboard render tests (below).
+- **A file kept between runs is still read whole after its format changes.** serde passes over a key it doesn't know,
+  so a field moved or renamed is lost without an error (#497). Each such type (a waiting call, a held call, the
+  sign-in state, a capture's send) has a test that reads what earlier releases wrote with `saved::read_whole`; add the old form as a
+  sample when you change one. The config's are `trunk_app::migrate`'s.
 - A change that moves decoding results says so: a new reference for `regress.sh`, or
   `--bless next` for the corpus.
 

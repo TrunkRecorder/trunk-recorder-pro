@@ -148,6 +148,12 @@ impl FramesLog {
 mod tests {
     use super::*;
 
+    /// A line v0.8.2 wrote is read whole.
+    #[test]
+    fn a_line_of_an_earlier_release_is_read_whole() {
+        crate::saved::read_whole::<Line>(r#"{ "base": "/calls/c", "spooled": "/spool/c", "settled": true }"#, &[]);
+    }
+
     /// What's in the list follows the files through a crash (nothing said at the end), a line cut
     /// short and the list written afresh.
     #[test]
