@@ -3805,17 +3805,17 @@ mod tests {
     }
 
     /// A conventional system's tone steadiness reaches its calls' tone detector (by its system's
-    /// rules, as its keys do): a page tone that fades 10 dB is kept at the default (12 dB) and
-    /// missed where its system allows only 6.
+    /// rules, as its keys do): a tone that sways by 10 dB, never level for
+    /// long, is kept at the default (12 dB) and missed where its system allows only 6.
     #[test]
     fn a_conventional_systems_tone_steadiness_reaches_its_calls() {
         let tones = |db: f32| {
             let e = on_a_stream(SystemConfig { tone_steady_db: db, ..SystemConfig::conventional("feed") }, vec![stream_row(7)]);
             let mut audio = tone(1000.0, -80.0, 3.0);
-            // The page's tone: held 0.8 s, then faded 10 dB over 0.3 s.
+            // Down 10 dB and back each 0.4 s.
             audio.extend((0..8800).map(|i| {
                 let s = i as f32 / 8000.0;
-                let fade = if s < 0.8 { 1.0 } else { 10f32.powf(-10.0 * (s - 0.8) / 0.3 / 20.0) };
+                let fade = 10f32.powf(-10.0 * (0.5 - 0.5 * (std::f32::consts::TAU * s / 0.4).cos()) / 20.0);
                 0.4 * fade * (std::f32::consts::TAU * 2375.0 * i as f32 / 8000.0).sin()
             }));
             audio.extend(tone(1000.0, -80.0, 6.0));
@@ -3823,7 +3823,7 @@ mod tests {
             let calls = concluded(&e.drain_events()).into_iter().map(|c| c.record.tones.len()).collect::<Vec<_>>();
             calls
         };
-        assert_eq!(tones(crate::dsp::inband::audio::TONE_STEADY_DB), [1], "the default: the fading tone is kept");
+        assert_eq!(tones(crate::dsp::inband::audio::TONE_STEADY_DB), [1], "the default: the swaying tone is kept");
         assert_eq!(tones(6.0), [0], "its system allows only 6 dB: it's missed");
     }
 

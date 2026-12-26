@@ -728,7 +728,9 @@ the frame carries the tone it played, repeats included (`VoiceFrame::tone`, from
 How alike, how near and how long tones are is said once, in `dsp::inband`: two audio tones are one
 within `AUDIO_APART` (`audio_same`), a gap is bridged by `bridges` (`BRIDGE_S`, `LONG_BRIDGE_S`),
 and a tone alone is too short under `MIN_TONE_S` (`LONE_BEEP_S`, `LONE_KEY_S` for a beep or a key
-from the audio). The audio detector bridges its own tones, at their level, and `pattern` takes
+from the audio). A tone's level may vary by the system's `toneSteadyDb` throughout, or, if it holds
+within that for 0.3 s together (`audio::steadiest`), by any amount: it is then a tone at its full
+length. The audio detector bridges its own tones, at their level, and `pattern` takes
 them as they come; `pattern` bridges only tone frames' tones (their sameness is the 31.25 Hz step).
 
 `trunk::inband::InBand`, one per call (in its `Recorded`), owns its detectors and gathers what
@@ -741,7 +743,8 @@ middle of one (`Detector::busy_since`). Each pattern is told once, as it settles
 the call JSON's `tone_patterns` are the same patterns, moved with the audio when it's trimmed.
 
 The engine tells each pattern as `Event::TonePattern(PatternHeard)`: with the radio talking where
-it starts (`Recorded::talkers`), the system's signals it is (`signal::Signal::matches`), and
+it starts (`Recorded::talkers`), the system's signals it is (`signal::Signal::matches`: a long tone's
+also a beep that is `pattern::nearly_long`), and
 whether its voice was decrypted. A multi-site call's patterns are told from the copy its live audio
 comes from (`MultiSite::leads`). The session gives it to plugins (topic `tone_pattern`, only to
 those allowed decrypted calls when it was), the log, and the stats: the radio registry's tones log

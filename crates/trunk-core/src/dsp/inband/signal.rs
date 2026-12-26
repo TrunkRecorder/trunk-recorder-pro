@@ -2,7 +2,7 @@
 //! (`CSP_FIRE` on CLMRN, written `CLMRN:CSP_FIRE` where the system isn't
 //! said), and which heard [`Pattern`]s are them.
 
-use super::pattern::{Pattern, PatternKind};
+use super::pattern::{nearly_long, Pattern, PatternKind};
 use super::tables::{candidates, tolerance, AUDIO_TOL, FRAME_TOL};
 use super::Origin;
 use trunk_recorder_plugin::filter::talkgroup_matches;
@@ -29,12 +29,14 @@ pub struct Signal {
 impl Signal {
     /// Whether `p`, heard on talkgroup `tg`, is this signal.
     pub fn matches(&self, p: &Pattern, tg: u32) -> bool {
-        self.matches_heard(&Heard { kind: p.kind, hz: &p.hz, digits: &p.digits, knox: p.knox, frame: p.origin == Origin::Frame }, tg)
+        self.matches_heard(&Heard { kind: p.kind, hz: &p.hz, lengths: &p.lengths, digits: &p.digits, knox: p.knox, frame: p.origin == Origin::Frame }, tg)
     }
 
     /// Whether a pattern heard on talkgroup `tg`, described by its parts, is this signal.
     pub fn matches_heard(&self, p: &Heard, tg: u32) -> bool {
-        if p.kind != self.pattern || !(self.talkgroups.is_empty() || self.talkgroups.iter().any(|t| talkgroup_matches(t, tg))) {
+        // (A long tone heard a little short is a beep, and still that signal.)
+        let short = self.pattern == PatternKind::Long && p.kind == PatternKind::Beep && p.lengths.first().is_some_and(|&s| nearly_long(s));
+        if !(p.kind == self.pattern || short) || !(self.talkgroups.is_empty() || self.talkgroups.iter().any(|t| talkgroup_matches(t, tg))) {
             return false;
         }
         match p.kind {
@@ -52,6 +54,8 @@ impl Signal {
 pub struct Heard<'a> {
     pub kind: PatternKind,
     pub hz: &'a [f32],
+    /// How long its tones were, s ([`Pattern::lengths`]).
+    pub lengths: &'a [f32],
     pub digits: &'a str,
     pub knox: bool,
     /// Its tones came from the vocoder's tone frames ([`tolerance`]).
@@ -108,6 +112,9 @@ pub fn tolerance_note(kind: PatternKind, hz: &[f32], knox: bool, extra_pct: f32)
         let (lo, hi) = super::AUDIO_TONE_HZ;
         out += &format!(" {} {} outside the audio heard for tones ({lo}–{hi} Hz): only a P25 Phase 2 tone frame can carry {}.", frames_only.join(", "), if frames_only.len() == 1 { "is" } else { "are" }, if frames_only.len() == 1 { "it" } else { "them" });
     }
+    if kind == PatternKind::Long {
+        out += " A beep of 0.85 s or more counts too: a 1 s tone may be heard a little short.";
+    }
     out + " Lengths aren't matched (pagers vary them): they're what ▶ plays."
 }
 
@@ -136,6 +143,26 @@ mod tests {
         // QC2 126 is GE Type 99 B2's neighbour: other plans' tones are named too, not only Quick Call II's.
         assert!(n.contains("GE99"), "{n}");
         assert_eq!(tolerance_note(PatternKind::Digits, &[], true, 0.0), "Matched by its digits, exactly, sent as KNOX tones.");
+    }
+
+    /// A 1 s alert is heard as a beep when it comes in a little short (#491): the long tone's signal
+    /// all the same, from 0.85 s, on its tone and talkgroup only. A beep's signal takes only beeps.
+    #[test]
+    fn a_long_tone_heard_a_little_short() {
+        let heard = |s: f32| {
+            let seg = super::super::ToneSeg { kind: super::super::ToneKind::Single(660.0), start: 0, len: (s * 8000.0).round() as usize, level: None, origin: Origin::Audio, doubtful: false };
+            super::super::pattern::patterns(&[seg]).remove(0)
+        };
+        let (long, beep) = (signal("ALERT", PatternKind::Long, &[660.0], "", &["7"]), signal("BEEP", PatternKind::Beep, &[660.0], "", &[]));
+        for (s, is_long, is_beep) in [(0.5, false, true), (0.84, false, true), (0.86, true, true), (0.98, true, true), (1.0, true, false), (3.0, true, false)] {
+            let p = heard(s);
+            assert_eq!((long.matches(&p, 7), beep.matches(&p, 7)), (is_long, is_beep), "{s} s");
+            assert_eq!(p.kind, if s < 1.0 { PatternKind::Beep } else { PatternKind::Long }, "said as it was heard");
+        }
+        assert!(!long.matches(&heard(0.98), 8), "another talkgroup");
+        assert!(!signal("OTHER", PatternKind::Long, &[700.0], "", &[]).matches(&heard(0.98), 7), "another tone");
+        assert!(tolerance_note(PatternKind::Long, &[660.0], false, 0.0).contains("0.85 s"));
+        assert!(nearly_long(0.86) && !nearly_long(0.84), "the figure the note says");
     }
 
     #[test]
