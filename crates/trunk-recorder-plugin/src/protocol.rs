@@ -293,6 +293,11 @@ impl Default for CopyInfo {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
+    /// What this recorder is called: the name its user gave it (Setup's **Recorder name**), else
+    /// its computer's. For telling a service which recorder this is ("Shack"). Empty from a
+    /// recorder older than 0.8.5, and from `trunk-pro plugin run`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub recorder: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -2043,6 +2048,15 @@ pub mod base64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recorders_name_is_sent_when_there_is_one() {
+        let host = HostInfo { name: "trunk-pro".into(), version: "0.8.5".into(), recorder: "Shack".into() };
+        assert_eq!(serde_json::to_value(&host).unwrap(), serde_json::json!({ "name": "trunk-pro", "version": "0.8.5", "recorder": "Shack" }));
+        let old: HostInfo = serde_json::from_str(r#"{"name":"trunk-pro","version":"0.8.4"}"#).unwrap();
+        assert_eq!(old.recorder, "", "an older recorder says none");
+        assert!(!serde_json::to_string(&old).unwrap().contains("recorder"));
+    }
 
     /// A tone pattern's kind is one named set, spelled as the call JSON always had it; a kind a newer
     /// recorder has reads as `Other`, and the event with it still reads.

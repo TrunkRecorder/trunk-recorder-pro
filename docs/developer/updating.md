@@ -8,6 +8,15 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Recorder 0.8.5 (SDK 0.26.2)
+
+### Plugins
+
+**`hello.host.recorder` says what this recorder is called** (`Setup::host.recorder`): the name its user gave it in
+Setup, else its computer's. Nothing to change. A plugin that names the recorder to a service can use it, and should
+cope with it empty (an older recorder, or `trunk-pro plugin run`). Code that builds a `HostInfo` itself, in a test
+say, needs `recorder: String::new()`, or `..Default::default()`.
+
 ## Recorder 0.8.4 (SDK 0.26.1)
 
 ### Plugins

@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **Plugins are told what the recorder is called** (`hello.host.recorder`; SDK 0.26.2): its **Recorder name** in Setup,
+  else its computer's name. A plugin that connects the recorder to a service can show it there under the name you know.
+
 ## [0.8.4] — 2026-12-25
 
 A channel added from **Discovered** goes to a conventional system your radios can record it in, and channels can be moved
