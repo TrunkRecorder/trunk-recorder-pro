@@ -201,11 +201,28 @@ pub struct Ticket {
 /// A call still waiting for its plugins as recording stopped, as it's written down for the
 /// next run ([`Archive::keep_in`]).
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SavedWaiting")]
 struct Waiting {
     ticket: Ticket,
     /// The plugins still to report (not those it's held back from: the hold keeps them).
     owed: BTreeSet<String>,
+}
+
+/// [`Waiting`] as any release wrote it: v0.8.1 had `failed` beside the ticket, not in it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedWaiting {
+    ticket: Ticket,
+    owed: BTreeSet<String>,
+    #[serde(default)]
+    failed: bool,
+}
+
+impl From<SavedWaiting> for Waiting {
+    fn from(s: SavedWaiting) -> Waiting {
+        let failed = s.ticket.failed || s.failed;
+        Waiting { ticket: Ticket { failed, ..s.ticket }, owed: s.owed }
+    }
 }
 
 /// Told what a call kept once its plugins are done: (its path, audio kept, JSON kept).
@@ -745,6 +762,29 @@ mod tests {
         b.resume();
         assert!(!file.exists());
         assert_eq!(b.pending.lock().unwrap()["again"].owed, owe(&["slow"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #497: the calls still waiting, as v0.8.1 wrote them (`failed` beside the ticket) and as later
+    /// releases do, are taken up whole: one a plugin had failed on keeps its files.
+    #[test]
+    fn calls_an_earlier_release_left_waiting_keep_that_a_plugin_failed() {
+        let dir = folder("releases");
+        let ticket = |base: &Path, failed: &str| format!(r#""ticket": {{ "rules": {{ "archiveWav": false, "archiveM4a": false, "callLog": true, "archiveFilesOnFailure": true }}, "base": {base:?}, "spooled": "/spool/c", "wav": true, "endedMs": 1766600000000{failed} }}, "owed": ["openmhz"]"#);
+        for (release, in_ticket, beside) in [("0.8.1", "", r#", "failed": true"#), ("0.8.2", r#", "failed": true"#, ""), ("fine", "", "")] {
+            let base = dir.join(release);
+            let text = format!("{{ {}{beside} }}", ticket(&base, in_ticket));
+            let w: Waiting = crate::saved::read_whole(&text, &[("/failed", "/ticket/failed")]);
+            assert_eq!(w.ticket.failed, release != "fine", "{release}");
+            write(&base, &["wav", "json"]);
+            let file = dir.join("plugin-waiting.json");
+            std::fs::write(&file, format!(r#"{{ "c": {text} }}"#)).unwrap();
+            let a = Archive::default();
+            a.keep_in(&file);
+            a.resume();
+            a.result("c", "openmhz", Outcome::Ok, None);
+            assert_eq!(left(&base), if release == "fine" { vec!["json"] } else { vec!["wav", "json"] }, "{release}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

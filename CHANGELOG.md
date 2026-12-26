@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updating from 0.8.1 no longer forgets that a plugin failed on a call still waiting for another** (#497): with
+  **Keep when a plugin fails** on, its files are kept, as they are on 0.8.1.
+
 ## [0.8.5] — 2026-12-26
 
 Three things for plugins' settings, which the Radio2Text plugin uses: a code to match is shown large in a box of its

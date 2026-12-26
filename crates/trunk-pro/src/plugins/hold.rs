@@ -491,6 +491,17 @@ mod tests {
         }
     }
 
+    /// A held call's file, as v0.8.1 and later releases wrote it, is read whole.
+    #[test]
+    fn a_held_call_of_an_earlier_release_is_read_whole() {
+        let ticket = r#""rules": { "archiveWav": true, "archiveM4a": true, "callLog": true, "archiveFilesOnFailure": true }, "base": "/calls/c", "spooled": "/spool/c", "wav": true, "endedMs": 1766600000000"#;
+        let item = |ticket: &str| format!(r#"{{ "plugin": "openmhz#2", "about": {{ "system": 1, "talkgroup": 101, "decrypted": true, "site": 3 }}, "atMs": 1766600000000, "line": "{{}}", "call": "c", "kind": "product", "ticket": {{ {ticket} }} }}"#);
+        for t in [ticket.to_string(), format!(r#"{ticket}, "failed": true"#)] {
+            let i: Item = crate::saved::read_whole(&item(&t), &[]);
+            assert_eq!((i.plugin.as_str(), i.call.as_deref()), ("openmhz#2", Some("c")));
+        }
+    }
+
     fn delays(v: serde_json::Value) -> Delays {
         Delays::of(&serde_json::from_value(v).unwrap())
     }
