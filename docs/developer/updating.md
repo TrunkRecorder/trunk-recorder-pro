@@ -8,6 +8,17 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Unreleased
+
+### Plugins, interfaces and apps
+
+**A call's record says how many voice frames never arrived**: `lost_frames`, and the same in each of `errorList` and of
+`copies` (that copy's own) ([call JSON](../guides/recordings.md)). It is in the JSON file, `call.concluded` and every call the API answers with. Nothing
+to change. Absent isn't 0: it means it isn't known. The other counts are as they were: of the frames that came. Code that
+builds a `CallRecord`, `ErrorInterval` or `CallCopy` itself, in a test say, needs `lost_frames: None`, or `..Default::default()`.
+
+**A voice frame's `lost` is told for DMR, NXDN, ProVoice and TETRA too**, not P25 alone ([`voice`](plugins/events.md#voice)). Nothing to change.
+
 ## Recorder 0.8.6 (SDK 0.27.0)
 
 ### Plugins

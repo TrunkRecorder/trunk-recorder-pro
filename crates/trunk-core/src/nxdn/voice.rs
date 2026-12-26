@@ -13,12 +13,14 @@ use crate::alias::Alias;
 use crate::ambe::{air_bits, decode_vcw};
 use crate::dsp::Symbol;
 use crate::mbe::{self, Kind, FRAME_SAMPLES};
-use crate::trunk::frames::{Codec, VoiceFrame};
+use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
 use crate::trunk::voice::TrackerOut;
 
 /// A voice codeword carries 20 ms of speech.
 pub const VCH_S: f64 = 0.02;
+/// Voice frames are this far apart, four codewords in each: every frame at 4800, every other at 9600.
+const VOICE_FRAME_S: f64 = 4.0 * VCH_S;
 
 /// What the channel said, at air time `t` (s).
 pub struct Out {
@@ -43,6 +45,9 @@ pub struct NxdnVoice {
     efr: bool,
     /// Voice heard since the transmission's last release.
     voiced: bool,
+    /// The transmission's last voice frame, and codewords that never arrived, not yet told with the one after them.
+    gaps: VoiceGaps,
+    lost: u32,
     ran: Option<u8>,
     /// Kenwood talker alias segments heard in this transmission.
     aliases: Aliases,
@@ -75,6 +80,8 @@ impl NxdnVoice {
             emergency: false,
             efr: false,
             voiced: false,
+            gaps: VoiceGaps::default(),
+            lost: 0,
             ran: None,
             aliases: Aliases::default(),
             alias: None,
@@ -130,6 +137,10 @@ impl NxdnVoice {
         let mut msgs: Vec<Message> = Vec::new();
         match lich.body() {
             Body::Voice { superframe, facch, idle } => {
+                // (Its halves both signalling where voice is due, that voice isn't lost; at 9600 it is the frame between two voice frames.)
+                if !idle && (facch != [true, true] || self.gaps.due(t, VOICE_FRAME_S)) {
+                    self.lost += 4 * self.gaps.block(t, VOICE_FRAME_S);
+                }
                 // The frame's place in its superframe, where its SACCH says.
                 let mut place = None;
                 if lich.rf() == RfChannel::Composite {
@@ -172,12 +183,20 @@ impl NxdnVoice {
                 }
             }
             Body::Facch2 => {
+                self.gaps.over();
                 if let Some((_, o, _)) = channel::udch(f) {
                     self.message(Message::parse(&o, Context::Traffic, false), t, out);
                 }
             }
-            Body::Udch => {}
+            Body::Udch => self.gaps.over(),
         }
+    }
+
+    /// The transmission is over: whether there was voice in it.
+    fn release(&mut self) -> bool {
+        self.gaps.over();
+        self.lost = 0;
+        std::mem::take(&mut self.voiced)
     }
 
     /// A Type-D SCCH: INFO1 the cipher, INFO2 / INFO4 the destination,
@@ -196,7 +215,7 @@ impl NxdnVoice {
             2 | 4 if !special && s.short_id() != 0 => {
                 if s.repeater() == 31 {
                     // The end of a transmission ("go to repeater" 31).
-                    if std::mem::take(&mut self.voiced) {
+                    if self.release() {
                         out.push(Out { t, out: TrackerOut::Ended });
                     }
                     self.source = None;
@@ -254,7 +273,7 @@ impl NxdnVoice {
             }
             Message::TxRel { .. } | Message::TxRelEx { .. } | Message::Disc { .. } => {
                 // End of the transmission: what it was doesn't carry over to the next.
-                if std::mem::take(&mut self.voiced) {
+                if self.release() {
                     out.push(Out { t, out: TrackerOut::Ended });
                 }
                 self.source = None;
@@ -289,6 +308,7 @@ impl NxdnVoice {
     fn voice(&mut self, d: &[u8; 36], r: &[f32; 72], n: Option<u8>, t: f64, out: &mut Vec<Out>) {
         self.vch += 1;
         self.voiced = true;
+        let lost = std::mem::take(&mut self.lost);
         // (Full rate is another codeword: neither vocoded nor tapped.)
         let tapped = self.taps.has(Tap::VoiceAir) && !self.efr;
         if (self.encrypted || self.efr) && !tapped {
@@ -317,7 +337,7 @@ impl NxdnVoice {
             self.bad_vch += 1;
         }
         mbe::to_limited(&mut buf);
-        let vf = VoiceFrame { codec: Codec::Ambe, bits: v.bits.to_vec(), e0: 0, errs: v.errs, erased: false, kind, tone: self.dec.tone_played(kind), lost: None, air: Some(air_bits(d, Some(r), &v)) };
+        let vf = VoiceFrame { codec: Codec::Ambe, bits: v.bits.to_vec(), e0: 0, errs: v.errs, erased: false, kind, tone: self.dec.tone_played(kind), lost: Some(lost), air: Some(air_bits(d, Some(r), &v)) };
         out.push(Out { t, out: TrackerOut::Audio(buf.to_vec(), vf) });
     }
 
@@ -340,12 +360,18 @@ mod tests {
     }
 
     fn run_tapped(tx: &Tx, taps: TapSet) -> (NxdnVoice, Vec<Out>) {
+        run_faded(tx, taps, (0.0, 0.0))
+    }
+
+    /// With nothing received from `faded.0` to `faded.1` (s).
+    fn run_faded(tx: &Tx, taps: TapSet, faded: (f64, f64)) -> (NxdnVoice, Vec<Out>) {
         let mut d = vec![0u8, 1, 2, 3].repeat(200);
         d.extend(dibits(&tx.frames()));
         d.extend(vec![3u8, 2, 1, 0].repeat(400));
         let fs = 24_000.0;
         let mut ph = 0.0;
-        let iq = modulate(&d, None, tx.rate, fs, -200.0, 1.0, &mut ph);
+        let mut iq = modulate(&d, None, tx.rate, fs, -200.0, 1.0, &mut ph);
+        iq[(faded.0 * fs) as usize..(faded.1 * fs) as usize].fill(Default::default());
         let mut rx = tx.rate.receiver(fs);
         let mut syms = Vec::new();
         rx.push(&iq, &mut syms);
@@ -357,6 +383,21 @@ mod tests {
 
     fn tx(rate: Rate, cipher: u8) -> Tx {
         Tx { cipher, ..Tx::new(rate, 3, CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source: 501, destination: 3100 }, 2, 4) }
+    }
+
+    /// Voice that never came is counted with the frame after it, at either rate (at 9600 every other
+    /// frame is signalling: none of those is).
+    #[test]
+    fn a_fades_lost_frames_are_counted() {
+        for (rate, sent, begins) in [(Rate::N48, 64, 0.42), (Rate::N96, 32, 0.21)] {
+            let through = |faded| {
+                let (_, out) = run_faded(&tx(rate, 0), TapSet::NONE, faded);
+                crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }))
+            };
+            assert_eq!(through((0.0, 0.0)), (sent, 0), "{rate:?}");
+            let (heard, lost) = through((begins + 0.15, begins + 0.45));
+            assert!(lost > 0 && lost % 4 == 0 && heard + lost == sent, "{rate:?}: {heard} heard, {lost} lost");
+        }
     }
 
     /// Its TX_REL ends the transmission, once (the synthetic one sends it after the voice).

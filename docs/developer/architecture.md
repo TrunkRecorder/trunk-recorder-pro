@@ -703,7 +703,8 @@ short key-up still settles.
   analog level;
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
-  `errorList`, `freq_error`. The same typed record goes to the file, the call store and the
+  `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
+  by their own superframes, the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 

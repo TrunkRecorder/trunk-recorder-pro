@@ -420,7 +420,7 @@ impl VoiceTracker {
 
     /// LDUs that never arrived between the transmission's last and one now, at `t`.
     fn missed_ldus(&self, t: f64) -> u32 {
-        self.last_ldu.map_or(0, |(_, lt)| ((t - lt) / LDU_S).round().max(1.0) as u32 - 1)
+        self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_missed(lt, t, LDU_S))
     }
 
     /// Whether an LDU2 went missing since the last LDU (an LDU1 after an

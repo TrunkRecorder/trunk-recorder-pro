@@ -7,6 +7,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
+  (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
+  a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
 

@@ -58,6 +58,8 @@ struct Detail {
     freq_list: Vec<FreqEntry>,
     #[serde(rename = "errorList", skip_serializing_if = "Vec::is_empty")]
     error_list: Vec<ErrorInterval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost_frames: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tones: Vec<ToneEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -93,6 +95,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
     let detail = Detail {
         freq_list: r.freq_list.clone(),
         error_list: r.error_list.clone(),
+        lost_frames: r.lost_frames,
         tones: r.tones.clone(),
         tone_patterns: r.tone_patterns.clone(),
         signals: r.signals.clone(),
@@ -267,6 +270,7 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         patched_talkgroups: detail.patched_talkgroups,
         freq_list: detail.freq_list,
         error_list: detail.error_list,
+        lost_frames: detail.lost_frames,
         src_list,
         tones: detail.tones,
         tone_patterns: detail.tone_patterns,

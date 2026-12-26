@@ -6,14 +6,16 @@ use super::acelp::{Decoder, Tables};
 use super::burst::{Burst, Kind};
 use super::cell::Downlink;
 use super::fec::{self, BSCH};
-use super::mac::{CellTime, Sync, Usage};
+use super::mac::{CellTime, Sync, Usage, SLOT_S};
 use super::speech::{self, FRAME_BITS};
 use crate::mbe::Kind as FrameKind;
-use crate::trunk::frames::{Codec, VoiceFrame};
+use crate::trunk::frames::{blocks_missed, Codec, VoiceFrame, MAX_GAP_S};
 use crate::Complex32;
 
 /// Lost frames in a row played (as the last good ones, fading); past it, silence isn't made up.
 const MAX_LOST: u32 = 10;
+/// A slot comes round every TDMA frame, two speech frames in each but the 18th (control).
+const FRAME_S: f64 = 4.0 * SLOT_S;
 
 /// One slot's talk: the usage marker it is under.
 #[derive(Default)]
@@ -22,6 +24,11 @@ struct Slot {
     /// From its first good frame.
     decoder: Option<Decoder>,
     lost: u32,
+    /// Once it has a decoder: when its last burst came and its last frame was played, and the frames
+    /// since that aren't in the audio ([`VoiceFrame::lost`]).
+    burst_s: f64,
+    played_s: f64,
+    missing: u32,
     /// Talking, its AACH said once that the slot carries something else: what. Said again next time,
     /// it's so (one misread isn't the end); else it was a misread.
     doubt: Option<Usage>,
@@ -100,16 +107,28 @@ impl Voice {
             if s.marker.is_none() {
                 continue;
             }
+            if s.decoder.is_some() && t - s.burst_s <= MAX_GAP_S {
+                let speech = |i: &u32| c.slot_at(s.burst_s + *i as f64 * FRAME_S).frame != 18;
+                s.missing += 2 * (1..=blocks_missed(s.burst_s, t, FRAME_S)).filter(speech).count() as u32;
+            }
+            s.burst_s = t;
             for f in speech::frames(b, seed) {
                 s.lost = if f.is_some() { 0 } else { s.lost + 1 };
                 let d = match (&f, &mut s.decoder) {
                     (Some(_), d) => d.get_or_insert_with(|| Decoder::new(tables.clone())),
                     (None, Some(d)) if s.lost <= MAX_LOST => d,
-                    _ => continue,
+                    // (A burst whose halves may be signalling, or no speech at all, isn't known to have been voice.)
+                    (None, d) => {
+                        s.missing += (d.is_some() && b.kind == Kind::Full) as u32;
+                        continue;
+                    }
                 };
+                let missing = std::mem::take(&mut s.missing);
+                let lost = Some(if t - s.played_s <= MAX_GAP_S { missing } else { 0 });
+                s.played_s = t;
                 let frame = match f {
-                    Some((bits, errs)) => VoiceFrame { codec: Codec::Acelp, bits: bits.to_vec(), e0: 0, errs, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None },
-                    None => VoiceFrame { codec: Codec::Acelp, bits: vec![0; FRAME_BITS], e0: 0, errs: 0, erased: true, kind: FrameKind::Repeat, tone: None, lost: None, air: None },
+                    Some((bits, errs)) => VoiceFrame { codec: Codec::Acelp, bits: bits.to_vec(), e0: 0, errs, erased: false, kind: FrameKind::Voice, tone: None, lost, air: None },
+                    None => VoiceFrame { codec: Codec::Acelp, bits: vec![0; FRAME_BITS], e0: 0, errs: 0, erased: true, kind: FrameKind::Repeat, tone: None, lost, air: None },
                 };
                 let audio = d.voice(&frame).iter().map(|&v| v as f32 / 32768.0).collect();
                 out.push(Heard::Audio(k, audio, frame));
