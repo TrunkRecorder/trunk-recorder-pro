@@ -66,7 +66,8 @@ A system's signals are in Setup → Systems, in the system's card, under **Call 
 → **Signals** (a disclosure, listing how many there are). Type
 one in from a paging list: each kind asks for what it is, a page's tone A and tone B, a long tone's
 one tone, DTMF or KNOX digits, a Morse ID's text. Lengths are only what ▶ plays (pressed again, it
-stops): they aren't matched, since pagers vary them. A signal is kept once it has what it needs.
+stops): they aren't matched, since pagers vary them. A long tone's signal also counts a `beep` of
+0.85 s or more, as a 1 s tone may be heard a little short; the pattern is still listed as a beep. A signal is kept once it has what it needs.
 Each signal has **Edit**, **Remove** and ▶ buttons, and a plugin that can use signals (to add one to its own settings, say) adds a button of its own.
 
 ## How near a tone has to be

@@ -70,7 +70,7 @@ pattern it doesn't know, a page without its two tones). See [Signals](../guides/
 | `tonesHz` | `[]` | array | Its tones, Hz, in order (two-tone: A then B) |
 | `digits` | `""` | string | Digit strings: the digits. Morse: the text (`WRV713`, either case) |
 | `knox` | `false` | bool | Digit strings: sent as KNOX tones (DTMF otherwise) |
-| `lengthsS` | `[]` | array | Each tone's length, seconds: what ▶ plays (not matched on) |
+| `lengthsS` | `[]` | array | Each tone's length, seconds: what ▶ plays (not matched on; a `long` signal also counts a `beep` of 0.85 s or more) |
 | `extraTolerancePct` | `0` | number | How much further than usual a heard tone may be from `tonesHz`, % of the tone. Usually it's within 1.5 % when found in the audio (P25 Phase 1, analog), and within 15.7 Hz + 0.5 % when a P25 Phase 2 tone frame names it (they name tones on a 31.25 Hz grid); this adds to both |
 | `talkgroups` | `[]` | array | Talkgroups it's sent on: numbers, ranges (`1000-1099`) and patterns (`507*`). Empty: any |
 

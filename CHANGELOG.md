@@ -38,6 +38,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the upload however long it took, so a plugin could be ended before it saved the calls still waiting, and lose them all. It now
   saves them in time, the one being uploaded too. And a service answering with a huge `Retry-After` no longer
   stops a plugin's uploads. Plugins get both once rebuilt on it.
+- **A tone that swells or fades is no longer missed.** One whose level moved by more than **Tone steadiness** anywhere in it
+  was dropped whole, so a 3 s alert that started quietly wasn't detected, and a page whose first tone did was
+  read as its second tone alone. It now counts, at its full length, if it holds level for 0.3 s (#491).
+- **A Long tone signal also matches a tone heard a little short**: a beep of 0.85 s or more. A 1 s alert that lost
+  a frame is heard at 0.98 s and listed as a beep, so it took a second signal to catch both (#491).
 
 ## [0.8.3] — 2026-12-24
 
