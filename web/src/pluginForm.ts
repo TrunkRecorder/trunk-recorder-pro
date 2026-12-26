@@ -159,6 +159,11 @@ export function settable(schema: PluginSchema | undefined, values: PluginValues,
   return holds(schema, values, f["x-enabled-when"]);
 }
 
+/** Whether a button (`x-actions`) can be pressed, given its object's `values` (its own `x-enabled-when`): when not, it's shown greyed. */
+export function pressable(schema: PluginSchema | undefined, values: PluginValues, action: { "x-enabled-when"?: Record<string, unknown> }): boolean {
+  return holds(schema, values, action["x-enabled-when"]);
+}
+
 /** Whether there's anything to edit in an object with these `values`: a field that applies and isn't read-only. */
 export const editable = (schema: PluginSchema | undefined, values: PluginValues) => fieldsOf(schema).some(([, f]) => !f.readOnly && applies(schema, values, f));
 

@@ -7231,6 +7231,11 @@
         },
         "hint": {
           "type": "string"
+        },
+        "x-enabled-when": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "Can be pressed only while the object's fields are so (as a field's `x-enabled-when`): when not, it's shown greyed."
         }
       },
       "required": [
@@ -8005,6 +8010,10 @@
         "x-open": {
           "type": "string",
           "description": "A read-only web address: its open button's label (\"Open\" when not given)."
+        },
+        "x-callout": {
+          "type": "boolean",
+          "description": "A read-only value shown large in a box of its own, with a copy button: one to find at a glance and read off (a code to match)."
         },
         "x-multiline": {
           "type": "boolean"

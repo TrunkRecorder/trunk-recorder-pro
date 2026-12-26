@@ -2041,6 +2041,8 @@ export interface PluginSchema {
   "x-fixed"?: boolean;
   /** A read-only web address: its open button's label ("Open" when not given). */
   "x-open"?: string;
+  /** A read-only value shown large in a box of its own, with a copy button: one to find at a glance and read off (a code to match). */
+  "x-callout"?: boolean;
   "x-multiline"?: boolean;
   minimum?: number;
   maximum?: number;
@@ -2098,6 +2100,8 @@ export interface PluginActionDef {
   id: string;
   label: string;
   hint?: string;
+  /** Can be pressed only while the object's fields are so (as a field's `x-enabled-when`): when not, it's shown greyed. */
+  "x-enabled-when"?: Record<string, unknown>;
 }
 
 /** A button a plugin adds elsewhere (`contribute`): it adds `item` (its `{placeholders}` filled in) to the settings list `append`. */

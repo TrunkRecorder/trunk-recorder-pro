@@ -89,7 +89,7 @@ import {
   systemValues,
   type PluginSystem,
 } from "./pluginSettings.ts";
-import { applies, settable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
+import { applies, settable, pressable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
@@ -162,6 +162,16 @@ function ReadOnlyLink(props: { url: string; open?: string }) {
   );
 }
 
+/** A read-only value to find at a glance and read off (`x-callout`): a code to match against another screen, say. */
+function ReadOnlyCallout(props: { text: string }) {
+  return (
+    <span className="readonly-callout">
+      <code aria-label={[...props.text].join(" ")}>{props.text}</code>
+      <CopyButton text={props.text} />
+    </span>
+  );
+}
+
 /** An object's buttons (`x-actions`): each sends the plugin the object as it is now, and shows how it went (the plugin's answer, to this browser). */
 function ActionButtons(props: { schema: PluginSchema | undefined; value: unknown }) {
   const root = useContext(FormRoot);
@@ -178,9 +188,11 @@ function ActionButtons(props: { schema: PluginSchema | undefined; value: unknown
     <div className="row plugin-buttons">
       {defs.map((d) => {
         const st = said[d.id];
+        // (Its answer stays beside it when it's greyed: what pressing it did.)
+        const can = pressable(props.schema, (props.value && typeof props.value === "object" ? props.value : {}) as PluginValues, d);
         return (
           <span key={d.id} className="row">
-            <button type="button" className="btn small" disabled={st?.pending} title={d.hint} onClick={() => void press(d.id)}>
+            <button type="button" className="btn small" disabled={st?.pending || !can} title={d.hint} onClick={() => void press(d.id)}>
               {d.label}
             </button>
             {st && (
@@ -385,7 +397,13 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
     return (
       <div className="field">
         <span className="field-label">{label}</span>
-        {known && f.format === "uri" && isUrl(known) ? <ReadOnlyLink url={known} open={f["x-open"]} /> : <span className={known ? "" : "muted"}>{known ?? "Not known yet"}</span>}
+        {known && f.format === "uri" && isUrl(known) ? (
+          <ReadOnlyLink url={known} open={f["x-open"]} />
+        ) : known && f["x-callout"] ? (
+          <ReadOnlyCallout text={known} />
+        ) : (
+          <span className={known ? "" : "muted"}>{known ?? "Not known yet"}</span>
+        )}
         {hint && <span className="field-hint">{hint}</span>}
       </div>
     );

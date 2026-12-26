@@ -1566,6 +1566,9 @@ table.taps tr.auto td { color: var(--muted); }
 .readonly-link { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .readonly-link code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; min-width: 0; flex: 1 1 16em; }
 .readonly-link a.btn { text-decoration: none; }
+/* A value to find and read off (x-callout): a code to match against another screen. */
+.readonly-callout { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 12px; align-self: flex-start; max-width: 100%; padding: 10px 14px; border: 1px solid var(--accent); border-left-width: 4px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.readonly-callout code { font: 650 26px/1.2 var(--mono); letter-spacing: 0.14em; color: var(--text); overflow-wrap: anywhere; min-width: 0; user-select: all; }
 .plugin-slider { display: flex; align-items: center; gap: 10px; }
 .plugin-slider input[type="range"] { flex: 1 1 200px; min-width: 0; accent-color: var(--accent); }
 .plugin-slider > .mono { min-width: 4ch; text-align: right; }
