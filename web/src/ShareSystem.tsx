@@ -63,7 +63,7 @@ export function ShareSystem(props: { c: Config; i: number }) {
       </div>
       {identifying && (
         <IdentifyDialog
-          target={{ kind: "system", index: i }}
+          target={i}
           what={sys.name || sys.shortName}
           freqs={freqs}
           fcc={sys.fcc}

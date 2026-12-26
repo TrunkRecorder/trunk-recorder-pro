@@ -13,6 +13,7 @@
 // The recorder does the work (crates/trunk-core/src/survey.rs); this shows it.
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { siteKey, sysKey } from "./cards.ts";
 import { SiteNameText } from "./SiteNames.tsx";
 import { siteNamed } from "./siteNames.ts";
 import { siteNumber, deviceId, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, sameSignal, siteAddress } from "./config.ts";
@@ -128,16 +129,16 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
   const gainSteps = m.gain.steps.length;
   // The site this is already, else a site of the system it is of, else a new system.
   const home = sug && siteHome(c, sug.type, sug.identity, sug.controlChannels);
-  const [picked, setTarget] = useState<SurveyTarget | null>(null);
-  const target: SurveyTarget = picked ?? (home ? { system: home.system, site: home.site ?? "new" } : "new");
+  // (The one picked, held by card keys; gone since: as if none was.)
+  const [picked, setTarget] = useState<string | null>(null);
+  const targets = c.systems.flatMap((x, k) => [
+    { system: k, site: "new" as const, key: `${sysKey(x, k, c.systems)} new` },
+    ...x.sites.map((y, j) => ({ system: k, site: j, key: `${sysKey(x, k, c.systems)} ${siteKey(x, y)}` })),
+  ]);
+  const target: SurveyTarget = picked === "new" ? "new" : (targets.find((x) => x.key === picked) ?? (home ? { system: home.system, site: home.site ?? "new" } : "new"));
   const targetSys = target === "new" ? undefined : c.systems[target.system];
   const replacing = target !== "new" && target.site !== "new";
-  const encode = (t: SurveyTarget) => (t === "new" ? "new" : `${t.system}:${t.site}`);
-  const decode = (v: string): SurveyTarget => {
-    if (v === "new") return "new";
-    const [k, j] = v.split(":");
-    return { system: Number(k), site: j === "new" ? "new" : Number(j) };
-  };
+  const encode = (t: SurveyTarget) => (t === "new" ? "new" : targets.find((x) => x.system === t.system && x.site === t.site)?.key);
   const apply = () => {
     if (!sug) return;
     const done = applySurvey(props.source, sug, target);
@@ -355,16 +356,16 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
             {!m.ready && <div className="small muted">Still measuring…</div>}
             <div className="row">
               {c.systems.length > 0 && (
-                <select value={encode(target)} onChange={(e) => setTarget(decode(e.target.value))} aria-label="Add as, or replace">
+                <select value={encode(target)} onChange={(e) => setTarget(e.target.value)} aria-label="Add as, or replace">
                   <option value="new">as a new system</option>
                   {/* (Only systems of the kind found: a site isn't replaced by another kind's.) */}
                   {c.systems.map(
                     (x, k) =>
                       x.type === sug.type && (
                         <Fragment key={k}>
-                          <option value={`${k}:new`}>as a site of {x.shortName}</option>
+                          <option value={encode({ system: k, site: "new" })}>as a site of {x.shortName}</option>
                           {x.sites.map((y, j) => (
-                            <option key={j} value={`${k}:${j}`}>
+                            <option key={j} value={encode({ system: k, site: j })}>
                               replacing {x.sites.length > 1 ? `${x.shortName}'s site ${siteNameOf(x, y)}` : x.shortName}
                             </option>
                           ))}

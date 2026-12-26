@@ -130,7 +130,7 @@ test("Identify on a system: its frequencies, and its licenses as a table to edit
   surveyed();
   const sys = normalizeSystem({ shortName: "dcfd", fcc: { "859087500": { callSign: "knja391", from: "air" } }, sites: [{ controlChannelsHz: [857_987_500, 858_987_500], voiceChannelsHz: [857_987_500, 0] }] });
   assert.deepEqual(siteFrequencies(sys.sites), [{ freqHz: 857_987_500 }, { freqHz: 858_987_500 }]);
-  const target = { kind: "system" as const, index: 0 };
+  const target = 0;
   assert.ok(renderToString(<IdentifyFcc target={target} what="dcfd" freqs={[857_987_500]} fcc={sys.fcc} />).includes("Identify"));
   const table = renderToString(<FccTable target={target} fcc={sys.fcc} />);
   assert.ok(table.includes("859.0875") && table.includes("KNJA391") && table.includes("heard"), table);
