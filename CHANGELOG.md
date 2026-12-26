@@ -14,8 +14,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks, nor for a system it's off
   for. One a crash or power cut left behind is deleted at the next start.
 
+- **Discovered: choose where a channel goes** (Setup → Systems). **Add to**, above the channels, takes a **New system** or
+  an existing one; left on **Automatic**, each channel goes to the nearest conventional system it can be recorded in
+  with your radios, or to a new one. Each row's **Add** says which. Before, every channel went to the first
+  system, until its channels were too far apart for the radio and recording couldn't start (#490). A new system your
+  radios can't take beside what's on has its **Record** off.
+- **Move channels between conventional systems** (Setup → Systems): **Move…** in a row's **Edit**, or **Move channels…** under the
+  table, which ticks those too far apart for your radios. They keep their names, codes and other settings, and every row
+  on a frequency goes together.
+
 ### Changed
 
+- **Start says which conventional system's channels are out of reach**, and what helps: moving some to another system, or
+  turning off **Record** for another.
 - **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
   long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
 - **Discovered sorts by any column**: click a heading, and again to turn the order round. When a signal was last heard has
@@ -24,6 +35,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **RadioReference channels that another conventional system has are left there.** An update added them again, and a
+  frequency in two systems stops recording from starting.
 - **A licensed system imported from the directory is found whatever kind it is.** The scan listened only for the kind its
   license made likely, so a DMR system whose license also lists P25 was never detected. It now listens for every kind, up
   to a minute on each frequency, and less once a control channel is heard.

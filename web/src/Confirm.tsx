@@ -9,7 +9,7 @@ import { Modal } from "./Identify.tsx";
  * Cancel or `action`, Cancel the default (Enter, Escape or a click outside). `children`: more to
  * choose before saying yes (RemoveSystem's "Also delete its data").
  */
-export function Confirm(props: Ask & { children?: ReactNode; onYes: () => void; onClose: () => void }) {
+export function Confirm(props: Ask & { children?: ReactNode; disabled?: boolean; onYes: () => void; onClose: () => void }) {
   return (
     <Modal title={props.title} onClose={props.onClose}>
       {props.question?.split("\n\n").map((p, i) => <p key={i}>{p}</p>)}
@@ -19,7 +19,7 @@ export function Confirm(props: Ask & { children?: ReactNode; onYes: () => void; 
         <button className="btn ghost" onClick={props.onClose} autoFocus>
           Cancel
         </button>
-        <button className={props.safe ? "btn" : "btn danger"} onClick={props.onYes}>
+        <button className={props.safe ? "btn" : "btn danger"} disabled={props.disabled} onClick={props.onYes}>
           {props.action}
         </button>
       </div>

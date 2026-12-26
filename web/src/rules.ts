@@ -234,6 +234,35 @@ export function maybeOf(c: Config, live: SystemStatus[], f: SignalReading): stri
   return owners(c).maybeOf(JSON.stringify(f), JSON.stringify(heard));
 }
 
+/** Where conventional channels go: a conventional system, by its place in the config, or a new one. */
+export type ChannelsTo = number | "new";
+
+/** Where channels were found to go, kept as `owners` is: Discovered asks it of every row it shows. */
+const homes = perConfig(() => new Map<string, ChannelsTo>());
+
+/** Where `channels` go: the conventional system nearest them that they fit, not `from` (Config::channel_home). */
+export function channelHome(c: Config, channels: Channel[], from?: number): ChannelsTo {
+  const [kept, rows] = [homes(c), JSON.stringify(channels)];
+  const key = `${from ?? ""} ${rows}`;
+  if (!kept.has(key)) kept.set(key, owners(c).channelHome(rows, from) ?? "new");
+  return kept.get(key)!;
+}
+
+/** The channels of conventional system `k` that the radios can't receive with the rest of it however they're tuned, Hz (Config::channels_missed). */
+export function channelsMissed(c: Config, k: number): number[] {
+  return Array.from(owners(c).channelsMissed(k));
+}
+
+/** Whether `channels` fit in system `to`: they put nothing out of the radios' reach that wasn't already (Config::channels_fit). */
+export function channelsFit(c: Config, to: ChannelsTo, channels: Channel[]): boolean {
+  return to === "new" || owners(c).channelsFit(to, JSON.stringify(channels));
+}
+
+/** Whether conventional system `k` can be recorded beside everything else that's on (Config::records_beside). */
+export function recordsBeside(c: Config, k: number): boolean {
+  return owners(c).recordsBeside(k);
+}
+
 /** Whether some system that records names encryption keys, so a call may be decrypted (Config::has_keys). */
 export const hasKeys = perConfig((j) => rules().configHasKeys(j));
 

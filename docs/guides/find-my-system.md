@@ -317,10 +317,23 @@ What each row offers, as icons before it (point at one for its name):
   table or voice frequencies next. See [NXDN](nxdn.md).
 - **Set up** on a TETRA carrier adds a TETRA system on its cell's main carrier.
 - **Add** on anything else (P25, DMR or NXDN with no control channel, FM or AM voice) adds a conventional channel with no code, so
-  everyone on it is recorded. It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
+  everyone on it is recorded. It names the system it goes to: see [Which system a channel goes to](#which-system-a-channel-goes-to). It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
   colour code or RAN, add that instead. One with a code and band of a system you have says *maybe* and its name.
 
 Frequencies are rounded to the channel raster: 2.5 kHz on VHF, 8.33 kHz on the air band, 6.25 kHz elsewhere.
+
+#### Which system a channel goes to
+
+**Add to**, above the channels, says which [conventional system](conventional.md#conventional-systems) **Add** puts them in:
+
+- **Automatic**: the one with a channel nearest it, of those it fits: added, it puts nothing out of your radios' reach. A new
+  system when it fits none. So two bands too far apart for your radio become two systems.
+- **New system**: a new one. The next channels you add go in it too, until you choose something else.
+- **Existing system**: the one you pick. **Add** says so when a channel is too far from its others for your radios.
+
+A new system has its **Record** off when your radios can't receive it beside what's already on, so that can still start.
+To record it instead, turn the other's **Record** off and this one's on. A system read from a
+[channel file](conventional.md#in-a-spreadsheet-desktop-app) isn't offered: add the channel to the file.
 
 #### Find while recording
 

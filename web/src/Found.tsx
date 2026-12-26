@@ -4,10 +4,11 @@
 import { useState } from "react";
 import { Fig } from "./charts.tsx";
 import { formatMhz, sameSignal, SYSTEM_KINDS } from "./config.ts";
-import { addFoundChannel, addFoundSite, downloadText, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, setNotice, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
+import { addFoundChannel, addFoundSite, downloadText, foundChannel, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, setNotice, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
 import { ago, csvFile, hex, dateAt, isoAt } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
-import { canListen, maybeOf, ownerOf, signalSystem } from "./rules.ts";
+import { channelsToName, ChannelsToSelect } from "./ChannelsTo.tsx";
+import { canListen, channelHome, channelsFit, maybeOf, ownerOf, signalSystem } from "./rules.ts";
 import { idText, Sought, soughtOn } from "./Survey.tsx";
 import type { Config, FoundSignal, HeardCode, SignalReading } from "./protocol.ts";
 import { IconButton, SubTabs, Switch } from "./SetupLayout.tsx";
@@ -89,6 +90,8 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
   const s = useApp();
   const { c } = props;
   const [picked, setPicked] = useState<FoundPlace>("new");
+  // The conventional system channels are added to: a new one, one there is, or (undefined) the one each belongs in.
+  const [addTo, setAddTo] = useState<"new" | { system: string } | undefined>();
   const sv = s.survey;
   const sought = s.surveyFor?.fcc ?? null;
   const isSought = (f: FoundSignal) => !!soughtOn(sought, f.freqHz);
@@ -129,6 +132,8 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     last: { by: (f) => f.lastMs, first: "down" },
     licensed: { by: (f) => licenseeWords([f]) },
   };
+  const isChannel = (f: FoundSignal) => signalSystem(f.kind)?.control === false;
+  const addable = rest.some((f) => isChannel(f) && !ownerOf(c, foundHz(f)));
   const siteTable = useSortedRows(systems, siteColumns, { start: { column: "mhz", way: "up" }, id: siteId, top: (x) => x.signals.some(isSought), list: shown });
   const table = useSortedRows(rest, columns, { start: { column: "mhz", way: "up" }, id: (f) => f.freqHz, top: isSought, list: shown });
   /** The tables as a file, as they're shown: the trunked sites' control channels, a line each, then the rest. */
@@ -145,7 +150,20 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     setNotice(`Added ${siteHz(x).map((hz) => formatMhz(hz)).join(", ")} MHz to ${name}.`);
     if (at) props.onSetUp(at, own);
   };
-  const add = (f: FoundSignal) => setNotice(`Added ${formatMhz(foundHz(f))} MHz to ${addFoundChannel(f).name}.`);
+  // (By short name: a new one has no id until it's saved. One gone since: where each belongs.)
+  const place = addTo === undefined || addTo === "new" ? -1 : c.conventional.findIndex((v) => v.shortName === addTo.system && !v.channelFile);
+  const chosen = addTo === "new" ? "new" : place < 0 ? undefined : place;
+  /** What adding it does, by where it goes. */
+  const addLabel = (f: FoundSignal) => {
+    const rows = [foundChannel(f)];
+    // (Where it belongs, it fits.)
+    return `Add to ${channelsToName(c, chosen ?? channelHome(c, rows))}${chosen !== undefined && !channelsFit(c, chosen, rows) ? " (too far apart for the radios)" : ""}`;
+  };
+  const add = (f: FoundSignal) => {
+    const system = addFoundChannel(f, chosen);
+    // The new system asked for is made: the next goes in it too.
+    if (addTo === "new") setAddTo({ system });
+  };
   const listenButton = (hz: number | undefined) => {
     const on = hz !== undefined && listening !== null && sameSignal(listening, hz);
     return (
@@ -230,7 +248,21 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
               </TableWrap>
             </>
           )}
-          {systems.length > 0 && rest.length > 0 && <h3>Channels</h3>}
+          {rest.length > 0 && (systems.length > 0 || addable) && (
+            <div className="row">
+              <h3>Channels</h3>
+              <span className="spacer" />
+              {addable && (
+                <ChannelsToSelect
+                  label="Add to"
+                  c={c}
+                  value={chosen}
+                  auto="Automatic: by frequency"
+                  onChange={(to) => setAddTo(to === undefined || to === "new" ? to : { system: c.conventional[to].shortName })}
+                />
+              )}
+            </div>
+          )}
           {rest.length > 0 && (
           <TableWrap key={shown} className="tall">
             <table className="calls">
@@ -254,7 +286,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
                   return (
                     <tr key={f.freqHz} className={mine ? "sought" : undefined}>
                       <td className="row-icons">
-                        {!own && (signalSystem(f.kind)?.control === false ? <IconButton icon="add" label="Add as a conventional channel" onClick={() => add(f)} /> : <i />)}
+                        {!own && (isChannel(f) ? <IconButton icon="add" label={addLabel(f)} onClick={() => add(f)} /> : <i />)}
                         {!own && <IconButton icon={f.ignored ? "restore" : "ignore"} label={f.ignored ? "Restore" : "Ignore"} onClick={() => ignoreFound(f, !f.ignored)} />}
                         {listenButton(heardAt(f))}
                       </td>

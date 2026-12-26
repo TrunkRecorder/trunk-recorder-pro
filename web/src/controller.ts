@@ -8,7 +8,8 @@ import { received, tell } from "./frame.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { addCopy, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, signalSystem, smartnetFixedPlan, systemLacks } from "./rules.ts";
+import { CARD } from "./cards.ts";
+import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetFixedPlan, startProblem, systemLacks, type ChannelsTo } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -94,6 +95,7 @@ import {
   detectRadios,
   pickable,
   fccPrimary,
+  formatMhz,
   newConventional,
   networkFields,
   newSiteName,
@@ -2375,7 +2377,7 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
   return applied;
 }
 
-/** Where what was added went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config (a conventional channel: null). */
+/** Where what was added went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config. */
 export interface Added {
   name: string;
   at: { system: number; site: number } | null;
@@ -2487,21 +2489,69 @@ export function addFoundSite(x: Pick<FoundSite, "type" | "identity"> & { signals
   return addSite(siteHz(x), known(x.identity), x.type, null, SAYS[x.signals[0].kind]?.(x.signals[0]));
 }
 
-/** Add a signal found that isn't a site's control channel: as a conventional channel with no code, so everyone on it is recorded. */
-export function addFoundChannel(f: SignalReading): Added {
-  let name = "";
-  updateConfig((c) => {
-    // (One read from a linked file takes no rows here.)
-    let conv = c.conventional.find((v) => !v.channelFile);
-    if (!conv) {
-      conv = newConventional(c);
-      c.conventional.push(conv);
+/** The conventional channel a found signal is set up as: with no code, so everyone on it is recorded. */
+export const foundChannel = (f: SignalReading): Channel => ({ freqHz: foundHz(f), mode: f.kind === "nxdn" ? (f.nxdn?.rate ?? "nxdn48") : (f.kind as Channel["mode"]), name: "", enabled: true });
+
+/**
+ * Put `rows` in conventional system `to` of `c` (in an updateConfig), or a new
+ * one: like `like`, the system they come from, when there is one, and with its
+ * Record off if the radios can't take it beside what's on, so what is on still
+ * starts. The one way channels found, or moved, get to a system.
+ */
+function putChannels(c: Config, rows: Channel[], to: ChannelsTo, like?: Conventional): Conventional {
+  if (to !== "new") {
+    c.conventional[to].channels.push(...rows);
+    return c.conventional[to];
+  }
+  // (How it records; not which one it is, nor where its channels came from.)
+  const { id: _i, shortName: _s, name: _n, channels: _c, channelFile: _f, channelFileStatus: _t, radioReference: _r, fcc: _l, ...its } = like ?? ({} as Conventional);
+  const conv = newConventional(c, { ...structuredClone(its), channels: rows });
+  delete (conv as unknown as Record<string, unknown>)[CARD];
+  const k = c.conventional.push(conv) - 1;
+  conv.enabled &&= recordsBeside(c, k);
+  return conv;
+}
+
+/** Channels put in a system (`edit`: which one), and a line saying so: `what`, where, and what now keeps them from being recorded. */
+function channelsPut(what: string, edit: (c: Config) => Conventional): string {
+  const before = state.config && startProblem(state.config);
+  let conv: Conventional | undefined;
+  updateConfig((c) => void (conv = edit(c)));
+  if (!conv) return "";
+  const now = startProblem(state.config!);
+  const but = !conv.enabled ? "Its Record is off." : now !== before ? now : null;
+  setNotice([`${what} to ${conv.shortName}.`, but].filter(Boolean).join(" "));
+  return conv.shortName;
+}
+
+/** Add a signal found that isn't a site's control channel to conventional system `to` (left out: the one it belongs in). The system's short name. */
+export function addFoundChannel(f: SignalReading, to?: ChannelsTo): string {
+  const row = foundChannel(f);
+  return channelsPut(`Added ${formatMhz(row.freqHz)} MHz`, (c) => putChannels(c, [row], to ?? channelHome(c, [row])));
+}
+
+/** The rows of `all` that move with `rows`: every one on their frequencies (a frequency belongs to one system). */
+export const withShared = (all: Channel[], rows: Channel[]): Channel[] => all.filter((x) => rows.some((y) => sameChannel(x, y)));
+
+/** Move conventional system `from`'s rows at `places`, and those sharing their frequencies, to system `to`: as they are, with their frequencies' licenses. */
+export function moveChannels(from: number, places: number[], to: ChannelsTo): void {
+  const n = new Set(places).size;
+  channelsPut(`Moved ${n} channel${n === 1 ? "" : "s"}`, (c) => {
+    const old = c.conventional[from];
+    const rows = withShared(old.channels, places.map((i) => old.channels[i]));
+    old.channels = old.channels.filter((x) => !rows.includes(x));
+    // (A row's card key is its old table's.)
+    for (const x of rows) delete (x as unknown as Record<string, unknown>)[CARD];
+    const conv = putChannels(c, rows, to, old);
+    const licenses = Object.entries(old.fcc ?? {}).filter(([key]) => rows.some((x) => x.freqHz > 0 && fccKey(x.freqHz) === key));
+    if (licenses.length) {
+      conv.fcc = { ...Object.fromEntries(licenses), ...conv.fcc };
+      const left = Object.entries(old.fcc!).filter(([key]) => !licenses.some(([k]) => k === key) || old.channels.some((x) => x.freqHz > 0 && fccKey(x.freqHz) === key));
+      if (left.length) old.fcc = Object.fromEntries(left);
+      else delete old.fcc;
     }
-    const mode = f.kind === "nxdn" ? (f.nxdn?.rate ?? "nxdn48") : (f.kind as Channel["mode"]);
-    conv.channels.push({ freqHz: foundHz(f), mode, name: "", enabled: true });
-    name = conv.shortName;
+    return conv;
   });
-  return { name, at: null };
 }
 
 /** Dismiss a found signal, or take that back. */

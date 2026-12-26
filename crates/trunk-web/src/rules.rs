@@ -465,7 +465,7 @@ pub fn config_system_ids(json: &str) -> Option<String> {
     Some(serde_json::json!({ "systems": systems, "conventional": conventional, "next": c.next_system_id }).to_string())
 }
 
-/// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
+/// Whose a frequency is, and where a channel goes, by config `json`: made once for a config, asked for each signal.
 #[wasm_bindgen]
 pub struct Owners(Config);
 
@@ -486,6 +486,26 @@ impl Owners {
     pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
         let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
         self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+    /// The conventional system, by place, that `channels` (JSON) go in, not `from`; none: a new one ([`Config::channel_home`]).
+    #[wasm_bindgen(js_name = channelHome)]
+    pub fn channel_home(&self, channels: &str, from: Option<usize>) -> Option<usize> {
+        self.0.channel_home(&serde_json::from_str::<Vec<_>>(channels).unwrap_or_default(), from)
+    }
+    /// What of conventional system `k` the radios can't receive with the rest of it, Hz ([`Config::channels_missed`]).
+    #[wasm_bindgen(js_name = channelsMissed)]
+    pub fn channels_missed(&self, k: usize) -> Vec<f64> {
+        self.0.conventional.get(k).map(|v| self.0.channels_missed(v, &[])).unwrap_or_default()
+    }
+    /// Whether `channels` (JSON) fit in conventional system `k` ([`Config::channels_fit`]).
+    #[wasm_bindgen(js_name = channelsFit)]
+    pub fn channels_fit(&self, k: usize, channels: &str) -> bool {
+        k >= self.0.conventional.len() || self.0.channels_fit(k, &serde_json::from_str::<Vec<_>>(channels).unwrap_or_default())
+    }
+    /// Whether conventional system `k` can be recorded beside what else is on ([`Config::records_beside`]).
+    #[wasm_bindgen(js_name = recordsBeside)]
+    pub fn records_beside(&self, k: usize) -> bool {
+        k >= self.0.conventional.len() || self.0.records_beside(k)
     }
 }
 
