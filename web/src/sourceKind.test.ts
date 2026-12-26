@@ -110,7 +110,7 @@ test("a setup imported in place of this one: its radios start from defaults, not
   edit(0, AIRSPY);
   kind(0, "rtlsdr");
   shown();
-  assert.equal(card(0), "src:0", "the Roof's card");
+  const roof = card(0);
   // Import → replace (not add to): another dongle in the Roof's place, applied as the import dialog does.
   const tr = JSON.stringify({ sources: [{ device: "rtl=00000105", center: 853_000_000, rate: 2_400_000, gain: 30 }], systems: [] });
   const { config } = importTrunkRecorderConfig(tr, snapshot().config!, {}, false);
@@ -118,7 +118,7 @@ test("a setup imported in place of this one: its radios start from defaults, not
   const imported = bare(0);
   assert.equal(imported.serial, "00000105", "the imported dongle");
   shown();
-  assert.equal(card(0), "src:0", "its card: the key the Roof's had");
+  assert.notEqual(card(0), roof, "a card of its own");
   kind(0, "airspy");
   assert.deepEqual(bare(0), { ...newAirspy(), centerHz: imported.centerHz }, "not the Roof's Airspy");
 });
@@ -131,11 +131,12 @@ test("radios picked again in the setup guide: one dropped takes its settings wit
     kind(i, "rtlsdr");
   }
   shown();
-  assert.deepEqual([card(0), card(1)], ["src:0", "src:1"], "the Roof's and the Attic's cards");
+  const [roof, attic] = [card(0), card(1)];
   // The guide's radio list, as its Use does: the Roof unticked, a new dongle first, the Attic kept (biasTee as ticked).
   updateConfig((x) => void (x.sources = [{ ...newDongle(), serial: "00000106" } as Source, { ...x.sources[1], biasTee: true } as Source]));
   shown();
-  assert.deepEqual([card(0), card(1)], ["src:0", "src:1"], "the new dongle's card: the key the Roof's had");
+  assert.notEqual(card(0), roof, "a card of its own");
+  assert.equal(card(1), attic, "the Attic's");
   kind(0, "airspy");
   assert.deepEqual(bare(0), newAirspy(), "the new dongle: not the Roof's Airspy");
   kind(1, "airspy");

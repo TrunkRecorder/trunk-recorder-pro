@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An edit in Setup lands on what you picked, though another browser changed the list meanwhile** (#498): channels
+  ticked in **Move channels** and where they go, the system a scan's result is added to, and what a "Remove?" was asked
+  about (a source, a site, all of a system's channels, joining two systems). Before, one added or removed above it
+  elsewhere could shift the edit to its neighbour. What's gone by then is left out.
+- An open card in Setup stays its own system's or source's when another browser adds or removes one before it.
+
 ## [0.8.5] — 2026-12-26
 
 Three things for plugins' settings, which the Radio2Text plugin uses: a code to match is shown large in a box of its

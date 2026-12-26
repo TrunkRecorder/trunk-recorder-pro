@@ -5,8 +5,11 @@
 // leaving part way keeps what was done. Experienced users skip it.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { heldIn, placeOf } from "./cards.ts";
 import { detectRadios, pickable, siteNumber, deviceId, DRIVER_KINDS, type DriverKind, enabledChannels, hasBiasT, needsDriver, formatMhz, importTrunkRecorderConfig, kindLabel, numberSource, numberSystems, receiverOf, resolvedCenters, newSystem, parseFreqList, placeSources, reaches, sameSignal, SOURCE_KINDS, sourceKey, startProblem, trConfigFiles, uniqueShortName, usableHalfWidth, type ImportTodo, type Os, foundRadio, onNetwork, desktopOnly, radioInUse, radiosOf } from "./config.ts";
 import {
+  snapshot,
+  systemCard,
   can,
   applySurvey,
   addFoundSite,
@@ -88,7 +91,8 @@ const STEPS: { id: Step; label: string }[] = [
 
 /** The system the guide added, and what listening to it showed. */
 interface Found {
-  system: number;
+  /** Its card key (cards.ts). */
+  system: string;
   /** The source that scanned. */
   source: number;
   sug: SurveySuggestion | null;
@@ -115,7 +119,8 @@ export function SetupGuide(props: { mode: "start" | "import"; onClose: () => voi
     remember(how);
     props.onClose();
   };
-  const sys = found && c ? c.systems[found.system] : undefined;
+  const at = found && c ? placeOf(c.systems, found.system) : -1;
+  const sys = c?.systems[at];
   // The page behind doesn't scroll under the guide.
   useEffect(() => {
     const was = document.body.style.overflow;
@@ -158,11 +163,11 @@ export function SetupGuide(props: { mode: "start" | "import"; onClose: () => voi
         ) : step === "coverage" ? (
           <CoverageStep c={c} found={found} onNext={next} onBack={back} />
         ) : step === "name" && sys ? (
-          <NameStep c={c} sys={sys} index={found!.system} onNext={next} onBack={back} />
+          <NameStep c={c} sys={sys} index={at} onNext={next} onBack={back} />
         ) : step === "storage" ? (
           <StorageStep s={s} c={c} defaultDir={defaultDir.current} onNext={next} onBack={back} />
         ) : step === "talkgroups" && sys ? (
-          <TalkgroupsStep sys={sys} index={found!.system} onNext={next} onBack={back} />
+          <TalkgroupsStep sys={sys} index={at} onNext={next} onBack={back} />
         ) : step === "done" ? (
           <DoneStep s={s} c={c} sys={sys} onStart={() => (leave("done"), start())} onClose={() => leave("done")} />
         ) : (
@@ -716,25 +721,25 @@ export function ScanStep(props: { s: AppState; c: Config; found: Found | null; o
   const lookup = s.surveyLicenses;
   const licensedOn = (freqs: number[]) => (lookup?.stage === "done" ? licensees(lookup.results, freqs)[0] : undefined);
   // Re-scanning after adding one replaces it rather than adding a second.
-  const target = found ? found.system : ("new" as const);
+  const had = found ? placeOf(c.systems, found.system) : -1;
+  const target = had < 0 ? ("new" as const) : had;
 
   const useIt = (sug: SurveySuggestion, m: SurveyMonitor) => {
-    const system = target === "new" ? c.systems.length : target;
-    applySurvey(sv.stage === "idle" ? source : (sv.source ?? source), sug, target === "new" ? "new" : { system: target, site: 0 });
+    const { card: system } = applySurvey(sv.stage === "idle" ? source : (sv.source ?? source), sug, target === "new" ? "new" : { system: target, site: 0 });
     stopSurvey();
     props.onFound({ system, source: sv.stage === "idle" ? source : (sv.source ?? source), sug, voice: m.voice });
   };
   const useDmr = (cand: SurveyCandidate) => {
     const { at } = addFoundSite({ type: "dmr", signals: [{ ...cand, freqHz: onChannel(cand) }], identity: cand.identity });
     stopSurvey();
-    if (at) props.onFound({ system: at.system, source, sug: null, voice: [] });
+    if (at) props.onFound({ system: systemCard(snapshot().config!, at.system), source, sug: null, voice: [] });
   };
 
   if (manual) return <ManualSystem c={c} target={target} onDone={(system) => props.onFound({ system, source, sug: null, voice: [] })} onBack={() => setManual(false)} />;
 
   // Came back after adding one.
-  if (found && sv.stage === "idle" && c.systems[found.system]) {
-    const sys = c.systems[found.system];
+  if (sv.stage === "idle" && c.systems[had]) {
+    const sys = c.systems[had];
     return (
       <section className="ob-step">
         <Head art={<ArtDone />} title="System added" lead={<b>{sys.name || sys.shortName}</b>} />
@@ -1001,18 +1006,20 @@ function Check(props: { ok: boolean; title: string; children: React.ReactNode })
 }
 
 /** A control channel typed in: the system made from it. */
-function ManualSystem(props: { c: Config; target: number | "new"; onDone: (system: number) => void; onBack: () => void }) {
+function ManualSystem(props: { c: Config; target: number | "new"; onDone: (system: string) => void; onBack: () => void }) {
   const [text, setText] = useState("");
   const [type, setType] = useState<System["type"]>("p25");
   const ccs = parseFreqList(text);
   const add = () => {
-    const system = props.target === "new" ? props.c.systems.length : props.target;
+    let card = "";
     updateConfig((x) => {
       const sys = newSystem(x, { controlChannelsHz: ccs, type });
-      if (props.target === "new") x.systems.push(sys);
-      else x.systems[props.target] = { ...sys, shortName: x.systems[props.target].shortName, name: x.systems[props.target].name };
+      const at = props.target === "new" ? x.systems.length : props.target;
+      const was = x.systems[at];
+      x.systems[at] = was ? { ...sys, shortName: was.shortName, name: was.name } : sys;
+      card = systemCard(x, at);
     });
-    props.onDone(system);
+    props.onDone(card);
   };
   return (
     <section className="ob-step">
@@ -1049,7 +1056,7 @@ interface Chan {
 
 function CoverageStep(props: { c: Config; found: Found | null; onNext: () => void; onBack: () => void }) {
   const { c, found } = props;
-  const sys = found ? c.systems[found.system] : undefined;
+  const sys = found ? heldIn(c.systems, found.system) : undefined;
   const ccs = sys?.sites.flatMap((x) => x.controlChannelsHz) ?? [];
   const voice: Chan[] = useMemo(() => {
     if (found?.voice.length) return found.voice.map((v) => ({ hz: v.freqHz, weight: Math.max(1, v.grants) }));

@@ -35,7 +35,7 @@ export function choose<T>(card: string, choice: Choice, from: string, own: T, to
   return back === undefined ? undefined : (structuredClone(back) as T);
 }
 
-/** After an edit (`c` as edited): what was set aside for entries no longer in it goes with them (one removed, or replaced by an import or the setup guide), as one put in its place may get its card key. */
+/** After an edit (`c` as edited): what was set aside for entries no longer in it goes with them (one removed, or replaced by an import or the setup guide). */
 export function forgetGone(c: Config): void {
   if (!aside.size) return;
   const here = cardsIn(c);

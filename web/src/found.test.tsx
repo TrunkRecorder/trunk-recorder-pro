@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { MoveChannels } from "./ChannelsTo.tsx";
 import { defaultConfig, newAirspy, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
-import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, moveChannels, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
+import { bare, chanKey } from "./cards.ts";
+import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, moveChannels, newFound, siteHome, snapshot, start, systemCard, transport, updateConfig } from "./controller.ts";
 import { foundCsv, FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
 import { channelHome, channelHz, fccKey, ownerOf, signalSystem, systemLacks } from "./rules.ts";
@@ -31,6 +32,15 @@ function connect(c: Config, signals: FoundSignal[], heard: Record<string, HeardC
   return text(renderToString(<FoundPanel c={snapshot().config!} onSetUp={() => {}} />));
 }
 const config = () => snapshot().config!;
+/** What conventional system `k`, and its row `i`, are held by (cards.ts). */
+const conv = (k: number) => systemCard(config(), { conv: k });
+const rowCard = (k: number, i: number) => chanKey(config().conventional[k], config().conventional[k].channels[i], i);
+/** Another browser's edit: the recorder's copy of the config, changed by `fn`. */
+function elsewhere(fn: (c: Config) => void): void {
+  const c = bare(config());
+  fn(c);
+  transport.onMessage({ type: "config", config: c, version: ++version });
+}
 /** Added as its row's button does: a control channel with those of its site among `all`. */
 const addFound = (f: FoundSignal, all: FoundSignal[] = [f]) => {
   const site = foundSites(all).find((x) => x.signals.includes(f));
@@ -65,7 +75,7 @@ test("a conventional channel is added with no code, so everyone on it is recorde
   assert.match(html, /RAN 5 ×42.*RAN 7 ×7/);
   assert.match(connect(c, [f]), /RAN 5/);
   // (Not into the one read from a linked file.)
-  assert.equal(addFound(f), "county");
+  assert.equal(addFound(f), conv(1));
   assert.deepEqual(config().conventional[1].channels.map((x) => [x.freqHz, x.mode, x.code ?? ""]), [[155_752_500, "nxdn96", ""]]);
 });
 
@@ -81,7 +91,7 @@ test("a channel found goes to the system it fits, a new one when none does, and 
   assert.match(html, /Add to a new system\] \[Ignore\] 452\.5/);
   assert.match(html, /Add to Automatic: by frequency New system low/, "or either, said");
   assert.equal(startProblem(config()), null);
-  assert.deepEqual([443.5, 452.5, 451.5].map((x) => addFoundChannel(at(x))), ["low", "conv", "conv"]);
+  assert.deepEqual([443.5, 452.5, 451.5].map((x) => addFoundChannel(at(x))), [conv(0), conv(1), conv(1)]);
   // One radio can't take both: the new one waits, switched off, and says so.
   assert.deepEqual(channels(), [["low", true, [442.1, 443.5]], ["conv", false, [452.5, 451.5]]]);
   assert.equal(startProblem(config()), null);
@@ -91,12 +101,12 @@ test("a channel found goes to the system it fits, a new one when none does, and 
 test("a channel found goes to the system asked for: one there is, or a new one", () => {
   const c = { ...defaultConfig(), sources: [airspy(), airspy()], conventional: ["a", "b"].map((shortName, i) => normalizeConventional({ shortName, channels: [row(442.1 + i)] })) };
   connect(c, []);
-  assert.equal(addFoundChannel(at(442.2), 1), "b");
-  assert.equal(addFoundChannel(at(442.3), "new"), "conv");
+  assert.equal(addFoundChannel(at(442.2), conv(1)), conv(1));
+  assert.equal(addFoundChannel(at(442.3), "new"), conv(2));
   assert.deepEqual(channels(), [["a", true, [442.1]], ["b", true, [443.1, 442.2]], ["conv", true, [442.3]]]);
   // One too far for the radios, asked for all the same: added, with what Start now says.
   connect({ ...c, sources: [airspy()] }, []);
-  addFoundChannel(at(452.5), 0);
+  addFoundChannel(at(452.5), conv(0));
   assert.match(snapshot().notice ?? "", /to a\. a: channels outside .*too far apart/);
 });
 
@@ -106,7 +116,7 @@ test("channels moved keep all they had, with those on their frequency and their 
   const rows = [row(442.1), row(450.5, { code: "100.0", name: "Fire", talkgroup: 9 }), row(450.5, { code: "123.0" })];
   connect({ ...defaultConfig(), sources: [airspy()], conventional: [normalizeConventional({ ...old, channels: rows })] }, []);
   assert.match(startProblem(config()) ?? "", /^conv: channels outside .*move some to another system/);
-  moveChannels(0, [1], channelHome(config(), [rows[1]], 0));
+  moveChannels(conv(0), [rowCard(0, 1)]);
   assert.deepEqual(channels(), [["conv", true, [442.1]], ["conv2", false, [450.5, 450.5]]]);
   const [from, to] = config().conventional;
   assert.deepEqual(to.channels.map(({ code, name, talkgroup }) => ({ code, name, talkgroup })), rows.slice(1).map(({ code, name, talkgroup }) => ({ code, name, talkgroup })));
@@ -114,9 +124,29 @@ test("channels moved keep all they had, with those on their frequency and their 
   assert.deepEqual([Object.keys(from.fcc!), Object.keys(to.fcc!)], [[fccKey(442.1e6)], [fccKey(450.5e6)]]);
   assert.equal(startProblem(config()), null);
   // And back, to one there is.
-  moveChannels(1, [0, 1], 0);
+  moveChannels(conv(1), [rowCard(1, 0), rowCard(1, 1)], conv(0));
   assert.deepEqual(channels(), [["conv", true, [442.1, 450.5, 450.5]], ["conv2", false, []]]);
   assert.equal(to.fcc && config().conventional[1].fcc, undefined);
+});
+
+test("channels ticked to move, and where to, stay the ones picked as another browser changes the lists (#498)", () => {
+  const list = (shortName: string, ...mhz: number[]) => normalizeConventional({ shortName, channels: mhz.map((x) => row(x)) });
+  connect({ ...defaultConfig(), sources: [airspy()], conventional: [list("from", 442.1, 442.2, 442.3, 442.4), list("other", 443.1), list("to", 443.2)] }, []);
+  const [from, ticked, to] = [conv(0), [rowCard(0, 2)], conv(2)];
+  elsewhere((c) => void (c.conventional[0].channels.shift(), c.conventional.splice(1, 1)));
+  moveChannels(from, ticked, to);
+  assert.deepEqual(channels(), [["from", true, [442.2, 442.4]], ["to", true, [443.2, 442.3]]]);
+  assert.match(snapshot().notice ?? "", /^Moved 1 channel to to\./);
+  // The row ticked is gone, and another added in its place: nothing moves.
+  connect({ ...defaultConfig(), sources: [airspy()], conventional: [list("from", 442.1, 442.2, 442.3), list("to", 443.2)] }, []);
+  const gone = [rowCard(0, 1)];
+  const at = conv(0);
+  elsewhere((c) => void c.conventional[0].channels.splice(1, 1));
+  elsewhere((c) => void c.conventional[0].channels.splice(1, 0, row(442.9)));
+  rowCard(0, 1);
+  const was = channels();
+  moveChannels(at, gone, conv(1));
+  assert.deepEqual(channels(), was);
 });
 
 test("moving channels: those too far apart are ticked, a frequency's rows as one, and where they go is said", () => {
@@ -125,7 +155,7 @@ test("moving channels: those too far apart are ticked, a frequency's rows as one
   const html = renderToString(<MoveChannels c={config()} k={0} onClose={() => {}} />);
   assert.deepEqual([...html.matchAll(/type="checkbox"( checked="")?/g)].map((m) => !!m[1]), [false, false, true]);
   assert.match(text(html), /450\.5\S* Fire, Rest .*Automatic: high New system high/);
-  const one = renderToString(<MoveChannels c={config()} k={0} start={0} onClose={() => {}} />);
+  const one = renderToString(<MoveChannels c={config()} k={0} start={rowCard(0, 0)} onClose={() => {}} />);
   assert.deepEqual([...one.matchAll(/type="checkbox"( checked="")?/g)].map((m) => !!m[1]), [true, false, false]);
   assert.match(text(one), /high · too far apart for the radios/);
 });

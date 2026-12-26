@@ -8,7 +8,7 @@ import { received, tell } from "./frame.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
-import { CARD } from "./cards.ts";
+import { CARD, conventionalHeld, convKey, heldIn, placeOf, sysKey } from "./cards.ts";
 import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetFixedPlan, startProblem, systemLacks, type ChannelsTo } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
@@ -1490,13 +1490,17 @@ export function setChannelFile(index: number, path: string): void {
   transport.send({ type: "channelFile", index, path });
 }
 
-/** A system: a trunked one by its place in `systems`, or conventional system `conv`. */
+/** A system: a trunked one by its place in `systems`, or conventional system `conv`. Only for the config it was read from: held on to (over a question, an answer awaited), it's its card key (cards.ts), from `systemCard`. */
 export type SystemRef = number | { conv: number };
 
-/** The system a ref names. */
-export function systemAt(c: Config, at: SystemRef): System | Conventional | undefined {
+/** The system a ref names, or the one held by its card key, wherever it is now (undefined: gone). */
+export function systemAt(c: Config, at: SystemRef | string): System | Conventional | undefined {
+  if (typeof at === "string") return heldIn(c.systems, at) ?? heldIn(c.conventional, at);
   return typeof at === "number" ? c.systems[at] : c.conventional[at.conv];
 }
+
+/** The card key to hold on to system `at` by. */
+export const systemCard = (c: Config, at: SystemRef): string => (typeof at === "number" ? sysKey(c.systems[at], at, c.systems) : convKey(c.conventional[at.conv], at.conv, c.conventional));
 
 /** The configured system with short name `name` (trunked or conventional), and where it is: the one lookup by name. */
 export function systemNamed(c: Config | null | undefined, name: string): { sys: System | Conventional; at: SystemRef } | null {
@@ -2218,13 +2222,10 @@ export function nameCallSigns(fcc: FccLicenses, holders: CallSignHolder[]): numb
   return n;
 }
 
-/** A system's or a conventional system's licenses, by its place in the config. */
-export type FccTarget = { kind: "system" | "conventional"; index: number };
-
 /** Change a system's FCC licenses with `f` (absent again when it leaves none). */
-export function editFcc(target: FccTarget, f: (fcc: FccLicenses) => void): void {
+export function editFcc(at: SystemRef | string, f: (fcc: FccLicenses) => void): void {
   updateConfig((c) => {
-    const x = target.kind === "system" ? c.systems[target.index] : c.conventional[target.index];
+    const x = systemAt(c, at);
     if (!x) return;
     const fcc = { ...(x.fcc ?? {}) };
     f(fcc);
@@ -2263,6 +2264,8 @@ export function siteFrequencies(sites: Site[]): LicenseSignal[] {
 export interface SurveyApplied {
   /** What it went into: "dcfd", or "dcfd-1-3, a site of dcfd". */
   system: string;
+  /** Its card key. */
+  card: string;
   /** The source's centre moved to cover it (false: other systems rely on where it is). */
   centered: boolean;
 }
@@ -2323,7 +2326,7 @@ const siteLabel = (sys: System, site: Site) => (sys.sites.length > 1 ? `${siteNa
  * and its centre — unless another site is covered only where that source is now.
  */
 export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarget): SurveyApplied {
-  let applied: SurveyApplied = { system: "", centered: false };
+  let applied: SurveyApplied = { system: "", card: "", centered: false };
   updateConfig((c) => {
     const expect: SiteIdentity = { ...sug.identity };
     const b = sug.type === "smartnet" ? sug.bandplan : null;
@@ -2372,7 +2375,7 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
         centered = true;
       }
     }
-    applied = { system: siteLabel(sys, site), centered };
+    applied = { system: siteLabel(sys, site), card: systemCard(c, c.systems.indexOf(sys)), centered };
   });
   return applied;
 }
@@ -2512,37 +2515,41 @@ function putChannels(c: Config, rows: Channel[], to: ChannelsTo, like?: Conventi
   return conv;
 }
 
-/** Channels put in a system (`edit`: which one), and a line saying so: `what`, where, and what now keeps them from being recorded. */
-function channelsPut(what: string, edit: (c: Config) => Conventional): string {
+/** Channels put in a system (`edit`: which one; undefined: there were none to put), and a line saying so: `what`, where, and what now keeps them from being recorded. Its card key. */
+function channelsPut(what: () => string, edit: (c: Config) => Conventional | undefined): string | undefined {
   const before = state.config && startProblem(state.config);
   let conv: Conventional | undefined;
   updateConfig((c) => void (conv = edit(c)));
-  if (!conv) return "";
+  if (!conv) return undefined;
   const now = startProblem(state.config!);
   const but = !conv.enabled ? "Its Record is off." : now !== before ? now : null;
-  setNotice([`${what} to ${conv.shortName}.`, but].filter(Boolean).join(" "));
-  return conv.shortName;
+  setNotice([`${what()} to ${conv.shortName}.`, but].filter(Boolean).join(" "));
+  return convKey(conv, state.config!.conventional.indexOf(conv), state.config!.conventional);
 }
 
-/** Add a signal found that isn't a site's control channel to conventional system `to` (left out: the one it belongs in). The system's short name. */
-export function addFoundChannel(f: SignalReading, to?: ChannelsTo): string {
+/** Add a signal found that isn't a site's control channel to conventional system `to` (its card key, or "new"; left out, or gone: the one it belongs in). The system's card key. */
+export function addFoundChannel(f: SignalReading, to?: string): string | undefined {
   const row = foundChannel(f);
-  return channelsPut(`Added ${formatMhz(row.freqHz)} MHz`, (c) => putChannels(c, [row], to ?? channelHome(c, [row])));
+  return channelsPut(() => `Added ${formatMhz(row.freqHz)} MHz`, (c) => putChannels(c, [row], conventionalHeld(c, to) ?? channelHome(c, [row])));
 }
 
 /** The rows of `all` that move with `rows`: every one on their frequencies (a frequency belongs to one system). */
 export const withShared = (all: Channel[], rows: Channel[]): Channel[] => all.filter((x) => rows.some((y) => sameChannel(x, y)));
 
-/** Move conventional system `from`'s rows at `places`, and those sharing their frequencies, to system `to`: as they are, with their frequencies' licenses. */
-export function moveChannels(from: number, places: number[], to: ChannelsTo): void {
-  const n = new Set(places).size;
-  channelsPut(`Moved ${n} channel${n === 1 ? "" : "s"}`, (c) => {
-    const old = c.conventional[from];
-    const rows = withShared(old.channels, places.map((i) => old.channels[i]));
+/** Move conventional system `from`'s rows `picked`, and those sharing their frequencies, to system `to` (left out, or gone: the one they belong in), all by card key: as they are, with their frequencies' licenses. Those gone since aren't moved. */
+export function moveChannels(from: string, picked: string[], to?: string): void {
+  let n = 0;
+  channelsPut(() => `Moved ${n} channel${n === 1 ? "" : "s"}`, (c) => {
+    const k = placeOf(c.conventional, from);
+    const old = c.conventional[k];
+    const rows = old ? withShared(old.channels, picked.flatMap((x) => heldIn(old.channels, x) ?? [])) : [];
+    if (!rows.length) return undefined;
+    n = rows.length;
+    const at = conventionalHeld(c, to) ?? channelHome(c, rows, k);
     old.channels = old.channels.filter((x) => !rows.includes(x));
     // (A row's card key is its old table's.)
     for (const x of rows) delete (x as unknown as Record<string, unknown>)[CARD];
-    const conv = putChannels(c, rows, to, old);
+    const conv = putChannels(c, rows, at, old);
     const licenses = Object.entries(old.fcc ?? {}).filter(([key]) => rows.some((x) => x.freqHz > 0 && fccKey(x.freqHz) === key));
     if (licenses.length) {
       conv.fcc = { ...Object.fromEntries(licenses), ...conv.fcc };
