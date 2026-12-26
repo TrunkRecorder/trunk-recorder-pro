@@ -11,6 +11,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   (`"x-callout"` on a read-only setting). For a code to match against another screen, as when connecting to a service.
 - **A plugin's button can be greyed while it doesn't apply** (`"x-enabled-when"` on an `x-actions` button): a Connect
   button once the plugin is connected.
+- **Plugins are told what the recorder is called** (`hello.host.recorder`; SDK 0.26.2): its **Recorder name** in Setup,
+  else its computer's name. A plugin that connects the recorder to a service can show it there under the name you know.
 
 ## [0.8.4] — 2026-12-25
 

@@ -79,7 +79,7 @@ The first message is always `hello`, once.
 {
   "type": "hello",
   "api": 2,
-  "host": { "name": "trunk-pro", "version": "0.5.0" },
+  "host": { "name": "trunk-pro", "version": "0.5.0", "recorder": "Shack" },
   "config": { "server": "https://api.openmhz.com" },
   "systems": [
     { "index": 0, "id": 1, "short_name": "county", "kind": "p25", "name": "County Public Safety",
@@ -105,7 +105,7 @@ The first message is always `hello`, once.
 | Field | |
 |---|---|
 | `api` | The recorder's protocol version |
-| `host` | The recorder's `name` and `version` |
+| `host` | The recorder's `name` and `version`, and what its user calls it (`recorder`: Setup's **Recorder name**, else its computer's name; SDK 0.26.2), for telling a service which recorder this is. Not sent by a recorder before 0.8.5 or by `trunk-pro plugin run` |
 | `config` | The settings of this copy of the plugin, as the user entered them; `null` when there are none |
 | `systems` | The systems calls can come from, conventional ones included, but not those the user turned the plugin off for: nothing about those is sent |
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
