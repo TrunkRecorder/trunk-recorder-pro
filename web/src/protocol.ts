@@ -2041,6 +2041,8 @@ export interface PluginSchema {
   "x-fixed"?: boolean;
   /** A read-only web address: its open button's label ("Open" when not given). */
   "x-open"?: string;
+  /** A read-only value shown large in a box of its own, with a copy button: one to find at a glance and read off (a code to match). */
+  "x-callout"?: boolean;
   "x-multiline"?: boolean;
   minimum?: number;
   maximum?: number;

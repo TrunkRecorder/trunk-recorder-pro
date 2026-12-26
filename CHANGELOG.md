@@ -5,6 +5,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **A plugin can make a value it fills in stand out** in its settings: large, in a box of its own, with a copy button
+  (`"x-callout"` on a read-only setting). For a code to match against another screen, as when connecting to a service.
+
 ## [0.8.4] — 2026-12-25
 
 A channel added from **Discovered** goes to a conventional system your radios can record it in, and channels can be moved

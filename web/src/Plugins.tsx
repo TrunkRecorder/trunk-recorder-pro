@@ -162,6 +162,16 @@ function ReadOnlyLink(props: { url: string; open?: string }) {
   );
 }
 
+/** A read-only value to find at a glance and read off (`x-callout`): a code to match against another screen, say. */
+function ReadOnlyCallout(props: { text: string }) {
+  return (
+    <span className="readonly-callout">
+      <code aria-label={[...props.text].join(" ")}>{props.text}</code>
+      <CopyButton text={props.text} />
+    </span>
+  );
+}
+
 /** An object's buttons (`x-actions`): each sends the plugin the object as it is now, and shows how it went (the plugin's answer, to this browser). */
 function ActionButtons(props: { schema: PluginSchema | undefined; value: unknown }) {
   const root = useContext(FormRoot);
@@ -385,7 +395,13 @@ function SchemaField(props: { name: string; schema: PluginSchema; value: unknown
     return (
       <div className="field">
         <span className="field-label">{label}</span>
-        {known && f.format === "uri" && isUrl(known) ? <ReadOnlyLink url={known} open={f["x-open"]} /> : <span className={known ? "" : "muted"}>{known ?? "Not known yet"}</span>}
+        {known && f.format === "uri" && isUrl(known) ? (
+          <ReadOnlyLink url={known} open={f["x-open"]} />
+        ) : known && f["x-callout"] ? (
+          <ReadOnlyCallout text={known} />
+        ) : (
+          <span className={known ? "" : "muted"}>{known ?? "Not known yet"}</span>
+        )}
         {hint && <span className="field-hint">{hint}</span>}
       </div>
     );

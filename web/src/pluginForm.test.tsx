@@ -19,9 +19,11 @@ test("plugin form: a slider in its steps, and read-only fields the plugin fills 
       serverName: { type: "string", title: "Server", readOnly: true },
       invite: { type: "string", title: "Invite", format: "uri", readOnly: true, "x-open": "Invite the bot" },
       channel: { type: "string", title: "Channel", readOnly: true },
+      code: { type: "string", title: "Code", readOnly: true, "x-callout": true },
+      later: { type: "string", title: "Later", readOnly: true, "x-callout": true },
     },
   };
-  const html = renderToString(<SchemaFields schema={schema} values={{ gainDb: 3, serverName: "LolWut", invite: "https://example.com/invite" }} onChange={() => {}} id="p" />);
+  const html = renderToString(<SchemaFields schema={schema} values={{ gainDb: 3, serverName: "LolWut", invite: "https://example.com/invite", code: "k3v9x2ma" }} onChange={() => {}} id="p" />);
   assert.match(html, /<input[^>]*type="range"[^>]*min="-12"[^>]*max="12"[^>]*step="0.5"[^>]*value="3"/, html);
   const page = text(html);
   assert.match(page, /Gain \+3\.0/, "its value beside it, signed when the range is");
@@ -29,6 +31,10 @@ test("plugin form: a slider in its steps, and read-only fields the plugin fills 
   assert.doesNotMatch(html, /<input[^>]*value="LolWut"/, "shown, not an input");
   assert.match(page, /Invite Invite the bot ↗ https:\/\/example\.com\/invite Copy/);
   assert.match(page, /Channel Not known yet/);
+  assert.match(html, /class="readonly-callout"><code aria-label="k 3 v 9 x 2 m a">k3v9x2ma<\/code>/, "a callout: in a box of its own, read out letter by letter");
+  assert.match(page, /Code k3v9x2ma Copy/);
+  assert.match(page, /Later Not known yet/, "no box around nothing");
+  assert.equal(html.match(/readonly-callout/g)?.length, 1);
 });
 
 test("plugin form: a secret set above isn't in the placeholder, which a password box shows as it is", () => {
