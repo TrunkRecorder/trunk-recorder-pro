@@ -1280,7 +1280,7 @@ calls have none.
 
 ```json
 {"type":"voice","chunk":{"call_id":42,"system":0,"system_id":3,"short_name":"dcfd","talkgroup":101,"unit":1234,"unit_name":"E1","decrypted":false,
- "frames":[{"codec":"imbe","bits":"a1b2c3d4e5f60718293a4b","e0":0,"errs":2,"erased":false,"kind":"voice"}]}}
+ "frames":[{"codec":"imbe","bits":"a1b2c3d4e5f60718293a4b","e0":0,"errs":2,"erased":false,"kind":"voice","lost":0}]}}
 ```
 
 Each frame (`VoiceFrame`, a line of the `voice.frames` signal tap's sidecar too) is 20 ms
@@ -1288,8 +1288,10 @@ Each frame (`VoiceFrame`, a line of the `voice.frames` signal tap's sidecar too)
 P25 Phase 2, DMR, NXDN, 49 bits; `acelp`: TETRA, 137 bits), its information `bits` after FEC as hex
 (MSB first, the last byte zero-padded), the bit errors corrected (`errs`,
 and IMBE's `e0`), `erased` when it was lost, what the vocoder made of it
-(`kind`: `voice`, `repeat`, `muted`, `erasure`, `tone`) and an AMBE+2 frame's
-`tone`. The talker is on each chunk, so a change of talker shows as the
+(`kind`: `voice`, `repeat`, `muted`, `erasure`, `tone`), an AMBE+2 frame's
+`tone`, and for P25 `lost`: how many frames sent just before it never arrived
+(a fade), so are in neither the audio nor the frames. 0 is none known to be
+missing; left out, it isn't known ([how it's worked out](../developer/plugins/events.md#voice)). The talker is on each chunk, so a change of talker shows as the
 next chunk's `unit`.
 
 ## Recorded calls

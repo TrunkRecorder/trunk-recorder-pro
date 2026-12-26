@@ -1061,11 +1061,12 @@ fn a_key_container_is_unlocked_and_locked_from_the_interface() {
 }
 
 /// An interface listening with `voice` is sent the `voice` plugin topic's
-/// chunk as it is, in a message protocol.ts declares.
+/// chunk as it is, in a message protocol.ts declares: every field a frame can have
+/// (a new one is given a value here, not None, or it goes unchecked).
 #[test]
 fn live_voice_is_the_plugin_topics_chunk() {
-    use trunk_recorder_plugin::{Codec, FrameKind, HostMessage, VoiceFrame};
-    let frame = |codec: Codec, kind| VoiceFrame { codec, bits: (0..codec.bits()).map(|i| (i % 3 == 0) as u8).collect(), e0: 1, errs: 2, erased: false, kind, tone: None, lost: None, air: None };
+    use trunk_recorder_plugin::{AirBits, Codec, FrameKind, HostMessage, VoiceFrame};
+    let frame = |codec: Codec, kind| VoiceFrame { codec, bits: (0..codec.bits()).map(|i| (i % 3 == 0) as u8).collect(), e0: 1, errs: 2, erased: false, kind, tone: Some((5, 20)), lost: Some(9), air: Some(AirBits::default()) };
     let audio = trunk_core::trunk::LiveAudio { call_id: 7, system: 0, talkgroup: 101, unit: 1234, samples: vec![0.0; 160], frames: vec![frame(Codec::Imbe, FrameKind::Voice), frame(Codec::Imbe, FrameKind::Repeat)], decrypted: false };
     let chunk = trunk_app::session::voice_chunk(1, "dcfd", "E1", &audio).unwrap();
     let msg = ToClient::Voice { chunk: chunk.clone() }.to_value();
@@ -1073,9 +1074,11 @@ fn live_voice_is_the_plugin_topics_chunk() {
     let mut plugin = serde_json::to_value(HostMessage::Voice(chunk)).unwrap();
     plugin.as_object_mut().unwrap().remove("type");
     assert_eq!(msg["chunk"], plugin);
-    assert_eq!(msg["chunk"]["frames"][1]["kind"], "repeat");
-    let tone = trunk_core::trunk::LiveAudio { frames: vec![VoiceFrame { tone: Some((5, 20)), ..frame(Codec::Ambe, FrameKind::Tone) }], ..audio.clone() };
-    check("FromRecorder", &ToClient::Voice { chunk: trunk_app::session::voice_chunk(1, "dcfd", "", &tone).unwrap() }.to_value()).unwrap();
+    let sent = &msg["chunk"]["frames"][1];
+    assert_eq!((&sent["kind"], &sent["tone"], &sent["lost"]), (&json!("repeat"), &json!([5, 20]), &json!(9)));
+    assert!(sent["air"].is_null(), "a call's frames file alone has it");
+    let bare = trunk_core::trunk::LiveAudio { frames: vec![VoiceFrame { tone: None, lost: None, ..frame(Codec::Ambe, FrameKind::Voice) }], ..audio.clone() };
+    check("FromRecorder", &ToClient::Voice { chunk: trunk_app::session::voice_chunk(1, "dcfd", "", &bare).unwrap() }.to_value()).unwrap();
     assert!(trunk_app::session::voice_chunk(1, "dcfd", "", &trunk_core::trunk::LiveAudio { frames: vec![], ..audio }).is_none(), "analog: none");
 }
 

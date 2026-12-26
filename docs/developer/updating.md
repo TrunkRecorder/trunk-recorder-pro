@@ -22,6 +22,12 @@ three times as big. The `voice` topic doesn't have it. Code that builds a `Voice
 
 **A call's record says what made its audio**: `vocoder` ([call JSON](../guides/recordings.md)). In the SDK it's `CallRecord::vocoder`.
 
+### Interfaces and apps
+
+**A P25 voice frame says how many before it never arrived**: `lost`, in the `voice` message's frames
+([Vocoder frames](../api/README.md#vocoder-frames)). Nothing to change, unless you check messages against the schema:
+0.8.6's own `protocol.ts` and `/api/schema` leave it out, so take a later one, or allow for it. Absent isn't 0: it means the recorder doesn't know.
+
 ## Recorder 0.8.5 (SDK 0.26.2)
 
 ### Plugins

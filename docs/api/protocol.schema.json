@@ -15572,6 +15572,10 @@
           "minItems": 2,
           "maxItems": 2,
           "description": "AMBE+2: the tone played for it, [ID, level]."
+        },
+        "lost": {
+          "type": "number",
+          "description": "P25: frames sent just before this one that never arrived, so are in neither the audio nor the frames (0: none are known to be missing). Absent: not known."
         }
       },
       "required": [

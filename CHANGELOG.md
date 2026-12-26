@@ -10,6 +10,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
 
+### Fixed
+
+- **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
+  `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
+
 ## [0.8.6] — 2026-12-26
 
 Radios that share a name can be told apart: hover one for its ID, or turn on **Radio IDs**. Two fixes keep an edit in

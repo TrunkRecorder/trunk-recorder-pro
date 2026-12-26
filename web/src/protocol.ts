@@ -1451,6 +1451,9 @@ export interface VoiceFrame {
   kind: "voice" | "repeat" | "muted" | "erasure" | "tone";
   /** AMBE+2: the tone played for it, [ID, level]. */
   tone?: [number, number];
+  /** P25: frames sent just before this one that never arrived, so are in neither the audio nor the frames
+   *  (0: none are known to be missing). Absent: not known. */
+  lost?: number;
 }
 
 /** A digital call's live voice as vocoder frames: the `voice` plugin topic's chunk, as it is. */
