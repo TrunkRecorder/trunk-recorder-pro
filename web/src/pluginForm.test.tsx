@@ -37,6 +37,15 @@ test("plugin form: a slider in its steps, and read-only fields the plugin fills 
   assert.equal(html.match(/readonly-callout/g)?.length, 1);
 });
 
+test("plugin form: a button is greyed while its x-enabled-when doesn't hold", async () => {
+  const { pressable } = await import("./pluginForm.ts");
+  const schema: PluginSchema = { type: "object", properties: { connection: { type: "string", default: "", readOnly: true } } };
+  const connect = { id: "connect", label: "Connect", "x-enabled-when": { connection: "" } };
+  assert.equal(pressable(schema, {}, connect), true, "not set counts as its default");
+  assert.equal(pressable(schema, { connection: "Connected as Attic" }, connect), false);
+  assert.equal(pressable(schema, { connection: "Connected as Attic" }, { id: "test", label: "Test" }), true, "no condition: always");
+});
+
 test("plugin form: a secret set above isn't in the placeholder, which a password box shows as it is", () => {
   const schema: PluginSchema = { type: "object", properties: { apiKey: { type: "string", title: "API key", "x-secret": true } } };
   const inherited = renderToString(<SchemaFields schema={schema} values={{}} inherited={{ apiKey: "KEY-FROM-SYSTEM" }} onChange={() => {}} id="p" />);

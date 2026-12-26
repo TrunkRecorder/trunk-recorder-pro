@@ -7231,6 +7231,11 @@
         },
         "hint": {
           "type": "string"
+        },
+        "x-enabled-when": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "Can be pressed only while the object's fields are so (as a field's `x-enabled-when`): when not, it's shown greyed."
         }
       },
       "required": [

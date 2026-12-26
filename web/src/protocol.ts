@@ -2100,6 +2100,8 @@ export interface PluginActionDef {
   id: string;
   label: string;
   hint?: string;
+  /** Can be pressed only while the object's fields are so (as a field's `x-enabled-when`): when not, it's shown greyed. */
+  "x-enabled-when"?: Record<string, unknown>;
 }
 
 /** A button a plugin adds elsewhere (`contribute`): it adds `item` (its `{placeholders}` filled in) to the settings list `append`. */

@@ -422,7 +422,7 @@ same attribute on the struct.
 | A number with both `minimum` and `maximum` | A slider with its box to type in (in Rust, `#[schemars(range(min = 0.0, max = 60.0))]`) |
 | `"x-slider": true` | A number drawn as a slider alone, from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed), for a level like "+3"; saved once it's let go, not at each step |
 | `"x-advanced": true` | What few change: folded under **More**, below the other settings, and open by itself once one is set. A required field is never folded. In Rust, `#[schemars(extend("x-advanced" = true))]` |
-| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited |
+| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited. A button with `"x-enabled-when": {"<field>": <condition>}` (as a field's) can be pressed only while the object's fields are so, and is greyed when not: a Connect button once a field the plugin fills in says it's connected. An older recorder leaves it pressable, so the plugin still answers it |
 | `"x-required": true` | Must be filled in, as `required` on its object |
 
 On any field: `title` (the label; the key spelled out if there's none), `description` (help text

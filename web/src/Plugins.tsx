@@ -89,7 +89,7 @@ import {
   systemValues,
   type PluginSystem,
 } from "./pluginSettings.ts";
-import { applies, settable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
+import { applies, settable, pressable, editable, fillTemplate, PICK_KEYS, pickOf, picksTalkgroups, withPick, followRenames, mentions, refOptions, shownOnly, summarize, summaryValue, type KeyMemory } from "./pluginForm.ts";
 import { signalChoices, signalRef } from "./Signals.tsx";
 import { TalkgroupPicker } from "./TalkgroupPick.tsx";
 import type { Config, System, Talkgroup, InstallProgress, M4aEncoder, PluginContribution, PluginCopy, PluginInfo, PluginListing, PluginManifest, PluginSchema, PluginValues, PluginsList, SignalDef } from "./protocol.ts";
@@ -188,9 +188,11 @@ function ActionButtons(props: { schema: PluginSchema | undefined; value: unknown
     <div className="row plugin-buttons">
       {defs.map((d) => {
         const st = said[d.id];
+        // (Its answer stays beside it when it's greyed: what pressing it did.)
+        const can = pressable(props.schema, (props.value && typeof props.value === "object" ? props.value : {}) as PluginValues, d);
         return (
           <span key={d.id} className="row">
-            <button type="button" className="btn small" disabled={st?.pending} title={d.hint} onClick={() => void press(d.id)}>
+            <button type="button" className="btn small" disabled={st?.pending || !can} title={d.hint} onClick={() => void press(d.id)}>
               {d.label}
             </button>
             {st && (

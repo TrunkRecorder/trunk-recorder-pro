@@ -9,6 +9,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **A plugin can make a value it fills in stand out** in its settings: large, in a box of its own, with a copy button
   (`"x-callout"` on a read-only setting). For a code to match against another screen, as when connecting to a service.
+- **A plugin's button can be greyed while it doesn't apply** (`"x-enabled-when"` on an `x-actions` button): a Connect
+  button once the plugin is connected.
 
 ## [0.8.4] — 2026-12-25
 
