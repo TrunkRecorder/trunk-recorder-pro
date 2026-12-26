@@ -107,6 +107,7 @@ import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses,
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { FoundPanel } from "./Found.tsx";
+import { MoveChannels } from "./ChannelsTo.tsx";
 import { SurveyPanel } from "./Survey.tsx";
 import { SetupSearch } from "./SetupSearch.tsx";
 import { FccTable, IdentifyFcc } from "./Identify.tsx";
@@ -585,6 +586,7 @@ function RowEditor(props: {
   onDenoise: (db: number | undefined) => void;
   /** The system's noise reduction (Recording's denoiseDb), dB; 0: none. */
   denoiseDb: number;
+  onMove: () => void;
   onDone: () => void;
   /** Columns the table has beside the first. */
   span: number;
@@ -629,6 +631,11 @@ function RowEditor(props: {
             </fieldset>
           )}
           {denoises(ch) && <DenoiseField ch={ch} systemDb={props.denoiseDb} disabled={props.disabled} onChange={props.onDenoise} />}
+          {!props.disabled && (
+            <button className="btn ghost small" title="To another conventional system, or a new one" onClick={props.onMove}>
+              Move…
+            </button>
+          )}
           <button className="btn small" onClick={props.onDone}>
             Done
           </button>
@@ -1905,6 +1912,8 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const [pending, setPending] = useState<{ name: string; channels: Channel[]; notes: string[] } | null>(null);
   // (Asked in a dialog: whether its data in the store goes too.)
   const [removing, setRemoving] = useState(false);
+  // Moving channels to another system: from a row (its place), or the table's button ("some").
+  const [moving, setMoving] = useState<number | "some" | null>(null);
   const [filePath, setFilePath] = useState(`${conv.shortName || "conv"}-channels.csv`);
   const linked = can("service") && !!conv.channelFile;
   const [bulkMode, setBulkMode] = useState<Channel["mode"]>("fm");
@@ -2372,6 +2381,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onAutoTune={(on) => editRow(i, (x) => void (on ? (x.autoTune = true) : delete x.autoTune))}
                           onDenoise={(db) => editRow(i, (x) => void (db === undefined ? delete x.denoiseDb : (x.denoiseDb = db)))}
                           denoiseDb={denoiseDb}
+                          onMove={() => setMoving(i)}
                           onDone={() => setEditing((e) => (e.delete(rowKey(ch, i)) ? new Set(e) : e))}
                           span={multi ? 9 : 8}
                         />
@@ -2393,6 +2403,10 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
             {!linked && (
               <div className="row">
                 <span className="spacer" />
+                <button className="btn ghost small" title="To another conventional system, or a new one" onClick={() => setMoving("some")}>
+                  Move channels…
+                </button>
+                {moving !== null && <MoveChannels c={c} k={k} start={moving === "some" ? undefined : moving} onClose={() => setMoving(null)} />}
                 <button
                   className="btn ghost small danger"
                   onClick={async () => {

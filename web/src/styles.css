@@ -760,6 +760,10 @@ input.ob-picker-path:hover, input.ob-picker-path:focus { border-color: var(--lin
 #found, .set-card { scroll-margin-top: 152px; }
 @media (max-width: 900px) { #found, .set-card { scroll-margin-top: 64px; } }
 .found .heard-code:first-child { margin-left: 0; }
+/* Which conventional system channels go to (ChannelsTo.tsx), and the ones to move there. */
+.channels-to select { max-width: 100%; }
+.move-channels { margin: 0; padding: 0; list-style: none; max-height: 45vh; overflow-y: auto; }
+.move-channels .row { flex-wrap: nowrap; padding: 4px 0; cursor: pointer; }
 .tab-count.found { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .tab-todo { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: #1a1205; }
 @media (max-width: 900px) { .setup-tabs { position: static; } }

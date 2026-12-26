@@ -96,7 +96,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `x: an EDACS site needs its channel list — each LCN (1–25) and its frequency.` | Fill in the site's `lcnTableHz`; see [EDACS](configuration/systems.md#edacs) |
 | `Conventional channel … MHz is in both a and b — a frequency belongs to one conventional system.` | As it says |
 | `A conventional channel has no frequency yet.` | Fill it in or remove the row |
-| `Conventional channel(s) outside the bandwidth of every source they may be received on: … MHz — move a center frequency or disable them.` | As it says |
+| `county: channels outside the bandwidth of every source they may be received on: … MHz — …` | As it says. Too far apart for your radios: [move some to another system](guides/conventional.md#moving-channels-to-another-system) |
 | `Conventional channel … MHz: …` | Its tone, NAC, colour code or RAN can't be read (`151.5 Hz isn't a standard CTCSS tone — 151.4?`); see [Typing a code](guides/tones.md#typing-a-code) |
 | `File name format: Unknown token {x}.` (or `<system>'s file name format: …`, `A { has no closing }.`, `"con" is a name Windows reserves.`, `Starts with /…`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), a `{` with no `}`, or a name Windows can't keep or a folder that goes nowhere: the recorder checks what Setup's editor does |
 | `Conventional channel … MHz is listed with different modes …` (or sources, or bandwidths) | Rows sharing a frequency need the same mode, sources and bandwidth |

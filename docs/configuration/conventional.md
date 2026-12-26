@@ -213,7 +213,7 @@ NXDN's RAN. Carrier squelch (`CSQ`) is any. FM, AM, P25, DMR and NXDN channels a
 (D-Star, Fusion, telemetry) are left out and counted.
 
 A channel the system already has (the same frequency, code, slot and talkgroup) stays as you have it.
-New ones are added. None is renamed or removed. **Keep updated** adds new ones once a day
+New ones are added, but for those on a frequency another conventional system has. None is renamed or removed. **Keep updated** adds new ones once a day
 ([sooner after a failure](systems.md#radioreference)). While the
 channels are a [channel file](#channel-file-channelfile)'s, they aren't taken: that file is theirs.
 

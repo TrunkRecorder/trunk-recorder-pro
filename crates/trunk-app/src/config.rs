@@ -4452,26 +4452,28 @@ impl Config {
     /// may be received on). Each on its sources. The sites' groups come
     /// first, in [`Config::active_sites`]' order.
     pub fn targets(&self) -> Targets {
-        let group = |need: Vec<f64>, all: bool, more: &[f64], receive_on: &[SourceId]| Group {
-            channels: need.iter().chain(more).map(|&hz| Weighted { hz, weight: 1.0 }).collect(),
-            need,
-            all,
-            pins: self.pins(receive_on),
-        };
-        let mut groups: Vec<Group> = self
-            .active_sites()
-            .map(|(sys, s)| group(s.followed_hz(sys), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on))
-            .collect();
-        for v in self.conventional.iter().filter(|v| v.enabled) {
-            let rows: Vec<&Channel> = v.channels.iter().filter(|c| c.enabled && c.freq_hz > 0.0).collect();
-            let mut ons: Vec<&Vec<SourceId>> = rows.iter().map(|c| &c.receive_on).collect();
-            ons.sort();
-            ons.dedup();
-            for on in ons {
-                groups.push(group(rows.iter().filter(|c| &c.receive_on == on).map(|c| c.freq_hz).collect(), true, &[], on));
-            }
+        let sites = self.active_sites().map(|(sys, s)| self.group(s.followed_hz(sys), sys.kind.info().watched, &s.voice_hz(sys), &sys.receive_on));
+        Targets { groups: sites.chain(self.conventional_groups().map(|(_, g)| g)).collect() }
+    }
+
+    /// Channels to receive on the sources `receive_on`: those of `need` before the rest.
+    fn group(&self, need: Vec<f64>, all: bool, more: &[f64], receive_on: &[SourceId]) -> Group {
+        Group { channels: need.iter().chain(more).map(|&hz| Weighted { hz, weight: 1.0 }).collect(), need, all, pins: self.pins(receive_on) }
+    }
+
+    /// The groups of each conventional system that's on ([`Config::channel_groups`]), as [`Config::targets`] ends.
+    fn conventional_groups(&self) -> impl Iterator<Item = (&Conventional, Group)> {
+        self.conventional.iter().filter(|v| v.enabled).flat_map(|v| self.channel_groups(v.channels.iter()).into_iter().map(move |g| (v, g)))
+    }
+
+    /// What recording conventional `rows` takes: a group for each set of sources they may be received on, every
+    /// channel of it needed. (Not rows switched off, nor a stream's.)
+    pub(crate) fn channel_groups<'a>(&self, rows: impl Iterator<Item = &'a Channel>) -> Vec<Group> {
+        let mut by: BTreeMap<&Vec<SourceId>, Vec<f64>> = BTreeMap::new();
+        for c in rows.filter(|c| c.enabled && c.freq_hz > 0.0) {
+            by.entry(&c.receive_on).or_default().push(c.freq_hz);
         }
-        Targets { groups }
+        by.into_iter().map(|(on, hz)| self.group(hz, true, &[], on)).collect()
     }
 
     /// The sources numbered `receive_on`, by position ([`System::receive_on`]): any when empty.
@@ -4994,10 +4996,25 @@ impl Config {
                 return Some(format!("Conventional channel {}: give it a TG Number — a stream has no frequency to file its calls under.", c.place()));
             }
         }
-        let missed: Vec<f64> = cov.groups.iter().skip(self.active_sites().count()).flat_map(|g| g.need_missed.iter().copied()).collect();
-        let outside: Vec<String> = self.enabled_channels().filter(|c| missed.contains(&c.freq_hz)).map(|c| format!("{:.5}", c.freq_hz / 1e6)).collect();
-        if !outside.is_empty() {
-            return Some(format!("Conventional channel(s) outside the bandwidth of every source they may be received on: {} MHz — move a center frequency or disable them.{}", outside.join(", "), self.advice_fix()));
+        let mut outside: Vec<(&Conventional, Vec<f64>)> = Vec::new();
+        for ((v, _), g) in self.conventional_groups().zip(cov.groups.iter().skip(self.active_sites().count())).filter(|(_, g)| !g.need_missed.is_empty()) {
+            match outside.last_mut().filter(|(last, _)| std::ptr::eq(*last, v)) {
+                Some((_, hz)) => hz.extend(&g.need_missed),
+                None => outside.push((v, g.need_missed.clone())),
+            }
+        }
+        if let Some((v, hz)) = outside.first() {
+            let what: Vec<String> = hz.iter().map(|f| format!("{:.5}", f / 1e6)).collect();
+            let others = self.active_systems().count() + self.active_conventional().count() > 1;
+            // (Split what no tuning reaches; what one does can wait its turn, or have the radio moved.)
+            let fix = if !self.channels_missed(v, &[]).is_empty() {
+                "they are too far apart for your radios: move some to another system (Setup → Systems) and record one at a time, or add a source."
+            } else if others {
+                "move a center frequency, add a source, or turn off Record for another system."
+            } else {
+                "move a center frequency or disable them."
+            };
+            return Some(format!("{}: channels outside the bandwidth of every source they may be received on: {} MHz — {fix}{}", v.short_name, what.join(", "), self.advice_fix()));
         }
         if let Some((c, e)) = self.enabled_channels().find_map(|c| c.parsed_access().err().map(|e| (c, e))) {
             return Some(format!("Conventional channel {}: {e}.", c.place()));
@@ -5857,7 +5874,7 @@ mod tests {
         assert!(e.conventional[1].info.is_none());
         // Enabling the far channel no longer fits one dongle.
         c.conventional[0].channels[2].enabled = true;
-        assert!(c.problem().unwrap().contains("center frequency"));
+        assert!(c.problem().unwrap().contains("too far apart for your radios"));
         c.conventional[0].channels.clear();
         assert!(c.problem().unwrap().contains("conventional channel"));
     }

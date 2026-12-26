@@ -4,12 +4,13 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
-import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
+import { MoveChannels } from "./ChannelsTo.tsx";
+import { defaultConfig, newAirspy, normalizeConventional, normalizeSystem, startProblem } from "./config.ts";
+import { addFoundChannel, addFoundSite, foundPlace, foundSites, ignoreFound, lookFor, moveChannels, newFound, siteHome, snapshot, start, transport, updateConfig } from "./controller.ts";
 import { foundCsv, FoundPanel } from "./Found.tsx";
 import { foundSignal } from "./foundTest.ts";
-import { channelHz, fccKey, ownerOf, signalSystem, systemLacks } from "./rules.ts";
-import type { Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
+import { channelHome, channelHz, fccKey, ownerOf, signalSystem, systemLacks } from "./rules.ts";
+import type { Channel, Config, FoundSignal, HeardCode, SurveyKind, ToRecorder } from "./protocol.ts";
 
 /** What a page says, its icon buttons by their labels. */
 const text = (h: string) => h.replace(/<button[^>]*class="icon-button"[^>]*data-label="([^"]*)"[^>]*>/g, " [$1] ").replace(/&#x27;/g, "'").replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -33,7 +34,7 @@ const config = () => snapshot().config!;
 /** Added as its row's button does: a control channel with those of its site among `all`. */
 const addFound = (f: FoundSignal, all: FoundSignal[] = [f]) => {
   const site = foundSites(all).find((x) => x.signals.includes(f));
-  return (site ? addFoundSite(site) : addFoundChannel(f)).name;
+  return site ? addFoundSite(site).name : addFoundChannel(f);
 };
 
 test("every kind of signal has an Add, or says why not", () => {
@@ -66,6 +67,67 @@ test("a conventional channel is added with no code, so everyone on it is recorde
   // (Not into the one read from a linked file.)
   assert.equal(addFound(f), "county");
   assert.deepEqual(config().conventional[1].channels.map((x) => [x.freqHz, x.mode, x.code ?? ""]), [[155_752_500, "nxdn96", ""]]);
+});
+
+const airspy = (centerHz = 0) => ({ ...newAirspy(), rateHz: 6e6, centerHz });
+const row = (mhz: number, more: Partial<Channel> = {}): Channel => ({ freqHz: mhz * 1e6, mode: "fm", name: "", enabled: true, ...more });
+const at = (mhz: number) => foundSignal({ freqHz: mhz * 1e6, kind: "fm" });
+const channels = () => config().conventional.map((v) => [v.shortName, v.enabled, v.channels.map((x) => x.freqHz / 1e6)]);
+
+test("a channel found goes to the system it fits, a new one when none does, and Start still can", () => {
+  const c = { ...defaultConfig(), sources: [airspy()], conventional: [normalizeConventional({ shortName: "low", channels: [row(442.1)] })] };
+  const html = connect(c, [at(443.5), at(452.5)]);
+  assert.match(html, /Add to low\] \[Ignore\] 443\.5/);
+  assert.match(html, /Add to a new system\] \[Ignore\] 452\.5/);
+  assert.match(html, /Add to Automatic: by frequency New system low/, "or either, said");
+  assert.equal(startProblem(config()), null);
+  assert.deepEqual([443.5, 452.5, 451.5].map((x) => addFoundChannel(at(x))), ["low", "conv", "conv"]);
+  // One radio can't take both: the new one waits, switched off, and says so.
+  assert.deepEqual(channels(), [["low", true, [442.1, 443.5]], ["conv", false, [452.5, 451.5]]]);
+  assert.equal(startProblem(config()), null);
+  assert.match(snapshot().notice ?? "", /to conv\. Its Record is off\./);
+});
+
+test("a channel found goes to the system asked for: one there is, or a new one", () => {
+  const c = { ...defaultConfig(), sources: [airspy(), airspy()], conventional: ["a", "b"].map((shortName, i) => normalizeConventional({ shortName, channels: [row(442.1 + i)] })) };
+  connect(c, []);
+  assert.equal(addFoundChannel(at(442.2), 1), "b");
+  assert.equal(addFoundChannel(at(442.3), "new"), "conv");
+  assert.deepEqual(channels(), [["a", true, [442.1]], ["b", true, [443.1, 442.2]], ["conv", true, [442.3]]]);
+  // One too far for the radios, asked for all the same: added, with what Start now says.
+  connect({ ...c, sources: [airspy()] }, []);
+  addFoundChannel(at(452.5), 0);
+  assert.match(snapshot().notice ?? "", /to a\. a: channels outside .*too far apart/);
+});
+
+test("channels moved keep all they had, with those on their frequency and their licenses; a new system is like the old", () => {
+  const w = { callSign: "WQAB123", from: "lookup" as const };
+  const old = { shortName: "conv", squelchDb: 11, name: "Mixed", radioReference: { subcats: [7] }, recording: { minCallS: 2 }, fcc: { [fccKey(450.5e6)]: w, [fccKey(442.1e6)]: w } };
+  const rows = [row(442.1), row(450.5, { code: "100.0", name: "Fire", talkgroup: 9 }), row(450.5, { code: "123.0" })];
+  connect({ ...defaultConfig(), sources: [airspy()], conventional: [normalizeConventional({ ...old, channels: rows })] }, []);
+  assert.match(startProblem(config()) ?? "", /^conv: channels outside .*move some to another system/);
+  moveChannels(0, [1], channelHome(config(), [rows[1]], 0));
+  assert.deepEqual(channels(), [["conv", true, [442.1]], ["conv2", false, [450.5, 450.5]]]);
+  const [from, to] = config().conventional;
+  assert.deepEqual(to.channels.map(({ code, name, talkgroup }) => ({ code, name, talkgroup })), rows.slice(1).map(({ code, name, talkgroup }) => ({ code, name, talkgroup })));
+  assert.deepEqual([to.squelchDb, to.recording, to.name, to.radioReference, to.id], [11, { minCallS: 2 }, undefined, undefined, undefined]);
+  assert.deepEqual([Object.keys(from.fcc!), Object.keys(to.fcc!)], [[fccKey(442.1e6)], [fccKey(450.5e6)]]);
+  assert.equal(startProblem(config()), null);
+  // And back, to one there is.
+  moveChannels(1, [0, 1], 0);
+  assert.deepEqual(channels(), [["conv", true, [442.1, 450.5, 450.5]], ["conv2", false, []]]);
+  assert.equal(to.fcc && config().conventional[1].fcc, undefined);
+});
+
+test("moving channels: those too far apart are ticked, a frequency's rows as one, and where they go is said", () => {
+  const c = { ...defaultConfig(), sources: [airspy()], conventional: [normalizeConventional({ shortName: "conv", channels: [row(442.1), row(443.1), row(450.5, { code: "100.0", name: "Fire" }), row(450.5, { name: "Rest" })] }), normalizeConventional({ shortName: "high", channels: [row(452.1)] })] };
+  connect(c, []);
+  const html = renderToString(<MoveChannels c={config()} k={0} onClose={() => {}} />);
+  assert.deepEqual([...html.matchAll(/type="checkbox"( checked="")?/g)].map((m) => !!m[1]), [false, false, true]);
+  assert.match(text(html), /450\.5\S* Fire, Rest .*Automatic: high New system high/);
+  const one = renderToString(<MoveChannels c={config()} k={0} start={0} onClose={() => {}} />);
+  assert.deepEqual([...one.matchAll(/type="checkbox"( checked="")?/g)].map((m) => !!m[1]), [true, false, false]);
+  assert.match(text(one), /high · too far apart for the radios/);
 });
 
 test("a P25 control channel is added with its site's others among those found", () => {
@@ -198,7 +260,7 @@ test("trunked systems come first, a site a row, each with Set up; one of a syste
   const all = [cc(857_987_500, 1), cc(858_987_500, 1), foundSignal({ freqHz: 155_752_500, kind: "fm" }), foundSignal({ freqHz: 855_012_500, kind: "smartnet" })];
   assert.equal(foundSites(all).length, 2);
   const html = connect(defaultConfig(), all);
-  assert.match(html, /Discovered.*Systems.*\[Set up\].*SmartNet.*\[Set up\].*P25.*857\.9875\d*, 858\.9875\d*.*Channels.*\[Add as a conventional channel\].*155\.7525/);
+  assert.match(html, /Discovered.*Systems.*\[Set up\].*SmartNet.*\[Set up\].*P25.*857\.9875\d*, 858\.9875\d*.*Channels.*\[Add to a new system\].*155\.7525/);
   addFound(all[0], all);
   assert.match(connect(config(), [cc(851_012_500, 2)]), /\[Add site to p25-954-1-1\].*site of p25-954-1-1/);
   assert.match(connect(config(), [cc(859_987_500, 1)]), /\[Add to p25-954-1-1's site\]/);

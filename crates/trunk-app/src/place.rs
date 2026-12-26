@@ -35,6 +35,10 @@ fn guard_default() -> f64 {
 }
 
 impl Placing {
+    /// It to place, its set centre let go: anywhere in the band that was in ([`lmr_band`]).
+    pub fn released(self) -> Placing {
+        Placing { fixed_hz: None, band: self.fixed_hz.map(lmr_band).or(self.band), ..self }
+    }
     /// How far from its centre a channel may be, Hz.
     pub fn half(&self) -> f64 {
         usable_half_width(self.rate_hz, self.guard_hz)
@@ -398,7 +402,10 @@ pub fn advise(sources: &[Placing], choices: &[Choices], t: &Targets, auto: &Targ
             .iter()
             .zip(rates)
             .zip(released)
-            .map(|((s, &r), &free)| if free { Placing { rate_hz: r, fixed_hz: None, band: s.fixed_hz.map(lmr_band), ..*s } } else { Placing { rate_hz: r, ..*s } })
+            .map(|((s, &r), &free)| {
+                let s = Placing { rate_hz: r, ..*s };
+                if free { s.released() } else { s }
+            })
             .collect()
     };
     let score_at = |p: &[Placing], centers: Vec<Option<f64>>| -> (Score, Vec<Option<f64>>, Coverage) {
