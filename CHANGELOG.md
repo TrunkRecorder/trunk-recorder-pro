@@ -5,6 +5,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.8.4] — 2026-12-25
+
+A channel added from **Discovered** goes to a conventional system your radios can record it in, and channels can be moved
+between systems. Tones that swell or fade are no longer missed, and a DMR system shared with the directory brings its
+channel numbers. There is nothing to change in your settings. **For plugin makers:** rebuild on SDK 0.26.1, so a plugin
+stopped in the middle of an upload keeps its queue.
+
 ### Added
 
 - **A DMR system shared with the directory takes its colour code and channel numbers with it**, and an NXDN one its channel
@@ -13,7 +20,6 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Plugins can have a digital call's vocoder frames** with its audio, as a file in step with the WAV (`"frames"` in a
   plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks, nor for a system it's off
   for. One a crash or power cut left behind is deleted at the next start.
-
 - **Discovered: choose where a channel goes** (Setup → Systems). **Add to**, above the channels, takes a **New system** or
   an existing one; left on **Automatic**, each channel goes to the nearest conventional system it can be recorded in
   with your radios, or to a new one. Each row's **Add** says which. Before, every channel went to the first
