@@ -19,6 +19,13 @@ builds a `CallRecord`, `ErrorInterval` or `CallCopy` itself, in a test say, need
 
 **A voice frame's `lost` is told for DMR, NXDN, ProVoice and TETRA too**, not P25 alone ([`voice`](plugins/events.md#voice)). Nothing to change.
 
+### Plugins
+
+**A signal heard as a lone beep is sent**: `tone_pattern` with `pattern` `beep`, which never came before
+([`tone_pattern`](plugins/events.md#tone_pattern)). It is a Beep signal, or a Long tone signal heard a little short, and its `signals`
+always names which. A plugin that tells of signals should go by `signals`, not take only `pattern` `long`. A beep that is
+no signal is still only in the call's JSON.
+
 ## Recorder 0.8.6 (SDK 0.27.0)
 
 ### Plugins

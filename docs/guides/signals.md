@@ -56,9 +56,9 @@ anything you like, then press **Add** there to keep it. Once a pattern is a sign
 when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses
-what is listed: **Heard** (without beeps), **With beeps**, or only **Signals of <system>**, each
-with its count. A lone beep is listed only when it's one of the system's signals, under **With beeps**:
-most others are speech or background noise. A call's JSON has them all.
+what is listed: every pattern **Heard**, or only **Signals of <system>**, each with its count. A lone
+beep is listed only when it's one of the system's signals: most others are speech or background noise.
+A call's JSON has them all.
 
 ## Editing signals
 

@@ -17,7 +17,7 @@ import { Overview } from "./Overview.tsx";
 import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
 import { CallsList, callsPage, OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
-import { ToneTable } from "./Tones.tsx";
+import { ToneTable, tonesShown } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
 import { PlatformPage } from "./Platform.tsx";
 import { FolderCheck } from "../FolderCheck.tsx";
@@ -552,6 +552,10 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
   const lines = trs.map((x) => text(x).trim());
   assert.match(lines[0], /^Norwalk EMS 1 20341 two-tone 781\.25 → 875 Hz, 0\.98 \+ 2\.98 s \(Quick Call II\) QC2 126\/128 3 .* E7 ▶ NORWALK_EMS$/, "the recorder's text and its signal");
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
+  // A signal heard as a beep is listed at once, not only when asked for.
+  const beep = row({ pattern: "beep", tones: [1010], lengths: [0.92], text: "1010 Hz, 0.92 s", signals: ["ALERT"] });
+  assert.deepEqual(tonesShown([...rows, beep], "heard"), [...rows, beep]);
+  assert.deepEqual(tonesShown([...rows, beep], "named"), [rows[0], beep]);
   // ▶ plays the call the recorder kept it heard on, when one was kept; else its tones.
   assert.match(trs[0], /title="Play the newest call it was heard on/);
   assert.match(trs[1], /title="Play it here"/);
