@@ -1289,7 +1289,7 @@ P25 Phase 2, DMR, NXDN, 49 bits; `acelp`: TETRA, 137 bits), its information `bit
 (MSB first, the last byte zero-padded), the bit errors corrected (`errs`,
 and IMBE's `e0`), `erased` when it was lost, what the vocoder made of it
 (`kind`: `voice`, `repeat`, `muted`, `erasure`, `tone`), an AMBE+2 frame's
-`tone`, and for P25 `lost`: how many frames sent just before it never arrived
+`tone`, and `lost`: how many frames sent just before it never arrived
 (a fade), so are in neither the audio nor the frames. 0 is none known to be
 missing; left out, it isn't known ([how it's worked out](../developer/plugins/events.md#voice)). The talker is on each chunk, so a change of talker shows as the
 next chunk's `unit`.
@@ -1322,7 +1322,7 @@ transmission saved, [above](#concepts)), `end_reason` (why it ended: `terminator
 `nextTransmission`, `timeout`, `tooLong`, `reassigned`, `moved`, `released`, `stopped` or `decoderFailed`), `site`, `system_id` and `site_id`
 (its system's and site's ids, the same across renames and runs), `sites` (every
 site it was recorded on, `{ id, name }` each, `site` first), `system_type` and
-`voice_mode`, `vocoder`, `clean_voice_pct`, `nac` (hex), `color_code` / `ran`,
+`voice_mode`, `vocoder`, `clean_voice_pct`, `lost_frames` (voice frames that never arrived; absent: not known), `nac` (hex), `color_code` / `ran`,
 `talkgroup_ota` (a conventional call's talkgroup as the air named it),
 `decrypted` with `algid` / `key_id`, `clock_off`, and the call's in-band
 `tones`, the `tone_patterns` they make up (each with `text` in words) and the
