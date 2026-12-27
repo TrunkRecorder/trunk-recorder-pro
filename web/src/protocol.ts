@@ -483,7 +483,7 @@ export interface System {
    *  control channel and `dmrChannelsHz` frequency is watched.
    *  "nxdn": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed);
    *  every control channel and `nxdnChannelsHz` frequency is watched.
-   *  "edacs": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz`
+   *  "edacs": an EDACS Standard, Networked or Extended Addressing site (voice analog FM or ProVoice); `lcnTableHz`
    *  is its channel list.
    *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
    *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air).
@@ -596,6 +596,8 @@ export interface Site {
   ran?: number;
   /** EDACS: the system scrambles its control channel with ESK 0xA0. */
   esk?: boolean;
+  /** EDACS: the site uses Extended Addressing (EA): its control channel's messages are laid out another way. */
+  extendedAddressing?: boolean;
 }
 
 /**

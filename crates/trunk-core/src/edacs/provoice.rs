@@ -16,9 +16,9 @@ use crate::p25::fec::{golay23_decode, golay23_encode};
 use crate::p25::voice::pngen;
 use crate::trunk::frames::AirBits;
 
-/// The frame sync, first bit sent highest; EA systems send their own.
+/// The frame sync, first bit sent highest; EA systems send their own (as heard from one, #479).
 pub const SYNC: u64 = 0x5712_3333;
-pub const SYNC_EA: u64 = 0x94DC_0D4D;
+pub const SYNC_EA: u64 = 0x94D8_3523;
 pub const SYNC_BITS: usize = 32;
 /// Bits after the sync.
 pub const BODY_BITS: usize = 736;
@@ -284,11 +284,11 @@ pub fn interleave(fr: &Words) -> [u8; 142] {
     std::array::from_fn(|i| fr[W[i] as usize][X[i] as usize])
 }
 
-/// A whole frame's bits (sync and body) for four vocoder frames (test signals).
-pub fn frame_bits(frames: &[[u8; 88]; 4]) -> Vec<u8> {
+/// A whole frame's bits (`sync` and body) for four vocoder frames (test signals).
+pub fn frame_bits(sync: u64, frames: &[[u8; 88]; 4]) -> Vec<u8> {
     let mut bits = vec![0u8; SYNC_BITS + BODY_BITS];
     for (i, b) in bits.iter_mut().take(SYNC_BITS).enumerate() {
-        *b = (SYNC >> (31 - i) & 1) as u8;
+        *b = (sync >> (31 - i) & 1) as u8;
     }
     // The 16 bits between the halves are usually 0x2175 (DSD); the rest of the header, zeros.
     for i in 0..16 {

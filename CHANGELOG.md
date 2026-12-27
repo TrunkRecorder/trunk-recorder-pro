@@ -12,6 +12,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
+- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
+  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
+  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
+  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
+  on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
 
 ### Fixed
 

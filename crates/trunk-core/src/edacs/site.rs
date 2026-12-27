@@ -45,6 +45,9 @@ const CC_LOST_S: f64 = 1.5;
 /// Same frequency, Hz.
 const SAME_HZ: u64 = 1000;
 
+/// The first line of an EA site's learned table.
+const EXTENDED: &str = "extended";
+
 struct Carrier {
     hz: u64,
     rx: Fsk2,
@@ -245,12 +248,18 @@ impl Site {
         self.parser.cfg.lcns.insert(lcn, hz);
     }
 
-    /// What was learned, to keep between runs.
+    /// What was learned, to keep between runs: an EA site's under [`EXTENDED`].
     pub fn map_to_string(&self) -> String {
-        table_to_string(&self.learned)
+        let head = if self.parser.cfg.extended && !self.learned.is_empty() { format!("{EXTENDED}\n") } else { String::new() };
+        head + &table_to_string(&self.learned)
     }
 
+    /// What was learned before, unless the site was read with the other
+    /// addressing then: its calls' LCNs weren't the ones it read.
     pub fn map_from_str(&mut self, s: &str) {
+        if (s.lines().next() == Some(EXTENDED)) != self.parser.cfg.extended {
+            return;
+        }
         // Only this site's frequencies are ever learned.
         for (l, f) in table_from_str::<u8>(s).filter(|&(l, f)| (1..=25).contains(&l) && self.carriers.iter().any(|c| c.hz.abs_diff(f) < SAME_HZ)) {
             self.learned.insert(l, f);
@@ -267,13 +276,31 @@ mod tests {
     use crate::trunk::MessageType;
     use std::f64::consts::PI;
 
+    /// LCNs learned from an EA site's calls read as Standard aren't its LCNs.
+    #[test]
+    fn what_was_learned_with_the_other_addressing_is_left() {
+        let site = |extended| Site::new(EdacsConfig { lcns: [(1, 857_000_000), (2, 857_025_000)].into_iter().collect(), extended, ..Default::default() }, &[], 30_000.0);
+        for extended in [false, true] {
+            let mut was = site(extended);
+            was.learned.insert(16, 857_025_000);
+            let kept = was.map_to_string();
+            let freq = |mut now: Site| {
+                now.map_from_str(&kept);
+                (now.parser.cfg.freq(2), now.parser.cfg.freq(16))
+            };
+            assert_eq!(freq(site(extended)), (None, Some(857_025_000)));
+            assert_eq!(freq(site(!extended)), (Some(857_025_000), None));
+        }
+        assert_eq!(site(true).map_to_string(), "", "nothing learned: nothing to keep");
+    }
+
     /// A site on four frequencies: the control channel on 857.0, voice on
     /// 857.025 (LCN 2), 857.05 (LCN 3) and 857.075 (LCN 4) — and a channel
     /// list that has LCN 3 and 4 swapped. Calls on LCN 3 key 857.05 each time.
     #[test]
     fn learns_the_channels_from_the_air() {
         let (fs, center) = (240_000.0, 857_040_000.0);
-        let cfg = EdacsConfig { lcns: [(1, 857_000_000), (2, 857_025_000), (3, 857_075_000), (4, 857_050_000)].into_iter().collect(), esk: false };
+        let cfg = EdacsConfig { lcns: [(1, 857_000_000), (2, 857_025_000), (3, 857_075_000), (4, 857_050_000)].into_iter().collect(), ..Default::default() };
         // 10 s of control channel: the site, and a call on LCN 3 every 2 s.
         let mut bits = Vec::new();
         let mut keyed = Vec::new();

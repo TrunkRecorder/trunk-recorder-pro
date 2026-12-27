@@ -456,3 +456,11 @@ test("a radio in use is said so, never refused: open in a source of this recorde
   assert.equal(radioInUse(c, dongle("00000001"), now), null, "a dongle listed is not busy for being listed");
   assert.equal(radioInUse(c, undefined, now), null);
 });
+
+test("an EDACS site keeps its addressing and scrambling, another kind's doesn't", () => {
+  const site = { lcnTableHz: { 1: 856_187_500 }, esk: true, extendedAddressing: true };
+  const kept = (type: "edacs" | "p25") => normalizeSystem({ shortName: "s", type, sites: [site] }).sites[0]!;
+  assert.deepEqual([kept("edacs").extendedAddressing, kept("edacs").esk], [true, true]);
+  assert.ok(!("extendedAddressing" in kept("p25")));
+  assert.ok(!("extendedAddressing" in normalizeSystem({ shortName: "s", type: "edacs", sites: [{ ...site, extendedAddressing: false }] }).sites[0]!), "off: left out");
+});
