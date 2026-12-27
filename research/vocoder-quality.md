@@ -65,7 +65,10 @@ Not changed, for want of evidence:
 Speech from [LibriSpeech](https://www.openslr.org/12) (9 speakers, 45 clips), encoded with blip25-mbe, decoded, against the original.
 STOI is intelligibility, higher better. LSD is the spectrum's distance, dB, lower better.
 
-**AMBE+2** (P25 Phase 2, DMR, NXDN):
+**AMBE+2** (P25 Phase 2, DMR, NXDN). **Don't rely on these.** blip25's half-rate encoder isn't like a radio's, which we saw only once its clips were heard to
+hum: it calls noise voiced, and goes from all voiced to all unvoiced, or back, in 12 to 23 % of frames, where real Phase 2 and NXDN do in 0.2 to 0.4 %.
+1 % of its clean frames mix the two, and 31 to 43 % of the radios'. The case for the bit order is the table above, from real radios, not this one. How
+the decoders compare here waits on the listening test.
 
 | | STOI | LSD |
 |---|---|---|
@@ -104,6 +107,8 @@ Fixed-point left out, is on for IMBE with all but mbelib.
 - Aligning each clip by its envelope lands a few samples apart from one decoder to the next: worth 0.003 of STOI, more than most
   differences here. A decoder's delay is fixed: find one for all its clips.
 - Samples looked at before they're rounded to 16 bits flatter a decoder that plays quietly. Look at what is written.
+- Look at what an encoder made before scoring decoders on it: how much is voiced, and how often that and the pitch jump, against frames off the
+  air. blip25's full-rate encoder is near (24 % of frames fully voiced; 27 % on six real calls). Its half-rate one isn't (above).
 - Frames of radio noise count as pauses in a decoder that rejects them and as speech in one that doesn't. Take only frames without errors.
 
 ## Tried and left out
@@ -145,7 +150,8 @@ listening page ([its README](../tools/vocoder-shootout/README.md)):
 ## Open
 
 - What people pick in the [listening test](https://trunkrecorder.pro/listen/voice-decoders/), consoles above all, and whether Phase 2, DMR and NXDN are to
-  stay on Standard or go back to Enhanced. Its half-rate clips are read speech through an encoder that isn't a radio's.
+  stay on Standard or go back to Enhanced. Its half-rate clips are real Phase 2 and NXDN; there was no DMR long enough.
+- Scores for AMBE+2, with an encoder that's like a radio's.
 - DMR's bit order, off the air: a long capture of strong DMR voice would settle it. Until then it goes by
   the MD-380's firmware.
 - AMBE+2's voicing rows 18 to 31.

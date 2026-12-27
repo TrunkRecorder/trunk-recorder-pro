@@ -39,8 +39,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **The quiet between words is no longer turned into clicks** (#504), which made P25 dispatch consoles sound "pixelated": the default
   voice decoder's whole-number arithmetic left a few clicks among silence, there and under a quiet voice, where there should be a soft
   hiss. It now works in full precision, on the same method, so speech keeps its sound.
-- **P25 Phase 2, DMR and NXDN voices are nearer to what was said**: the bits that shape the low part of the voice were read in another order than radios send
-  them in. On test speech, STOI, a measure of how well words can be made out, goes from 0.856 to 0.874.
+- **P25 Phase 2, DMR and NXDN: the bits that shape the low part of the voice are read in the order radios send them.** They were read in
+  the order the standard prints, which real NXDN and Phase 2 transmissions don't follow.
 - **P25 Phase 1 voices follow the radios' own rule for the deepest part of the voice**, where it isn't the one the standard prints.
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
