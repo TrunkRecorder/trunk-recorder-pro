@@ -399,7 +399,8 @@ each conventional channel learns its squelch from what its openings carried:
 - **Analog (FM, AM):** at the end of each call, how its level moved. Speech comes and goes, 10 dB
   and more over a call, 5 dB and more even weak under hiss; hiss and a whistle hold one level.
   Tones the recorder names (a two-tone page, MDC, DTMF) count as content; so does one long tone on
-  FM (an alert), while on AM it's a whistle.
+  FM (an alert), while on AM it's a whistle. One of the system's [signals](signals.md) always
+  counts, a beep or a tone on AM too.
 - **Digital (P25, DMR, NXDN):** whether anything was decoded.
 
 It notes how strong each opening came in, and sets the squelch where it would have let in the

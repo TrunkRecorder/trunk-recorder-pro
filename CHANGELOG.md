@@ -26,6 +26,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
   before, so an alert could go by with no notification. Other beeps are still left out. The **Tones** card lists them
   under **Heard** with the rest, so its **With beeps** choice is gone.
+- **An analog call that carries only one of your signals is no longer dropped as noise.** A call that is one steady sound
+  isn't saved, and that took in a 1 s alert tone heard a little short, a Beep signal, and on airband a Long tone signal.
 
 ## [0.8.6] — 2026-12-26
 

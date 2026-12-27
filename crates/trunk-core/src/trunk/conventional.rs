@@ -75,6 +75,7 @@ use crate::dsp::am;
 use crate::dsp::content;
 use crate::dsp::fm::{self, ChannelFilter};
 use crate::dsp::inband::pattern::PatternKind;
+use crate::dsp::inband::signal::matching;
 use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::{AnalogTuning, Front, HeadId, NoiseFloor, Samples};
@@ -1157,8 +1158,8 @@ impl Conventional {
                 continue;
             }
             let Some(sys) = system(ch.system) else { continue };
+            let rules = &CallRules::of(sys);
             let ran = crate::panics::caught(|| {
-                let rules = &CallRules::of(sys);
                 let floor = noise.under(ch.offset_hz, None, ch.pick).max(1e-30);
                 // A gap's blocks aren't the channel's: nothing opens in one, and its power stays what the
                 // air last gave it. (A stream's channel: its audio's power.)
@@ -1227,7 +1228,7 @@ impl Conventional {
                 let Open { live, judged, .. } = ch.open.as_mut().unwrap();
                 for live in live.iter_mut() {
                     if live.as_ref().is_some_and(|l| rules.calls.quiet(&l.call, now_s)) {
-                        Open::judged(judged, Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, out));
+                        Open::judged(judged, Self::end(live.take().unwrap(), CallEnd::Timeout, on, tune, rules, out));
                     }
                 }
                 let o = ch.open.as_ref().unwrap();
@@ -1245,7 +1246,7 @@ impl Conventional {
                         Self::flush_open(ch, ended_s, idx as u32, ids, rules, out);
                         let Open { live, judged, .. } = ch.open.as_mut().unwrap();
                         for l in live.iter_mut().filter_map(Option::take) {
-                            Open::judged(judged, Self::end(l, CallEnd::Timeout, on, tune, out));
+                            Open::judged(judged, Self::end(l, CallEnd::Timeout, on, tune, rules, out));
                         }
                     }
                     let mut o = ch.open.take().unwrap();
@@ -1271,7 +1272,7 @@ impl Conventional {
                     }
                     let (on, tune) = (ch.on(idx), ch.tune_ref);
                     for l in o.live.into_iter().flatten() {
-                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::DecoderFailed, on, tune, out));
+                        let _ = crate::panics::caught(|| Self::end(l, CallEnd::DecoderFailed, on, tune, rules, out));
                     }
                 }
                 ch.resets.panicked(Some(ch.system as u16), None, &crate::panics::channel(ch.freq_hz), &why);
@@ -1564,7 +1565,7 @@ impl Conventional {
             let l = o.live[slot].take().unwrap();
             o.held_until_s = now_s + rules.calls.call_timeout_s;
             let why = CarriesOn::Terminated.end(l.call.voice);
-            let speech = Self::end(l, why, ch.on(num as usize), ch.tune_ref, out);
+            let speech = Self::end(l, why, ch.on(num as usize), ch.tune_ref, rules, out);
             Open::judged(&mut ch.open.as_mut().unwrap().judged, speech);
         }
     }
@@ -1630,7 +1631,7 @@ impl Conventional {
                     let call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
                     Live { rec: Recorded::new(spec).keeping_frames(keep_frames), call, row: l.row }
                 });
-                Open::judged(&mut o.judged, Self::end(l, why, on, tune, out));
+                Open::judged(&mut o.judged, Self::end(l, why, on, tune, rules, out));
                 if let Some(n) = next {
                     out.push(ConvOut::Call(CallEvent::Start(n.call.clone())));
                     o.live[slot] = Some(n);
@@ -1743,7 +1744,7 @@ impl Conventional {
     /// End call `l`; an analog one is judged ([`Recorded::steady`]). Whether it carried anything is
     /// given back for its channel's squelch ([`AutoSquelch`]): analog, speech (None: too short to
     /// tell); digital, any frame decoded.
-    fn end(mut l: Live, why: CallEnd, on: RecordedOn, tune_ref: bool, out: &mut Vec<ConvOut>) -> Option<bool> {
+    fn end(mut l: Live, why: CallEnd, on: RecordedOn, tune_ref: bool, rules: &CallRules, out: &mut Vec<ConvOut>) -> Option<bool> {
         l.call.end = Some(why);
         // What it ended on.
         let patterns = l.rec.finish().patterns;
@@ -1752,11 +1753,12 @@ impl Conventional {
         Self::patterns_out(&l, patterns, at, out);
         // Steady and unsignalled: hiss or a whistle. A page's tones and MDC are steady too, and named;
         // one tone held is a long-tone alert on FM, and on AM (airband) a whistle: two carriers beating.
+        // One of the system's signals is somebody's, whatever it is: a beep too.
         let fm = l.call.voice == Voice::Fm;
         let signalled = l.call.talker().is_some()
             || l.rec.inband.patterns().iter().any(|p| match p.kind {
-                PatternKind::Long => fm,
-                PatternKind::Beep => false,
+                PatternKind::Long if fm => true,
+                PatternKind::Long | PatternKind::Beep => matching(&rules.sys.signals, p, l.call.talkgroup).next().is_some(),
                 _ => true,
             });
         l.rec.steady = l.call.voice.analog().then(|| content::Content::of(&l.rec.audio)).flatten().map(|c| c.steady() && !signalled);
@@ -1791,7 +1793,7 @@ impl Conventional {
             o.tapped(None, now_s, out);
             keep_tape(&self.tape_sink, &mut o);
             for l in o.live.into_iter().flatten() {
-                Self::end(l, CallEnd::Stopped, ch.on(idx), ch.tune_ref, out);
+                Self::end(l, CallEnd::Stopped, ch.on(idx), ch.tune_ref, rules, out);
             }
         }
         heads
@@ -2305,6 +2307,29 @@ mod tests {
         assert_eq!(calls.len(), 2, "noise kept: both");
         let (calls, ..) = run_systems(2_400_000.0, 8.0, &mut txs(false), vec![fm(155.2e6, 5)], vec![sys(true)]);
         assert_eq!(starts_of(&calls), [1.0, 5.0], "FM: the long tone too");
+    }
+
+    /// An alert that is all a call carries is as steady as a whistle, and kept where it's one of the
+    /// system's signals: a 1 s tone heard a little short (a beep), a beep that is one, and on airband
+    /// too. The same tone that is nobody's signal is dropped.
+    #[test]
+    fn a_steady_call_that_is_a_signal_is_kept() {
+        use crate::dsp::inband::signal::Signal;
+        let kept = |am: bool, secs: f64, named: Option<PatternKind>| {
+            let mut txs = [Tx { offset_hz: 200_000.0, snr_db: 25.0, on: vec![(0.5, 0.5 + secs)], ph: 0.0, am, audio: Vec::new() }];
+            let signals = named.map(|pattern| Signal { id: "ALERT".into(), pattern, hz: vec![1000.0], digits: String::new(), knox: false, extra_pct: 0.0, talkgroups: vec!["5".into()] });
+            let sys = SystemConfig { signals: signals.into_iter().collect(), save: crate::trunk::record::SaveRules { drop_noise: true, ..Default::default() }, ..conv_system("conv") };
+            let row = ConvChannel { talkgroup: Some(5), ..ConvChannel::new(155.2e6, if am { ConvMode::Am } else { ConvMode::Fm }) };
+            let (calls, starts, _) = run_systems(2_400_000.0, 4.0, &mut txs, vec![row], vec![sys]);
+            assert_eq!(starts, 1);
+            assert!(calls.iter().all(|(.., json)| json.contains("\"signals\":[\"ALERT\"]")), "{calls:?}");
+            calls.len()
+        };
+        assert_eq!(kept(false, 0.92, None), 0, "nobody's: judged by its level");
+        assert_eq!(kept(false, 0.92, Some(PatternKind::Long)), 1, "a 1 s alert heard a little short");
+        assert_eq!(kept(false, 0.7, Some(PatternKind::Beep)), 1, "a beep that is a signal");
+        assert_eq!(kept(false, 0.7, Some(PatternKind::Long)), 0, "too short to be the alert");
+        assert_eq!(kept(true, 2.0, Some(PatternKind::Long)), 1, "airband: named, so no whistle");
     }
 
     /// An airband channel that opens on weak steady carriers (a whistle, hiss) and hears strong speech
