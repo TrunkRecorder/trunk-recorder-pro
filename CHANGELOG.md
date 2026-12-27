@@ -7,6 +7,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Lists of frequencies say the site** (#514), for a system of several: **Channels on this source** on the RF page,
+  **Channels now** and **Frequencies** on the Decode page, and the Radio system page's **Out of band**. The last two are filled in
+  from each frequency's first call after updating, and need **Activity by site** (Setup → Data, on by default).
 - **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
   (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
   a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.

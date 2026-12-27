@@ -19,6 +19,12 @@ builds a `CallRecord`, `ErrorInterval` or `CallCopy` itself, in a test say, need
 
 **A voice frame's `lost` is told for DMR, NXDN, ProVoice and TETRA too**, not P25 alone ([`voice`](plugins/events.md#voice)). Nothing to change.
 
+### Interfaces and apps
+
+**A frequency says its sites**: `radioQuery` `freqs` answers each of `rows` and `outOfBand` with `sites`, names, the latest
+heard first ([API](../api/README.md)). Nothing to change. Empty: a system of one site, `siteActivity` off, or no call yet on
+this version.
+
 ### Plugins
 
 **A signal heard as a lone beep is sent**: `tone_pattern` with `pattern` `beep`, which never came before

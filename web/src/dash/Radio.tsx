@@ -16,6 +16,7 @@ import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, Tg
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
 import { ActiveCalls, aliasOf, Log, Unit, unitIdOf } from "./Calls.tsx";
+import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
 import { SystemEvents } from "./Events.tsx";
@@ -447,7 +448,7 @@ function Lengths({ h }: { h: LengthHistogram | undefined }) {
  * when last, and the nearest source with how far past its usable edge each
  * is. Shown when there are some, or when asked for (`focus`: scrolled to).
  */
-function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSystem; rows: OutOfBandRow[]; hours: number; focus: boolean }) {
+export function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSystem; rows: OutOfBandRow[]; hours: number; focus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focus) ref.current?.scrollIntoView({ block: "start" });
@@ -475,6 +476,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                 <thead>
                   <tr>
                     <th>MHz</th>
+                    {sys.bySite && <th title="The sites that granted it, the latest first">Site</th>}
                     <th>Calls</th>
                     <th>By hour</th>
                     <th>Last</th>
@@ -488,6 +490,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                     return (
                       <tr key={r.freqHz}>
                         <td className="mono">{placeText(r.freqHz)}</td>
+                        {sys.bySite && <SitesCell sites={r.sites} />}
                         <td className="mono" title={`${r.totalCalls} all told`}>{r.calls}</td>
                         <td className="spark-cell">
                           <HeatStrip v={r.hourly} title={titles(r.hourly)} />

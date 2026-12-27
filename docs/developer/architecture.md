@@ -2221,7 +2221,8 @@ asks.
   `CopyEnd`, adds its grant and air to the talkgroup's `TgSite` for that site (its `SiteId`, last heard, a day by hour
   and the week before by day: the row is rewritten whenever the talkgroup is heard, so it's kept small),
   recorded or not and whichever copy is saved. A radio's affiliation keeps the site that told it
-  (`Unit::aff_site`). `Session::sited` is the one rule for both: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
+  (`Unit::aff_site`), and a frequency the sites its calls were on (`Freq::sites`: the kept copy's, or an out-of-band
+  grant's). `Session::sited` is the one rule for them all: only a system of several sites keeps them. `radioQuery` `sites` (and `/api/v1/talkgroups/{system}/{talkgroup}/sites`) answers from them;
   the talkgroups list says each one's most active site.
 - **`Monitor`**: notable events: a problem's start and end (`MonitorEvent::Problem` /
   `ProblemGone`, the SDK `Problem` and `Named`, what it's about called then), and the one-offs

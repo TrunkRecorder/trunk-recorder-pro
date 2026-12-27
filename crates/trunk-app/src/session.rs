@@ -1844,8 +1844,8 @@ impl Session {
         site.and_then(|s| self.sites.get(s as usize)).map_or(String::new(), |s| s.1.clone())
     }
 
-    /// Site `site`'s id when its system has several sites: the registry keeps where a talkgroup
-    /// and a radio were heard only then (a system of one site keeps nothing more), and only while
+    /// Site `site`'s id when its system has several sites: the registry keeps where a talkgroup,
+    /// a radio and a frequency were heard only then (a system of one site keeps nothing more), and only while
     /// the storage settings keep it ([`crate::config::StorageSettings::keeps_sites`]).
     fn sited(&self, site: Option<u16>) -> Option<trunk_core::trunk::SiteId> {
         let s = self.sites.get(site? as usize)?;
@@ -2182,7 +2182,8 @@ impl Session {
         if let Some(sys) = self.event_system(&ev) {
             let name = self.system_name(sys).to_string();
             let site = match &ev {
-                Event::CopyEnd(c) => self.sited(c.site),
+                Event::CallStart(c) | Event::CopyEnd(c) => self.sited(c.site),
+                Event::Concluded(k) => self.sited(k.call.site),
                 _ => None,
             };
             self.meas.observe(&ev, self.system_id(sys), &name, site, &self.engine, out);
@@ -4244,15 +4245,16 @@ mod tone_tests {
         for site in 0..3u16 {
             let system = s.system_of(site);
             s.handle(Event::Message { site, msg: trunk_core::trunk::Message { kind: trunk_core::trunk::MessageType::Affiliation, source: 1000 + site as i64, talkgroup: 101, ..Default::default() } }, &mut out);
-            let call = trunk_core::trunk::Call { system, site: Some(site), talkgroup: 101, start_s: 0.0, last_update_s: 5.0, ..Default::default() };
+            let call = trunk_core::trunk::Call { system, site: Some(site), talkgroup: 101, freq_hz: 860_000_000, reason: Some(trunk_core::trunk::calls::NotRecorded::NoSource), start_s: 0.0, last_update_s: 5.0, ..Default::default() };
             s.handle(Event::CallStart(call.clone()), &mut out);
             s.handle(Event::CopyEnd(call), &mut out);
         }
         let radio = s.meas.shared().radio.lock().unwrap();
         let reg = |i: u16| &radio.systems[&s.system_id(i)];
         let one = reg(0);
-        assert!(one.tgs[&101].sites.is_empty() && one.units[&1000].aff_site.is_none(), "one site: nothing more kept");
+        assert!(one.tgs[&101].sites.is_empty() && one.units[&1000].aff_site.is_none() && one.freqs[&860_000_000].sites.is_empty(), "one site: nothing more kept");
         let many = reg(1);
+        assert_eq!(many.freqs[&860_000_000].sites.iter().map(|x| x.0 .0).collect::<Vec<_>>(), [s.site_id(Some(1)), s.site_id(Some(2))]);
         assert_eq!(many.tgs[&101].sites.iter().map(|x| x.site).collect::<Vec<_>>(), [s.site_id(Some(1)), s.site_id(Some(2))].map(trunk_core::trunk::SiteId));
         assert_eq!(many.units[&1002].aff_site, Some(trunk_core::trunk::SiteId(s.site_id(Some(2)))));
         drop(radio);
