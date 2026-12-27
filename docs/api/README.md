@@ -1547,7 +1547,8 @@ system: talkgroups (first and last heard, calls and airtime by hour, whether
 in the talkgroup file or ignored), radios (transmissions, affiliation, the
 talkgroups they use, the radios heard with them), and each frequency's voice
 quality and calls out of band (`freqs`: `rows`, the frequencies with a call
-recorded; `outOfBand`, those granted calls no source covered). It is kept in the call store between runs (`storage.registryRadios` and `storage.registryDays` bound it); with the store off it isn't kept.
+recorded; `outOfBand`, those granted calls no source covered; each with
+its `sites`, the names of those its calls were on, the latest heard first: empty for a system of one site). It is kept in the call store between runs (`storage.registryRadios` and `storage.registryDays` bound it); with the store off it isn't kept.
 
 ## Compatibility
 

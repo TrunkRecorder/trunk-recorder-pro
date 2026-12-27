@@ -5,7 +5,7 @@
 // time.
 
 import { useState } from "react";
-import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
+import { autoTuneOn, formatGain, formatMhz, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState } from "../controller.ts";
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, levelOf, type Line } from "../charts.tsx";
 import { compact, dur, num, signed } from "../fmt.ts";
@@ -14,13 +14,12 @@ import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
 import { AdviceNote, useHeard, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val, ZONES } from "./data.ts";
+import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, siteTitle, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val, ZONES } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
-import { channelWhat, quality } from "./Decode.tsx";
+import { ChannelTable } from "./Channels.tsx";
 import { IqCaptureCard } from "./IqCapture.tsx";
 import { sinceLabel, sourceCounts } from "./counts.ts";
-import { TableWrap } from "../scrollRow.tsx";
 
 /** A radio's gain as Setup has it, and what the radio is set to when that differs (`set`). */
 export function gainLine(c: Source | undefined, set?: string | null): string {
@@ -423,10 +422,10 @@ function ChannelPlot({ profile, channels, src, color }: { profile: number[]; cha
         </rect>
       ))}
       {channels.map((c) => (
-        <g key={`${c.system}${c.freqHz}`}>
+        <g key={`${c.system}/${c.site ?? ""}/${c.freqHz}`}>
           <line x1={x(c.freqHz)} x2={x(c.freqHz)} y1={y(c.noiseDb)} y2={y(c.powerDb)} stroke={color(c.system)} strokeWidth={2} vectorEffect="non-scaling-stroke" />
           <circle cx={x(c.freqHz)} cy={y(c.powerDb)} r={c.kind === "control" ? 6 : 4} fill={color(c.system)} className="ring" />
-          <title>{`${c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
+          <title>{`${c.site ? siteTitle(c.system, c.site) : c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
         </g>
       ))}
       <text x={4} y={H - 4} className="axis">
@@ -519,41 +518,7 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
       </Card>
       {d && d.channels.length > 0 && (
         <Card title="Channels on this source">
-          <TableWrap>
-            <table className="calls">
-              <thead>
-                <tr>
-                  <th>MHz</th>
-                  <th>System</th>
-                  <th>What</th>
-                  <th>Power</th>
-                  <th>Floor</th>
-                  <th title="Power above the floor">SNR</th>
-                  <th title="Carrier offset from nominal">Offset</th>
-                  <th title="Eye opening (10+ clean) or phase error (under 10° clean)">Quality</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.channels.map((c) => (
-                  <tr key={`${c.system}${c.freqHz}`}>
-                    <td className="mono">{placeText(c.freqHz)}</td>
-                    <td className="sys-name">
-                      <span className="sys-dot" style={{ background: color(c.system) }} />
-                      {c.system}
-                    </td>
-                    <td>{channelWhat(c)}</td>
-                    <td className="mono">{num(c.powerDb)}</td>
-                    <td className="mono">{num(c.noiseDb)}</td>
-                    <td className="mono">
-                      <span className={`snr ${levelOf(c.snrDb, ZONES.snr) ?? ""}`}>{num(c.snrDb, 0)} dB</span>
-                    </td>
-                    <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
-                    <td className="mono">{quality(c)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
+          <ChannelTable s={s} channels={d.channels} of="source" />
           {meanOffset !== null && Math.abs(meanOffset * 1e6) > THRESHOLDS.ppmOff && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune

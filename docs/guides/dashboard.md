@@ -174,7 +174,7 @@ Click a source's name for its own page, which adds:
 - **Across the band**: the noise floor across the band (bars) and each channel's power above it
   (stems). 10 dB or more above the floor is clean. A floor that sags at the edges is the radio's
   roll-off; keep channels out of it (see the guard band in [Radios](radios.md)).
-- **Channels on this source**: each channel's power, floor, **SNR** (green at 15 dB or more, amber
+- **Channels on this source**: each channel's system, its **Site** (where the system has several), power, floor, **SNR** (green at 15 dB or more, amber
   from 8, red below), **Offset** (how far its carrier is from where it should be, in Hz) and
   **Quality** (see [Decode](#decode)). If every carrier is off by about the same ppm, it says so:
   set the source's ppm or turn on AutoTune.
@@ -210,10 +210,11 @@ Each card also has a **Voice lost per frequency · 24 h** strip.
 Click a system's name for its own page, which adds:
 
 - its identity (NAC, WACN, SysID, site) and calls saved this run;
-- **Channels now**: each open channel's SNR, offset and quality;
+- **Channels now**: each open channel's **Site** (where the system has several), SNR, offset and quality;
 - **Over time**: decoded and lost control messages, control channel coverage (P25), voice frames
   lost, SNR with eye opening or phase error, carrier offset;
-- **Frequencies, 24 h** (or 7 days): every voice frequency with calls, its source, **In band**
+- **Frequencies, 24 h** (or 7 days): every voice frequency with calls, the **Site** its calls were on
+  (a system of several: the latest first, from the first call after updating), its source, **In band**
   (0% at the edge of the source's usable band, guard band left out, 100% at its centre), calls, SNR, offset, the share of voice
   frames decoded cleanly and lost, and an hour-by-hour strip. Above the table the page points out
   patterns: every frequency off by the same ppm, a frequency at a band edge decoding worse ("move
@@ -252,7 +253,7 @@ and **Out of band** are calls you missed; see the reasons table under
 saved, by why: **Silent**, **Short**, **Encrypted**, **Write failed**, **No data** or **Noise**.
 
 **Out of band** lists the frequencies those calls were granted on, in the span: how many calls,
-by hour, when the last was, and the nearest source with how far past the edge of its usable
+by hour, when the last was, the **Site** (a system of several), and the nearest source with how far past the edge of its usable
 range each is (guard band left out). Move that source's centre toward them, widen its sample
 rate, or add a source. It shows when there are some; **Out of band** in **Call outcomes**, and a warning of calls out of band (on the Overview too), open it.
 

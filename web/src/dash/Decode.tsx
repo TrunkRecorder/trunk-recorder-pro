@@ -8,9 +8,9 @@ import { formatMhz, placeText, siteNumber, SYSTEM_KINDS } from "../config.ts";
 import { radioQuery, setView, usePolled, useApp, useTopic, type AppState } from "../controller.ts";
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, levelOf, type Line } from "../charts.tsx";
 import { compact, num, signed, hex } from "../fmt.ts";
-import type { ChannelSnapshot, FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
-import { modeInfo } from "../modes.ts";
+import type { FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
 import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, ZONES, type DashSite, type DashSystem, type Usual } from "./data.ts";
+import { ChannelTable, SitesCell } from "./Channels.tsx";
 import { Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
 import { TableWrap } from "../scrollRow.tsx";
@@ -40,17 +40,6 @@ export const BAD_MAX = 20;
 /** CQPSK phase error, RMS degrees: errors creep in past ~13°, a few % by 20°. */
 const PHASE_WARN = 15;
 const PHASE_BAD = 20;
-
-/** What a channel is: a trunked one's role, a conventional one's mode and names ("P25 · Fire Dispatch"). */
-export function channelWhat(c: ChannelSnapshot): string {
-  if (!c.mode) return c.kind;
-  return c.names?.length ? `${modeInfo(c.mode).short} · ${c.names.join(", ")}` : modeInfo(c.mode).short;
-}
-
-/** A channel's demodulation quality: the eye opening, or CQPSK's phase error. */
-export function quality(c: { quality: number | null; phaseErrDeg: number | null }): string {
-  return c.quality !== null ? num(c.quality, 1) : c.phaseErrDeg !== null ? `${num(c.phaseErrDeg, 1)}°` : "—";
-}
 
 /** What the frequencies say together: a common offset, trouble at a band edge, one bad channel. */
 function freqHints(rows: FreqRow[], s: AppState): ReactNode[] {
@@ -225,6 +214,53 @@ function DecodeCard({ s, x, site, usual, freqs, opens }: { s: AppState; x: DashS
   );
 }
 
+/** How each of system `x`'s frequencies decoded: `rows`, `radioQuery` freqs'. */
+export function FrequencyTable({ s, x, rows }: { s: AppState; x: DashSystem; rows: FreqRow[] }) {
+  return (
+    <TableWrap>
+      <table className="calls">
+        <thead>
+          <tr>
+            <th>MHz</th>
+            {x.bySite && <th title="The sites its calls were on, the latest first">Site</th>}
+            <th>Source</th>
+            <th title="0% at the edge of the source's usable band (its guard left out), 100% at the centre">In band</th>
+            <th>Calls</th>
+            <th>SNR</th>
+            <th>Offset</th>
+            <th title="Voice frames decoded cleanly">Clean</th>
+            <th title="Voice frames lost">Lost</th>
+            <th>By hour</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const p = coverage(s, r.freqHz);
+            return (
+              <tr key={r.freqHz}>
+                <td className="mono">{placeText(r.freqHz)}</td>
+                {x.bySite && <SitesCell sites={r.sites} />}
+                <td className="small">{p ? <Clip text={sourceName(s, p.src)} title={sourceHover(p.src)} /> : "—"}</td>
+                <td className="mono">{p ? `${Math.round(p.depth * 100)}%` : "—"}</td>
+                <td className="mono">{r.calls}</td>
+                <td className="mono">{r.snr !== null ? `${num(r.snr, 0)} dB` : "—"}</td>
+                <td className="mono">{r.freqError !== null ? `${signed(r.freqError, 0)} Hz` : "—"}</td>
+                <td className="mono">{r.clean !== null ? `${num(r.clean, 0)}%` : "—"}</td>
+                <td className="mono">
+                  <span className={`snr ${levelOf(r.badPct, ZONES.voiceLost) ?? ""}`} title={`${num(r.errPerFrame, 1)} bit errors fixed per frame`}>{r.badPct === null ? "—" : `${num(r.badPct, 1)}%`}</span>
+                </td>
+                <td className="spark-cell">
+                  <HeatStrip v={r.hourly} ramp="hot" max={BAD_MAX} title={(i) => `${r.hourly.length - i} h ago: ${r.hourly[i] === null ? "no calls" : `${r.hourly[i]}% lost`}`} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TableWrap>
+  );
+}
+
 function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteName?: string }) {
   const x = dashSystems(s).find((y) => y.name === name);
   const [range, setRange] = useState<StatsRange>("24h");
@@ -264,49 +300,11 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       {(st || (x.kind === "conventional" && x.status)) && (
         <SiteIdentityLine kind={x.kind} st={st ?? null} sysCode={here.find((y) => y.watched?.sysCode)?.watched?.sysCode ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
-      {live && live.channels.length > 0 && (() => {
-        // (Conventional channels: the open threshold each uses now, learned or set.)
-        const squelch = live.channels.some((c) => c.squelchDb !== undefined);
-        return (
+      {live && live.channels.length > 0 && (
         <Card title="Channels now">
-          <TableWrap>
-            <table className="calls">
-              <thead>
-                <tr>
-                  <th>MHz</th>
-                  <th>What</th>
-                  <th>SNR</th>
-                  {squelch && <th title="Opens at this many dB over the noise floor; auto: learned from what opened it">Squelch</th>}
-                  <th>Offset</th>
-                  <th title="Eye opening (10+ clean) or phase error (under 10° clean)">Quality</th>
-                  <th>Calls</th>
-                </tr>
-              </thead>
-              <tbody>
-                {live.channels.map((c) => (
-                  <tr key={c.freqHz}>
-                    <td className="mono">{placeText(c.freqHz)}</td>
-                    <td>{channelWhat(c)}</td>
-                    <td className="mono">
-                      <span className={`snr ${levelOf(c.snrDb, ZONES.snr) ?? ""}`}>{num(c.snrDb, 0)} dB</span>
-                    </td>
-                    {squelch && (
-                      <td className="mono">
-                        {c.squelchDb !== undefined ? `${num(c.squelchDb, 0)} dB` : "—"}
-                        {c.squelchAuto && <span className="muted small"> auto</span>}
-                      </td>
-                    )}
-                    <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
-                    <td className="mono">{quality(c)}</td>
-                    <td className="mono">{c.calls || ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
+          <ChannelTable s={s} channels={live.channels} of="system" />
         </Card>
-        );
-      })()}
+      )}
       <div className="row">
         <h2 className="section-title">Over time</h2>
         <span className="spacer" />
@@ -374,45 +372,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         {rows.length === 0 ? (
           <p className="empty">No recorded calls yet.</p>
         ) : (
-          <TableWrap>
-            <table className="calls">
-              <thead>
-                <tr>
-                  <th>MHz</th>
-                  <th>Source</th>
-                  <th title="0% at the edge of the source's usable band (its guard left out), 100% at the centre">In band</th>
-                  <th>Calls</th>
-                  <th>SNR</th>
-                  <th>Offset</th>
-                  <th title="Voice frames decoded cleanly">Clean</th>
-                  <th title="Voice frames lost">Lost</th>
-                  <th>By hour</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => {
-                  const p = coverage(s, r.freqHz);
-                  return (
-                    <tr key={r.freqHz}>
-                      <td className="mono">{placeText(r.freqHz)}</td>
-                      <td className="small">{p ? <Clip text={sourceName(s, p.src)} title={sourceHover(p.src)} /> : "—"}</td>
-                      <td className="mono">{p ? `${Math.round(p.depth * 100)}%` : "—"}</td>
-                      <td className="mono">{r.calls}</td>
-                      <td className="mono">{r.snr !== null ? `${num(r.snr, 0)} dB` : "—"}</td>
-                      <td className="mono">{r.freqError !== null ? `${signed(r.freqError, 0)} Hz` : "—"}</td>
-                      <td className="mono">{r.clean !== null ? `${num(r.clean, 0)}%` : "—"}</td>
-                      <td className="mono">
-                        <span className={`snr ${levelOf(r.badPct, ZONES.voiceLost) ?? ""}`} title={`${num(r.errPerFrame, 1)} bit errors fixed per frame`}>{r.badPct === null ? "—" : `${num(r.badPct, 1)}%`}</span>
-                      </td>
-                      <td className="spark-cell">
-                        <HeatStrip v={r.hourly} ramp="hot" max={BAD_MAX} title={(i) => `${r.hourly.length - i} h ago: ${r.hourly[i] === null ? "no calls" : `${r.hourly[i]}% lost`}`} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </TableWrap>
+          <FrequencyTable s={s} x={x} rows={rows} />
         )}
       </Card>
       {st && <Neighbours s={s} sites={shown} />}

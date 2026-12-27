@@ -483,7 +483,7 @@ export interface System {
    *  control channel and `dmrChannelsHz` frequency is watched.
    *  "nxdn": an NXDN site (Type-C: a control channel; Type-D / IDAS: every repeater listed);
    *  every control channel and `nxdnChannelsHz` frequency is watched.
-   *  "edacs": an EDACS Standard or Networked site (voice analog FM or ProVoice); `lcnTableHz`
+   *  "edacs": an EDACS Standard, Networked or Extended Addressing site (voice analog FM or ProVoice); `lcnTableHz`
    *  is its channel list.
    *  "ltr": an LTR Standard, LTR-Net or Passport site (voice analog FM): every repeater listed as a
    *  control channel is watched; `lcnTableHz` names their LCNs (else learned from the air).
@@ -596,6 +596,8 @@ export interface Site {
   ran?: number;
   /** EDACS: the system scrambles its control channel with ESK 0xA0. */
   esk?: boolean;
+  /** EDACS: the site uses Extended Addressing (EA): its control channel's messages are laid out another way. */
+  extendedAddressing?: boolean;
 }
 
 /**
@@ -941,7 +943,7 @@ export interface StorageSettings {
   registryDays?: number;
   /** Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls. */
   talkgroupIndex?: boolean;
-  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`. */
+  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site, and each frequency's sites. Off under `lowWrite`. */
   siteActivity?: boolean;
 }
 
@@ -2914,6 +2916,8 @@ export interface UnitRow {
 /** A frequency's voice decoding (radioQuery freqs: one with a call recorded). */
 export interface FreqRow {
   freqHz: number;
+  /** The sites its calls were on (the copy kept), by name, the latest heard first. Empty: a system of one site, `siteActivity` off, or no call since it was kept. */
+  sites: string[];
   calls: number;
   frames: number;
   errors: number;
@@ -2934,6 +2938,8 @@ export interface FreqRow {
 /** A frequency granted that no source covered (radioQuery freqs: out of band in the query's hours). */
 export interface OutOfBandRow {
   freqHz: number;
+  /** The sites that granted it, as a FreqRow's. */
+  sites: string[];
   /** Calls on it, in the query's hours; all time. */
   calls: number;
   totalCalls: number;

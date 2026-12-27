@@ -2795,7 +2795,7 @@ function LcnTableField(props: { site: Site; edit: (fn: (x: Site) => void) => voi
   );
 }
 
-/** An EDACS site's channel list (LCN → frequency) and ESK. */
+/** An EDACS site's channel list (LCN → frequency) and how its control channel is sent. */
 function EdacsFields(props: { site: Site; edit: (fn: (x: Site) => void) => void }) {
   const { site, edit } = props;
   return (
@@ -2814,6 +2814,17 @@ function EdacsFields(props: { site: Site; edit: (fn: (x: Site) => void) => void 
           </>
         }
         placeholder="1=856.1875, 2=…"
+      />
+      <Toggle
+        label="Extended Addressing (EA)"
+        hint="16-bit talkgroups; the log says when a site looks like one"
+        checked={!!site.extendedAddressing}
+        onChange={(v) =>
+          edit((x) => {
+            if (v) x.extendedAddressing = true;
+            else delete x.extendedAddressing;
+          })
+        }
       />
       <Toggle
         label="ESK 0xA0"
@@ -4008,7 +4019,7 @@ function DataTab(props: { c: Config }) {
               <div className="row">
                 <Switch label="Activity by site" checked={st?.siteActivity !== false} onChange={(v) => set({ siteActivity: v ? undefined : false })} />
                 <Info label="Activity by site">
-                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site) and where each radio last affiliated. A system of one site keeps nothing more either way.
+                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site), where each radio last affiliated, and which sites use each frequency. A system of one site keeps nothing more either way.
                 </Info>
               </div>
               <Figs

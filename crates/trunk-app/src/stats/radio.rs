@@ -288,12 +288,28 @@ pub struct Freq {
     pub out_of_band: u32,
     pub out_of_band_last: i64,
     pub out_of_band_hours: VecDeque<(i64, u32)>,
+    /// The sites those calls (decoded, or out of band) were on, a system with several sites only,
+    /// and when each last had one (Unix s): those of the week before its latest call.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<(SiteId, i64)>,
 }
 
 impl Freq {
     /// When it was last heard: a call decoded, or one out of band.
     fn heard(&self) -> i64 {
         self.last.max(self.out_of_band_last)
+    }
+
+    /// A call on it at `t` (Unix s), on `site` (none: its system keeps no sites). A site with none
+    /// for a week (removed from the config, or moved off the frequency) goes.
+    fn on_site(&mut self, site: Option<SiteId>, t: i64) {
+        self.sites.retain(|x| Some(x.0) != site && x.1 > t - HOURS * 3600);
+        self.sites.extend(site.map(|x| (x, t)));
+    }
+
+    /// Its sites' names now, the latest heard first.
+    fn site_names(&self, system: SystemId, names: &Names) -> Vec<String> {
+        self.sites.iter().rev().map(|x| (names.site)(system, x.0)).collect()
     }
 }
 
@@ -690,9 +706,9 @@ impl Registry {
         json!({ "caps": { "talkgroups": cap(self.caps.tgs), "radios": cap(self.caps.units), "pairs": cap(self.caps.pairs), "days": self.caps.days }, "systems": systems })
     }
 
-    /// A call began (`t`: Unix s). Returns what was heard for the first time
-    /// (once the system has a baseline).
-    pub fn call_start(&mut self, system: SystemId, c: &Call, t: i64) -> Firsts {
+    /// A call began (`t`: Unix s), on `site` (a system with several sites only). Returns what was
+    /// heard for the first time (once the system has a baseline).
+    pub fn call_start(&mut self, system: SystemId, c: &Call, site: Option<SiteId>, t: i64) -> Firsts {
         let s = self.sys(system, t);
         let base = s.has_baseline(t);
         let mut firsts = Firsts::default();
@@ -709,6 +725,7 @@ impl Registry {
             let f = s.freqs.entry(c.freq_hz).or_default();
             f.out_of_band += 1;
             f.out_of_band_last = t;
+            f.on_site(site, t);
             bump_hour(&mut f.out_of_band_hours, t.div_euclid(3600), |n: &mut u32| *n += 1, || 0);
             s.evict();
         }
@@ -874,7 +891,8 @@ impl Registry {
     }
 
     /// A recorded call's file (Trunk Recorder's call JSON): how its frequency decoded.
-    pub fn concluded(&mut self, system: SystemId, record: &trunk_recorder_plugin::CallRecord, t: i64) {
+    /// `site`: the one its copy was kept from, a system with several sites only.
+    pub fn concluded(&mut self, system: SystemId, record: &trunk_recorder_plugin::CallRecord, site: Option<SiteId>, t: i64) {
         let freq = record.freq;
         let (mut frames, mut errors, mut bad) = (0u64, 0u64, 0u64);
         for i in &record.error_list {
@@ -898,6 +916,7 @@ impl Registry {
         f.ferr = ewma(f.ferr, Some(record.freq_error as f64));
         f.clean = ewma(f.clean, record.clean_voice_pct);
         f.last = t;
+        f.on_site(site, t);
         bump_hour(&mut f.hours, t.div_euclid(3600), |v: &mut (u32, u64, u64, u64)| {
             v.0 += 1;
             v.1 += frames;
@@ -985,7 +1004,7 @@ impl Registry {
                 Some(k) => unit_detail(system, s, k, now, names),
                 None => json!({ "error": "which radio?" }),
             },
-            "freqs" => freqs(s, now, hours),
+            "freqs" => freqs(system, s, now, hours, names),
             "tones" => tones(system, s, now, hours, limit, names),
             "lengths" => json!({ "histogram": histogram(s.lengths.iter().filter(|l| l.0 > now - hours * 3600).map(|l| l.2)) }),
             _ => json!({ "error": format!("unknown query {what}") }),
@@ -1224,8 +1243,8 @@ fn unit_detail(system: SystemId, s: &SystemRadio, id: u32, now: i64, names: &Nam
 
 /// Each frequency: how its voice decoded (`rows`: those with a call
 /// recorded), and the calls on it out of band in the last `hours`
-/// (`outOfBand`, the most first).
-fn freqs(s: &SystemRadio, now: i64, hours: i64) -> Value {
+/// (`outOfBand`, the most first); each with its `sites`, by name (none: a system of one site).
+fn freqs(system: SystemId, s: &SystemRadio, now: i64, hours: i64, names: &Names) -> Value {
     let mut rows: Vec<Value> = s
         .freqs
         .iter()
@@ -1244,7 +1263,7 @@ fn freqs(s: &SystemRadio, now: i64, hours: i64) -> Value {
                 }
             }
             json!({
-                "freqHz": hz, "calls": c, "frames": fr, "errors": er,
+                "freqHz": hz, "sites": f.site_names(system, names), "calls": c, "frames": fr, "errors": er,
                 "errPerFrame": if fr > 0 { Some((er as f64 / fr as f64 * 1000.0).round() / 1000.0) } else { None },
                 "totalCalls": f.calls,
                 "allErrPerFrame": if f.frames > 0 { Some((f.errors as f64 / f.frames as f64 * 1000.0).round() / 1000.0) } else { None },
@@ -1268,7 +1287,7 @@ fn freqs(s: &SystemRadio, now: i64, hours: i64) -> Value {
                 spark[i] = n;
             }
             let n: u32 = spark.iter().sum();
-            (n > 0).then(|| (n, json!({ "freqHz": hz, "calls": n, "totalCalls": f.out_of_band, "last": f.out_of_band_last, "hourly": spark })))
+            (n > 0).then(|| (n, json!({ "freqHz": hz, "sites": f.site_names(system, names), "calls": n, "totalCalls": f.out_of_band, "last": f.out_of_band_last, "hourly": spark })))
         })
         .collect();
     out_of_band.sort_by(|a, b| b.0.cmp(&a.0).then(a.1["freqHz"].as_u64().cmp(&b.1["freqHz"].as_u64())));
@@ -1459,7 +1478,7 @@ mod tests {
         let mut r = Registry::default();
         let t0 = 1_700_000_000;
         let c = call(100, &[(7, 0.0), (8, 4.0)], 0.0, 10.0);
-        assert_eq!(r.call_start(sid("dcfd"), &c, t0), Firsts::default(), "no baseline yet: nothing is 'first'");
+        assert_eq!(r.call_start(sid("dcfd"), &c, None, t0), Firsts::default(), "no baseline yet: nothing is 'first'");
         r.call_end(sid("dcfd"), &c, t0 + 10);
         let s = &r.systems[&sid("dcfd")];
         assert_eq!(s.tgs[&100].calls, 1);
@@ -1470,7 +1489,7 @@ mod tests {
         assert_eq!(s.pairs[&pair_key(8, 7)].n, 1);
         // Two hours on, a new talkgroup is "first heard".
         let c2 = call(200, &[(9, 0.0)], 0.0, 3.0);
-        let f = r.call_start(sid("dcfd"), &c2, t0 + 7200);
+        let f = r.call_start(sid("dcfd"), &c2, None, t0 + 7200);
         assert!(f.tg);
         assert_eq!(f.units, vec![9]);
         r.call_end(sid("dcfd"), &c2, t0 + 7203);
@@ -1642,7 +1661,7 @@ mod tests {
         let t0 = 1_700_000_000;
         let mut c = call(7, &[], 0.0, 2.0);
         c.talkgroup_info = Some(trunk_core::trunk::Talkgroup { number: 7, alpha_tag: "Townville (other)".into(), ..Default::default() });
-        r.call_start(sid("conv"), &c, t0);
+        r.call_start(sid("conv"), &c, None, t0);
         r.call_end(sid("conv"), &c, t0 + 2);
         // A later call that carried no name keeps it.
         c.talkgroup_info = None;
@@ -1681,7 +1700,7 @@ mod tests {
             error_list: vec![trunk_recorder_plugin::ErrorInterval { frames: 100, error_count: 5, bad_frames: 1, ..Default::default() }],
             ..Default::default()
         };
-        r.concluded(sid("x"), &rec, 20);
+        r.concluded(sid("x"), &rec, None, 20);
         assert_eq!(r.take_changes().len(), 1);
         assert!(r.take_changes().is_empty());
         let mut back = Registry::default();
@@ -1730,11 +1749,11 @@ mod tests {
         let t0 = 1_700_000_000;
         let oob = |hz| Call { freq_hz: hz, reason: Some(NotRecorded::NoSource), ..call(100, &[], 0.0, 1.0) };
         for (hz, at) in [(860_000_000, t0), (860_000_000, t0 + 60), (861_000_000, t0 + 7200)] {
-            r.call_start(sid("x"), &oob(hz), at);
+            r.call_start(sid("x"), &oob(hz), None, at);
         }
         // Another reason isn't out of band.
-        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(NotRecorded::NoRecorder), ..call(100, &[], 0.0, 1.0) }, t0);
-        r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, t0);
+        r.call_start(sid("x"), &Call { freq_hz: 862_000_000, reason: Some(NotRecorded::NoRecorder), ..call(100, &[], 0.0, 1.0) }, None, t0);
+        r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, None, t0);
         let (tg, unit) = names();
         let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof, site: &site_name };
         let q = r.query(&json!({ "what": "freqs", "system": "x", "hours": 24 }), t0 + 7300, &n);
@@ -1747,11 +1766,42 @@ mod tests {
         assert_eq!(o.as_array().unwrap().len(), 2);
         // Out of the range asked: not listed (all time still counted).
         let q = r.query(&json!({ "what": "freqs", "system": "x", "hours": 1 }), t0 + 7300, &n);
-        assert_eq!(q["outOfBand"], json!([{ "freqHz": 861_000_000u64, "calls": 1, "totalCalls": 1, "last": t0 + 7200, "hourly": [1] }]));
+        assert_eq!(q["outOfBand"], json!([{ "freqHz": 861_000_000u64, "sites": [], "calls": 1, "totalCalls": 1, "last": t0 + 7200, "hourly": [1] }]));
         // Kept across runs.
         let mut back = Registry::default();
         back.load(sid("x"), &serde_json::to_string(&r.systems[&sid("x")].whole()).unwrap());
         assert_eq!(back.systems[&sid("x")].freqs[&860_000_000].out_of_band, 2);
+    }
+
+    #[test]
+    fn a_frequency_names_the_sites_its_calls_were_on() {
+        let mut r = Registry::default();
+        let (d, t0) = (sid("dcfd"), 1_700_000_000);
+        let rec = |freq| trunk_recorder_plugin::CallRecord { freq, ..Default::default() };
+        let oob = |hz| Call { freq_hz: hz, reason: Some(NotRecorded::NoSource), ..call(100, &[], 0.0, 1.0) };
+        // Two sites share 851.0; 852.0 is East's alone; no source covers North's 860.0.
+        for (hz, site, at) in [(851_000_000, "West", 0), (851_000_000, "East", 5), (851_000_000, "West", 9), (852_000_000, "East", 9)] {
+            r.concluded(d, &rec(hz), Some(site_of(site)), t0 + at);
+        }
+        r.call_start(d, &oob(860_000_000), Some(site_of("North")), t0);
+        // A system of one site keeps none.
+        r.concluded(sid("x"), &rec(851_000_000), None, t0);
+        let (tg, unit) = names();
+        let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof, site: &site_name };
+        let ask = |r: &Registry, system: &str, now: i64| r.query(&json!({ "what": "freqs", "system": system, "hours": 24 }), now, &n);
+        // Kept across runs, by id.
+        let mut back = Registry::default();
+        back.load(d, &serde_json::to_string(&r.systems[&d].whole()).unwrap());
+        for r in [&r, &back] {
+            let q = ask(r, "dcfd", t0 + 60);
+            assert_eq!([&q["rows"][0]["sites"], &q["rows"][1]["sites"], &q["outOfBand"][0]["sites"]], [&json!(["West", "East"]), &json!(["East"]), &json!(["North"])], "the latest heard first");
+        }
+        assert_eq!(ask(&r, "x", t0 + 60)["rows"][0]["sites"], json!([]));
+        assert!(serde_json::to_value(&r.systems[&sid("x")].freqs[&851_000_000]).unwrap().get("sites").is_none(), "none: not saved");
+        // West moves off 851.0: a week on, only East is named.
+        let later = t0 + 8 * 86_400;
+        r.concluded(d, &rec(851_000_000), Some(site_of("East")), later);
+        assert_eq!(ask(&r, "dcfd", later)["rows"][0]["sites"], json!(["East"]));
     }
 
     /// The rows taken as they change, made over the registry as it was
@@ -1774,7 +1824,7 @@ mod tests {
         r.call_end(sid("x"), &call(100, &[(1, 0.0)], 0.0, 2.0), 100_000);
         r.unit(sid("x"), &UnitEvent { unit: 1, talkgroup: Some(300), what: UnitWhat::Affiliation, ..Default::default() }, None, 100_001);
         r.tone_pattern(sid("x"), 100, 77, &trunk_recorder_plugin::TonePattern { origin: "frame".into(), ..Default::default() }, 100_002);
-        r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, 100_003);
+        r.concluded(sid("x"), &trunk_recorder_plugin::CallRecord { freq: 851_000_000, ..Default::default() }, None, 100_003);
         let changes = r.take_changes();
         let (_, c) = &changes[0];
         assert!(!c.gone.units.is_empty() && !c.gone.pairs.is_empty() && c.gone.units.contains(&2), "{} radios, {} pairs went", c.gone.units.len(), c.gone.pairs.len());

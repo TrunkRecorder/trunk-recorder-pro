@@ -11,11 +11,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   system's own card. It is for P25, DMR, NXDN and ProVoice; before, it was for P25 Phase 1 alone.
   - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
   - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
+- **Lists of frequencies say the site** (#514), for a system of several: **Channels on this source** on the RF page,
+  **Channels now** and **Frequencies** on the Decode page, and the Radio system page's **Out of band**. The last two are filled in
+  from each frequency's first call after updating, and need **Activity by site** (Setup → Data, on by default).
 - **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
   (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
   a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
+- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
+  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
+  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
+  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
+  on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
 
 ### Changed
 
@@ -44,6 +52,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
   before, so an alert could go by with no notification. Other beeps are still left out. The **Tones** card lists them
   under **Heard** with the rest, so its **With beeps** choice is gone.
+- **An analog call that carries only one of your signals is no longer dropped as noise.** A call that is one steady sound
+  isn't saved, and that took in a 1 s alert tone heard a little short, a Beep signal, and on airband a Long tone signal.
 
 ## [0.8.6] — 2026-12-26
 

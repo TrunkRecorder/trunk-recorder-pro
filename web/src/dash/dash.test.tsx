@@ -10,12 +10,12 @@ import { setListen, setSystemEnabled, setUnitIds, setView, snapshot, transport, 
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
-import type { AdjacentSite, CallEntry, CallView, Channel, DroppedCall, ClockInfo, Config, EngineStatus, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
-import { DecodePage, SiteIdentityLine } from "./Decode.tsx";
+import type { AdjacentSite, CallEntry, CallView, Channel, ChannelSnapshot, DroppedCall, ClockInfo, Config, EngineStatus, FreqRow, FromRecorder, MonitorEvent, PlatformInfo, PluginInfo, Problem, ProblemAbout, ProblemEvent, ProblemWhat, SiteIdentity, SiteStatus, Source, SourceStatus, SystemStatus, ToneRow, ToRecorder } from "../protocol.ts";
+import { DecodePage, FrequencyTable, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
 import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
-import { CallsList, callsPage, OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
+import { CallsList, callsPage, OriginNote, OutOfBand, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
 import { ToneTable, tonesShown } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
@@ -154,6 +154,52 @@ test("Decode: a card per site; a system's page picks the site", () => {
   assert.match(page, /All systems dcfd south dcfd \/ south .* 851\.50+ MHz/, "the site picker, then south's control channel");
   assert.match(page, /Site 1-2/);
   assert.doesNotMatch(page, /No system called/);
+});
+
+/** A channel of `system` as the recorder hears it now. */
+const heard = (system: string, siteName: string | null, freqHz: number): ChannelSnapshot => ({
+  system, site: siteName, freqHz, source: 0, kind: "voice", powerDb: -60, noiseDb: -80, snrDb: 20, offsetHz: null, quality: null, phaseErrDeg: null, calls: 1,
+});
+/** Each row of the table under the card titled `title`, its cells' text by its headings. */
+function tableUnder(html: string, title: string): Record<string, string>[] {
+  const table = html.match(new RegExp(`<h3[^>]*>${title}.*?(<table.*?</table>)`, "s"))![1];
+  const cells = (row: string, tag: string) => [...row.matchAll(new RegExp(`<${tag}[ >].*?</${tag}>`, "gs"))].map((m) => text(m[0]).trim());
+  const [head, ...rows] = [...table.matchAll(/<tr.*?<\/tr>/gs)].map((m) => m[0]);
+  const names = cells(head, "th");
+  return rows.map((r) => Object.fromEntries(cells(r, "td").map((c, i) => [names[i], c])));
+}
+
+test("RF and Decode: each channel says its site, where its system has several (#514)", () => {
+  twoSites();
+  const status = { index: 0, id: 1, label: "rtl0", centerHz: 851_500_000, rateHz: 2_400_000, rateMeasured: 2_400_000, dropped: 0, errors: 0, lastError: null, ended: false, settings: { type: "rtlsdr", serial: "", gainDb: 25, agc: false, biasTee: false, centerHz: 851_500_000, rateHz: 2_400_000, ppm: 0 } } as SourceStatus;
+  transport.onMessage({ type: "status", status: { systems: twoSitesRunning(), recording: 0 } as unknown as EngineStatus, sources: [status], load: 0, calls: [] });
+  // (Two sites may share a frequency: a row each.)
+  const dcfd = [heard("dcfd", "dcfd", 851_250_000), heard("dcfd", "south", 851_250_000)];
+  transport.onMessage({ type: "rfDetail", source: 0, profile: [-80, -80], channels: [...dcfd, heard("other", "other", 852_100_000)] });
+  setView("rf", 0);
+  const rf = renderToString(<RfPage />);
+  assert.deepEqual(tableUnder(rf, "Channels on this source").map((r) => [r.System, r.Site]), [["dcfd", "dcfd"], ["dcfd", "south"], ["other", "—"]]);
+  assert.match(rf, /<title>dcfd\/south voice · 851\.25/, "the plot's hover too");
+  transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: dcfd, sites: [], patches: [] });
+  setView("decode", "dcfd");
+  assert.deepEqual(tableUnder(renderToString(<DecodePage />), "Channels now").map((r) => r.Site), ["dcfd", "south"]);
+  // A system of one site: no such column.
+  transport.onMessage({ type: "decodeDetail", system: "other", channels: [heard("other", "other", 852_100_000)], sites: [], patches: [] });
+  setView("decode", "other");
+  assert.deepEqual(Object.keys(tableUnder(renderToString(<DecodePage />), "Channels now")[0]), ["MHz", "What", "SNR", "Offset", "Quality", "Calls"]);
+});
+
+test("Decode and Radio: a frequency says the sites its calls were on, where its system has several (#514)", () => {
+  twoSites();
+  const [dcfd, other] = ["dcfd", "other"].map((n) => dashSystems(snapshot()).find((x) => x.name === n)!);
+  const row = (sites: string[]): FreqRow => ({ freqHz: 851_250_000, sites, calls: 3, frames: 9, errors: 0, errPerFrame: 0, totalCalls: 3, allErrPerFrame: 0, badPct: 0, allBadPct: 0, snr: 20, freqError: 0, clean: 100, last: 1, hourly: [0] });
+  const table = (x: typeof dcfd, sites: string[]) => tableUnder(`<h3>F</h3>${renderToString(<FrequencyTable s={snapshot()} x={x} rows={[row(sites)]} />)}`, "F")[0];
+  assert.equal(table(dcfd, ["south", "dcfd"]).Site, "south, dcfd");
+  assert.equal(table(dcfd, []).Site, "—", "kept from before the recorder noted it");
+  assert.ok(!("Site" in table(other, [])));
+  const missed = (x: typeof dcfd, sites: string[]) => tableUnder(renderToString(<OutOfBand s={snapshot()} sys={x} rows={[{ freqHz: 860_000_000, sites, calls: 2, totalCalls: 2, last: 1, hourly: [2] }]} hours={24} focus={false} />), "Out of band")[0];
+  assert.equal(missed(dcfd, ["south"]).Site, "south");
+  assert.ok(!("Site" in missed(other, [])));
 });
 
 test("Decode: each site's card shows its own copies' voice lost, not its system's", () => {
