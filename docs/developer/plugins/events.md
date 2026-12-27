@@ -338,12 +338,15 @@ Each frame:
 | `erased` | The frame was lost; `errs` then means nothing |
 | `kind` | What the vocoder made of it: `voice`, `repeat`, `muted`, `erasure` or `tone` |
 | `tone` | AMBE+2: the tone it played, `[id, level]`: a tone frame's, or the one a damaged frame repeated. Left out otherwise |
-| `lost` | P25: how many frames sent just before this one never arrived (a fade), so are in neither the audio nor the frames. 0: none are known to be missing. Left out: not known (other kinds of voice, and recorders before 0.8.6; SDK 0.27.0) |
+| `lost` | How many frames sent just before this one never arrived (a fade), so are in neither the audio nor the frames. 0: none are known to be missing. Left out: not known (recorders before 0.8.6, SDK 0.27.0; for voice other than P25, 0.8.6 too) |
 
 `lost` is worked out from when the voice before and after came: nine frames for each Phase 1 LDU missed; four or
-two for each Phase 2 burst. It is only of gaps inside a transmission: voice missed at its start or its end isn't
-counted, nor is a gap over a second. It isn't in the call's `errorList` or `clean_voice_pct`, which are of the
-frames that came.
+two for each Phase 2 burst; three for each DMR burst of the slot's; four for each NXDN or ProVoice frame; two for
+each TETRA slot's (its 18th frames carry none). What it would have been isn't known, so voice a missed burst had given up
+to signalling is counted too. It is only of gaps inside a transmission: voice missed at its start or its end isn't
+counted, nor is a gap over a second. DMR's isn't counted across a data burst (a header, a terminator, signalling), nor
+where the superframe doesn't go on from the last burst heard. A call's record adds them up as `lost_frames`; its `errorList`'s
+other counts and `clean_voice_pct` are of the frames that came.
 
 What was received of each frame (`air`) is only in a call's [frames file](#a-calls-vocoder-frames).
 

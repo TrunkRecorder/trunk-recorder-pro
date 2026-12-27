@@ -306,6 +306,7 @@ impl Held {
             frames: n.frames,
             bad_frames: n.bad,
             error_count: n.errors,
+            lost_frames: self.rec.frames.errors.lost(),
             signal: self.rec.reception.signal_db(),
             snr: self.rec.reception.snr_db(),
         }

@@ -197,11 +197,15 @@ impl VoiceTracker {
                     self.set_es(None);
                     self.release_held(out);
                 }
-                let mut lost = self.missed_ldus(t) * 9;
+                let mut lost = self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_lost(lt, t, LDU_S)) * 9;
                 self.last_ldu = Some((best.nid.duid, t));
                 if best.nid.duid == LDU1 {
                     if let Some(lc) = best_lc(g) {
                         self.link_control(lc, t, out);
+                    }
+                    if self.last_ldu.is_none() {
+                        // Another group's transmission, begun with this LDU: nothing of it was lost before.
+                        lost = 0;
                     }
                 } else {
                     self.crypt.es_next = self.crypt.chain.next(self.crypt.es, best_es(g));
@@ -420,7 +424,7 @@ impl VoiceTracker {
 
     /// LDUs that never arrived between the transmission's last and one now, at `t`.
     fn missed_ldus(&self, t: f64) -> u32 {
-        self.last_ldu.map_or(0, |(_, lt)| ((t - lt) / LDU_S).round().max(1.0) as u32 - 1)
+        self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_missed(lt, t, LDU_S))
     }
 
     /// Whether an LDU2 went missing since the last LDU (an LDU1 after an

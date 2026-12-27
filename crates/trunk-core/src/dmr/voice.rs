@@ -9,7 +9,7 @@ use super::burst::{Burst, Framer};
 use super::slot::{Channel, LcFrom, SlotEvent};
 use crate::dsp::Symbol;
 use crate::mbe::{self, Kind, FRAME_SAMPLES};
-use crate::trunk::frames::{Codec, VoiceFrame};
+use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
 use crate::trunk::voice::TrackerOut;
 
@@ -30,11 +30,25 @@ struct Slot {
     lc_s: f64,
     /// Voice heard since its last terminator.
     voiced: bool,
+    /// The transmission's last voice burst: when, and which of its superframe's six by then (none: not known).
+    gaps: VoiceGaps,
+    pos: Option<u8>,
 }
 
 impl Slot {
     fn new(seed: u32) -> Self {
-        Slot { dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Profile::Enhanced), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false }
+        Slot { dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Profile::Enhanced), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false, gaps: VoiceGaps::default(), pos: None }
+    }
+
+    /// A voice burst at `t`, `pos` of its superframe as decoded: the voice frames before it that never arrived.
+    /// Only a superframe's first burst is sure of its place (its sync says it; the others' are counted on from
+    /// the last burst decoded, whatever was missed since): where that isn't when one was due, it is another
+    /// transmission's, its start not heard.
+    fn lost(&mut self, t: f64, pos: Option<u8>) -> u32 {
+        let n = self.gaps.block(t, VOICE_BURST_S);
+        let due = self.pos.map(|p| ((p as u32 + n + 1) % 6) as u8);
+        self.pos = if pos == Some(0) { pos } else { due.or(pos) };
+        if due.is_some() && due != self.pos { 0 } else { 3 * n }
     }
 }
 
@@ -115,6 +129,11 @@ impl DmrVoice {
     pub fn event(&mut self, slot: u8, e: SlotEvent, t: f64, out: &mut Vec<Out>) {
         let s = &mut self.slots[slot as usize];
         let mut push = |o: TrackerOut| out.push(Out { slot, t, out: o });
+        // (A data burst: a header, a terminator, signalling. The CACH's short LC is neither slot's, and a packet is told after its bursts.)
+        if !matches!(e, SlotEvent::Voice { .. } | SlotEvent::Lc { from: LcFrom::Embedded, .. } | SlotEvent::Slco(_) | SlotEvent::Packet(_)) {
+            s.gaps.over();
+            s.pos = None;
+        }
         match e {
             SlotEvent::Packet(p) => {
                 if let Some(p) = super::hytera::packet(&p).position { push(TrackerOut::Position(p)); }
@@ -179,6 +198,7 @@ impl DmrVoice {
             SlotEvent::Voice { frame, air, pos, k } => {
                 self.frames += 1;
                 s.voiced = true;
+                let lost = if k == 0 { s.lost(t, pos) } else { 0 };
                 if pos == Some(0) && s.source.is_none() {
                     // A new superframe with no LC yet: a fresh transmission's vocoder state.
                     s.dec.reset();
@@ -205,7 +225,7 @@ impl DmrVoice {
                     self.bad_frames += 1;
                 }
                 mbe::to_limited(&mut buf);
-                let vf = VoiceFrame { codec: Codec::Ambe, bits: frame.bits.to_vec(), e0: 0, errs: frame.errs, erased: false, kind, tone: s.dec.tone_played(kind), lost: None, air: Some(air) };
+                let vf = VoiceFrame { codec: Codec::Ambe, bits: frame.bits.to_vec(), e0: 0, errs: frame.errs, erased: false, kind, tone: s.dec.tone_played(kind), lost: Some(lost), air: Some(air) };
                 push(TrackerOut::Audio(buf.to_vec(), vf));
             }
             _ => {}
@@ -217,6 +237,62 @@ impl DmrVoice {
 mod tests {
     use super::*;
     use crate::dmr::slot::{Lc, FID_MOTOROLA};
+
+    /// Slot 1's voice frames heard and lost of six superframes (108 frames), with its IQ silent from `silent.0`
+    /// to `silent.1` (s), and the symbols received from `cut.0` to `cut.1` left out. The other slot idles
+    /// between its bursts all along.
+    fn through(silent: (f64, f64), cut: (f64, f64)) -> (u32, u32) {
+        use crate::dmr::synth::{dibits, modulate, Tx};
+        use crate::dsp::Receiver;
+        let rate = 24_000.0;
+        let tx = Tx { cc: 5, slot: 1, talkgroup: 4321, source: 98765, superframes: 6, idle_before: 20, idle_after: 20, csbks: vec![], mobile: false };
+        let mut iq = modulate(&dibits(&tx), rate, 0.0, 1.0, &mut 0.0);
+        iq[(silent.0 * rate) as usize..(silent.1 * rate) as usize].fill(Default::default());
+        let (mut rx, mut syms, mut v, mut out) = (crate::dsp::c4fm::C4fm::dmr(rate), Vec::new(), DmrVoice::new(1), Vec::new());
+        rx.push(&iq, &mut syms);
+        syms.retain(|s| !(cut.0..cut.1).contains(&(s.sample / rate)));
+        v.push(&syms, 0.0, rate, &mut out);
+        assert!(out.iter().all(|o| o.slot == 1), "nothing on the slot that idles");
+        crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }))
+    }
+
+    /// Voice that never came is counted with the frame after it: none of a clean transmission's or of a
+    /// damaged one's that still came, and in a fade every one that isn't heard.
+    #[test]
+    fn a_fades_lost_frames_are_counted() {
+        let none = (0.0, 0.0);
+        assert_eq!(through(none, none), (108, 0));
+        // Its voice is from 1.41 s to 3.57 s, a burst every 60 ms.
+        for cut in [(2.0, 2.3), (1.9, 2.74), (2.02, 2.08)] {
+            let (heard, lost) = through(none, cut);
+            assert!(lost > 0 && heard + lost == 108, "{cut:?}: {heard} heard, {lost} lost");
+        }
+        // (A receiver coming out of silence garbles a burst or two: heard, and bad. The five in it are lost.)
+        assert_eq!(through((2.0, 2.3), none).1, 15);
+        // Too long to be one transmission's.
+        assert_eq!(through(none, (1.8, 3.1)).1, 0);
+    }
+
+    /// A gap isn't counted across a data burst, nor where the superframe doesn't go on from the last burst.
+    #[test]
+    fn frames_arent_lost_between_transmissions() {
+        let voice = |pos| SlotEvent::Voice { frame: crate::ambe::AmbeFrame { bits: [0; 49], errs: 0, word_errs: [0, 0] }, air: Default::default(), pos, k: 0 };
+        let lost = |then: &[(f64, SlotEvent)]| {
+            let (mut v, mut out) = (DmrVoice::new(1), Vec::new());
+            v.event(0, voice(Some(1)), 0.0, &mut out);
+            for (t, e) in then {
+                v.event(0, e.clone(), *t, &mut out);
+            }
+            crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None })).1
+        };
+        assert_eq!(lost(&[(0.18, voice(Some(4)))]), 6);
+        assert_eq!(lost(&[(0.18, voice(Some(0)))]), 0, "another transmission's first burst");
+        assert_eq!(lost(&[(0.18, voice(None))]), 6, "its place not known");
+        for data in [SlotEvent::Data { data_type: 9, ok: true }, SlotEvent::Lc { lc: lc(0, 0, false), from: LcFrom::Terminator }, SlotEvent::Lc { lc: lc(0, 0, false), from: LcFrom::Header }] {
+            assert_eq!(lost(&[(0.06, data), (0.18, voice(Some(4)))]), 0);
+        }
+        assert_eq!(lost(&[(0.09, SlotEvent::Slco([0; 5])), (0.18, voice(Some(4)))]), 6, "the CACH's isn't the slot's");
+    }
 
     /// Voice link control `flco` (feature set `fid`) to 201 from radio 5;
     /// `privacy`: the service options' privacy bit.

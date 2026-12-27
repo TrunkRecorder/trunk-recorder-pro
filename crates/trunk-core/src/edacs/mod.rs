@@ -24,7 +24,7 @@ use num_complex::Complex32;
 
 use crate::mbe;
 use crate::smartnet::{Bit, Fsk2, Fsk2Options};
-use crate::trunk::frames::{Codec, VoiceFrame};
+use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
 use crate::trunk::voice::TrackerOut;
 
@@ -61,6 +61,8 @@ pub struct ProVoice {
     /// Frames decoded, and vocoder frames that weren't spoken as sent.
     pub frames: u64,
     pub bad_vc: u64,
+    /// When the last frame came. (Nothing says a transmission is over: the next one's frames are off its grid.)
+    gaps: VoiceGaps,
 }
 
 impl ProVoice {
@@ -83,6 +85,7 @@ impl ProVoice {
             taps: TapSet::NONE,
             frames: 0,
             bad_vc: 0,
+            gaps: VoiceGaps::default(),
         }
     }
 
@@ -111,6 +114,7 @@ impl ProVoice {
     fn frame(&mut self, out: &mut Vec<PvOut>) {
         self.frames += 1;
         let header_s = 144.0 / BAUD;
+        let mut lost = 4 * self.gaps.block(self.sync.t, (provoice::SYNC_BITS + provoice::BODY_BITS) as f64 / BAUD);
         for f in 0..4 {
             let at = &self.layout[f];
             let words = provoice::deinterleave(|i| (self.sync.body[at[i]] > 0.0) as u8);
@@ -127,7 +131,7 @@ impl ProVoice {
                 self.bad_vc += 1;
             }
             mbe::to_limited(&mut buf);
-            let vf = VoiceFrame { codec: Codec::Imbe, bits: d.to_vec(), e0, errs: et, erased: false, kind, tone: None, lost: None, air: Some(provoice::air_bits(|i| self.sync.body[at[i]], errs)) };
+            let vf = VoiceFrame { codec: Codec::Imbe, bits: d.to_vec(), e0, errs: et, erased: false, kind, tone: None, lost: Some(std::mem::take(&mut lost)), air: Some(provoice::air_bits(|i| self.sync.body[at[i]], errs)) };
             out.push(PvOut { t, out: TrackerOut::Audio(buf.to_vec(), vf) });
         }
     }
@@ -235,6 +239,32 @@ pub(crate) mod tests {
             let power: f32 = out.iter().filter_map(|o| if let TrackerOut::Audio(a, _) = &o.out { Some(a.iter().map(|v| v * v).sum::<f32>()) } else { None }).sum();
             assert!(power > 1.0, "rate {rate}: power {power}");
         }
+    }
+
+    /// Voice that never came is counted with the frame after it; the next radio's frames, off the last
+    /// one's grid, aren't after a gap.
+    #[test]
+    fn a_fades_lost_frames_are_counted() {
+        let rate = 37_500.0;
+        let through = |faded: std::ops::Range<f64>, late_s: f64| {
+            let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
+            for c in speech_frames(48).chunks(4) {
+                bits.extend(provoice::frame_bits(&[c[0], c[1], c[2], c[3]]));
+            }
+            let mut iq = modulate(&bits, rate, 2600.0, 400.0);
+            let at = |s: f64| (s * rate) as usize;
+            iq[at(faded.start)..at(faded.end)].fill(Default::default());
+            iq.splice(at(faded.end)..at(faded.end), vec![Complex32::default(); at(late_s)]);
+            noise(&mut iq, 0.2, 3);
+            let (mut pv, mut out) = (ProVoice::new(rate, 851_000_000, mbe::Profile::Enhanced), Vec::new());
+            pv.push(&iq, 0.0, &mut out);
+            crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }))
+        };
+        let clean = through(0.5..0.5, 0.0);
+        assert!(clean.0 >= 44 && clean.1 == 0, "{clean:?}");
+        let (heard, lost) = through(0.35..0.6, 0.0);
+        assert!(lost > 0 && heard + lost == clean.0, "{heard} heard, {lost} lost of {}", clean.0);
+        assert_eq!(through(0.35..0.6, 0.03).1, 0, "another transmission");
     }
 
     /// A ProVoice transmission is over when its frames stop, as an analog one's is when its squelch shuts: its

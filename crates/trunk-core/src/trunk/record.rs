@@ -347,6 +347,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         patched_talkgroups: if super::patches::patched(call.patched_talkgroups.len()) { call.patched_talkgroups.clone() } else { Vec::new() },
         freq_list: freq_list(call, info, ms),
         error_list: info.errors.intervals(),
+        lost_frames: info.errors.lost(),
         src_list: call
             .sources
             .iter()

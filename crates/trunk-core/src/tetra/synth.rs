@@ -391,6 +391,46 @@ mod tests {
         codecs
     }
 
+    /// Slot 2's speech that never came is counted with the frame after it, frame 18 (control) left out:
+    /// what is heard or stood in for, and what is lost, are all that was sent.
+    #[test]
+    fn a_fades_lost_frames_are_counted() {
+        use super::super::voice::{Heard, Voice};
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let (info, call) = (sysinfo_bits(&INFO), setup());
+        let mut x = 23u64;
+        let talk: [Frame; 2] = std::array::from_fn(|_| std::array::from_fn(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20 & 1) as u8 }));
+        let d: Vec<u8> = (0..288u64)
+            .flat_map(|k| {
+                let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                match (time.slot, time.frame) {
+                    (1, 18) => burst(&Slot::Sync(Sync { time, ..CELL }, &info), 9 << 6 | 9, seed),
+                    (2, f) if f != 18 => burst(&Slot::Speech(&talk), 3 << 12 | 17 << 6 | 9, seed),
+                    _ => burst(&Slot::Halves(&call, &call), 9 << 6 | 9, seed),
+                }
+            })
+            .collect();
+        let rate = 75_000.0;
+        let sent = modulate(&d, rate, 0.0, 0.1);
+        let through = |faded: std::ops::Range<f64>| {
+            let mut iq = sent.clone();
+            iq[(faded.start * rate) as usize..(faded.end * rate) as usize].fill(Default::default());
+            let mut v = Voice::new(rate, 0.0, made_up().acelp());
+            let mut out = Vec::new();
+            for c in iq.chunks(4096) {
+                v.push(c, &mut out);
+            }
+            crate::trunk::frames::heard_and_lost(out.iter().filter_map(|h| if let Heard::Audio(1, _, f) = h { Some(f) } else { None }))
+        };
+        let clean = through(0.0..0.0);
+        assert!(clean.0 > 100 && clean.1 == 0, "{clean:?}");
+        // (Frame 18 is at 2.04 s and 3.06 s.)
+        for faded in [1.5..1.9, 1.75..2.35] {
+            let (heard, lost) = through(faded.clone());
+            assert!(lost > 0 && heard + lost == clean.0, "{faded:?}: {heard} heard, {lost} lost of {}", clean.0);
+        }
+    }
+
     /// Conversation mode off: a slot's talk ends when its AACH stops carrying its usage marker (the
     /// slot given back to signalling), as a terminator ends one; the other slots' talk goes on.
     #[test]

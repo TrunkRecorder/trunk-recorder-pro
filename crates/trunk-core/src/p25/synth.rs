@@ -253,6 +253,11 @@ impl Tx2 {
 
     /// The voice bursts as slot packets, each with its air time (s).
     pub fn packets(&self) -> Vec<(Packet, f64)> {
+        self.packets_from(0)
+    }
+
+    /// [`Self::packets`], the first burst at place `first` (0..5) among its superframe's five voice bursts.
+    pub fn packets_from(&self, first: usize) -> Vec<(Packet, f64)> {
         let mask = xor_mask(self.nac, self.sys_id, self.wacn);
         let mut out = Vec::new();
         for s in 0..self.superframes() {
@@ -302,7 +307,8 @@ impl Tx2 {
                         j += if i == 15 { 4 } else { 3 };
                     }
                 }
-                let slot = 2 * burst;
+                let at = 5 * s + burst + first;
+                let slot = 2 * (at % 5);
                 let mut p = Packet { sf_slot: slot, sample: 0.0, dibits: [0; SLOT_DIBITS], rel: vec![1.0; 2 * SLOT_DIBITS], ultraframe: None };
                 p.dibits[..20].copy_from_slice(&isch(slot));
                 for i in 10..BURST_DIBITS {
@@ -310,7 +316,7 @@ impl Tx2 {
                 }
                 let kind = if burst < 4 { BURST_4V } else { BURST_2V };
                 put_duid(&mut p, kind);
-                out.push((p, 0.36 * s as f64 + 0.03 * slot as f64));
+                out.push((p, 0.36 * (at / 5) as f64 + 0.03 * slot as f64));
             }
         }
         out
@@ -692,6 +698,33 @@ mod tests {
                 let missing = 9 * gone.len();
                 assert_eq!(lost.len(), 2 * n - missing, "{gone:?}");
                 assert!(lost.iter().enumerate().all(|(i, l)| *l == Some(if i == at { missing as u32 } else { 0 })), "{gone:?}, late {late}: {lost:?}");
+            }
+        }
+    }
+
+    /// A fade over one transmission's terminator and the next one's header: the quiet between the two is
+    /// no lost voice, whoever the next is for. (LDUs apart to the symbol, only another group tells.)
+    #[test]
+    fn quiet_between_transmissions_is_not_lost_voice() {
+        let first = tx(None, 2);
+        let ldu = first.frames()[1].len();
+        for other in [false, true] {
+            let next = Tx { talkgroup: first.talkgroup + other as u16, ..first.clone() };
+            let between = first.frames().last().unwrap().len() + next.frames()[0].len();
+            // (Dibits: none, 0.1, 0.3 and 0.6 s.)
+            let mut quiet = vec![0, 480, 1440, 2880];
+            if other {
+                quiet.extend([ldu - between, 3 * ldu - between]);
+            }
+            for q in quiet {
+                let mut frames = first.frames();
+                frames.pop();
+                let mut gone = vec![0; between + q];
+                fade(&mut gone);
+                frames.push(gone);
+                frames.extend(next.frames().split_off(1));
+                let lost = hear(&frames, None, 0.0).lost;
+                assert_eq!(lost, vec![Some(0); first.voice.len() + next.voice.len()], "another group's: {other}, {q} dibits apart");
             }
         }
     }
