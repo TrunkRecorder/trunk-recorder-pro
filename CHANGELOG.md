@@ -20,6 +20,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
   the next both lost to a fade, 0.8.6 said up to 45 frames had gone missing where none were sent. On Phase 2 that is told
   where the slot was granted for another talkgroup by then, or the voice isn't where the last transmission's would be.
+- **An NXDN Type-C control channel's decode rate no longer drops after a pause**: when the radio stopped for a while, or
+  samples were lost on their way from it, every frame that would have come meanwhile was counted as bad.
 - **A signal heard as a beep is now logged, shown in the event feed and Tones, and told to plugins.** That's a Long tone
   signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
   before, so an alert could go by with no notification. Other beeps are still left out. The **Tones** card lists them
