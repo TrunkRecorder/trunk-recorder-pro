@@ -224,6 +224,8 @@ pub struct SystemConfig {
     /// and dip more than a native P25 channel's (the detector's default:
     /// [`crate::dsp::inband::audio::TONE_STEADY_DB`]). Its trunked and conventional calls alike.
     pub tone_steady_db: f32,
+    /// How its decoded voice sounds.
+    pub sound: mbe::Sound,
     pub talkgroups: Talkgroups,
     /// The talkgroups it records ([`Policy::picked`]); empty: every one.
     pub picked: TalkgroupFilter,
@@ -260,6 +262,7 @@ impl SystemConfig {
             calls: CallConfig::default(),
             save: SaveRules::default(),
             tone_steady_db: crate::dsp::inband::audio::TONE_STEADY_DB,
+            sound: mbe::Sound::default(),
             talkgroups: Talkgroups::default(),
             picked: TalkgroupFilter::default(),
             unit_tags: UnitTags::default(),
@@ -282,10 +285,10 @@ impl SystemConfig {
         Policy { talkgroups: &self.talkgroups, picked: &self.picked, can_decrypt: self.keys.as_ref().is_some_and(|k| !k.is_empty()) }
     }
 
-    /// What its voice channels are decoded with, trunked or conventional: its keys, taps and tone
-    /// steadiness, with the receivers, vocoder, analog tuning and codec tables of the channel's radio.
-    pub fn decoding(&self, vocoder: mbe::Profile, bank: BankConfig, analog: crate::dsp::AnalogTuning, codecs: CodecTables) -> Decoding {
-        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, keep_frames: self.keep_frames, tone_steady_db: self.tone_steady_db, codecs }
+    /// What its voice channels are decoded with, trunked or conventional: its sound, keys, taps and
+    /// tone steadiness, with the receivers, analog tuning and codec tables of the channel's radio.
+    pub fn decoding(&self, bank: BankConfig, analog: crate::dsp::AnalogTuning, codecs: CodecTables) -> Decoding {
+        Decoding { sound: self.sound, bank, analog, keys: self.keys.clone(), taps: self.taps, keep_frames: self.keep_frames, tone_steady_db: self.tone_steady_db, codecs }
     }
 
     /// How its site `site` is named outside the engine.
@@ -385,8 +388,6 @@ pub struct EngineConfig {
     pub tapes: bool,
     /// Save a call heard on several sites of one system once ([`super::multisite`]).
     pub drop_duplicates: bool,
-    /// The IMBE vocoder for P25 Phase 1 voice, trunked and conventional.
-    pub vocoder: mbe::Profile,
     /// The codec tables that don't come with the app, shared with whoever looks for them: a voice
     /// whose codec has none isn't recorded ([`NotRecorded::NoDecoder`]) until they're found.
     pub codecs: CodecTables,
@@ -410,7 +411,6 @@ impl Default for EngineConfig {
             conv: ConvConfig::default(),
             tapes: false,
             drop_duplicates: true,
-            vocoder: mbe::Profile::Enhanced,
             codecs: CodecTables::default(),
             call_ids: CallIds::default(),
         }
@@ -1265,7 +1265,6 @@ struct Radio {
     next_num: u32,
     max_recorders: usize,
     preroll_s: f64,
-    vocoder: mbe::Profile,
     /// [`EngineConfig::codecs`].
     codecs: CodecTables,
     /// Where closed channels' tapes go ([`EngineConfig::tapes`]).
@@ -1672,7 +1671,7 @@ struct Trunk {
 
 impl Trunk {
     fn host<'a>(&self, radio: &'a mut Radio, sys: &SystemConfig) -> SysHost<'a> {
-        let decoding = sys.decoding(radio.vocoder, self.cfg.bank, self.cc().analog(), radio.codecs.clone());
+        let decoding = sys.decoding(self.cfg.bank, self.cc().analog(), radio.codecs.clone());
         SysHost { radio, site: self.site, decoding }
     }
 
@@ -2249,7 +2248,7 @@ impl Core {
         let history = cfg.preroll_s.max(cfg.conv.preroll_s).max(0.1);
         let tape_sink = Tapes::default();
         tape_sink.set(cfg.tapes);
-        let mut conv = Conventional::new(&cfg.conventional, &cfg.sources, ConvConfig { vocoder: cfg.vocoder, ..cfg.conv }, cfg.bank)?;
+        let mut conv = Conventional::new(&cfg.conventional, &cfg.sources, cfg.conv, cfg.bank)?;
         conv.tape_sink = tape_sink.clone();
         // (The engine's one copy of the sources' settings, shared.)
         let cfgs: Arc<[SourceConfig]> = std::mem::take(&mut cfg.sources).into();
@@ -2273,7 +2272,6 @@ impl Core {
             next_num: 0,
             max_recorders: cfg.max_recorders,
             preroll_s: cfg.preroll_s,
-            vocoder: cfg.vocoder,
             codecs: cfg.codecs.clone(),
             tape_sink,
             pending: Vec::new(),
@@ -3241,7 +3239,7 @@ impl Core {
                 units: Some(&sys.aliases),
                 unit_tags: Some(&sys.cfg.unit_tags).filter(|t| !t.is_empty() || t.mode != Default::default()),
                 signals: &sys.cfg.signals,
-                vocoder: self.radio.vocoder,
+                vocoder: sys.cfg.sound.profile,
                 first_s,
                 call_num,
                 first_talker,

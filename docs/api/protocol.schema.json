@@ -589,13 +589,16 @@
           "description": "What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before)."
         },
         "vocoder": {
-          "type": "string",
-          "enum": [
-            "fixed",
-            "enhanced",
-            "mbelib"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VocoderName"
+            },
+            {
+              "type": "string",
+              "const": "fixed"
+            }
           ],
-          "description": "What made its audio of its voice frames (absent: analog, TETRA, no frames, and calls saved before)."
+          "description": "What made its audio of its voice frames (absent: analog, TETRA, no frames, and calls saved before; \"fixed\": saved by 0.8.6 or before)."
         },
         "tone_mode": {
           "type": "string",
@@ -9943,6 +9946,16 @@
           "minimum": 6,
           "maximum": 20
         },
+        "vocoder": {
+          "$ref": "#/definitions/VocoderName",
+          "description": "What plays decoded voice (P25, DMR, NXDN, ProVoice): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+        },
+        "quietDb": {
+          "type": "number",
+          "description": "How far the background between words is turned down in digital voice, dB; 0 = as sent. Radios do 12. Not by \"mbelib\".",
+          "minimum": 0,
+          "maximum": 40
+        },
         "archiveWav": {
           "type": "boolean",
           "description": "Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive)."
@@ -9992,15 +10005,6 @@
         "dropDuplicateCalls": {
           "type": "boolean",
           "description": "A call heard on several sites of one system: save the best copy only."
-        },
-        "vocoder": {
-          "type": "string",
-          "enum": [
-            "fixed",
-            "enhanced",
-            "mbelib"
-          ],
-          "description": "IMBE vocoder for P25 Phase 1 voice."
         },
         "m4a": {
           "type": "object",
@@ -10069,6 +10073,7 @@
         "minTransmissionS",
         "normalizeAudio",
         "prerollS",
+        "quietDb",
         "recordEncrypted",
         "recordUnitToUnit",
         "recordUnknown",
@@ -10153,6 +10158,16 @@
           "description": "How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones.",
           "minimum": 6,
           "maximum": 20
+        },
+        "vocoder": {
+          "$ref": "#/definitions/VocoderName",
+          "description": "What plays decoded voice (P25, DMR, NXDN, ProVoice): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+        },
+        "quietDb": {
+          "type": "number",
+          "description": "How far the background between words is turned down in digital voice, dB; 0 = as sent. Radios do 12. Not by \"mbelib\".",
+          "minimum": 0,
+          "maximum": 40
         },
         "archiveWav": {
           "type": "boolean",
@@ -15489,6 +15504,16 @@
       ],
       "additionalProperties": false,
       "description": "A radio as heard (radioQuery units / unit)."
+    },
+    "VocoderName": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "radio",
+        "enhanced",
+        "mbelib"
+      ],
+      "description": "What can play decoded voice ( {@link  RecordingRules.vocoder } )."
     },
     "VoiceChunk": {
       "type": "object",

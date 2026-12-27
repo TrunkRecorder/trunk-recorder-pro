@@ -78,7 +78,6 @@ use crate::dsp::inband::pattern::PatternKind;
 use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::{AnalogTuning, Front, HeadId, NoiseFloor, Samples};
-use crate::mbe;
 use crate::nxdn::Rate;
 use crate::alias::Alias;
 use crate::p25::crypt::Keyring;
@@ -580,13 +579,11 @@ pub struct ConvConfig {
     pub squelch_db: f64,
     /// Air replayed from before detection, s (capped by the engine's history).
     pub preroll_s: f64,
-    /// The IMBE vocoder for P25 channels.
-    pub vocoder: mbe::Profile,
 }
 
 impl Default for ConvConfig {
     fn default() -> Self {
-        ConvConfig { squelch_db: 8.0, preroll_s: 0.3, vocoder: mbe::Profile::Enhanced }
+        ConvConfig { squelch_db: 8.0, preroll_s: 0.3 }
     }
 }
 
@@ -1194,7 +1191,7 @@ impl Conventional {
                     // Under a learned squelch, now and then one is let in anyway: what it carries keeps the learning honest.
                     let probe = snr_db >= base && snr_db < ch.bar_db && !ch.raised && ch.auto.as_mut().is_some_and(|a| a.probe_due(now_s));
                     if snr_db >= ch.bar_db || probe {
-                        Self::open(ch, front, now_s, self.cfg.preroll_s, self.tape_sink.on(), self.bank_cfg, self.cfg.vocoder, meter_thr, idx as u32, ids, rules, out);
+                        Self::open(ch, front, now_s, self.cfg.preroll_s, self.tape_sink.on(), self.bank_cfg, meter_thr, idx as u32, ids, rules, out);
                     }
                     return;
                 }
@@ -1292,7 +1289,7 @@ impl Conventional {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open(ch: &mut Chan, front: &mut Front, now_s: f64, preroll_s: f64, tapes: bool, bank_cfg: BankConfig, vocoder: mbe::Profile, meter_thr: f32, num: u32, ids: &CallIds, rules: &CallRules, out: &mut Vec<ConvOut>) {
+    fn open(ch: &mut Chan, front: &mut Front, now_s: f64, preroll_s: f64, tapes: bool, bank_cfg: BankConfig, meter_thr: f32, num: u32, ids: &CallIds, rules: &CallRules, out: &mut Vec<ConvOut>) {
         if let Some(w) = &ch.watch {
             ch.ignored = w.ignored();
         }
@@ -1303,7 +1300,7 @@ impl Conventional {
         // (On the engine's clock: `now_s` is this source's, offset included.)
         let t0 = start_sample as f64 / fs + (now_s - front.sample_position() as f64 / fs);
         // (No conventional mode's codec needs tables of its own.)
-        let decoding = rules.sys.decoding(vocoder, bank_cfg, ch.analog, Default::default());
+        let decoding = rules.sys.decoding(bank_cfg, ch.analog, Default::default());
         // (FM: its squelch set on every run, from the noise floor.)
         let spec = VoiceSpec {
             // For the tone detector.

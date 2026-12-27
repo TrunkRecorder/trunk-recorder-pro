@@ -513,7 +513,8 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | `--softfec 0` | on | `voice`: hard-decision voice FEC |
 | `--flywheel 0` `--nidrecover 0` | on | Turn off the framer's flywheel or NID recovery |
 | `--audio out.f32` | | `voice`: write the decoded audio (8 kHz, 32-bit float) |
-| `--profile mbelib` | enhanced | `voice`: the vocoder |
+| `--profile standard\|radio\|enhanced\|mbelib` | `standard` | `voice`: [the voice decoder](guides/recordings.md#how-digital-voice-sounds) |
+| `--quiet-db N` | 12 | `voice`: how far the background between words is turned down, dB |
 | `--iq out.cf32` | | Write the channel's IQ |
 
 ### tool p2
@@ -577,15 +578,16 @@ NXDN capture, see [`tool nxdnsynth`](developer/tools.md#tool-nxdnsynth).
 ### tool revoice
 
 ```bash
-trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile enhanced|fixed|mbelib]
-                       [--seed 1] [--hard-fec] [--s16] [--tetra-codec <folder or .zip>]
+trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile standard|radio|enhanced|mbelib]
+                       [--quiet-db 12] [--seed 1] [--hard-fec] [--f32 | --s16] [--tetra-codec <folder or .zip>]
 ```
 
 Runs a transmission's saved vocoder frames through the vocoder again, for example to hear it with another
-vocoder (`enhanced` unless `--profile` says otherwise; recording's own default is `fixed`). The frames are those the
+[voice decoder](guides/recordings.md#how-digital-voice-sounds) (`standard`, as recording's own, unless `--profile` says otherwise). The frames are those the
 [`voice.frames` signal tap](configuration/recording.md#taps) saves (Setup → Recording → Advanced → Signal taps, or
 `replay --taps voice.frames`): its `.sdr` or its `.jsonl`; or TETRA speech `tool tetra --speech` wrote (`.chd`). `--hard-fec`
-uses the standard's repeat rule; `--s16` writes raw 16-bit samples instead of a WAV.
+uses the standard's repeat rule. Instead of a WAV, `--f32` writes raw 32-bit float samples, as a recording has them before it is
+brought to its loudness and written in 16 bits, and `--s16` raw 16-bit ones.
 
 TETRA's frames (ACELP) need its speech codec's two tables, which aren't in this repository: ETSI publishes them in
 the archive for [EN 300 395-2](https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/). `--tetra-codec` takes that

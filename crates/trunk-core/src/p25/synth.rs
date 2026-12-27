@@ -493,7 +493,7 @@ mod tests {
             rate: fs,
             t0: 0.0,
             seed: 1,
-            vocoder: mbe::Profile::Enhanced,
+            sound: mbe::Sound::default(),
             bank: Default::default(),
             squelch: 0.0,
             subaudible: false,

@@ -49,10 +49,11 @@ count as error-free unless a `.hex` line gives the counts.
 
 | Key | Decoder |
 |---|---|
-| `trunk-pro` | trunk-pro's enhanced profile (`trunk-pro tool revoice`) |
-| `trunk-pro-fixed` | trunk-pro's fixed-point profile (recording's default vocoder; `tool revoice` defaults to enhanced); sample-identical to `tr-fixed` (not run by default) |
+| `trunk-pro` | trunk-pro's Standard decoder, what it records with (`trunk-pro tool revoice`) |
+| `trunk-pro-radio` | trunk-pro's Radio-like decoder |
+| `trunk-pro-enhanced` | trunk-pro's Enhanced decoder |
 | `tr-float` | Trunk Recorder's float decoder, `softVocoder: true`, current settings |
-| `tr-fixed` | Trunk Recorder's fixed-point decoder (Pavel Yazev), `softVocoder: false` |
+| `tr-fixed` | Trunk Recorder's fixed-point decoder (Pavel Yazev), `softVocoder: false`. trunk-pro's `fixed` up to 0.8.6 was the same, sample for sample |
 | `mbelib` | mbelib, as in DSD (trunk-pro's mbelib profile) |
 | `blip25` | [blip25-mbe](https://github.com/openBLIP25/blip25-mbe), spec-faithful Rust decoder |
 | `tr-air` | TR float with `aper_max=0.5`, high-band noise for over-voiced encoders |
@@ -60,7 +61,7 @@ count as error-free unless a `.hex` line gives the counts.
 
 Add one by adding an entry to [decoders.json](decoders.json). A decoder is a
 command that reads `{in}` (a `.frames.jsonl`) and writes `{out}` as an 8 kHz
-WAV or raw 16-bit samples. The TR harness takes any of the float decoder's
+WAV, raw 16-bit samples or raw 32-bit floats. The TR harness takes any of the float decoder's
 `VocoderParams` as `name=value` (see `software_imbe_decoder.h`), so variants
 are one line each, for example:
 
@@ -76,7 +77,7 @@ listed is the reference that chooses each clip's 8-second excerpt.
 | File | Contents |
 |---|---|
 | `shootout.html` | Self-contained listening page. The top calls by speech content appear as level-matched 8 s clips, AAC at 16 kHz the way OpenMHz gets them. Decoder names are hidden and shuffled until revealed; switching decoders keeps the playback position. Picks are remembered in the browser. |
-| `report.md` | DNSMOS table, wins per decoder, voicing statistics, call list. |
+| `report.md` | DNSMOS table, wins per decoder, pauses and flutter, voicing statistics, call list. |
 | `scores.json` | Every score per call and decoder, for your own analysis. |
 | `audio/<call>.<decoder>.wav` | Every full call through every decoder, unlevelled. |
 | `DIR.zip` (beside DIR) | The page, report, scores and every WAV in one file to copy to another computer (`--no-zip` skips it). Unzip and open `shootout.html`; it needs nothing else. |
@@ -90,6 +91,18 @@ so treat differences under about 0.1 as noise and let the listening page
 settle close calls. **Wins** counts the calls on which a decoder scored
 highest overall. A decoder that loses on every call by a small margin is a real
 difference even when the averages look close.
+
+DNSMOS hears little of what goes wrong in a pause, or 50 times a second, so those are measured apart, on the samples a recording would
+have: speech brought to −12 dBFS, as the recorder does, then rounded to 16 bits.
+
+- **Zeros** and **Peakiness**: of the samples in pauses, how many are exactly 0, and their kurtosis, each frame at its own level. Noise is
+  about 3. A decoder that loses a quiet background to its arithmetic has mostly zeros with a few spikes among them, which sounds
+  "pixelated" ([#504](https://github.com/TrunkRecorder/trunk-recorder-pro/issues/504)): over 5, with most samples 0.
+- **Pause level**: how far pauses are under the speech.
+- **Flutter**: how much stronger the loudness between 2 and 3 kHz moves at 50 Hz, the frame rate, than at the rates beside it. 0 is none.
+
+A pause is 0.2 s or more, received without errors, that the first decoder plays 40 dB or more under its speech. How these were chosen, and what they said of each
+way of decoding tried: [research/vocoder-quality.md](../../research/vocoder-quality.md).
 
 The voicing statistics describe what the radios encoded, so they are the same
 for every decoder. A high share of fully voiced frames, with every harmonic up

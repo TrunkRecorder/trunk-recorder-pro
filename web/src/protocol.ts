@@ -670,6 +670,13 @@ export interface RecordingRules {
   denoiseDb: number;
   /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
+  /**
+   * What plays decoded voice (P25, DMR, NXDN, ProVoice): "standard" (the standard's synthesis, the default; "fixed" is
+   * read as it), "radio" (shaped like the radios' own decoder), "enhanced" (Trunk Recorder's) or "mbelib".
+   */
+  vocoder: VocoderName;
+  /** How far the background between words is turned down in digital voice, dB; 0 = as sent. Radios do 12. Not by "mbelib". */
+  quietDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */
   archiveWav: boolean;
   /** Desktop: keep an .m4a of each call (Trunk Recorder's compressWav). */
@@ -688,6 +695,9 @@ export interface RecordingRules {
 }
 
 export type RecordingOverride = Partial<RecordingRules>;
+
+/** What can play decoded voice ({@link RecordingRules.vocoder}). */
+export type VocoderName = "standard" | "radio" | "enhanced" | "mbelib";
 
 /**
  * Which names a system's radios go by — Trunk Recorder's unitTagsMode:
@@ -773,8 +783,6 @@ export interface Recording extends RecordingRules {
   taps?: TapRoute[];
   /** A call heard on several sites of one system: save the best copy only. */
   dropDuplicateCalls: boolean;
-  /** IMBE vocoder for P25 Phase 1 voice. */
-  vocoder: "fixed" | "enhanced" | "mbelib";
   /** M4A for the plugins that upload it, and for compressWav (desktop app). */
   m4a?: {
     /** The encoder: "auto" (the first found), one by name, or "none" (no M4A). */
@@ -1583,8 +1591,8 @@ export interface CallRecord {
   system_type?: SystemKindName;
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
   voice_mode?: VoiceModeName;
-  /** What made its audio of its voice frames (absent: analog, TETRA, no frames, and calls saved before). */
-  vocoder?: "fixed" | "enhanced" | "mbelib";
+  /** What made its audio of its voice frames (absent: analog, TETRA, no frames, and calls saved before; "fixed": saved by 0.8.6 or before). */
+  vocoder?: VocoderName | "fixed";
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
   tone_mode: "ctcss" | "dcs" | "search" | "off";
   /** The tone heard ("151.4 Hz", "D023N"), or "". */

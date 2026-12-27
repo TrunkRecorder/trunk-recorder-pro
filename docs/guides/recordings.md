@@ -125,7 +125,7 @@ It is written on a single line.
 | `audio_type` | `analog`, `digital` or `digital tdma` |
 | `system_type` | The kind of system it came on: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` (the same words plugins get) |
 | `voice_mode` | What its voice was: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm` or `am`. With `system_type`, a conventional P25 call is `conventional` / `p25`, a SmartNet analog one `smartnet` / `fm` |
-| `vocoder` | What made its audio of its voice frames: for P25 Phase 1 and ProVoice the [vocoder set](../configuration/recording.md) (`fixed`, `enhanced` or `mbelib`), for P25 Phase 2, DMR and NXDN `enhanced`. Absent for analog and TETRA calls, and those with no voice frames |
+| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed` for `standard`, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
@@ -429,17 +429,33 @@ encrypted audio is still removed.
 
 A call that isn't kept logs `Call not saved - no audio, or shorter than the minimum`.
 
-## Vocoder and frame capture
+## How digital voice sounds
 
-- **P25 voice decoder** (`vocoder`): which IMBE vocoder turns P25 Phase 1 voice into audio.
-  **Fixed-point** (the default) is Pavel Yazev's decoder, Trunk Recorder's `softVocoder: false`, and
-  usually sounds most natural. **Enhanced** is Trunk Recorder's floating-point synthesis. **mbelib**
-  behaves exactly like mbelib.
-- **Signal taps** (`taps`, none; Setup → Recording → Advanced): data from part-way through a
-  channel's receiver, a file for each transmission with a `.jsonl` beside it: the FM discriminator
-  (for pager and data decoders), digital voice frames as they came off the air, each frame's errors.
-  The **Voice frames as vocoded** tap (`voice.frames`) saves each digital transmission's voice
-  still coded, about a tenth the size of the WAV, as an `.sdr` (MimoSDR's call file,
-  [sdr-stream](https://github.com/MimoCAD/sdr-stream)) and a `.jsonl`: MimoSDR's tools read it, and
-  `trunk-pro tool revoice` turns it back into a WAV with a different vocoder, so you can compare
-  them on the same transmission. See [`taps`](../configuration/recording.md#taps).
+Digital radios don't send sound. They send a description of the voice 50 times a second (its pitch, how loud each part
+of the spectrum is, which parts hum and which hiss), and the decoder makes speech of it. Which way is best is a matter
+of taste, and depends on the system: its radios and dispatch consoles. So there's a choice, under Setup → Recording →
+**Advanced** → **Digital voice** for every system, and in a system's own card under **Call rules** → **Digital voice**
+for that one. It is for P25, DMR, NXDN and ProVoice.
+
+| Voice decoder | `vocoder` | How it sounds |
+|---|---|---|
+| **Standard** | `standard` | Usually the most natural, and the default. The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it |
+| **Radio-like** | `radio` | Shaped after the decoder in the radios themselves. It follows the voice in steps of 10 ms, not 20 |
+| **Enhanced** | `enhanced` | Trunk Recorder's `softVocoder: true`: the high notes raised by up to 3 dB |
+| **mbelib** | `mbelib` | As DSD and other older programs sound. For comparing |
+
+**Quieter pauses** (`quietDb`, 12 dB) turns down the background between words: the hiss of a dispatch console's line,
+say. Radios do it too, by about 12 dB. Raise it for a noisy console; 0 leaves the background as it was sent.
+
+To compare them on the same transmission, save its voice frames (the tap below) and play them with each:
+`trunk-pro tool revoice call.sdr radio.wav --profile radio` ([tool revoice](../command-line.md#tool-revoice)).
+
+## Signal taps
+
+`taps` (none; Setup → Recording → **Advanced** → **Signal taps**) saves data from part-way through a
+channel's receiver, a file for each transmission, with a `.jsonl` beside it: the FM discriminator
+(for pager and data decoders), digital voice frames as they came off the air, each frame's errors.
+The **Voice frames as vocoded** tap (`voice.frames`) saves each digital transmission's voice
+still coded, about a tenth the size of the WAV, as an `.sdr` (MimoSDR's call file,
+[sdr-stream](https://github.com/MimoCAD/sdr-stream)) and a `.jsonl`: MimoSDR's tools read it, and
+`trunk-pro tool revoice` turns it back into a WAV with any [voice decoder](#how-digital-voice-sounds). See [`taps`](../configuration/recording.md#taps).

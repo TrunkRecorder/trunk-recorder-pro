@@ -1129,7 +1129,7 @@ const DSP = [
       { id: "bank", x: 710, y: 138, label: "Diversity bank", sub: "group by sample · pick best", text: "<code>p25::diversity::Bank</code>. Frames whose start samples are within 36 symbols form a group, released once every receiver has passed it by 0.35 s. <code>best_frame</code>: fewest NID corrections. <code>best_tsbks</code>: per block, the first CRC-valid decode. <code>best_imbe</code>: per IMBE codeword, the lowest soft cost per unit of reliability (erased bits count against a copy). <code>modulation</code> limits which receivers run: <code>fsk4</code> → C4FM only, <code>qpsk</code> → the two CQPSK." },
       { id: "tsbk", x: 940, y: 40, label: "TSDU → TSBKs", sub: "soft Viterbi · CRC-CCITT", text: "Control channel: 196-bit de-interleave, soft Viterbi over the 4-state rate-½ trellis (49 steps), CRC-CCITT over 80 bits. Three TSBKs per TSDU (and MBTs) are read into typed <code>p25::osp</code> packets for <code>P25Parser</code> (section 05)." },
       { id: "trk", x: 940, y: 138, label: "VoiceTracker", sub: "HDU · LDU1/2 · TDU", text: "Voice: HDU gives algorithm and talkgroup; LDU1 link control (Hamming(10,6) + RS(24,12,13)) gives talkgroup, source, emergency, encryption, talker aliases; LDU2 the encryption sync (RS(24,16,9)); TDU / TDULC end the transmission. Encrypted frames are not vocoded." },
-      { id: "imbe", x: 940, y: 236, label: "IMBE vocoder", sub: "9 codewords per LDU · 8 kHz", text: "Each LDU carries nine 144-bit IMBE codewords: Golay(23,12) with Chase-II soft decoding, Hamming(15,11) maximum-likelihood soft decoding, PN whitening. The <code>fixed</code> profile (Pavel Yazev's fixed-point decoder) is the default. 20 ms of 8 kHz audio per codeword." }
+      { id: "imbe", x: 940, y: 236, label: "IMBE vocoder", sub: "9 codewords per LDU · 8 kHz", text: "Each LDU carries nine 144-bit IMBE codewords: Golay(23,12) with Chase-II soft decoding, Hamming(15,11) maximum-likelihood soft decoding, PN whitening. Played by the system's <code>mbe::Sound</code> (<code>standard</code> by default). 20 ms of 8 kHz audio per codeword." }
     ], edges: [["head", "cq"], ["head", "eq"], ["head", "c4"], ["cq", "f1", "Symbols"], ["eq", "f2", "Symbols"], ["c4", "f3", "Symbols"], ["f1", "bank", "Frame"], ["f2", "bank", "Frame"], ["f3", "bank", "Frame"], ["bank", "tsbk", "control"], ["bank", "trk", "voice"], ["trk", "imbe", "codewords"]] } },
   { id: "c4fm", tab: "C4FM receiver", intro: "Inside the C4FM receiver (dsp/c4fm.rs), used for P25 C4FM, DMR (RRC α 0.2) and NXDN (2,400 or 4,800 Bd).",
     nodes: [
@@ -1159,7 +1159,7 @@ const DSP = [
       ["Burst type", "DUID", "4V bursts carry four AMBE codewords, 2V bursts two."],
       ["ESS · SACCH / FACCH", "RS(44,16,29) · RS(63,35)+CRC-12", "Encryption sync, and MAC PDUs: PTT (talker, talkgroup, algorithm), END_PTT, ACTIVE, talker aliases."],
       ["TdmaTracker", "two slots", "Each slot has its own AMBE decoder; only slots holding a recorded call are vocoded."],
-      ["AMBE+2 vocoder", "72-bit codewords · enhanced", "c0 Golay(24,12), c1 Golay(23,12) with Chase-II after PN23, c2 and c3 uncoded → 49 bits → 20 ms of 8 kHz audio."]
+      ["AMBE+2 vocoder", "72-bit codewords", "c0 Golay(24,12), c1 Golay(23,12) with Chase-II after PN23, c2 and c3 uncoded → 49 bits → 20 ms of 8 kHz audio."]
     ] },
   { id: "dmr", tab: "DMR", intro: "Trunked (Capacity Plus, Capacity Max, Connect Plus, Tier III) and conventional DMR. Every carrier of a trunked site is watched with its own receiver.",
     nodes: [
@@ -1216,8 +1216,8 @@ const DSP = [
     ] },
   { id: "save", tab: "Vocoder and saving", intro: "From vocoder frames to the .wav / .json pair (mbe/, loudness.rs, trunk/record.rs).",
     nodes: [
-      ["Vocoder frame", "160 samples · 20 ms · 8 kHz", "IMBE 7200×4400 (Phase 1) or AMBE+2 3600×2450 (Phase 2, DMR, NXDN), ported from mbelib in double precision."],
-      ["Concealment", "TIA-102.BABA-A", "IMBE repeats a frame that fails or has too many errors, fades after 4 repeats or a high error rate; AMBE (<code>Decoder::conceal</code>, §14.6–14.7): a frame with more than 3 errors repeats the frame before, voice or tone, up to 3 in a row, then fades until a valid one; a damaged tone frame naming the tone playing goes on with it."],
+      ["Vocoder frame", "160 samples · 20 ms · 8 kHz", "IMBE 7200×4400 (Phase 1) or AMBE+2 3600×2450 (Phase 2, DMR, NXDN). Bits → <code>Parms</code> as mbelib does, in double precision; <code>Synth</code> plays them: <code>standard</code>, <code>radio</code>, <code>enhanced</code> or <code>mbelib</code>, a system's own choice, with pauses turned down by <code>quietDb</code>."],
+      ["Concealment", "TIA-102.BABA-A", "IMBE repeats a frame that fails or has too many errors, fades after 3 repeats or a high error rate; AMBE (<code>Decoder::conceal</code>, §14.6–14.7): a frame with more than 3 errors repeats the frame before, voice or tone, up to 3 in a row, then fades until a valid one; a damaged tone frame naming the tone playing goes on with it."],
       ["Scale and limit", "×7/32768 · tanh above −3 dBFS", "A soft limiter instead of clipping."],
       ["Recording", "audio · frames · transmissions", "The call's buffer. Gaps over 0.5 s separate transmissions."],
       ["save_call", "SaveRules", "Drops transmissions shorter than <code>minTransmissionS</code> and encrypted ones that weren't decrypted; refuses a call too short or silent (unless <code>keepSilentCalls</code> / <code>recordEncrypted</code>)."],
@@ -1838,7 +1838,8 @@ const CFG = {
   "recording.archiveFilesOnFailure": ["bool", "true", "Per system."],
   "recording.filenameFormat": ["string", "\"\"", "Per system. \"\" = <short>/<Y>/<M>/<D>/<tg>-<epoch>_<freq>."],
   "recording.dropDuplicateCalls": ["bool", "true", "Multi-site dedupe."],
-  "recording.vocoder": ["fixed · enhanced · mbelib", "fixed", "IMBE vocoder for P25 Phase 1."],
+  "recording.vocoder": ["standard · radio · enhanced · mbelib", "standard", "What plays digital voice. Per system."],
+  "recording.quietDb": ["0–40 dB", "12", "How far pauses on digital calls are turned down. Per system."],
   "recording.m4a": ["{ encoder, bitrateKbps }", "{ auto, 32 }", "encoder auto · ffmpeg · afconvert · fdkaac · none."],
   "recording.ramSpool": ["{ enabled, sizeMb, dir }", "{ false, 256 }", "Files only plugins need go to a RAM disk."],
   "server": ["object", "", "The web server."],
@@ -1870,7 +1871,7 @@ const CFG_EXAMPLE = {
     { freqHz: 852087500, mode: "fm", name: "FG North", tone: "151.4" },
     { freqHz: 852087500, mode: "fm", name: "FG South", tone: "D023N" },
     { freqHz: 851812500, mode: "p25", name: "PD Tac 2", tone: "NAC 293", squelchDb: 12 }] }],
-  recording: { captureDir: "/home/me/TrunkRecorderPro", prerollS: 1, maxRecorders: 32, callTimeoutS: 3, archiveM4a: true, vocoder: "fixed", m4a: { encoder: "auto", bitrateKbps: 32 }, ramSpool: { enabled: false, sizeMb: 256 } },
+  recording: { captureDir: "/home/me/TrunkRecorderPro", prerollS: 1, maxRecorders: 32, callTimeoutS: 3, archiveM4a: true, vocoder: "standard", quietDb: 12, m4a: { encoder: "auto", bitrateKbps: 32 }, ramSpool: { enabled: false, sizeMb: 256 } },
   server: { bind: "127.0.0.1", port: 8080, autoStart: true },
   plugins: { openmhz: { enabled: true } },
   log: { level: "info", file: true },

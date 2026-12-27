@@ -165,6 +165,7 @@ Recording.minCallS number
 Recording.minTransmissionS number
 Recording.normalizeAudio boolean
 Recording.prerollS number
+Recording.quietDb number
 Recording.ramSpool object
 Recording.recordEncrypted boolean
 Recording.recordUnitToUnit boolean
@@ -189,10 +190,12 @@ RecordingOverride.maxCallS number
 RecordingOverride.minCallS number
 RecordingOverride.minTransmissionS number
 RecordingOverride.normalizeAudio boolean
+RecordingOverride.quietDb number
 RecordingOverride.recordEncrypted boolean
 RecordingOverride.recordUnitToUnit boolean
 RecordingOverride.recordUnknown boolean
 RecordingOverride.toneSteadyDb number
+RecordingOverride.vocoder string
 SignalDef.digits string
 SignalDef.extraTolerancePct number
 SignalDef.id string

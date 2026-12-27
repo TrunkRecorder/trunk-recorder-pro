@@ -7,14 +7,32 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **A choice of how digital voice sounds, for each system** (#504): Setup → Recording → **Advanced** → **Digital voice**, and in a
+  system's own card. It is for P25, DMR, NXDN and ProVoice; before, it was for P25 Phase 1 alone.
+  - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
+  - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
 - **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
   (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
   a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
 
+### Changed
+
+- **P25 Phase 2, DMR and NXDN calls are played by the Standard decoder**, as P25 Phase 1 calls are; they were always Enhanced. If you
+  liked them as they were, set **Voice decoder** to **Enhanced** for that system.
+- The **Fixed-point** voice decoder is called **Standard**, and a call's JSON says `standard` where it said `fixed`. A config with `"fixed"` still works.
+- With the **Enhanced** decoder, a P25 Phase 1 frame right at the limit of too many bit errors is now refused, as it always was with the
+  default decoder, and voice lost to a fade is repeated for 3 frames, not 4, before it goes quiet. A call's `bad_frames` can be a few higher.
+- `tool voice` and `tool revoice` play the voice as the recorder does unless told otherwise: Standard, not Enhanced.
+
 ### Fixed
 
+- **Dispatch consoles no longer sound "pixelated"** (#504): between words, and under a quiet voice, the default voice decoder's
+  whole-number arithmetic left a few clicks among silence where there should be a soft hiss. It now works in full precision, on the same method, so speech keeps its sound.
+- **P25 Phase 2, DMR and NXDN voices are nearer to what was said**: the bits that shape the low part of the voice were read in another order than radios send
+  them in. On test speech, STOI, a measure of how well words can be made out, goes from 0.856 to 0.874.
+- **P25 Phase 1 voices follow the radios' own rule for the deepest part of the voice**, where it isn't the one the standard prints.
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
 - **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of

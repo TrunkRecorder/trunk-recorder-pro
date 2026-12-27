@@ -12,6 +12,10 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 ### Plugins, interfaces and apps
 
+**What a call's `vocoder` can be has changed** ([call JSON](../guides/recordings.md)): `standard`, `radio`, `enhanced` or `mbelib`. `fixed` is
+`standard` now, and isn't sent any more; calls already saved still say it. P25 Phase 2, DMR and NXDN calls, always `enhanced` before, say what
+their system is set to. If you only show it, there is nothing to change. If you compare it, take `standard` where you took `fixed`.
+
 **A call's record says how many voice frames never arrived**: `lost_frames`, and the same in each of `errorList` and of
 `copies` (that copy's own) ([call JSON](../guides/recordings.md)). It is in the JSON file, `call.concluded` and every call the API answers with. Nothing
 to change. Absent isn't 0: it means it isn't known. The other counts are as they were: of the frames that came. Code that
@@ -25,6 +29,13 @@ builds a `CallRecord`, `ErrorInterval` or `CallCopy` itself, in a test say, need
 ([`tone_pattern`](plugins/events.md#tone_pattern)). It is a Beep signal, or a Long tone signal heard a little short, and its `signals`
 always names which. A plugin that tells of signals should go by `signals`, not take only `pattern` `long`. A beep that is
 no signal is still only in the call's JSON.
+
+### Interfaces and apps
+
+**The config's voice decoder is each system's own, and `fixed` is `standard`** ([`recording`](../configuration/recording.md)): the `config`
+message has `recording.vocoder` as `standard`, `radio`, `enhanced` or `mbelib`, for every kind of digital voice, not P25 Phase 1 alone; a
+system's own `recording` can have one too. New beside it: `quietDb`, 0 to 40. An interface that edits `vocoder` should offer the four.
+`fixed` sent to the recorder is still taken, and comes back `standard`.
 
 ## Recorder 0.8.6 (SDK 0.27.0)
 

@@ -210,7 +210,7 @@ threads and how the pieces connect.
 | `…/edacs/` | EDACS: control channel framing (BCH), messages, sites, ProVoice |
 | `…/dmr/` | DMR: burst framing, slots, FEC, link control, CSBKs, trunking (Capacity Plus / Max, Connect Plus, Tier III) |
 | `…/nxdn/` | NXDN: frame sync and scrambler, LICH, the convolutional / CRC channel coding (SACCH, FACCH1, UDCH, CAC, SCCH), layer 3 messages, voice, Type-C and Type-D trunking, a synthesizer for tests |
-| `…/mbe/` | IMBE and AMBE+2 vocoders (mbelib + Trunk Recorder's enhanced synthesis) |
+| `…/mbe/` | IMBE and AMBE+2 vocoders (mbelib's parameter decode; `synth.rs`: what plays them) |
 | `…/trunk/` | Control-channel messages (Trunk Recorder's `p25_parser.cc`), call manager (`monitor_systems.cc`), Phase 1, TDMA and DMR voice tracking, conventional channels, multi-site dedupe, the engine (several radios and systems) |
 | `…/identify.rs` | What kind of signal a carrier is, and what it says of itself: every receiver run on it at once |
 | `…/survey.rs` | **Scan for systems**: band scan, control-channel check, band plan and ppm |

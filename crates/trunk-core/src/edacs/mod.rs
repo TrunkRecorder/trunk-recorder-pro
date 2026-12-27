@@ -71,8 +71,8 @@ impl ProVoice {
         self.rate
     }
 
-    pub fn new(rate: f64, seed: u32, profile: mbe::Profile) -> Self {
-        let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), profile);
+    pub fn new(rate: f64, seed: u32, sound: mbe::Sound) -> Self {
+        let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), sound);
         vocoder.hard_fec();
         ProVoice {
             rx: receiver(rate),
@@ -218,7 +218,7 @@ pub(crate) mod tests {
             let b: Vec<u8> = bits.iter().map(|&b| b ^ flip as u8).collect();
             let mut iq = modulate(&b, rate, 2600.0, 400.0);
             noise(&mut iq, 0.2, 3);
-            let mut pv = ProVoice { taps: TapSet::of([Tap::VoiceAir]), ..ProVoice::new(rate, 851_000_000, mbe::Profile::Enhanced) };
+            let mut pv = ProVoice { taps: TapSet::of([Tap::VoiceAir]), ..ProVoice::new(rate, 851_000_000, mbe::Sound::default()) };
             let mut out = Vec::new();
             pv.push(&iq, 0.0, &mut out);
             // The air tap: each vocoder frame as it was sent, just before its audio, 0–3 of its frame.
@@ -256,7 +256,7 @@ pub(crate) mod tests {
             iq[at(faded.start)..at(faded.end)].fill(Default::default());
             iq.splice(at(faded.end)..at(faded.end), vec![Complex32::default(); at(late_s)]);
             noise(&mut iq, 0.2, 3);
-            let (mut pv, mut out) = (ProVoice::new(rate, 851_000_000, mbe::Profile::Enhanced), Vec::new());
+            let (mut pv, mut out) = (ProVoice::new(rate, 851_000_000, mbe::Sound::default()), Vec::new());
             pv.push(&iq, 0.0, &mut out);
             crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }))
         };

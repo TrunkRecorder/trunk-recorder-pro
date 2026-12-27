@@ -1,8 +1,44 @@
 {
-  "_comment": "Each decoder turns {in} (a .frames.jsonl of IMBE frames) into {out}, 8 kHz mono, as a WAV (\"output\": \"wav\") or raw 16-bit samples (\"s16\"). Placeholders: {in} {out} {trunk_pro} {harness} {python} {here}. \"needs\" names what must be available; decoders whose needs are missing are skipped. Order is the order on the listening page; \"default\": false leaves a decoder out unless --decoders names it.",
+  "_comment": "Each decoder turns {in} (a .frames.jsonl of IMBE frames) into {out}, 8 kHz mono, as a WAV (\"output\": \"wav\"), raw 16-bit samples (\"s16\") or raw 32-bit floats (\"f32\"). Placeholders: {in} {out} {trunk_pro} {harness} {python} {here}. \"needs\" names what must be available; decoders whose needs are missing are skipped. Order is the order on the listening page; \"default\": false leaves a decoder out unless --decoders names it.",
   "decoders": {
     "trunk-pro": {
-      "label": "Trunk Recorder Pro, enhanced",
+      "label": "Trunk Recorder Pro, Standard",
+      "note": "What trunk-pro records with: the TIA standard's synthesis as Pavel Yazev's fixed-point decoder does it, in full precision, with pauses turned down by 12 dB.",
+      "cmd": [
+        "{trunk_pro}",
+        "tool",
+        "revoice",
+        "{in}",
+        "{out}",
+        "--profile",
+        "standard",
+        "--f32"
+      ],
+      "output": "f32",
+      "needs": [
+        "trunk_pro"
+      ]
+    },
+    "trunk-pro-radio": {
+      "label": "Trunk Recorder Pro, Radio-like",
+      "note": "trunk-pro's radio profile: pitch pulses and 10 ms steps, shaped after the decoder in the radios (DVSI's).",
+      "cmd": [
+        "{trunk_pro}",
+        "tool",
+        "revoice",
+        "{in}",
+        "{out}",
+        "--profile",
+        "radio",
+        "--f32"
+      ],
+      "output": "f32",
+      "needs": [
+        "trunk_pro"
+      ]
+    },
+    "trunk-pro-enhanced": {
+      "label": "Trunk Recorder Pro, Enhanced",
       "note": "trunk-pro's enhanced profile: Trunk Recorder's float synthesis rebuilt in Rust, with soft-decision FEC repeat thresholds.",
       "cmd": [
         "{trunk_pro}",
@@ -11,30 +47,13 @@
         "{in}",
         "{out}",
         "--profile",
-        "enhanced"
+        "enhanced",
+        "--f32"
       ],
-      "output": "wav",
+      "output": "f32",
       "needs": [
         "trunk_pro"
       ]
-    },
-    "trunk-pro-fixed": {
-      "label": "Trunk Recorder Pro, fixed-point",
-      "note": "trunk-pro's fixed-point profile (its default since October 2026): a Rust port of Pavel Yazev's decoder, sample-identical to TR fixed-point with the same thresholds.",
-      "cmd": [
-        "{trunk_pro}",
-        "tool",
-        "revoice",
-        "{in}",
-        "{out}",
-        "--profile",
-        "fixed"
-      ],
-      "output": "wav",
-      "needs": [
-        "trunk_pro"
-      ],
-      "default": false
     },
     "tr-float": {
       "label": "TR float",
@@ -74,9 +93,10 @@
         "{in}",
         "{out}",
         "--profile",
-        "mbelib"
+        "mbelib",
+        "--f32"
       ],
-      "output": "wav",
+      "output": "f32",
       "needs": [
         "trunk_pro"
       ]

@@ -21,7 +21,7 @@ fn mimosdr(bytes: &[u8]) -> Result<Vec<f32>, String> {
 
 /// Our vocoder over the file's frames, as `tool revoice` plays them.
 fn ours(bytes: &[u8]) -> Vec<f32> {
-    let mut dec = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Fixed);
+    let mut dec = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::default());
     let mut out = Vec::new();
     for f in sdr_frames(bytes) {
         let mut buf = [0f32; FRAME_SAMPLES];

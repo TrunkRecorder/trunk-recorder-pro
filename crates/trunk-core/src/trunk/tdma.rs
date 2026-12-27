@@ -134,7 +134,7 @@ struct Slot {
 impl Slot {
     fn new(rng: mbe::Rng) -> Self {
         Slot {
-            dec: mbe::Decoder::new(rng, mbe::Profile::Enhanced),
+            dec: mbe::Decoder::new(rng, mbe::Sound::default()),
             active: false,
             crypt: Crypt::new(Phase::Two),
             first4v: None,
@@ -339,6 +339,12 @@ impl TdmaTracker {
             waiting: VecDeque::new(),
             mac_pdus: 0,
         }
+    }
+
+    /// Its decoded voice as `sound` plays it.
+    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
+        self.slots.iter_mut().for_each(|s| s.dec.set_sound(sound));
+        self
     }
 
     /// The talkgroup logical channel `c`'s transmission is for (its MAC_PTT's,
