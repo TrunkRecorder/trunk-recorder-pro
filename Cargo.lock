@@ -3933,9 +3933,18 @@ dependencies = [
  "tungstenite",
  "ureq",
  "webauthn-rs",
+ "windows-sys 0.61.2",
  "winresource",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "trunk-pro-launcher"
+version = "0.8.6"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]

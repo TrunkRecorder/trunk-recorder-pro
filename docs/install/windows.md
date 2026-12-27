@@ -24,29 +24,44 @@ isn't found.
 1. Download `trunk-pro-<version>-windows-x86_64.zip` from the
    [releases page](https://github.com/TrunkRecorder/trunk-recorder-pro/releases).
 2. Unzip it somewhere permanent, such as `C:\Program Files\Trunk Recorder Pro\` or a folder in
-   your Documents. There is no installer: the folder holds `trunk-pro.exe` and the license files.
-3. Double-click `trunk-pro.exe`.
+   your Documents. There is no installer. Keep the files together: the launcher starts the
+   `trunk-pro.exe` beside it.
+3. Double-click `trunk-pro-launcher.exe`.
+
+| File | What it's for |
+|---|---|
+| `trunk-pro-launcher.exe` | Everyday use: runs the recorder with an icon by the clock and no console window |
+| `trunk-pro.exe` | The recorder itself, for a command prompt or a script: its log prints in the console |
 
 Windows SmartScreen may say it protected your PC from an unrecognised app. Click **More info**,
 then **Run anyway**.
 
 ## Running it
 
-`trunk-pro.exe` opens a console window and your browser at `http://localhost:8080`. The console
-window is the program: the log scrolls by in it, and closing it quits Trunk Recorder Pro. To stop
-it, use **Quit** in the top bar of the interface, press Ctrl-C in the console, or close the window.
-Each of these stops recording first, so calls in progress are saved. Windows also lets it save
-them when you sign out or shut down. Windows gives a closing program about 5 seconds, which is
-plenty for a normal stop.
+`trunk-pro-launcher.exe` opens your browser at `http://localhost:8080` and puts an icon by the clock,
+at the right end of the taskbar. Windows may keep it behind the **^** there: drag it out to see it all the time.
+The icon is grey when it isn't recording, with a red dot when something is wrong.
 
-Closing the browser tab doesn't stop recording. Double-clicking `trunk-pro.exe` while it is
+- **Click** it to open the interface.
+- **Right-click** it for how the recording is, **Start Recording** or **Stop Recording**, and **Quit**.
+
+Closing the browser tab doesn't stop recording. Opening the launcher while the recorder is
 already running opens the running one in your browser.
+
+To stop it, use **Quit** in the icon's menu or in the top bar of the interface. Recording stops
+first, so calls in progress are saved, as they are when you sign out or shut down. Windows gives a
+closing program about 5 seconds, which is plenty for a normal stop.
+
+The log is on the interface's **Log** page, and in files if you turn on **To files** in
+**Setup → Recording → Log**.
 
 Now go to [Getting started](../getting-started.md) to set up your system.
 
-### From a command prompt
+### From a command prompt or a script
 
-`trunk-pro.exe` takes the same commands and options as on every other platform. From the folder you
+`trunk-pro.exe` runs in the console it's started from, with its log there and no icon, and takes the
+same commands and options as on every other platform. Press Ctrl-C to stop it; closing the console
+window stops it too. Double-clicked, it opens a console window of its own. From the folder you
 unzipped it into:
 
 ```bat
@@ -55,14 +70,16 @@ trunk-pro.exe devices
 trunk-pro.exe --no-open --start
 ```
 
-`--no-open` starts it without opening a browser and `--start` begins recording at once.
+`--no-open` starts it without opening a browser and `--start` begins recording at once. The log is
+on standard error, so `trunk-pro.exe --no-open --start 2> log.txt` keeps it in a file. The launcher
+takes the same options, but doesn't wait for the recorder: a script that should wait runs `trunk-pro.exe`.
 [Command line](../command-line.md) lists every option.
 
 ### Recording unattended
 
 Turn on **Record when the app starts** in **Setup → Recording**, so that recording resumes
-whenever `trunk-pro.exe` is started. Trunk Recorder Pro doesn't install a Windows service or a
-startup entry; to start it at logon, put a shortcut to `trunk-pro.exe` in your Startup folder
+whenever Trunk Recorder Pro is started. It doesn't install a Windows service or a
+startup entry; to start it at logon, put a shortcut to `trunk-pro-launcher.exe` in your Startup folder
 (press Win+R and type `shell:startup`). Set Windows not to sleep while it records.
 
 ## Where things are kept
@@ -99,8 +116,9 @@ Delete the folder you unzipped. Your settings and recordings are kept; delete
   close any other SDR program: only one program can use a dongle at a time. Then click
   **Refresh** next to the dongle in **Setup → Radios**.
 - **"Port 8080 is in use by another program."** Start it from a command prompt on another port:
-  `trunk-pro.exe --port 8081`.
-- **The console window flashes and disappears.** Run `trunk-pro.exe` from a command prompt to read
+  `trunk-pro-launcher.exe --port 8081`.
+- **`trunk-pro.exe`'s console window flashes and disappears.** Open `trunk-pro-launcher.exe`, which
+  shows the error in a window, or run `trunk-pro.exe` from a command prompt to read
   the error. The usual reason is a `config.json` that isn't valid JSON after a hand edit.
 
 More in [Troubleshooting](../troubleshooting.md).
