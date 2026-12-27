@@ -56,9 +56,9 @@ anything you like, then press **Add** there to keep it. Once a pattern is a sign
 when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses
-what is listed: **Heard** (without beeps), **With beeps**, or only **Signals of <system>**, each
-with its count. Beeps are hidden unless you ask for them (**With beeps**): most are speech or
-background noise.
+what is listed: every pattern **Heard**, or only **Signals of <system>**, each with its count. A lone
+beep is listed only when it's one of the system's signals: most others are speech or background noise.
+A call's JSON has them all.
 
 ## Editing signals
 
@@ -85,7 +85,8 @@ Digits and Morse text match exactly.
 
 - **The call's JSON**: `tone_patterns` lists every pattern with the signals it is, and `signals`
   lists the call's signals. See [Recordings](recordings.md#the-call-json).
-- **The log**: each pattern heard, and the signals it is, as an info line.
+- **The log**: each pattern heard, and the signals it is, as an info line. Here and for plugins, a lone
+  beep counts only when it's a signal.
 - **The event feed** on the dashboard: each signal heard.
 - **Listen**: each call's signals by name, on its row and on the display; the calls' filter box
   finds them, and **Signals only** lists just those calls. See [Listen](interface.md#calls).

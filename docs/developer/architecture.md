@@ -746,7 +746,7 @@ the call JSON's `tone_patterns` are the same patterns, moved with the audio when
 The engine tells each pattern as `Event::TonePattern(PatternHeard)`: with the radio talking where
 it starts (`Recorded::talkers`), the system's signals it is (`signal::Signal::matches`: a long tone's
 also a beep that is `pattern::nearly_long`), and
-whether its voice was decrypted. A multi-site call's patterns are told from the copy its live audio
+whether its voice was decrypted. A lone beep is told only when it's a signal. A multi-site call's patterns are told from the copy its live audio
 comes from (`MultiSite::leads`). The session gives it to plugins (topic `tone_pattern`, only to
 those allowed decrypted calls when it was), the log, and the stats: the radio registry's tones log
 and, for a signal, the event feed (`MonitorEvent::TonePattern`).

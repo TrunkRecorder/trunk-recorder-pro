@@ -601,8 +601,8 @@ series appears once it has counted something.
 
 A call's in-band tones made a pattern, as the call JSON's `tone_patterns` will list it, sent as
 soon as it's over (a second after its last tone), whether or not it's one of the system's
-[signals](../../configuration/systems.md#signals). The pattern's fields are in the event itself,
-beside the call's.
+[signals](../../configuration/systems.md#signals); a lone `beep` only when it is one. The pattern's
+fields are in the event itself, beside the call's.
 
 ```json
 {

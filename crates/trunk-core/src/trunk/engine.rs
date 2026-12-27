@@ -2996,14 +2996,18 @@ impl Core {
     /// Patterns a call's tones made, as news (each with who sent it, and
     /// the system's signals it is): from the site a multi-site talkgroup's
     /// live audio comes from. A lone beep is no news (speech taken for a
-    /// tone, a tone in the background).
+    /// tone, a tone in the background) unless it's one of the signals: a
+    /// beep's, or a long tone's heard a little short.
     fn tone_patterns(&mut self, call: &Call, heard: Vec<(Pattern, u32)>, decrypted: bool, now: f64) {
         if call.site.is_some_and(|site| !self.multisite.leads(LiveKey::of(call), site, now)) {
             return;
         }
         let signals: &[Signal] = self.systems.get(call.system as usize).map_or(&[], |s| &s.cfg.signals);
-        for (pattern, src) in heard.into_iter().filter(|(p, _)| p.kind != PatternKind::Beep) {
-            let signals = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+        for (pattern, src) in heard {
+            let signals: Vec<String> = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+            if pattern.kind == PatternKind::Beep && signals.is_empty() {
+                continue;
+            }
             self.events.push(Event::TonePattern(PatternHeard {
                 system: call.system,
                 site: call.site,
@@ -3928,6 +3932,31 @@ mod tests {
         e.push_audio(0, &page, 1);
         let heard: Vec<Vec<String>> = e.drain_events().into_iter().filter_map(|x| if let Event::TonePattern(p) = x { Some(p.signals) } else { None }).collect();
         assert!(heard.iter().any(|s| s == &["STATION_1"]), "{heard:?}");
+    }
+
+    /// A lone beep is told when it's one of the system's signals, as its call's JSON names it: a 1 s
+    /// alert heard a little short (#491), or a beep that is one. Any other is no news.
+    #[test]
+    fn a_beep_that_is_a_signal_is_told() {
+        use crate::dsp::inband::{pattern::PatternKind, signal::Signal};
+        let signal = |id: &str, pattern, hz| Signal { id: id.into(), pattern, hz: vec![hz], digits: String::new(), knox: false, extra_pct: 0.0, talkgroups: Vec::new() };
+        let mut sys = SystemConfig::conventional("feed");
+        sys.signals = vec![signal("ALERT", PatternKind::Long, 1010.0), signal("CHIRP", PatternKind::Beep, 1500.0)];
+        let e = on_a_stream(sys, vec![stream_row(7)]);
+        // What's told of a call that carries one tone, and the signals its JSON lists.
+        let heard = |hz: f32, s: f64| {
+            e.push_audio(0, &[tone(1000.0, -80.0, 2.0), tone(hz, -13.0, s), tone(1000.0, -80.0, 6.0)].concat(), 1);
+            let ev = e.drain_events();
+            let told: Vec<(PatternKind, Vec<String>)> = ev.iter().filter_map(|x| if let Event::TonePattern(p) = x { Some((p.pattern.kind, p.signals.clone())) } else { None }).collect();
+            let listed = concluded(&ev).iter().map(|c| c.record.signals.clone()).collect::<Vec<_>>().concat();
+            (told, listed)
+        };
+        let is = |kind, id: &str| (vec![(kind, vec![id.to_string()])], vec![id.to_string()]);
+        assert_eq!(heard(1010.0, 1.4), is(PatternKind::Long, "ALERT"));
+        assert_eq!(heard(1010.0, 0.92), is(PatternKind::Beep, "ALERT"), "heard a little short");
+        assert_eq!(heard(1500.0, 0.5), is(PatternKind::Beep, "CHIRP"));
+        assert_eq!(heard(1010.0, 0.5), (vec![], vec![]), "too short to be the alert");
+        assert_eq!(heard(1200.0, 0.92), (vec![], vec![]), "nobody's");
     }
 
     /// Rows on one stream told apart by their CTCSS tones, as rows on a frequency are: a feed that

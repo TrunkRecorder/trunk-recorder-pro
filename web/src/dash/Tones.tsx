@@ -38,7 +38,10 @@ export async function recordedToneCall(path: string): Promise<CallEntry | null> 
   return page.entries?.[0] ?? null;
 }
 
-type Show = "heard" | "all" | "named";
+type Show = "heard" | "named";
+
+/** The rows to list: every one, or only the system's signals. (A lone beep is only in the log when it was one.) */
+export const tonesShown = (rows: ToneRow[], show: Show) => (show === "named" ? rows.filter((x) => x.signals.length > 0) : rows);
 
 /** (None yet: the same none.) */
 const NO_ROWS: never[] = [];
@@ -132,9 +135,8 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
   const key = `tones:${sys.name}:${hours}:${heard}:${JSON.stringify(defs)}`;
   const r = usePolled(key, () => radioQuery({ what: "tones", system: sys.name, hours, limit: 500 }), running(s) ? 30_000 : 0);
   const rows = (r?.rows ?? NO_ROWS) as ToneRow[];
-  const shown = useMemo(() => rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep")).slice(0, 300), [rows, show]);
-  const showing = rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep")).length;
-  const beeps = rows.filter((x) => x.pattern === "beep").length;
+  const listed = useMemo(() => tonesShown(rows, show), [rows, show]);
+  const shown = useMemo(() => listed.slice(0, 300), [listed]);
   return (
     <Card title="Tones" id="tones">
       {own && (
@@ -167,22 +169,20 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
           onChange={setShow}
           label="Show"
           options={[
-            { v: "heard", label: `Heard ${rows.length - beeps}` },
-            { v: "all", label: `With beeps ${rows.length}` },
-            { v: "named", label: `Signals of ${sys.name} ${rows.filter((x) => x.signals.length).length}` },
+            { v: "heard", label: `Heard ${rows.length}` },
+            { v: "named", label: `Signals of ${sys.name} ${tonesShown(rows, "named").length}` },
           ]}
         />
       </div>
       {shown.length === 0 ? (
         <p className="empty">
           No tones heard in this span
-          {show === "heard" && beeps ? <span title="Speech taken for a tone, or tones in the background"> · {beeps} beeps</span> : null}
           <Info>Pages, alert tones, DTMF and Morse IDs are found in the voice of every kind of call, and listed here as they're heard.</Info>
         </p>
       ) : (
         <ToneTable rows={shown} system={sys.name} at={mayEdit() ? (own?.at ?? null) : null} />
       )}
-      {showing > 300 && <p className="muted small">300 of {showing} shown.</p>}
+      {listed.length > 300 && <p className="muted small">300 of {listed.length} shown.</p>}
     </Card>
   );
 }
