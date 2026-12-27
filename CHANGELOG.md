@@ -7,6 +7,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Windows: an icon by the clock instead of a console window** (#512). Open the new `trunk-pro-launcher.exe`: click the
+  icon for the interface, right-click it for how the recording is, Start, Stop and Quit. There is no window to close by
+  mistake, and a start that fails says why. `trunk-pro.exe` beside it runs as before, for a command prompt or a script,
+  with its log in the console; opened with the launcher, the log is kept only with **To files** on (Setup → Recording →
+  Log). A shortcut you made to `trunk-pro.exe` still opens the console: point it at the launcher.
 - **Lists of frequencies say the site** (#514), for a system of several: **Channels on this source** on the RF page,
   **Channels now** and **Frequencies** on the Decode page, and the Radio system page's **Out of band**. The last two are filled in
   from each frequency's first call after updating, and need **Activity by site** (Setup → Data, on by default).
@@ -23,6 +28,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Windows: signing out or shutting down saves the calls in progress.** Windows doesn't tell a console program that loads
+  its window library, as ours does, so the recorder was ended without warning.
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
 - **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of

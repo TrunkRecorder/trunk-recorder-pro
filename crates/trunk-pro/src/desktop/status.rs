@@ -1,10 +1,12 @@
-//! What the icon and its menu say ([`Now`]).
+//! What the icon and its menu say ([`Now`]), and what the menu does ([`Recorder`]).
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
 
 use trunk_app::protocol::Phase;
 use trunk_recorder_plugin::Level;
 
+use super::NAME;
 use crate::runtime::Ctx;
 
 /// How the recorder is.
@@ -13,7 +15,7 @@ pub struct Now {
     /// What it's called (`server.name`), if anything, and its port: which one it is, of several here.
     pub name: String,
     pub port: u16,
-    /// Another is open as the app on this Mac, with an icon of its own.
+    /// Another is open on this computer, with an icon of its own.
     pub others: bool,
     pub phase: Phase,
     /// Calls on the air.
@@ -25,7 +27,7 @@ pub struct Now {
     pub error: Option<String>,
 }
 
-/// The menu bar's picture.
+/// The icon's picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mark {
     /// Greyed: not recording.
@@ -33,6 +35,24 @@ pub enum Mark {
     Recording,
     /// With a dot: something's wrong.
     Trouble,
+}
+
+/// What choosing a line of the menu does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Does {
+    Open,
+    Start,
+    Stop,
+    Quit,
+}
+
+/// A line of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    /// Only said (or not possible now).
+    Says(String),
+    Does(String, Does),
+    Gap,
 }
 
 impl Now {
@@ -49,6 +69,7 @@ impl Now {
 
     /// Under the mark: which recorder it is, while there are others to tell it from. Brief, the menu bar
     /// having little room: the menu and the tooltip have it in full ([`Now::heading`]).
+    #[cfg(any(target_os = "macos", test))]
     pub fn label(&self) -> Option<String> {
         self.others.then(|| if self.name.is_empty() { self.port.to_string() } else { brief(&self.name) })
     }
@@ -81,6 +102,34 @@ impl Now {
         }
     }
 
+    /// The menu; `quit`: with Quit at its end (the Dock adds its own).
+    pub fn menu(&self, quit: bool) -> Vec<Line> {
+        let mut lines: Vec<Line> = self.heading().into_iter().chain([self.line()]).map(Line::Says).collect();
+        lines.extend(self.trouble().map(|t| Line::Does(t, Does::Open)));
+        lines.extend([Line::Gap, Line::Does(format!("Open {NAME}"), Does::Open)]);
+        lines.push(match self.phase {
+            Phase::Idle => Line::Does("Start Recording".into(), Does::Start),
+            Phase::Starting | Phase::Running => Line::Does("Stop Recording".into(), Does::Stop),
+            Phase::Stopping => Line::Says("Stop Recording".into()),
+        });
+        if quit {
+            lines.extend([Line::Gap, Line::Does(format!("Quit {NAME}"), Does::Quit)]);
+        }
+        lines
+    }
+
+    /// The icon's tooltip.
+    pub fn tooltip(&self) -> String {
+        format!("{}: {}", self.heading().unwrap_or(NAME.into()), self.line())
+    }
+
+    /// What Quit asks first, as (question, the rest), while recording: the dashboard's question
+    /// (controller.ts `quitApp`).
+    pub fn before_quitting(&self) -> Option<(&'static str, String)> {
+        let which = self.heading().map(|h| format!("{h}\n")).unwrap_or_default();
+        (self.phase != Phase::Idle).then(|| ("Recording is running. Quit anyway?", format!("{which}Calls in progress are saved.")))
+    }
+
     pub fn mark(&self) -> Mark {
         if self.error.is_some() || self.worst >= Some(Level::Error) {
             Mark::Trouble
@@ -92,12 +141,74 @@ impl Now {
     }
 }
 
+/// The recorder, as an icon has it.
+pub struct Recorder {
+    /// (Weak: the server's end is the recorder's, and lets go of it.)
+    ctx: Weak<Ctx>,
+    /// What Open opens.
+    url: String,
+    /// Why the menu's Start didn't.
+    not_started: Arc<Mutex<Option<String>>>,
+}
+
+impl Recorder {
+    pub fn new(ctx: &Arc<Ctx>, url: String) -> Recorder {
+        Recorder { ctx: Arc::downgrade(ctx), url, not_started: Arc::default() }
+    }
+
+    /// As it is now; `others`: [`Now::others`].
+    pub fn now(&self, others: bool) -> Now {
+        let mut not_started = self.not_started.lock().unwrap();
+        let Some(ctx) = self.ctx.upgrade() else { return Now::default() };
+        let now = Now::of(&ctx, not_started.clone(), others);
+        if now.phase != Phase::Idle {
+            // (Started since, from the menu or the dashboard: that failure is past.)
+            *not_started = None;
+        }
+        now
+    }
+
+    pub fn open(&self) {
+        crate::open_browser(&self.url);
+    }
+
+    pub fn start(&self) {
+        let why = self.not_started.clone();
+        *why.lock().unwrap() = None;
+        self.aside(move |ctx| {
+            if let Err(e) = ctx.begin_recording() {
+                log::error!("Not started: {e}");
+                *why.lock().unwrap() = Some(e);
+            }
+        });
+    }
+
+    pub fn stop(&self) {
+        self.aside(|ctx| ctx.stop_recording());
+    }
+
+    /// The server ends, the calls in progress saved.
+    pub fn quit(&self) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            ctx.quit.notify_one();
+        }
+    }
+
+    /// `f` on a thread of its own: starting and stopping take seconds, and the menu mustn't wait.
+    fn aside(&self, f: impl FnOnce(&Arc<Ctx>) + Send + 'static) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            std::thread::spawn(move || f(&ctx));
+        }
+    }
+}
+
 fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// A name in a few letters: whole if it's short, else its words' initials (short ones in capitals, like DC
 /// or EMS, whole), or one long word's start.
+#[cfg(any(target_os = "macos", test))]
 fn brief(name: &str) -> String {
     const MOST: usize = 6;
     if name.chars().count() <= MOST {
@@ -125,6 +236,22 @@ mod tests {
     fn the_menu_says_how_the_recording_is() {
         let at = |phase, calls| Now { phase, calls, ..Default::default() }.line();
         assert_eq!([at(Phase::Idle, 0), at(Phase::Running, 0), at(Phase::Running, 1), at(Phase::Running, 3)], ["Not recording", "Recording", "Recording · 1 call", "Recording · 3 calls"]);
+    }
+
+    /// Its lines, and what choosing one does.
+    #[test]
+    fn the_menu_offers_what_can_be_done() {
+        let does = |t: &str, d| Line::Does(t.into(), d);
+        let says = |t: &str| Line::Says(t.into());
+        let quit = does("Quit Trunk Recorder Pro", Does::Quit);
+        let idle = Now::default();
+        assert_eq!(idle.menu(true), [says("Not recording"), Line::Gap, does("Open Trunk Recorder Pro", Does::Open), does("Start Recording", Does::Start), Line::Gap, quit.clone()]);
+        assert_eq!(idle.before_quitting(), None);
+        let on = Now { name: "County".into(), phase: Phase::Running, problems: 2, worst: Some(Level::Warning), ..idle };
+        assert_eq!(on.menu(false), [says("County"), says("Recording"), does("2 problems", Does::Open), Line::Gap, does("Open Trunk Recorder Pro", Does::Open), does("Stop Recording", Does::Stop)]);
+        assert_eq!(on.before_quitting().unwrap().1, "County\nCalls in progress are saved.");
+        assert_eq!(on.tooltip(), "County: Recording");
+        assert!(Now { phase: Phase::Stopping, ..on }.menu(true).contains(&says("Stop Recording")), "not twice");
     }
 
     /// One recorder's icon stands alone; of several, each says which it is, named or not.

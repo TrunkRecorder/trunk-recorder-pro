@@ -10,7 +10,7 @@
 #   macos    trunk-pro-<v>-macos.dmg               Trunk Recorder Pro.app (universal)
 #            trunk-pro-<v>-macos-universal.tar.gz  the command-line binary
 #   linux-*  trunk-pro-<v>-linux-<arch>.tar.gz     binary (glibc ≥ 2.28), install.sh, udev rule, service, menu entry
-#   windows  trunk-pro-<v>-windows-x86_64.zip
+#   windows  trunk-pro-<v>-windows-x86_64.zip      trunk-pro.exe, and trunk-pro-launcher.exe from beside <binary>
 #   browser  trunk-pro-<v>-browser.zip             the WebAssembly build, for any static web server
 #
 # Each package carries README.md, LICENSE and THIRD-PARTY-NOTICES.txt (made by
@@ -120,6 +120,7 @@ windows-*)
   d="$work/trunk-pro-$version-$kind"
   mkdir -p "$d"
   cp "$bin" "$d/trunk-pro.exe"
+  cp "$(dirname "$bin")/trunk-pro-launcher.exe" "$d/trunk-pro-launcher.exe"
   docs "$d" LICENSE.txt
   (cd "$work" && "$py" -m zipfile -c "$out/trunk-pro-$version-$kind.zip" "$(basename "$d")")
   ;;

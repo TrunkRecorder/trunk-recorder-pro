@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -14,13 +14,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSActivityOptions, NSObject, NSObjectProtocol, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 use trunk_app::config::MacIcon;
-use trunk_app::protocol::Phase;
 
-use super::icon;
-use super::status::{Mark, Now};
+use super::macos_icon as icon;
+use super::status::{Does, Line, Mark, Now, Recorder};
+use super::NAME;
 use crate::runtime::Ctx;
 
-const NAME: &str = "Trunk Recorder Pro";
 /// The icon follows the recorder this often, s.
 const EVERY_S: f64 = 1.0;
 
@@ -37,8 +36,7 @@ thread_local! {
 pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| super::in_app()) else { return serve() };
     let app = NSApplication::sharedApplication(mtm);
-    // (Weak: the server's end is the recorder's, and lets go of it.)
-    let delegate = Delegate::new(mtm, Ivars { ctx: Arc::downgrade(ctx), url, item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), not_started: Arc::default() });
+    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default() });
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&delegate.main_menu()));
     // (Read first: placing it reads the config too, for the name.)
@@ -88,17 +86,13 @@ fn others() -> bool {
 }
 
 struct Ivars {
-    ctx: Weak<Ctx>,
-    /// What Open opens.
-    url: String,
+    recorder: Recorder,
     /// The menu bar's, while it's shown there, and the picture it has (the mark, and the label under it).
     item: RefCell<Option<Retained<NSStatusItem>>>,
     shown: RefCell<Option<(Mark, Option<String>)>>,
     /// AppKit was told to wait for the server's end.
     leaving: Cell<bool>,
     done: Cell<bool>,
-    /// Why the menu's Start didn't.
-    not_started: Arc<Mutex<Option<String>>>,
 }
 
 define_class!(
@@ -114,7 +108,7 @@ define_class!(
         /// Opened again (Finder, a click in the Dock): macOS asks the running one.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopened(&self, _app: &NSApplication, _windows: bool) -> bool {
-            crate::open_browser(&self.ivars().url);
+            self.ivars().recorder.open();
             false
         }
 
@@ -125,9 +119,7 @@ define_class!(
                 return NSApplicationTerminateReply::TerminateNow;
             }
             self.ivars().leaving.set(true);
-            if let Some(ctx) = self.ivars().ctx.upgrade() {
-                ctx.quit.notify_one();
-            }
+            self.ivars().recorder.quit();
             NSApplicationTerminateReply::TerminateLater
         }
 
@@ -152,30 +144,22 @@ define_class!(
     impl Delegate {
         #[unsafe(method(openDashboard:))]
         fn open_dashboard(&self, _from: Option<&AnyObject>) {
-            crate::open_browser(&self.ivars().url);
+            self.ivars().recorder.open();
         }
 
         #[unsafe(method(startRecording:))]
         fn start_recording(&self, _from: Option<&AnyObject>) {
-            let why = self.ivars().not_started.clone();
-            *why.lock().unwrap() = None;
-            self.aside(move |ctx| {
-                if let Err(e) = ctx.begin_recording() {
-                    log::error!("Not started: {e}");
-                    *why.lock().unwrap() = Some(e);
-                }
-            });
+            self.ivars().recorder.start();
         }
 
         #[unsafe(method(stopRecording:))]
         fn stop_recording(&self, _from: Option<&AnyObject>) {
-            self.aside(|ctx| ctx.stop_recording());
+            self.ivars().recorder.stop();
         }
 
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _from: Option<&AnyObject>) {
-            let now = self.now();
-            if now.phase == Phase::Idle || self.confirm_quit(&now) {
+            if self.now().before_quitting().is_none_or(|(question, rest)| self.confirm(question, &rest)) {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
         }
@@ -195,15 +179,7 @@ impl Delegate {
     }
 
     fn now(&self) -> Now {
-        let not_started = self.ivars().not_started.lock().unwrap().clone();
-        self.ivars().ctx.upgrade().map(|ctx| Now::of(&ctx, not_started, others())).unwrap_or_default()
-    }
-
-    /// `f` on a thread of its own: starting and stopping take seconds, and the menu mustn't wait.
-    fn aside(&self, f: impl FnOnce(&Arc<Ctx>) + Send + 'static) {
-        if let Some(ctx) = self.ivars().ctx.upgrade() {
-            std::thread::spawn(move || f(&ctx));
-        }
+        self.ivars().recorder.now(others())
     }
 
     fn place(&self, at: MacIcon) {
@@ -230,10 +206,6 @@ impl Delegate {
         let item = self.ivars().item.borrow();
         let Some(button) = item.as_ref().and_then(|i| i.button(self.mtm())) else { return };
         let now = self.now();
-        if now.phase != Phase::Idle {
-            // (Started since, from the menu or the dashboard: that failure is past.)
-            *self.ivars().not_started.lock().unwrap() = None;
-        }
         let mark = now.mark();
         let label = now.label();
         let shows = Some((mark, label.clone()));
@@ -241,7 +213,7 @@ impl Delegate {
             button.setImage(Some(&icon::mark(mark == Mark::Trouble, label)));
             button.setAppearsDisabled(mark == Mark::Idle);
         }
-        button.setToolTip(Some(&NSString::from_str(&format!("{}: {}", now.heading().unwrap_or(NAME.into()), now.line()))));
+        button.setToolTip(Some(&NSString::from_str(&now.tooltip())));
     }
 
     fn menu(&self) -> Retained<NSMenu> {
@@ -261,25 +233,15 @@ impl Delegate {
     }
 
     fn fill(&self, menu: &NSMenu, quit: bool) {
-        let now = self.now();
-        let gap = || menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-        if let Some(h) = now.heading() {
-            self.add(menu, &h, None, "");
-        }
-        self.add(menu, &now.line(), None, "");
-        if let Some(t) = now.trouble() {
-            self.add(menu, &t, Some(sel!(openDashboard:)), "");
-        }
-        gap();
-        self.add(menu, &format!("Open {NAME}"), Some(sel!(openDashboard:)), "");
-        match now.phase {
-            Phase::Idle => self.add(menu, "Start Recording", Some(sel!(startRecording:)), ""),
-            Phase::Starting | Phase::Running => self.add(menu, "Stop Recording", Some(sel!(stopRecording:)), ""),
-            Phase::Stopping => self.add(menu, "Stop Recording", None, ""),
-        }
-        if quit {
-            gap();
-            self.add(menu, &format!("Quit {NAME}"), Some(sel!(quitApp:)), "q");
+        for line in self.now().menu(quit) {
+            match line {
+                Line::Gap => menu.addItem(&NSMenuItem::separatorItem(self.mtm())),
+                Line::Says(t) => self.add(menu, &t, None, ""),
+                Line::Does(t, Does::Open) => self.add(menu, &t, Some(sel!(openDashboard:)), ""),
+                Line::Does(t, Does::Start) => self.add(menu, &t, Some(sel!(startRecording:)), ""),
+                Line::Does(t, Does::Stop) => self.add(menu, &t, Some(sel!(stopRecording:)), ""),
+                Line::Does(t, Does::Quit) => self.add(menu, &t, Some(sel!(quitApp:)), "q"),
+            }
         }
     }
 
@@ -295,14 +257,13 @@ impl Delegate {
         bar
     }
 
-    /// The dashboard's question (controller.ts `quitApp`).
-    fn confirm_quit(&self, now: &Now) -> bool {
+    /// Ask `question` before quitting.
+    fn confirm(&self, question: &str, rest: &str) -> bool {
         #[allow(deprecated)] // (activate() is macOS 14's.)
         NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
         let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str("Recording is running. Quit anyway?"));
-        let which = now.heading().map(|h| format!("{h}\n")).unwrap_or_default();
-        alert.setInformativeText(&NSString::from_str(&format!("{which}Calls in progress are saved.")));
+        alert.setMessageText(&NSString::from_str(question));
+        alert.setInformativeText(&NSString::from_str(rest));
         alert.addButtonWithTitle(&NSString::from_str("Quit"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         alert.runModal() == NSAlertFirstButtonReturn
