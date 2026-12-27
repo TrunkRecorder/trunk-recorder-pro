@@ -23,6 +23,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
+  whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
+  away now, and those already there are removed.
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
 - **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
