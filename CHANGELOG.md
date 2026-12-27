@@ -14,6 +14,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
+- **An NXDN Type-C control channel's decode rate no longer drops after a pause**: when the radio stopped for a while, or
+  samples were lost on their way from it, every frame that would have come meanwhile was counted as bad.
 
 ## [0.8.6] — 2026-12-26
 
