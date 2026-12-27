@@ -360,6 +360,10 @@
         "error_count": {
           "type": "number"
         },
+        "lost_frames": {
+          "type": "number",
+          "description": "Voice frames this copy missed (as the record's `lost_frames`)."
+        },
         "signal": {
           "type": [
             "number",
@@ -707,6 +711,9 @@
               },
               "max_frame_errors": {
                 "type": "number"
+              },
+              "lost_frames": {
+                "type": "number"
               }
             },
             "required": [
@@ -720,6 +727,10 @@
             "additionalProperties": false
           },
           "description": "Voice-frame errors over the call (digital), by interval: `pos` / `len` s into the audio."
+        },
+        "lost_frames": {
+          "type": "number",
+          "description": "Voice frames sent that never arrived (a fade), so in neither the audio nor `errorList`'s `frames`: its intervals' `lost_frames` together. 0: none known to be missing; absent: not known (analog, or a call saved before it was told)."
         },
         "srcList": {
           "type": "array",
@@ -15572,6 +15583,10 @@
           "minItems": 2,
           "maxItems": 2,
           "description": "AMBE+2: the tone played for it, [ID, level]."
+        },
+        "lost": {
+          "type": "number",
+          "description": "Frames sent just before this one that never arrived, so are in neither the audio nor the frames (0: none are known to be missing). Absent: not known."
         }
       },
       "required": [

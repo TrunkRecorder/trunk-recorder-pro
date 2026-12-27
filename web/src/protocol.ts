@@ -1451,6 +1451,9 @@ export interface VoiceFrame {
   kind: "voice" | "repeat" | "muted" | "erasure" | "tone";
   /** AMBE+2: the tone played for it, [ID, level]. */
   tone?: [number, number];
+  /** Frames sent just before this one that never arrived, so are in neither the audio nor the frames
+   *  (0: none are known to be missing). Absent: not known. */
+  lost?: number;
 }
 
 /** A digital call's live voice as vocoder frames: the `voice` plugin topic's chunk, as it is. */
@@ -1600,7 +1603,9 @@ export interface CallRecord {
   /** The frequencies it was on (one here): `time` Unix s, `pos` / `len` s into the audio. */
   freqList: { freq: number; time: number; pos: number; len: number; error_count: number; spike_count: number }[];
   /** Voice-frame errors over the call (digital), by interval: `pos` / `len` s into the audio. */
-  errorList: { pos: number; len: number; frames: number; error_count: number; bad_frames: number; max_frame_errors: number }[];
+  errorList: { pos: number; len: number; frames: number; error_count: number; bad_frames: number; max_frame_errors: number; lost_frames?: number }[];
+  /** Voice frames sent that never arrived (a fade), so in neither the audio nor `errorList`'s `frames`: its intervals' `lost_frames` together. 0: none known to be missing; absent: not known (analog, or a call saved before it was told). */
+  lost_frames?: number;
   /**
    * The radios that talked: `time` Unix s, `pos` s into the audio. `tag`: the unit's name (the unit names
    * file or the alias heard, by the system's mode); `tag_ota`: the alias heard. `lat`, `lon`: where the radio said it was (GPS, decimal degrees), when it did.
@@ -1649,6 +1654,8 @@ export interface CallCopy {
   frames: number;
   bad_frames: number;
   error_count: number;
+  /** Voice frames this copy missed (as the record's `lost_frames`). */
+  lost_frames?: number;
   /** dB while heard (null: not measured). */
   signal: number | null;
   snr: number | null;

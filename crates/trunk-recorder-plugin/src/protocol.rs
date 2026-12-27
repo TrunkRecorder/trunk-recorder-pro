@@ -421,6 +421,10 @@ pub struct CallCopy {
     pub frames: u64,
     pub bad_frames: u64,
     pub error_count: u64,
+    /// Frames that were sent and never arrived (a fade), so are in neither the audio nor `frames`
+    /// ([`VoiceFrame::lost`]). None: not known (analog; a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     /// Levels while it was heard, dB (null: not measured).
     #[serde(serialize_with = "tenth_or_null")]
     pub signal: Option<f64>,
@@ -738,6 +742,11 @@ pub struct CallRecord {
     /// Voice frame errors over the call, in stretches of its audio.
     #[serde(rename = "errorList")]
     pub error_list: Vec<ErrorInterval>,
+    /// Voice frames that were sent and never arrived (a fade), so are in neither its audio nor its
+    /// `errorList`'s `frames`: the sum of its intervals' (this recorder's). None: not known (analog;
+    /// a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     #[serde(rename = "srcList")]
     pub src_list: Vec<SrcEntry>,
     /// In-band tones sent in its voice (DTMF, KNOX, call progress, single
@@ -809,6 +818,7 @@ impl Default for CallRecord {
             patched_talkgroups: Vec::new(),
             freq_list: Vec::new(),
             error_list: Vec::new(),
+            lost_frames: None,
             src_list: Vec::new(),
             tones: Vec::new(),
             tone_patterns: Vec::new(),
@@ -875,6 +885,9 @@ pub struct ErrorInterval {
     /// Frames too damaged to use.
     pub bad_frames: u64,
     pub max_frame_errors: u64,
+    /// Frames that never arrived, just before one of its own. None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
 }
 
 /// A radio heard on the call.
@@ -1252,7 +1265,7 @@ pub struct VoiceFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<(u8, u8)>,
     /// Frames sent just before this one, in its transmission, that never arrived and aren't in the
-    /// audio (0: none are known to be missing). None: not known (the recorder tells for P25).
+    /// audio (0: none are known to be missing). None: not known (a recorder that didn't tell).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lost: Option<u32>,
     /// The frame as it came off the air. In a call's frames file; the `voice` topic leaves it out.

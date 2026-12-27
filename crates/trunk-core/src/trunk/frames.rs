@@ -11,6 +11,60 @@ pub use trunk_recorder_plugin::{AirBits, CallFrame, Codec, VoiceFrame};
 pub const ERROR_INTERVAL_S: f64 = 10.0;
 const INTERVAL_SAMPLES: usize = (ERROR_INTERVAL_S * SAMPLE_RATE as f64) as usize;
 
+/// The longest gap in a transmission's voice, s: after a longer one, what comes next is another's.
+pub const MAX_GAP_S: f64 = 1.0;
+/// How far off its grid a voice block after a gap may come, s: further off, it is another radio's.
+const GRID_S: f64 = 0.003;
+
+/// Voice blocks, sent every `block_s`, that never arrived between one heard at `last` and the next at `t` (s).
+pub fn blocks_missed(last: f64, t: f64, block_s: f64) -> u32 {
+    ((t - last) / block_s).round().max(1.0) as u32 - 1
+}
+
+/// Whether `t` is a whole number of blocks (one or more) after `last`.
+fn on_grid(last: f64, t: f64, block_s: f64) -> bool {
+    (t - last - (blocks_missed(last, t, block_s) + 1) as f64 * block_s).abs() <= GRID_S
+}
+
+/// Voice blocks lost between one heard at `last` and the next at `t`: those missed, or none when the
+/// next is off the last one's grid (another transmission's, the end of the one before missed).
+pub fn blocks_lost(last: f64, t: f64, block_s: f64) -> u32 {
+    if on_grid(last, t, block_s) { blocks_missed(last, t, block_s) } else { 0 }
+}
+
+/// When a transmission's last voice block came, to tell what never arrived before the next
+/// ([`VoiceFrame::lost`]): only inside a transmission, so its decoder says when one is over.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VoiceGaps {
+    last: Option<f64>,
+}
+
+impl VoiceGaps {
+    /// A block heard at `t`: those missed since the last one (0 with none before it, after more than
+    /// [`MAX_GAP_S`], or off the last one's grid).
+    pub fn block(&mut self, t: f64, block_s: f64) -> u32 {
+        self.last.replace(t).filter(|l| t - l <= MAX_GAP_S).map_or(0, |last| blocks_lost(last, t, block_s))
+    }
+
+    /// Whether, in a transmission's voice, a block is due at `t`.
+    pub fn due(&self, t: f64, block_s: f64) -> bool {
+        self.last.is_some_and(|l| on_grid(l, t, block_s))
+    }
+
+    /// The transmission is over, or something other than voice was sent.
+    pub fn over(&mut self) {
+        self.last = None;
+    }
+}
+
+/// Lost frames of two stretches together (None: not known of either).
+fn lost_in_both(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (None, None) => None,
+        _ => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ErrorInterval {
     pub frames: u32,
@@ -20,6 +74,8 @@ pub struct ErrorInterval {
     pub bad_frames: u32,
     /// The most errors in one frame.
     pub max_frame_errors: u32,
+    /// Frames that never arrived, so are in none of the above ([`VoiceFrame::lost`]; None: not known).
+    pub lost: Option<u32>,
 }
 
 /// A call's FEC errors, per [`ERROR_INTERVAL_S`] of its audio.
@@ -62,6 +118,7 @@ impl FrameErrors {
             i.max_frame_errors = i.max_frame_errors.max(errs);
         }
         i.bad_frames += f.bad as u32;
+        i.lost = lost_in_both(i.lost, f.lost);
     }
 
     /// The share of voice frames decoded cleanly (not repeated, muted or
@@ -73,6 +130,11 @@ impl FrameErrors {
 
     pub fn total_errors(&self) -> u64 {
         self.intervals.iter().map(|i| i.errors).sum()
+    }
+
+    /// Frames that never arrived (None: not known, or no frames).
+    pub fn lost(&self) -> Option<u64> {
+        self.intervals.iter().fold(None, |n, i| lost_in_both(n, i.lost)).map(u64::from)
     }
 
     /// Seconds of the call's audio each interval is.
@@ -102,6 +164,7 @@ impl FrameErrors {
                 error_count: i.errors as u64,
                 bad_frames: i.bad_frames as u64,
                 max_frame_errors: i.max_frame_errors as u64,
+                lost_frames: i.lost.map(u64::from),
             })
             .collect()
     }
@@ -124,13 +187,15 @@ struct FrameStat {
     /// Bit errors corrected; None when it was lost.
     errs: Option<u32>,
     bad: bool,
+    /// Frames before it that never arrived ([`VoiceFrame::lost`]).
+    lost: Option<u32>,
     /// No voice of its call's: neither counted nor saved ([`CallFrames::filler`]).
     filler: bool,
 }
 
 impl FrameStat {
     fn of(f: &VoiceFrame) -> FrameStat {
-        FrameStat { errs: (!f.erased).then_some(f.errs), bad: f.bad(), filler: false }
+        FrameStat { errs: (!f.erased).then_some(f.errs), bad: f.bad(), lost: f.lost, filler: false }
     }
 }
 
@@ -215,6 +280,14 @@ impl CallFrames {
             return;
         }
         let kept = |k: usize| ranges.iter().any(|r| r.contains(&(k * frame)));
+        // (What was lost after a frame left out isn't between two that are kept: it goes too.)
+        for k in (1..self.stats.len()).filter(|&k| kept(k) && !kept(k - 1)) {
+            let lost = self.stats[k].lost.map(|_| 0);
+            self.stats[k].lost = lost;
+            if let Some(v) = &mut self.voice {
+                v[k].lost = lost;
+            }
+        }
         let mut k = 0;
         self.stats.retain(|_| (kept(k), k += 1).0);
         if let Some(v) = &mut self.voice {
@@ -223,6 +296,13 @@ impl CallFrames {
         }
         self.sum();
     }
+}
+
+/// What a decoder's test heard of a transmission: its voice frames, and how many it says were lost
+/// (each frame must say, 0 or more).
+#[cfg(test)]
+pub(crate) fn heard_and_lost<'a>(frames: impl Iterator<Item = &'a VoiceFrame>) -> (u32, u32) {
+    frames.fold((0, 0), |(n, lost), f| (n + 1, lost + f.lost.expect("known")))
 }
 
 #[cfg(test)]
@@ -257,6 +337,45 @@ mod tests {
         VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs, erased: false, kind, tone: None, lost: None, air: None }
     }
 
+    /// Lost frames are counted once each, in the interval of the frame after them; not known isn't 0;
+    /// and trimmed, only those between two frames kept.
+    #[test]
+    fn lost_frames_are_counted_where_the_next_one_came() {
+        let of = |lost: &[(usize, u32)], n: usize| {
+            let mut f = CallFrames::keeping(true);
+            for k in 0..n {
+                let lost = lost.iter().find(|l| l.0 == k).map_or(0, |l| l.1);
+                f.push(&VoiceFrame { lost: Some(lost), ..frame(0, Kind::Voice) });
+            }
+            f
+        };
+        assert_eq!(of(&[(1, 2), (3, 3)], 4).errors.lost(), Some(5));
+        let mut f = of(&[(100, 2), (500, 3)], 600);
+        assert_eq!(f.errors.intervals().iter().map(|i| i.lost_frames).collect::<Vec<_>>(), [Some(2), Some(3)]);
+        assert_eq!((f.errors.lost(), f.errors.clean_share()), (Some(5), Some(1.0)), "none of them in the frames that came");
+        let mut unknown = CallFrames::default();
+        assert_eq!(unknown.errors.lost(), None);
+        unknown.push(&frame(0, Kind::Voice));
+        assert_eq!((unknown.errors.lost(), unknown.errors.intervals()[0].lost_frames), (None, None));
+        // The first 100 left out, and the gap after them; the second gap is inside what's kept.
+        let at = |k: usize| k * FRAME_SAMPLES;
+        f.keep(&[at(100)..at(600)], at(600));
+        assert_eq!(f.errors.lost(), Some(3));
+        let voice = f.placed(at(500), &[]).unwrap();
+        assert_eq!(voice.iter().filter_map(|v| v.frame.lost).sum::<u32>(), 3, "the frames kept say the same");
+    }
+
+    #[test]
+    fn gaps_are_told_only_inside_a_transmission() {
+        let mut g = VoiceGaps::default();
+        assert_eq!([0.0, 0.06, 0.24, 0.3].map(|t| g.block(t, 0.06)), [0, 0, 2, 0]);
+        assert_eq!(g.block(0.3 + 0.21, 0.06), 0, "off its grid: another radio's");
+        assert_eq!(g.block(0.51 + 1.2, 0.06), 0, "too long after");
+        g.over();
+        assert!(!g.due(1.77, 0.06));
+        assert_eq!(g.block(1.71 + 0.18, 0.06), 0, "another transmission");
+    }
+
     #[test]
     fn errors_bucket_by_ten_seconds() {
         let mut e = FrameErrors::default();
@@ -264,9 +383,9 @@ mod tests {
             e.add(&frame(if k == 700 { 9 } else { 1 }, if k == 1100 { Kind::Repeat } else { Kind::Voice }));
         }
         assert_eq!(e.intervals.len(), 3);
-        assert_eq!(e.intervals[0], ErrorInterval { frames: 500, errors: 500, bad_frames: 0, max_frame_errors: 1 });
-        assert_eq!(e.intervals[1], ErrorInterval { frames: 500, errors: 508, bad_frames: 0, max_frame_errors: 9 });
-        assert_eq!(e.intervals[2], ErrorInterval { frames: 200, errors: 200, bad_frames: 1, max_frame_errors: 1 });
+        assert_eq!(e.intervals[0], ErrorInterval { frames: 500, errors: 500, bad_frames: 0, max_frame_errors: 1, lost: None });
+        assert_eq!(e.intervals[1], ErrorInterval { frames: 500, errors: 508, bad_frames: 0, max_frame_errors: 9, lost: None });
+        assert_eq!(e.intervals[2], ErrorInterval { frames: 200, errors: 200, bad_frames: 1, max_frame_errors: 1, lost: None });
         assert_eq!(e.total_errors(), 1208);
         let list = e.intervals();
         assert_eq!((list[0].pos, list[0].len, list[0].frames), (0.0, 10.0, 500));
