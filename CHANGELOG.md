@@ -17,6 +17,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
   `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
+- **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
+  the next both lost to a fade, 0.8.6 said up to 45 frames had gone missing where none were sent. On Phase 2 that is told
+  where the slot was granted for another talkgroup by then, or the voice isn't where the last transmission's would be.
 
 ## [0.8.6] — 2026-12-26
 

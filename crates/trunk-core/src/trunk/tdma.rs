@@ -318,6 +318,8 @@ impl TdmaTracker {
             if super::voice::regranted(&mut s.granted, tg, s.active, &mut s.talker) {
                 let es = s.crypt.es.take();
                 s.set_es(es, &self.keys);
+                // (Another call's voice follows none of this one's.)
+                (s.last_burst, s.missing) = (None, 0);
             }
         }
     }
@@ -481,6 +483,10 @@ impl TdmaTracker {
             self.bad_frames += s.release_held(c, out);
         }
         let mut lost = std::mem::take(&mut s.missing) + s.missed(pos, t);
+        if skipped_2v {
+            // Its superframe doesn't go on from the last burst's: another transmission's.
+            lost = 0;
+        }
         s.last_vb = Some((s.burst_id, t));
         if s.burst_id < 4 {
             s.ess_b[s.burst_id as usize] = Some(read_ess_b(x, rel));
@@ -778,6 +784,28 @@ mod tests {
             p.remove(6);
             assert_eq!(lost(&t, &p), [(22, 4)]);
         }
+    }
+
+    /// One transmission's end and the next one's start missed: what's between isn't lost voice when the
+    /// slot was granted for another talkgroup by then, or the next one's superframe is seen to begin elsewhere.
+    #[test]
+    fn quiet_between_transmissions_is_not_lost_voice() {
+        let tx = tx(None, 2);
+        let lost = |first: usize, regranted: bool| -> u32 {
+            let mut t = TdmaTracker::new(1, None);
+            t.set_key(SEED.0, SEED.1, SEED.2);
+            t.listen([Some(100), None]);
+            let mut o = outs(&mut t, &tx.packets());
+            if regranted {
+                t.listen([Some(200), None]);
+            }
+            let next: Vec<_> = tx.packets_from(first).into_iter().map(|(p, at)| (p, at + 3.0 * SUPERFRAME_S)).collect();
+            o.extend(outs(&mut t, &next));
+            o.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = o { f.lost } else { None }).sum()
+        };
+        assert_eq!(lost(0, false), 18, "nothing tells it from a fade");
+        assert_eq!(lost(0, true), 0, "another call's");
+        assert_eq!(lost(4, false), 0, "a 4V where the 2V would be");
     }
 
     /// A MAC PDU's octets: opcode, offset, then `rest`.

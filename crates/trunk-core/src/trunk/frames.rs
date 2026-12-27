@@ -26,6 +26,12 @@ fn on_grid(last: f64, t: f64, block_s: f64) -> bool {
     (t - last - (blocks_missed(last, t, block_s) + 1) as f64 * block_s).abs() <= GRID_S
 }
 
+/// Voice blocks lost between one heard at `last` and the next at `t`: those missed, or none when the
+/// next is off the last one's grid (another transmission's, the end of the one before missed).
+pub fn blocks_lost(last: f64, t: f64, block_s: f64) -> u32 {
+    if on_grid(last, t, block_s) { blocks_missed(last, t, block_s) } else { 0 }
+}
+
 /// When a transmission's last voice block came, to tell what never arrived before the next
 /// ([`VoiceFrame::lost`]): only inside a transmission, so its decoder says when one is over.
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,8 +43,7 @@ impl VoiceGaps {
     /// A block heard at `t`: those missed since the last one (0 with none before it, after more than
     /// [`MAX_GAP_S`], or off the last one's grid).
     pub fn block(&mut self, t: f64, block_s: f64) -> u32 {
-        let Some(last) = self.last.replace(t).filter(|l| t - l <= MAX_GAP_S) else { return 0 };
-        if on_grid(last, t, block_s) { blocks_missed(last, t, block_s) } else { 0 }
+        self.last.replace(t).filter(|l| t - l <= MAX_GAP_S).map_or(0, |last| blocks_lost(last, t, block_s))
     }
 
     /// Whether, in a transmission's voice, a block is due at `t`.

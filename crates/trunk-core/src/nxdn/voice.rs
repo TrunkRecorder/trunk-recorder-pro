@@ -138,8 +138,15 @@ impl NxdnVoice {
         match lich.body() {
             Body::Voice { superframe, facch, idle } => {
                 // (Its halves both signalling where voice is due, that voice isn't lost; at 9600 it is the frame between two voice frames.)
-                if !idle && (facch != [true, true] || self.gaps.due(t, VOICE_FRAME_S)) {
-                    self.lost += 4 * self.gaps.block(t, VOICE_FRAME_S);
+                let signalling = idle || facch == [true, true];
+                if !signalling || self.gaps.due(t, VOICE_FRAME_S) {
+                    if signalling && (idle || !superframe) {
+                        // No voice where it was due, or a transmission's start or end: the last one's is over, its release missed or not.
+                        self.gaps.over();
+                        self.lost = 0;
+                    } else {
+                        self.lost += 4 * self.gaps.block(t, VOICE_FRAME_S);
+                    }
                 }
                 // The frame's place in its superframe, where its SACCH says.
                 let mut place = None;
@@ -352,7 +359,10 @@ mod tests {
     use super::*;
     use crate::dsp::Receiver;
     use crate::nxdn::layer3::{CallHead, CALL_CONFERENCE};
-    use crate::nxdn::synth::{dibits, modulate, Tx};
+    use crate::nxdn::channel::Sr;
+    use crate::nxdn::frame::FRAME_SYMBOLS;
+    use crate::nxdn::layer3::build::idle;
+    use crate::nxdn::synth::{dibits, modulate, voice_frame, Half, Tx};
     use crate::nxdn::Rate;
 
     fn run(tx: &Tx) -> (NxdnVoice, Vec<Out>) {
@@ -365,14 +375,19 @@ mod tests {
 
     /// With nothing received from `faded.0` to `faded.1` (s).
     fn run_faded(tx: &Tx, taps: TapSet, faded: (f64, f64)) -> (NxdnVoice, Vec<Out>) {
+        run_frames(&tx.frames(), tx.rate, taps, faded)
+    }
+
+    /// [`run_faded`], of any frames.
+    fn run_frames(frames: &[[u8; FRAME_SYMBOLS]], rate: Rate, taps: TapSet, faded: (f64, f64)) -> (NxdnVoice, Vec<Out>) {
         let mut d = vec![0u8, 1, 2, 3].repeat(200);
-        d.extend(dibits(&tx.frames()));
+        d.extend(dibits(frames));
         d.extend(vec![3u8, 2, 1, 0].repeat(400));
         let fs = 24_000.0;
         let mut ph = 0.0;
-        let mut iq = modulate(&d, None, tx.rate, fs, -200.0, 1.0, &mut ph);
+        let mut iq = modulate(&d, None, rate, fs, -200.0, 1.0, &mut ph);
         iq[(faded.0 * fs) as usize..(faded.1 * fs) as usize].fill(Default::default());
-        let mut rx = tx.rate.receiver(fs);
+        let mut rx = rate.receiver(fs);
         let mut syms = Vec::new();
         rx.push(&iq, &mut syms);
         let mut v = NxdnVoice { taps, ..NxdnVoice::new(1) };
@@ -397,6 +412,28 @@ mod tests {
             assert_eq!(through((0.0, 0.0)), (sent, 0), "{rate:?}");
             let (heard, lost) = through((begins + 0.15, begins + 0.45));
             assert!(lost > 0 && lost % 4 == 0 && heard + lost == sent, "{rate:?}: {heard} heard, {lost} lost");
+        }
+    }
+
+    /// A fade over a transmission's TX_REL, on a repeater that keeps its timing: idle frames, or the next
+    /// one's header, say that no voice was due, so none was lost.
+    #[test]
+    fn a_missed_release_is_not_lost_voice() {
+        for (rate, sent) in [(Rate::N48, 64), (Rate::N96, 32)] {
+            let t = tx(rate, 0);
+            // (LICH: idle, FACCH1 in both halves.)
+            let idle = voice_frame(t.rf << 5 | 3 << 3 | 1, Sr { structure: 0, ran: t.ran }, 0, &[Half::Facch1(idle()), Half::Facch1(idle())]);
+            for (idles, header) in [(0, true), (1, true), (4, true), (1, false), (4, false)] {
+                let mut frames = t.frames();
+                *frames.last_mut().unwrap() = std::array::from_fn(|i| (i * i / 3 % 4) as u8);
+                // (Whole voice frames apart: at 9600, two frames each.)
+                let per = if rate == Rate::N96 { 2 } else { 1 };
+                frames.extend(vec![idle; idles * per + (per - 1) * (1 + header as usize)]);
+                frames.extend(t.frames().split_off(!header as usize));
+                let (_, out) = run_frames(&frames, rate, TapSet::NONE, (0.0, 0.0));
+                let through = crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }));
+                assert_eq!(through, (2 * sent, 0), "{rate:?}, {idles} idle, header {header}");
+            }
         }
     }
 
