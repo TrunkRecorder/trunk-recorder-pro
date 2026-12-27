@@ -52,8 +52,8 @@ To stop it, use **Quit** in the icon's menu or in the top bar of the interface. 
 first, so calls in progress are saved, as they are when you sign out or shut down. Windows gives a
 closing program about 5 seconds, which is plenty for a normal stop.
 
-The log is on the interface's **Log** page, and in files if you turn on **To files** in
-**Setup → Recording → Log**.
+With no console there's nowhere to see the log: to keep it, turn on **To files** in
+**Setup → Recording → Log**, or run `trunk-pro.exe` from a command prompt.
 
 Now go to [Getting started](../getting-started.md) to set up your system.
 

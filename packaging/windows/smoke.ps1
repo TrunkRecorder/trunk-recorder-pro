@@ -26,7 +26,8 @@ public static class Win {
 
 function Check($what, $ok) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
 function Until($s, $test) { $end = (Get-Date).AddSeconds($s); while ((Get-Date) -lt $end) { if (& $test) { return $true }; Start-Sleep -Milliseconds 250 }; return $false }
-function Answers($port) { try { (Invoke-RestMethod "http://localhost:$port/api/version" -TimeoutSec 2).app } catch { $null } }
+# (Not localhost: Windows tries IPv6 first, and takes 2 s to give it up.)
+function Answers($port) { try { (Invoke-RestMethod "http://127.0.0.1:$port/api/version" -TimeoutSec 2).app } catch { $null } }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "trunk-pro-smoke-$PID"
 New-Item -ItemType Directory $work | Out-Null
@@ -68,6 +69,9 @@ try {
   $log = Get-Content "$work\log.txt" -Raw
   Write-Host $log
   Check 'its log is on the console, to the end' ($log -match 'Cleaning up & Exiting')
+} catch {
+  Get-Content "$work\log.txt" -ErrorAction SilentlyContinue | Write-Host
+  throw
 } finally {
   if ($recorder -and -not $recorder.HasExited) { $recorder.Kill(); $recorder.WaitForExit() }
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
