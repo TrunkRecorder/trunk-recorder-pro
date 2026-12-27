@@ -1,7 +1,8 @@
 # Vocoder Shootout
 
-Decode the same P25 IMBE frames with several vocoders, score them, and build a
-blind listening page. Because every decoder gets identical bits, any difference
+Decode the same voice frames with several vocoders, score them, and build a
+blind listening page. It takes IMBE (P25 Phase 1, ProVoice) and AMBE+2 (P25
+Phase 2, DMR, NXDN). Because every decoder gets identical bits, any difference
 you hear comes from the decoder, not the radio channel.
 
 ```
@@ -30,13 +31,14 @@ synthesis alone. Try:
 
 ## Inputs
 
-A file or a folder (searched recursively) of IMBE frames, in any of these forms:
+A file or a folder (searched recursively) of IMBE or AMBE+2 frames, in any of these forms. A run takes one kind or the
+other, and AMBE+2 is played by trunk-pro's decoders alone:
 
 | File | Contents |
 |---|---|
 | `*.sdr` | trunk-pro's vocoder frames: what the `voice.frames` signal tap saves, a transmission each (`<start>_<freq>-tap_<n>.voice.frames.sdr`). Its `.jsonl` sidecar next to it supplies the talkgroup and frequency. Read through `trunk-pro tool sdr --frames`, so trunk-pro must be found. |
 | `*.frames.jsonl` | The tap's sidecar alone (the same frames as JSON lines), or a call's frames as trunk-pro saved them before taps, with the call's `.json` record beside it for the talkgroup's name. |
-| `*.hex` | One frame per line: 22 hex digits (the 88 bits u0..u7), optionally followed by E0 and ET error counts. |
+| `*.hex` | One frame per line: 22 hex digits (IMBE's 88 bits u0..u7) or 14 (AMBE+2's 49), optionally followed by E0 and ET error counts. |
 | `*.imbe` | Raw 11-byte frames, u0..u7 packed MSB first. |
 
 Frames in `.sdr` and `.frames.jsonl` carry the FEC error counts, so decoders apply their
@@ -76,11 +78,17 @@ listed is the reference that chooses each clip's 8-second excerpt.
 
 | File | Contents |
 |---|---|
-| `shootout.html` | Self-contained listening page. The top calls by speech content appear as level-matched 8 s clips, AAC at 16 kHz the way OpenMHz gets them. Decoder names are hidden and shuffled until revealed; switching decoders keeps the playback position. Picks are remembered in the browser. |
+| `shootout.html` | Self-contained listening page. The top calls by speech content appear as level-matched 8 s clips, AAC at 16 kHz the way OpenMHz gets them. Decoder names are hidden and shuffled until revealed; switching decoders keeps the playback position. Picks are remembered in the browser, and **Copy my picks** copies them to send to someone. |
 | `report.md` | DNSMOS table, wins per decoder, pauses and flutter, voicing statistics, call list. |
 | `scores.json` | Every score per call and decoder, for your own analysis. |
 | `audio/<call>.<decoder>.wav` | Every full call through every decoder, unlevelled. |
 | `DIR.zip` (beside DIR) | The page, report, scores and every WAV in one file to copy to another computer (`--no-zip` skips it). Unzip and open `shootout.html`; it needs nothing else. |
+
+To put several runs on one page, each under its own `--title` and `--about`:
+
+```
+./shootout.py join run-phase1 run-half-rate -o listen.html --title "Which sounds best?"
+```
 
 ## Scores
 

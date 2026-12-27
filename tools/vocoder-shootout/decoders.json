@@ -1,5 +1,5 @@
 {
-  "_comment": "Each decoder turns {in} (a .frames.jsonl of IMBE frames) into {out}, 8 kHz mono, as a WAV (\"output\": \"wav\"), raw 16-bit samples (\"s16\") or raw 32-bit floats (\"f32\"). Placeholders: {in} {out} {trunk_pro} {harness} {python} {here}. \"needs\" names what must be available; decoders whose needs are missing are skipped. Order is the order on the listening page; \"default\": false leaves a decoder out unless --decoders names it.",
+  "_comment": "Each decoder turns {in} (a .frames.jsonl of IMBE frames) into {out}, 8 kHz mono, as a WAV (\"output\": \"wav\"), raw 16-bit samples (\"s16\") or raw 32-bit floats (\"f32\"). Placeholders: {in} {out} {trunk_pro} {harness} {python} {here}. \"needs\" names what must be available; decoders whose needs are missing are skipped. \"ambe\": true plays AMBE+2 frames too. Order is the order on the listening page; \"default\": false leaves a decoder out unless --decoders names it.",
   "decoders": {
     "trunk-pro": {
       "label": "Trunk Recorder Pro, Standard",
@@ -15,6 +15,7 @@
         "--f32"
       ],
       "output": "f32",
+      "ambe": true,
       "needs": [
         "trunk_pro"
       ]
@@ -33,6 +34,7 @@
         "--f32"
       ],
       "output": "f32",
+      "ambe": true,
       "needs": [
         "trunk_pro"
       ]
@@ -51,6 +53,7 @@
         "--f32"
       ],
       "output": "f32",
+      "ambe": true,
       "needs": [
         "trunk_pro"
       ]
@@ -97,6 +100,7 @@
         "--f32"
       ],
       "output": "f32",
+      "ambe": true,
       "needs": [
         "trunk_pro"
       ]

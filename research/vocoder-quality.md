@@ -10,7 +10,7 @@ What came of it, in `crates/trunk-core/src/mbe/`:
 - **Radio-like**, a decoder shaped after the one in the radios, as a choice.
 - **Quieter pauses**, a setting: 12 dB by default, as radios do.
 
-Nobody has listened to these side by side yet. Everything below is measured, and what can't be settled by measuring is a
+A blind listening test is at [trunkrecorder.pro/listen/voice-decoders](https://trunkrecorder.pro/listen/voice-decoders/); nobody's picks are in yet. Everything below is measured, and what can't be settled by measuring is a
 setting ([How digital voice sounds](../docs/guides/recordings.md#how-digital-voice-sounds)).
 
 ## The fault
@@ -144,7 +144,8 @@ listening page ([its README](../tools/vocoder-shootout/README.md)):
 
 ## Open
 
-- A listening test, on consoles above all.
+- What people pick in the [listening test](https://trunkrecorder.pro/listen/voice-decoders/), consoles above all, and whether Phase 2, DMR and NXDN are to
+  stay on Standard or go back to Enhanced. Its half-rate clips are read speech through an encoder that isn't a radio's.
 - DMR's bit order, off the air: a long capture of strong DMR voice would settle it. Until then it goes by
   the MD-380's firmware.
 - AMBE+2's voicing rows 18 to 31.
