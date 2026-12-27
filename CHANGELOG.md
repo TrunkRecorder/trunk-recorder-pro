@@ -10,6 +10,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
 
+### Fixed
+
+- **A signal heard as a beep is now logged, shown in the event feed and Tones, and told to plugins.** That's a Long tone
+  signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
+  before, so an alert could go by with no notification. Other beeps are still left out.
+
 ## [0.8.6] — 2026-12-26
 
 Radios that share a name can be told apart: hover one for its ID, or turn on **Radio IDs**. Two fixes keep an edit in
