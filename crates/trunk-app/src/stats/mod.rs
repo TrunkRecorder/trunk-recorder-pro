@@ -635,13 +635,13 @@ impl Stats {
     }
 
     /// One of the session's events. `id`, `name`: its system's id and short name. `site`: the site
-    /// a copy of a call was on, when its system has several ([`crate::Session`]'s rule).
+    /// a call, a copy of one or a call's kept copy was on, when its system has several ([`crate::Session`]'s rule).
     pub fn observe(&mut self, ev: &Event, id: SystemId, name: &str, site: Option<trunk_core::trunk::SiteId>, engine: &Engine, out: &mut Vec<Output>) {
         let t = self.now as i64;
         let sys = system_key(name);
         match ev {
             Event::CallStart(c) => {
-                let firsts = self.shared.radio.lock().unwrap().call_start(id, c, t);
+                let firsts = self.shared.radio.lock().unwrap().call_start(id, c, site, t);
                 if firsts.tg {
                     let alpha_tag = c.talkgroup_info.as_ref().map_or(String::new(), |g| g.alpha_tag.clone());
                     self.emit(MonitorEvent::TgFirstSeen { system: name.to_string(), talkgroup: c.talkgroup, alpha_tag }, out);
@@ -699,7 +699,7 @@ impl Stats {
                 }
             }
             Event::Concluded(k) => {
-                self.shared.radio.lock().unwrap().concluded(id, &k.record, t);
+                self.shared.radio.lock().unwrap().concluded(id, &k.record, site, t);
             }
             Event::Duplicate { .. } => self.tally.add(format!("{sys}/dup"), 1),
             _ => {}

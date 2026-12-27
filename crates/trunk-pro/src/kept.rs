@@ -114,7 +114,7 @@ mod tests {
     fn kept_by_the_store_alone() {
         let (a, x) = (SystemId(1), SystemId(2));
         let mut reg = trunk_app::stats::radio::Registry::default();
-        reg.concluded(x, &trunk_recorder_plugin::CallRecord { freq: 851_000_000, talkgroup: 300, ..Default::default() }, 1000);
+        reg.concluded(x, &trunk_recorder_plugin::CallRecord { freq: 851_000_000, talkgroup: 300, ..Default::default() }, None, 1000);
         let (_, changes) = reg.take_changes().remove(0);
         let mut cfg = trunk_app::Config::default();
         cfg.systems.push(trunk_app::config::System { short_name: "a".into(), id: a, ..Default::default() });

@@ -3970,7 +3970,7 @@ function DataTab(props: { c: Config }) {
               <div className="row">
                 <Switch label="Activity by site" checked={st?.siteActivity !== false} onChange={(v) => set({ siteActivity: v ? undefined : false })} />
                 <Info label="Activity by site">
-                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site) and where each radio last affiliated. A system of one site keeps nothing more either way.
+                  For a system of several sites: where each talkgroup is heard (its page's Sites card, the Talkgroups list's most active site), where each radio last affiliated, and which sites use each frequency. A system of one site keeps nothing more either way.
                 </Info>
               </div>
               <Figs

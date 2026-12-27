@@ -2862,6 +2862,13 @@
         "freqHz": {
           "type": "number"
         },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sites its calls were on (the copy kept), by name, the latest heard first. Empty: a system of one site, `siteActivity` off, or no call since it was kept."
+        },
         "calls": {
           "type": "number"
         },
@@ -2933,6 +2940,7 @@
       },
       "required": [
         "freqHz",
+        "sites",
         "calls",
         "frames",
         "errors",
@@ -6715,6 +6723,13 @@
         "freqHz": {
           "type": "number"
         },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sites that granted it, as a FreqRow's."
+        },
         "calls": {
           "type": "number",
           "description": "Calls on it, in the query's hours; all time."
@@ -6736,6 +6751,7 @@
       },
       "required": [
         "freqHz",
+        "sites",
         "calls",
         "totalCalls",
         "last",
@@ -11939,7 +11955,7 @@
         },
         "siteActivity": {
           "type": "boolean",
-          "description": "Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`."
+          "description": "Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site, and each frequency's sites. Off under `lowWrite`."
         }
       },
       "required": [

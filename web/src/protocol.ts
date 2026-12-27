@@ -935,7 +935,7 @@ export interface StorageSettings {
   registryDays?: number;
   /** Index calls by their talkgroups (default true), so a talkgroup's calls page back as far as the store keeps them; off, a talkgroup's list is its recent calls. */
   talkgroupIndex?: boolean;
-  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site. Off under `lowWrite`. */
+  /** Keep where each talkgroup and radio is heard, for a system of several sites (default true): a talkgroup's Sites card and most active site, and each frequency's sites. Off under `lowWrite`. */
   siteActivity?: boolean;
 }
 
@@ -2908,6 +2908,8 @@ export interface UnitRow {
 /** A frequency's voice decoding (radioQuery freqs: one with a call recorded). */
 export interface FreqRow {
   freqHz: number;
+  /** The sites its calls were on (the copy kept), by name, the latest heard first. Empty: a system of one site, `siteActivity` off, or no call since it was kept. */
+  sites: string[];
   calls: number;
   frames: number;
   errors: number;
@@ -2928,6 +2930,8 @@ export interface FreqRow {
 /** A frequency granted that no source covered (radioQuery freqs: out of band in the query's hours). */
 export interface OutOfBandRow {
   freqHz: number;
+  /** The sites that granted it, as a FreqRow's. */
+  sites: string[];
   /** Calls on it, in the query's hours; all time. */
   calls: number;
   totalCalls: number;
