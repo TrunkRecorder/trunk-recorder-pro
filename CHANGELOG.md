@@ -20,6 +20,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
   the next both lost to a fade, 0.8.6 said up to 45 frames had gone missing where none were sent. On Phase 2 that is told
   where the slot was granted for another talkgroup by then, or the voice isn't where the last transmission's would be.
+- **An NXDN Type-C control channel's decode rate no longer drops after a pause**: when the radio stopped for a while, or
+  samples were lost on their way from it, every frame that would have come meanwhile was counted as bad.
 
 ## [0.8.6] — 2026-12-26
 
