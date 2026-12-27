@@ -247,6 +247,25 @@ export function SubTabs<T extends string>(props: { value: T; options: { v: T; la
   );
 }
 
+/** What an [`IconButton`] shows: line art on a 16 px square. */
+const ICONS = {
+  add: "M8 3v10M3 8h10",
+  ignore: "M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4ZM3 13 13 3",
+  restore: "M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6M5.8 3.5 2.8 6.5l3 3",
+  listen: "M3 10V8a5 5 0 0 1 10 0v2M3 9.5h2v4H3zM11 9.5h2v4h-2z",
+};
+
+/** A row's quiet action: an icon, its label beside it on hover or focus (never above or below: a table that scrolls would cut it off). */
+export function IconButton(props: { icon: keyof typeof ICONS; label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="icon-button" aria-label={props.label} data-label={props.label} aria-disabled={props.disabled} onClick={() => !props.disabled && props.onClick()}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d={ICONS[props.icon]} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
 /** A button that opens a short menu of things to do ("Add a system": which kind). Picking one closes it. */
 export function MenuButton(props: { label: string; items: { label: string; hint?: string; onClick: () => void }[]; className?: string }) {
   return (

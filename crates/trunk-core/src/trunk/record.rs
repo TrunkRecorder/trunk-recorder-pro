@@ -8,7 +8,7 @@ use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
-use super::frames::FrameErrors;
+use super::frames::{Codec, FrameErrors};
 use super::multisite::Held;
 use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
@@ -29,6 +29,8 @@ pub struct ConcludeInfo<'a> {
     pub epoch_ms_at_zero: f64,
     pub audio_seconds: f64,
     pub errors: &'a FrameErrors,
+    /// What synthesizes IMBE ([`super::EngineConfig::vocoder`]).
+    pub vocoder: mbe::Profile,
     /// Its in-band tones, and the patterns they made (as told live), placed in the saved audio.
     pub tones: &'a [ToneSeg],
     pub patterns: &'a [inband::pattern::Pattern],
@@ -328,6 +330,13 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         audio_type: if call.voice.analog() { "analog" } else if call.voice.tdma() { "digital tdma" } else { "digital" }.into(),
         system_type: info.system_type.name().to_string(),
         voice_mode: call.voice.mode().name().to_string(),
+        // (Only IMBE has a choice: AMBE+2 is always synthesized the one way.)
+        vocoder: match info.errors.codec() {
+            Some(Codec::Imbe) => info.vocoder.name(),
+            Some(Codec::Ambe) => mbe::Profile::Enhanced.name(),
+            Some(Codec::Acelp) | None => "",
+        }
+        .into(),
         short_name: info.short_name.to_string(),
         system_id: info.system_id.0,
         site: info.site.to_string(),
@@ -338,6 +347,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         patched_talkgroups: if super::patches::patched(call.patched_talkgroups.len()) { call.patched_talkgroups.clone() } else { Vec::new() },
         freq_list: freq_list(call, info, ms),
         error_list: info.errors.intervals(),
+        lost_frames: info.errors.lost(),
         src_list: call
             .sources
             .iter()
@@ -401,6 +411,21 @@ pub fn talking_at(sources: &[super::calls::CallSource], at: usize) -> u32 {
     sources.iter().filter(|s| s.audio_pos.is_some_and(|p| p <= at)).max_by_key(|s| s.audio_pos).map_or(0, |s| s.src)
 }
 
+/// [`talking_at`] for one place after another, each no earlier than the last: the sources are gone
+/// through once in all, not for each.
+pub fn talkers(sources: &[super::calls::CallSource]) -> impl FnMut(usize) -> u32 {
+    let mut placed: Vec<(usize, u32)> = sources.iter().filter_map(|s| Some((s.audio_pos?, s.src))).collect();
+    // (Stable: of two at one place, the later one is talking.)
+    placed.sort_by_key(|p| p.0);
+    let (mut next, mut src) = (0, 0);
+    move |at| {
+        while let Some(p) = placed.get(next).filter(|p| p.0 <= at) {
+            (next, src) = (next + 1, p.1);
+        }
+        src
+    }
+}
+
 /// A tone as the call JSON has it: its sender is the source talking where it starts.
 fn tone_entry(t: &ToneSeg, sources: &[super::calls::CallSource]) -> ToneEntry {
     ToneEntry {
@@ -440,6 +465,25 @@ mod tests {
     use super::*;
     use super::super::calls::Voice;
 
+    /// Going through the sources once finds who was talking at each place as looking each up does:
+    /// whatever order they're in, two at one place, one not placed, none.
+    #[test]
+    fn talkers_in_turn_are_those_at_each_place() {
+        use super::super::calls::CallSource;
+        let mut rand = 1u32;
+        let mut next = |n: u32| {
+            rand = rand.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rand >> 16) % n
+        };
+        for _ in 0..500 {
+            let sources: Vec<CallSource> = (0..next(9)).map(|i| CallSource { src: 100 + i, audio_pos: (next(5) > 0).then(|| next(20) as usize * 80), ..Default::default() }).collect();
+            let mut talker = talkers(&sources);
+            for at in (0..20).map(|k| k * 160) {
+                assert_eq!(talker(at), talking_at(&sources, at), "at {at} of {sources:?}");
+            }
+        }
+    }
+
     /// `secs` of a call on `voice` in hiss, a 1 kHz tone held through its second half, saved with its
     /// channel's `denoise_db` and its system's `system_db`.
     fn saved(voice: Voice, denoise_db: Option<f32>, system_db: f32, secs: f64) -> Concluded {
@@ -467,6 +511,7 @@ mod tests {
             units: None,
             unit_tags: None,
             signals: &[],
+            vocoder: mbe::Profile::Fixed,
             first_s: None,
             call_num: None,
             first_talker: None,
@@ -571,6 +616,7 @@ mod tests {
             epoch_ms_at_zero: 1_700_000_000_000.0,
             audio_seconds: 12.0,
             errors: &errors,
+            vocoder: mbe::Profile::Fixed,
             tones: &[],
             patterns: &[],
             signals: &[],
@@ -614,6 +660,7 @@ mod tests {
             epoch_ms_at_zero: 0.0,
             audio_seconds: 1.0,
             errors: &errors,
+            vocoder: mbe::Profile::Fixed,
             tones: &[],
             patterns: &[],
             signals: &[],
@@ -635,6 +682,13 @@ mod tests {
         call.nac = Some(0x293);
         let r = call_record(&call, &info).0;
         assert_eq!((r.system_type.as_str(), r.voice_mode.as_str(), r.nac.as_str()), ("p25", "p25", "293"));
+        // What made its audio: the setting's for IMBE, the one there is for AMBE+2.
+        assert_eq!(r.vocoder, "", "no voice frames");
+        for (codec, name) in [(Codec::Imbe, "fixed"), (Codec::Ambe, "enhanced"), (Codec::Acelp, "")] {
+            let mut errors = FrameErrors::default();
+            errors.add(&super::super::frames::VoiceFrame { codec, kind: trunk_recorder_plugin::FrameKind::Voice, errs: 0, e0: 0, erased: false, bits: vec![], tone: None, lost: None, air: None });
+            assert_eq!(call_record(&call, &ConcludeInfo { errors: &errors, ..info }).0.vocoder, name);
+        }
         call.voice = Voice::Fm;
         let r = call_record(&call, &info).0;
         assert_eq!((r.voice_mode.as_str(), r.nac.as_str()), ("fm", ""), "an analog call has no NAC");
@@ -708,6 +762,9 @@ pub struct Concluded {
     /// Its .m4a's cleaned copy, to be made where the .m4a is ([`Cleaning::cleaned`]). None: not asked
     /// for ([`denoise_asked`]), or not analog.
     pub cleaning: Option<Cleaning>,
+    /// The vocoder frames `audio` was made from, all of them in order. None: not asked for
+    /// ([`super::engine::Engine::keep_frames`]), or analog.
+    pub frames: Option<Vec<super::frames::CallFrame>>,
 }
 
 /// How far a call's steady noise is reduced in its .m4a, dB: an analog one's, as its channel says, else
@@ -737,6 +794,8 @@ pub struct SaveContext<'a> {
     pub unit_tags: Option<&'a UnitTags>,
     /// The system's signals: its calls' tone patterns are named by them.
     pub signals: &'a [Signal],
+    /// What synthesizes IMBE ([`ConcludeInfo::vocoder`]).
+    pub vocoder: mbe::Profile,
     /// When the first of its copies began (multi-site; None: its own start).
     pub first_s: Option<f64>,
     /// Its call's id, as the world knows it ([`ConcludeInfo::call_num`]).
@@ -777,7 +836,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
     let freq_error_hz = h.rec.freq_error_hz();
     let Held { call, rec, on, .. } = h;
-    let Recorded { mut audio, frames, inband, reception, steady, seams, .. } = rec;
+    let Recorded { mut audio, frames, inband, reception, steady, seams, filler, .. } = rec;
     let record_of = |call: &Call, audio_seconds: f64| {
         call_record(
             call,
@@ -790,6 +849,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
                 epoch_ms_at_zero: cx.epoch_ms_at_zero,
                 audio_seconds,
                 errors: &frames.errors,
+                vocoder: cx.vocoder,
                 tones: inband.segs(),
                 patterns: inband.patterns(),
                 signals: cx.signals,
@@ -806,7 +866,8 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
             },
         )
     };
-    let short = (audio.len() as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
+    // (As long as it was on the air: what filled its end counts here, though it isn't saved.)
+    let short = ((audio.len() + filler) as f64) < rules.min_call_s * mbe::SAMPLE_RATE as f64 && !audio.is_empty();
     let noise = rules.drop_noise && steady == Some(true);
     if (audio.is_empty() && !(rules.keep_silent || call.encrypted && cx.keep_encrypted)) || short || noise {
         let bad_frames = frames.errors.intervals.iter().map(|i| i.bad_frames as u64).sum();
@@ -828,5 +889,6 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level });
     level.apply(&mut audio);
     let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
-    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning })
+    let frames = frames.placed(audio.len(), &call.sources);
+    Ok(Concluded { call, record, short_name: cx.short_name.to_string(), site: cx.site.to_string(), base_name, audio, cleaning, frames })
 }

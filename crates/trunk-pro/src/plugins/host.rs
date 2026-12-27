@@ -90,6 +90,16 @@ pub type Products = Arc<dyn Fn(&str, Product) + Send + Sync>;
 /// Messages waiting for a plugin; beyond this it's behind, and loses them.
 const QUEUE: usize = 1024;
 
+/// What this recorder is called (`hello.host.recorder`), as last said by [`set_recorder_name`].
+static RECORDER: RwLock<String> = RwLock::new(String::new());
+
+/// Says what plugins started from now on are told this recorder is called: its name in the
+/// config (`server.name`), else this computer's, as the tab title and the network listing have it.
+pub fn set_recorder_name(server: &trunk_app::config::Server) {
+    let name = if server.name.trim().is_empty() { crate::platform::computer_name() } else { server.name.trim().to_string() };
+    *RECORDER.write().unwrap() = name;
+}
+
 /// A call's start or end, by its id. A plugin keeps track of what's going by
 /// these, so one isn't lost as other events are when the plugin falls behind;
 /// nor is an answer to something it asked, which it waits for.
@@ -226,8 +236,8 @@ pub struct PluginHost {
     /// The M4A encoder this host's plugins are told of (the finish threads encode).
     encoder: Option<(Encoder, u32)>,
     supervisors: Vec<JoinHandle<()>>,
-    /// What the session should build for plugins.
-    pub topics: PluginTopics,
+    /// What the session should build for plugins, but for what goes by each one's systems ([`Self::topics`]).
+    topics: PluginTopics,
     /// Some plugin wants calls' live media ([`Topic::is_live`]: audio, voice).
     pub live: bool,
     /// The log's tap that hands its lines to the plugins taking `log` ([`crate::logging::tap`]).
@@ -380,9 +390,12 @@ impl PluginHost {
             if encoder.is_some() && m.wants_format(format::M4A) {
                 formats.push(format::M4A.into());
             }
+            if m.wants_format(format::FRAMES) {
+                formats.push(format::FRAMES.into());
+            }
             let hello = Hello {
                 api: API_VERSION,
-                host: HostInfo { name: "trunk-pro".into(), version: env!("CARGO_PKG_VERSION").into() },
+                host: HostInfo { name: "trunk-pro".into(), version: env!("CARGO_PKG_VERSION").into(), recorder: RECORDER.read().unwrap().clone() },
                 capture_dir: capture_dir.to_path_buf(),
                 data_dir: data_dir.clone(),
                 audio_formats: formats,
@@ -619,9 +632,19 @@ impl PluginHost {
         }
     }
 
+    /// What the session should build for plugins now: frames only for the systems whose calls go to a
+    /// plugin that takes them (its systems change with its settings, [`Self::renew`]).
+    pub fn topics(&self) -> PluginTopics {
+        let sh = &self.shared;
+        let of = |id: SystemId| Subject { system: id, ..Default::default() };
+        let taking: Vec<&Plugin> = sh.plugins.iter().filter(|p| super::takes_frames(&p.manifest)).collect();
+        let frames = sh.systems.iter().map(|s| s.id).filter(|&id| taking.iter().any(|p| sh.takes_call(p, &of(id)))).collect();
+        PluginTopics { frames, ..self.topics.clone() }
+    }
+
     /// What the plugins take of finished call `record`: which (their labels: each reports on it,
     /// and it's given to these alone: nobody else is waited on, whatever changes meanwhile), and
-    /// whether one takes the WAV, one wants an .m4a ([`super::archive::plan`] says what's written
+    /// whether one takes the WAV, one wants an .m4a, one its vocoder frames ([`super::archive::plan`] says what's written
     /// for them). Not a plugin that gave up (a config error), nor one off for its system, nor, for
     /// a call decrypted with our keys, one without `shareDecrypted`.
     pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
@@ -630,9 +653,9 @@ impl PluginHost {
         let takers: Vec<&Plugin> = sh
             .plugins
             .iter()
-            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
+            .filter(|p| about.as_ref().is_some_and(|a| sh.takes_call(p, a)))
             .collect();
-        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
+        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)), frames: takers.iter().any(|p| super::takes_frames(&p.manifest)) }
     }
 
     /// The encoder and bitrate this host's plugins get .m4a files from, if any.
@@ -762,10 +785,11 @@ fn takes_wav(m: &Manifest) -> bool {
 /// The files of a call already on disk at `base` (its path without the extension).
 pub fn files_on_disk(base: &Path) -> CallFiles {
     let m4a = Some(with_ext(base, "m4a")).filter(|p| p.exists());
-    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a }
+    let frames = Some(with_ext(base, super::archive::FRAMES_EXT)).filter(|p| p.exists());
+    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a, frames }
 }
 
-fn with_ext(base: &Path, ext: &str) -> PathBuf {
+pub(super) fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
@@ -996,6 +1020,11 @@ impl Shared {
     /// queried ([`Self::may_have`]) and waited on ([`PluginHost::call_takers`]).
     fn may_take(&self, p: &Plugin, about: &Subject) -> bool {
         self.may_take_scoped(&p.scope(), about)
+    }
+
+    /// Whether `p` takes a finished call about `about`: not once it has given up (a config error).
+    fn takes_call(&self, p: &Plugin, about: &Subject) -> bool {
+        p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && self.may_take(p, about)
     }
 
     /// [`Self::may_take`] for a plugin of scope `sc` (its lock already held).
@@ -1284,6 +1313,22 @@ mod tests {
         assert!(takes_wav(&m("upload-script", &[format::M4A, format::WAV])));
     }
 
+    /// A call's frames file beside its others is found, and none is none; only a plugin that takes
+    /// finished calls takes them.
+    #[test]
+    fn a_calls_frames_file_is_found_on_disk() {
+        let dir = crate::db::TestDir::new("frames-on-disk");
+        let base = dir.join("101-1_851012500.0");
+        assert_eq!(files_on_disk(&base).frames, None);
+        let at = dir.join("101-1_851012500.0.frames.jsonl");
+        std::fs::write(&at, "").unwrap();
+        assert_eq!(files_on_disk(&base).frames, Some(at));
+        let m = |t: Topic, formats: &[&str]| Manifest { subscribe: vec![t], audio_formats: formats.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        assert!(super::super::takes_frames(&m(Topic::CallConcluded, &[format::FRAMES])));
+        assert!(!super::super::takes_frames(&m(Topic::Audio, &[format::FRAMES])) && !super::super::takes_frames(&m(Topic::CallConcluded, &[format::M4A])));
+        assert!(takes_wav(&m(Topic::CallConcluded, &[format::FRAMES])), "with its audio");
+    }
+
     /// A call concluded, to the plugins that take it as its planning decides.
     fn conclude(host: &PluginHost, rel: &str, record: CallRecord) {
         let takers = host.plugin_audio(&record).takers;
@@ -1461,6 +1506,24 @@ mod tests {
         assert_eq!(Outlet::offer(&*host.shared, "mqtt", &"x\n".into(), &off), Offer::Sent);
     }
 
+    /// The engine keeps calls' frames for the systems a plugin that takes them is on for, as its
+    /// settings are now, and for none once it has given up.
+    #[test]
+    fn frames_are_asked_for_by_system() {
+        let (mut taker, _rx) = test_plugin("taker", false);
+        taker.manifest.audio_formats = vec![format::FRAMES.into()];
+        let (other, _other_rx) = test_plugin("other", false);
+        let systems = [1, 2].map(|id| RunSystem { id: SystemId(id), info: SystemInfo::default() }).to_vec();
+        let sh = Shared { plugins: vec![taker, other], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let asked = || host.topics().frames.into_iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(asked(), [1, 2]);
+        host.shared.plugins[0].scope.write().unwrap().off.insert(SystemId(1));
+        assert_eq!(asked(), [2], "not one it's off for, though another plugin takes its calls");
+        drop(host.shared.plugins[0].tx.lock().unwrap().take());
+        assert!(asked().is_empty());
+    }
+
     /// A finished call is given to the plugins decided as takers when its files were planned, and
     /// to no others, and one that can't be given it after all (its settings renewed between: off
     /// for the system now) is named, to be reported skipped; the call isn't waiting on a count.
@@ -1626,7 +1689,7 @@ mod tests {
         };
         call("dcfd/held", 5);
         call("dcfd/now", 6);
-        let frame = trunk_core::trunk::frames::VoiceFrame { codec: trunk_recorder_plugin::Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: trunk_recorder_plugin::FrameKind::Voice, tone: None };
+        let frame = trunk_core::trunk::frames::VoiceFrame { codec: trunk_recorder_plugin::Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: trunk_recorder_plugin::FrameKind::Voice, tone: None, lost: None, air: None };
         let audio = LiveAudio { call_id: 1, system: 0, talkgroup: 5, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
         host.live(SystemId(1), "dcfd", &audio, trunk_app::session::voice_chunk(1, "dcfd", "", &audio).as_ref());
         let got = dir.join("data/got.jsonl");

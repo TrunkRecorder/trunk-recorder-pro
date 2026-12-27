@@ -95,9 +95,10 @@ test("a channel row keeps its card key as the recorder's copy comes back, and a 
 test("what a channel's mode set aside is forgotten with the row, and when the config changes elsewhere", async () => {
   await connect([FIRE]);
   mode(0, "am");
+  const was = row(0);
   updateConfig((x) => void x.conventional[0].channels.splice(0, 1));
   updateConfig((x) => void x.conventional[0].channels.push({ freqHz: 154_430_000, mode: "am", name: "", enabled: true }));
-  assert.equal(row(0), "ch:fire/0", "it gets the removed one's card key");
+  assert.notEqual(row(0), was, "it isn't the removed one");
   mode(0, "fm");
   assert.equal(chan(0).code, undefined, "a row put in its place isn't given the removed one's tone");
   await connect([FIRE]);

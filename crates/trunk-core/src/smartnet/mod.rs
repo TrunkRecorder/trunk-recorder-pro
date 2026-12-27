@@ -13,7 +13,7 @@ pub mod parser;
 pub mod plan;
 pub mod rx;
 
-pub use osw::{Framer, Osw, Word};
+pub use osw::{Framer, Osw, Word, FRAME_BITS};
 pub use parser::{Bandplan, Parser};
 pub use rx::{Bit, Fsk2, Fsk2Options, SYMBOL_RATE};
 

@@ -136,7 +136,7 @@ pub fn chd_frames(data: &[u8]) -> Vec<VoiceFrame> {
         .map(|r| {
             let erased = r[0] != 0 || r[1] != 0;
             let bits = (0..FRAME_BITS).map(|i| r[2 + 2 * i] & 1).collect();
-            VoiceFrame { codec: Codec::Acelp, bits, e0: 0, errs: 0, erased, kind: if erased { FrameKind::Repeat } else { FrameKind::Voice }, tone: None }
+            VoiceFrame { codec: Codec::Acelp, bits, e0: 0, errs: 0, erased, kind: if erased { FrameKind::Repeat } else { FrameKind::Voice }, tone: None, lost: None, air: None }
         })
         .collect()
 }

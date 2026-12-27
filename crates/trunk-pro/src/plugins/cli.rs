@@ -56,8 +56,10 @@ trunk-pro plugin describe <executable>
 trunk-pro plugin run <executable | id> [<call.json | folder>…] [options]
     Run a plugin and send it calls already on disk (call.concluded), printing
     what it says; then stop it. A folder means the calls in it (the newest
-    --limit, default 10). An id runs an installed plugin with its settings
-    from the config (its `plugins` entry and each system's).
+    --limit, default 10). A call's frames go with it, to a plugin that takes
+    them, from <call>.frames.jsonl beside its JSON. An id runs an installed
+    plugin with its settings from the config (its `plugins` entry and each
+    system's).
     --copy 2               which copy of it, by number (default: the first)
     --settings file.json   its settings: {\"config\": {…}, \"systems\": {\"<shortName>\": {…}}}
     --capture-dir dir      the calls' capture folder (default: the config's)
@@ -316,6 +318,8 @@ fn run_calls(a: &Args) {
                 files.m4a = Some(to);
             }
         }
+        // (Its frames file, if there's one beside it: only for a plugin that takes them, as the recorder's.)
+        files.frames = files.frames.filter(|_| taking.frames);
         host.concluded(system, &rel.to_string_lossy().replace('\\', "/"), record, files, &taking.takers);
     }
     let grace: f64 = a.get("grace").and_then(|s| s.parse().ok()).unwrap_or(30.0);

@@ -482,8 +482,9 @@ fn take_channels(ctx: &Ctx, id: SystemId, subcats: &[u32], channels: &dyn Fn(u32
     }
     let mut merged = trunk_core::trunk::Merged::default();
     crate::server::edit_config(ctx, |c| {
+        let elsewhere: Vec<Channel> = c.conventional.iter().filter(|v| v.id != id).flat_map(|v| v.channels.clone()).collect();
         if let Some(v) = c.conventional.iter_mut().find(|v| v.id == id) {
-            merged = merge_channels(&mut v.channels, new);
+            merged = merge_channels(&mut v.channels, new, &elsewhere);
             let keep_updated = v.radio_reference.as_ref().is_some_and(|l| l.keep_updated);
             v.radio_reference = Some(RadioReferenceChannels { subcats: subcats.clone(), keep_updated });
         }
@@ -766,15 +767,16 @@ fn channel_mode(rr: &str) -> Option<&'static str> {
 }
 
 /// `new` channels taken into `old`: one `old` has already (its frequency, code, slot and
-/// talkgroup matched) stays as it is, whatever RadioReference names it; the others are added at
-/// the end. What it did (none renamed or dropped).
-pub fn merge_channels(old: &mut Vec<Channel>, new: Vec<Channel>) -> trunk_core::trunk::Merged {
+/// talkgroup matched) stays as it is, whatever RadioReference names it, and so does one on a
+/// frequency another system has (`elsewhere`: one moved there); the others are added at the end. What it did (none renamed or dropped).
+pub fn merge_channels(old: &mut Vec<Channel>, new: Vec<Channel>, elsewhere: &[Channel]) -> trunk_core::trunk::Merged {
     let key = |c: &Channel| ((c.freq_hz / 10.0).round() as i64, c.code.to_ascii_lowercase(), c.slot, c.match_talkgroup);
     let mut m = trunk_core::trunk::Merged::default();
     for c in new {
         match old.iter().find(|o| key(o) == key(&c)) {
             Some(o) if o.name != c.name || o.description != c.description => m.kept += 1,
             Some(_) => {}
+            None if elsewhere.iter().any(|o| o.shares(&c)) => m.kept += 1,
             None => {
                 old.push(c);
                 m.added += 1;
@@ -905,9 +907,13 @@ mod tests {
         // Taken again: what's there stays, the new is added.
         let mut have = vec![ch[0].clone()];
         have[0].name = "Mine".into();
-        let m = merge_channels(&mut have, ch.clone());
+        let m = merge_channels(&mut have, ch.clone(), &[]);
         assert_eq!((m.added, m.kept, have.len(), have[0].name.as_str()), (3, 1, 4, "Mine"));
-        assert_eq!(merge_channels(&mut have, ch), trunk_core::trunk::Merged { kept: 1, ..Default::default() });
+        assert_eq!(merge_channels(&mut have, ch.clone(), &[]), trunk_core::trunk::Merged { kept: 1, ..Default::default() });
+        // One moved to another system stays there: a frequency belongs to one.
+        let moved = have.split_off(3);
+        let m = merge_channels(&mut have, ch, &moved);
+        assert_eq!((m.added, m.kept, have.len()), (0, 2, 3));
     }
 
     /// A system to add: its name, city and System IDs (hex, WACN too), its kind in

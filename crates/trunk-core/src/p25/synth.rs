@@ -253,6 +253,11 @@ impl Tx2 {
 
     /// The voice bursts as slot packets, each with its air time (s).
     pub fn packets(&self) -> Vec<(Packet, f64)> {
+        self.packets_from(0)
+    }
+
+    /// [`Self::packets`], the first burst at place `first` (0..5) among its superframe's five voice bursts.
+    pub fn packets_from(&self, first: usize) -> Vec<(Packet, f64)> {
         let mask = xor_mask(self.nac, self.sys_id, self.wacn);
         let mut out = Vec::new();
         for s in 0..self.superframes() {
@@ -302,7 +307,8 @@ impl Tx2 {
                         j += if i == 15 { 4 } else { 3 };
                     }
                 }
-                let slot = 2 * burst;
+                let at = 5 * s + burst + first;
+                let slot = 2 * (at % 5);
                 let mut p = Packet { sf_slot: slot, sample: 0.0, dibits: [0; SLOT_DIBITS], rel: vec![1.0; 2 * SLOT_DIBITS], ultraframe: None };
                 p.dibits[..20].copy_from_slice(&isch(slot));
                 for i in 10..BURST_DIBITS {
@@ -310,7 +316,7 @@ impl Tx2 {
                 }
                 let kind = if burst < 4 { BURST_4V } else { BURST_2V };
                 put_duid(&mut p, kind);
-                out.push((p, 0.36 * s as f64 + 0.03 * slot as f64));
+                out.push((p, 0.36 * (at / 5) as f64 + 0.03 * slot as f64));
             }
         }
         out
@@ -446,8 +452,12 @@ mod tests {
         wrong_key: usize,
         /// The audio frames' bits and erasure flags.
         voice: Vec<([u8; 88], bool)>,
+        /// Each voice frame's [`VoiceFrame::lost`](crate::trunk::frames::VoiceFrame::lost).
+        lost: Vec<Option<u32>>,
         /// The air tap's frames, each with its note.
         air: Vec<(Vec<u8>, AirFrame)>,
+        /// How many frames were told to be filler, and how many had come by then.
+        filler: Vec<(usize, usize)>,
     }
 
     /// `frames` through the Phase 1 voice decoder (C4FM receivers, framer,
@@ -477,6 +487,7 @@ mod tests {
         let mut iq = modulate(&d, fs, 120.0, 1.0, &mut ph);
         let mut seed = 42;
         add_noise(&mut iq, sigma, &mut seed);
+        let clear = keys.is_none();
         let mut v = build(&VoiceSpec {
             kind: VoiceKind::Fdma,
             rate: fs,
@@ -499,13 +510,24 @@ mod tests {
             v.push(c, &mut out);
         }
         v.flush(&mut out);
-        let mut h = Heard { cipher: Vec::new(), decrypted: 0, wrong_key: 0, voice: Vec::new(), air: Vec::new() };
+        let mut h = Heard { cipher: Vec::new(), decrypted: 0, wrong_key: 0, voice: Vec::new(), lost: Vec::new(), air: Vec::new(), filler: Vec::new() };
         for o in out {
             match o.out {
                 TrackerOut::Cipher(c) => h.cipher.push(c),
                 TrackerOut::Decrypted => h.decrypted += 1,
                 TrackerOut::WrongKey(_) => h.wrong_key += 1,
-                TrackerOut::Audio(_, f) => h.voice.push((f.bits.try_into().unwrap(), f.erased)),
+                TrackerOut::Audio(_, f) => {
+                    h.lost.push(f.lost);
+                    // As received, it's the frame it came with: its errors are the frame's, and its bits decode to it.
+                    let air = f.air.as_ref().expect("its bits as they came");
+                    assert_eq!((air.bits.len(), air.conf.len(), air.errs.iter().map(|&e| e as u32).sum::<u32>()), (144, 144, f.errs));
+                    if clear && f.errs == 0 {
+                        let p = crate::p25::voice::imbe_header_decode(&air.bits[..].try_into().unwrap(), None);
+                        assert_eq!((imbe_params_to_bits(&p.u).to_vec(), p.errs), (f.bits.clone(), 0));
+                    }
+                    h.voice.push((f.bits.try_into().unwrap(), f.erased));
+                }
+                TrackerOut::Filler(n) => h.filler.push((n, h.voice.len())),
                 TrackerOut::Tap(p) => {
                     assert_eq!(p.tap, Tap::VoiceAir);
                     let TapData::Frames { codec: Codec::Imbe, frames } = p.data else { panic!("not IMBE frames") };
@@ -521,6 +543,30 @@ mod tests {
         let mut k = Keyring::default();
         k.add(algid, Some(keyid), key.to_vec(), vec![]).unwrap();
         k
+    }
+
+    /// A radio that unkeys inside an LDU leaves its end to be filled, with frames no encoder sends (a pitch
+    /// over 207, as sites send them): the terminator tells how many, clear or encrypted. In the middle of
+    /// a transmission, or with no terminator heard, the same frames are damaged voice.
+    #[test]
+    fn a_terminator_tells_filler_through_the_voice_path() {
+        let mut filler = [0u8; 88];
+        filler[..5].copy_from_slice(&[1, 1, 0, 1, 1]);
+        for cipher in [None, Some((es(ALGID_ADP, 0x1B50), vec![1, 2, 3, 4, 5]))] {
+            let keys = || cipher.as_ref().map(|(e, k)| keyring(e.algid, e.keyid, k));
+            let mut t = tx(cipher.clone(), 3);
+            let n = t.voice.len();
+            t.voice[20] = filler;
+            t.voice[n - 2..].fill(filler);
+            let mut air = t.frames();
+            assert_eq!(hear(&air, keys(), 0.0).filler, [(2, n)]);
+            // The terminator lost, then the next transmission's heard.
+            air.pop();
+            assert_eq!(hear(&air, keys(), 0.0).filler, []);
+            air.extend(t.frames());
+            let h = hear(&air, keys(), 0.0);
+            assert_eq!((h.voice.len(), h.filler), (2 * n, vec![(2, 2 * n)]));
+        }
     }
 
     /// Every cipher: encrypted on the air, decrypted by the whole voice
@@ -606,6 +652,15 @@ mod tests {
         assert!(h.voice.iter().zip(&t.voice).all(|((b, e), v)| !e && b == v));
     }
 
+    /// A frame replaced by noise.
+    fn fade(frame: &mut [u8]) {
+        let mut x = 77u32;
+        for d in frame {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *d = (x >> 30) as u8;
+        }
+    }
+
     /// An LDU2 lost to a fade takes its sync with it: the next superframe's
     /// LDU1 is held for the LDU2 after it, whose sync run back is its own.
     /// Only the lost LDU2's voice is missing.
@@ -614,15 +669,64 @@ mod tests {
         let t = tx(Some((es(ALGID_AES_128, 0x4319), vec![3; 16])), 4);
         let mut frames = t.frames();
         // Superframe 1's LDU2 (frame 4) replaced by noise.
-        let mut x = 77u32;
-        for d in frames[4].iter_mut() {
-            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-            *d = (x >> 30) as u8;
-        }
+        fade(&mut frames[4]);
         let h = hear(&frames, Some(keyring(ALGID_AES_128, 0x4319, &[3; 16])), 0.0);
         let want: Vec<&[u8; 88]> = t.voice.iter().enumerate().filter(|(i, _)| !(27..36).contains(i)).map(|(_, v)| v).collect();
         assert_eq!(h.voice.len(), want.len());
         assert!(h.voice.iter().zip(want).all(|((b, e), v)| !e && b == v));
+    }
+
+    /// The voice that never arrived is told with the first frame after it: nine frames an LDU, with
+    /// the voice before the fade held or not. What's missing at the end, and before the next
+    /// transmission, isn't (nothing says how much there was).
+    #[test]
+    fn frames_lost_to_a_fade_are_counted() {
+        let t = tx(None, 4);
+        let n = t.voice.len();
+        // Frames 1..=8 are the LDUs (0: the HDU): these gone, and how many frames are heard before what's lost.
+        for (gone, at) in [(3..4, 18), (4..5, 27), (4..7, 27)] {
+            for late in [false, true] {
+                let mut frames = t.frames();
+                for f in &mut frames[gone.clone()] {
+                    fade(f);
+                }
+                if late {
+                    frames.remove(0);
+                }
+                frames.extend(t.frames());
+                let lost = hear(&frames, None, 0.0).lost;
+                let missing = 9 * gone.len();
+                assert_eq!(lost.len(), 2 * n - missing, "{gone:?}");
+                assert!(lost.iter().enumerate().all(|(i, l)| *l == Some(if i == at { missing as u32 } else { 0 })), "{gone:?}, late {late}: {lost:?}");
+            }
+        }
+    }
+
+    /// A fade over one transmission's terminator and the next one's header: the quiet between the two is
+    /// no lost voice, whoever the next is for. (LDUs apart to the symbol, only another group tells.)
+    #[test]
+    fn quiet_between_transmissions_is_not_lost_voice() {
+        let first = tx(None, 2);
+        let ldu = first.frames()[1].len();
+        for other in [false, true] {
+            let next = Tx { talkgroup: first.talkgroup + other as u16, ..first.clone() };
+            let between = first.frames().last().unwrap().len() + next.frames()[0].len();
+            // (Dibits: none, 0.1, 0.3 and 0.6 s.)
+            let mut quiet = vec![0, 480, 1440, 2880];
+            if other {
+                quiet.extend([ldu - between, 3 * ldu - between]);
+            }
+            for q in quiet {
+                let mut frames = first.frames();
+                frames.pop();
+                let mut gone = vec![0; between + q];
+                fade(&mut gone);
+                frames.push(gone);
+                frames.extend(next.frames().split_off(1));
+                let lost = hear(&frames, None, 0.0).lost;
+                assert_eq!(lost, vec![Some(0); first.voice.len() + next.voice.len()], "another group's: {other}, {q} dibits apart");
+            }
+        }
     }
 
     /// Joined late (the HDU and its sync missed): the first LDU1 is held

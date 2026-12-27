@@ -36,7 +36,7 @@ which is the browser build from the latest release.
 Then:
 
 1. Plug in the dongle.
-2. Set up a system (or use **Find my system**), as in [Getting started](../getting-started.md).
+2. Set up a system (or use **Scan for systems**), as in [Getting started](../getting-started.md).
 3. In **Setup → Radios**, press **Connect...** on the dongle source and choose the dongle in the
    browser's list. The browser asks for each dongle once; after that it is remembered for the
    site.
@@ -117,6 +117,6 @@ Compared with the desktop app, the browser version:
 - can't link a conventional system to a channel file on disk; channels are entered in the page;
 - has no **Quit** button: close the tab to stop it.
 
-Several dongles do work, and so do **Find my system**, the guard band profiler, live listening and
+Several dongles do work, and so do **Scan for systems**, the guard band profiler, live listening and
 replaying a capture file you pick from your computer. For several dongles or long unattended
 runs, the desktop app is sturdier.

@@ -1,4 +1,4 @@
-// What Find my system scans (scanChoice.tsx): the choice remembered, and a band shown by its numbers. `npm test`.
+// What Scan for systems scans (scanChoice.tsx): the choice remembered, and a band shown by its numbers. `npm test`.
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";

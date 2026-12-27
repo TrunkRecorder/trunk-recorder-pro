@@ -114,7 +114,11 @@ const TWO_TONE_A_S: f32 = 0.3;
 const TWO_TONE_B_S: f32 = 0.2;
 /// Together at least this long (no pair of beeps is a page).
 const TWO_TONE_S: f32 = 0.9;
+/// A tone alone this long at least is a long tone, shorter a beep.
 const LONG_S: f32 = 1.0;
+/// How far a length may be from the one it's sent at, a share of it: a tone's edges are heard to a
+/// block or two, and a frame or two of it may be lost.
+const LENGTH_TOL: f32 = 0.15;
 const HI_LOW_STEP_S: f32 = 0.6;
 const HI_LOW_GAP_S: f32 = 0.2;
 const MIN_CYCLES: usize = 6;
@@ -173,10 +177,16 @@ fn median(mut v: Vec<f32>) -> f32 {
 /// 60 ms) and the gap within 80 ms (a frame or two of either tone lost).
 /// A short A is let through: a call heard from a moment after A began.
 pub fn format_of(a: f32, gap: f32, b: f32) -> Option<&'static str> {
-    let near = |x: f32, t: f32| (x - t).abs() <= (0.15 * t).max(0.06);
+    let near = |x: f32, t: f32| (x - t).abs() <= (LENGTH_TOL * t).max(0.06);
     // (A down to half its length: a call is often picked up a moment into its first tone.)
     let near_a = |x: f32, t: f32| near(x, t) || (x < t && x >= 0.5 * t);
     FORMATS.iter().find(|f| near_a(a, f.a) && near(b, f.b) && (gap - f.gap).abs() <= 0.08).map(|f| f.name)
+}
+
+/// Whether a beep of `s` seconds may be a long tone heard a little short ([`LENGTH_TOL`]): a 1 s
+/// alert that lost a frame is heard at 0.98 s, a beep, and the next one whole, a long tone.
+pub fn nearly_long(s: f32) -> bool {
+    s >= LONG_S * (1.0 - LENGTH_TOL)
 }
 
 /// The patterns `segs` (one call's, in order) make. Its doubtful tones ([`ToneSeg::doubtful`])

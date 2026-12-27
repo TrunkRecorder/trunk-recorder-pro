@@ -69,13 +69,19 @@ pub struct LookFor {
     pub system_type: Option<crate::config::SystemKind>,
     /// How long each frequency is listened to, s.
     pub listen_s: f64,
+    /// Any one of the frequencies will do (a license's: which is the control channel isn't known): a control
+    /// channel heard on one, the others near it aren't listened to for all of `listen_s`.
+    pub until_found: bool,
 }
+
+/// How long the frequencies are listened to at least with [`LookFor::until_found`], s: a control channel says who it is within it.
+const FOUND_S: f64 = 5.0;
 
 /// Each frequency's listen when none is asked for and the kind of system isn't known, s ([`crate::config::KindInfo::listen_s`]).
 pub const LISTEN_S: f64 = 2.0;
 
 impl LookFor {
-    /// `lookFor`: { freqsHz, sites: [{ label, freqsHz, expect, colorCode }], type, listenS }.
+    /// `lookFor`: { freqsHz, sites: [{ label, freqsHz, expect, colorCode }], type, listenS, untilFound }.
     pub fn from_json(v: &Value) -> Option<LookFor> {
         let hz = |v: &Value| -> Vec<f64> { v.as_array().map(|a| a.iter().filter_map(Value::as_f64).filter(|&f| f > 0.0).collect()).unwrap_or_default() };
         let sites: Vec<Site> = v["sites"]
@@ -100,7 +106,7 @@ impl LookFor {
         }
         let system_type = v["type"].as_str().and_then(|t| crate::config::SystemKind::ALL.iter().copied().find(|k| k.name() == t));
         let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| system_type.map_or(LISTEN_S, |k| k.info().listen_s)).clamp(0.5, 600.0);
-        Some(LookFor { freqs_hz, sites, system_type, listen_s })
+        Some(LookFor { freqs_hz, sites, system_type, listen_s, until_found: v["untilFound"].as_bool().unwrap_or(false) })
     }
 }
 
@@ -176,6 +182,7 @@ pub fn survey_config(cfg: &Config, req: &Request) -> Result<SurveyConfig, String
     if let Some(l) = &req.look_for {
         sc.targets = l.freqs_hz.clone();
         sc.probe_s = l.listen_s;
+        sc.found_s = l.until_found.then_some(FOUND_S);
         sc.receivers = l.system_type.map_or(Receivers::ALL, |k| Receivers::of(k.into()));
     }
     sc.ppm = src.ppm;
@@ -548,7 +555,12 @@ mod tests {
         }
         // Looking for frequencies, the bands don't matter.
         let look = Request::from_json(&json!({ "source": 0, "bands": ["uhf2"], "lookFor": { "freqsHz": [440.0e6] } }));
-        assert!(survey_config(&cfg, &look).is_ok());
+        let sc = survey_config(&cfg, &look).unwrap();
+        // (Its kind not known: every receiver, for all of the listen.)
+        assert_eq!((sc.receivers, sc.found_s), (Receivers::ALL, None));
+        let license = Request::from_json(&json!({ "source": 0, "lookFor": { "freqsHz": [440.0e6], "listenS": 60, "untilFound": true } }));
+        let sc = survey_config(&cfg, &license).unwrap();
+        assert_eq!((sc.receivers, sc.probe_s, sc.found_s), (Receivers::ALL, 60.0, Some(FOUND_S)));
     }
 
     #[test]

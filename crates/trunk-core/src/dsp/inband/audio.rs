@@ -11,8 +11,8 @@
 //!              de-emphasis takes 3–7) and not a harmonic of it (speech)
 //! → runs of blocks alike (one tone within 1 %, or one key; one block of a
 //!   tone that hears nothing is bridged) → a tone when long enough: a key
-//!   40 ms; one tone 60 ms, steady in level and frequency (a vowel holds its
-//!   pitch harmonic only roughly). One shorter, or speech's, as steady: a
+//!   40 ms; one tone 60 ms, steady in frequency (a vowel holds its pitch
+//!   harmonic only roughly) and, throughout or for 0.3 s of it, in level. One shorter, or speech's, as steady: a
 //!   doubtful one ([`ToneSeg::doubtful`]), which only Morse reads.
 //! → a tone and the next, the same tone ([`super::audio_same`]) after a gap
 //!   that [`super::bridges`], at its level: one tone. (The patterns take
@@ -74,9 +74,29 @@ const SPEECH_UNDER_DB: f32 = -30.0;
 /// strongest of a few bins rarely reaches 8 over it (a tone in hiss 13 dB down had its ½–¼ within
 /// 30 dB of it).
 const PITCH_OVER_FLOOR_DB: f32 = 10.0;
-/// Under this many blocks (0.3 s), a tone may be speech ([`SPEECH_UNDER_DB`]).
+/// Under this many blocks (0.3 s), a tone may be speech ([`SPEECH_UNDER_DB`]); held level this
+/// long, it is a tone however its level moved before and after ([`steadiest`]).
 const SHORT_BLOCKS: usize = 15;
 
+/// The longest stretch of `db` that varies by `limit` dB at most: how many readings it is, and its
+/// lowest and highest. (All of a steady tone; what a tone that swells or fades holds.)
+fn steadiest(db: &[f32], limit: f32) -> (usize, (f32, f32)) {
+    let span = |v: &[f32]| v.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
+    let mut best = (0, (0.0, 0.0));
+    let (mut from, mut now) = (0, (f32::MAX, f32::MIN));
+    for (i, &d) in db.iter().enumerate() {
+        now = (now.0.min(d), now.1.max(d));
+        if now.1 - now.0 > limit {
+            // On from the last reading too far from this one.
+            from = db[from..i].iter().rposition(|&x| (x - d).abs() > limit).map_or(from, |k| from + k + 1);
+            now = span(&db[from..=i]);
+        }
+        if i + 1 - from > best.0 {
+            best = (i + 1 - from, now);
+        }
+    }
+    best
+}
 
 /// What one block heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +142,7 @@ pub struct AudioTones {
     told: Option<Told>,
 }
 
-/// A tone found, and its blocks' lowest and highest level, dB.
+/// A tone found, and the lowest and highest level, dB, of what it held steady ([`steadiest`]).
 #[derive(Clone, Copy, Debug)]
 struct Told {
     seg: ToneSeg,
@@ -275,10 +295,12 @@ impl AudioTones {
                 let speech = run.len() < SHORT_BLOCKS && under[under.len() / 2] > SPEECH_UNDER_DB;
                 hz.sort_by(f32::total_cmp);
                 let f = hz[hz.len() / 2];
-                let (lo, hi) = db.iter().fold((f32::MAX, f32::MIN), |(l, h), &d| (l.min(d), h.max(d)));
+                // A tone that swells or fades by more than its level may vary is one, all of it, for
+                // the stretch it held: a 3 s page tone rising 23 dB at its start was lost whole (#491).
+                let (level_for, level) = steadiest(&db, self.steady_db);
                 let strays = hz.iter().filter(|&&x| (x - f).abs() > STEADY_HZ * f).count();
                 // (The allowance from the whole run: leaving the edges out takes none of it.)
-                let steady = strays <= (STRAY * run.len() as f32) as usize && hi - lo <= self.steady_db;
+                let steady = strays <= (STRAY * run.len() as f32) as usize && (level_for == db.len() || level_for >= SHORT_BLOCKS);
                 if steady {
                     // A short one, or speech's, only Morse reads: a CW ID's dot in hiss 10 dB down
                     // had −19 dB at ½ its pitch, a dash a burst there in two of its four blocks.
@@ -287,7 +309,7 @@ impl AudioTones {
                     if doubtful {
                         out.push(Found::Tone(seg));
                     } else {
-                        self.tell(seg, (lo, hi), out);
+                        self.tell(seg, level, out);
                     }
                 }
             }
@@ -694,31 +716,88 @@ mod tests {
         assert_eq!(lens(&[(1000.0, 0.4, 0.3), (0.0, 0.0, 0.08), (1000.0, 0.4, 0.3)]), [0.3, 0.3], "a short tone, 80 ms apart");
     }
 
-    /// A page's A tone as a patched analog feed sent it: held, then faded 10 dB over 0.3 s. Its
-    /// level varies by 10 dB, so a 6 dB limit rejects it and the default (12 dB) keeps it.
-    #[test]
-    fn a_fading_tone_is_one_only_within_the_systems_steadiness() {
+    /// `secs` of a tone at `hz`, its level at each moment `db(s)` dB from 0.4.
+    fn moving(out: &mut Vec<f32>, hz: f32, secs: f32, db: impl Fn(f32) -> f32) {
+        for n in 0..(secs * SR) as usize {
+            let amp = 0.4 * 10f32.powf(db(n as f32 / SR) / 20.0);
+            out.push(amp * (2.0 * std::f32::consts::PI * hz * out.len() as f32 / SR).sin());
+        }
+    }
+
+    /// The tones heard in `tone` (quiet either side of it) where a tone may vary by `db`.
+    fn at_steadiness(db: f32, tone: impl Fn(&mut Vec<f32>)) -> Vec<ToneSeg> {
         let mut a = Vec::new();
         quiet(&mut a, 0.2);
-        let n0 = a.len();
-        for n in 0..(1.1 * SR) as usize {
-            let s = n as f32 / SR;
-            let fade = if s < 0.8 { 1.0 } else { 10f32.powf(-10.0 * (s - 0.8) / 0.3 / 20.0) };
-            a.push(0.4 * fade * (2.0 * std::f32::consts::PI * 2375.0 * (n0 + n) as f32 / SR).sin());
-        }
+        tone(&mut a);
         quiet(&mut a, 0.3);
-        let heard = |db: f32| {
-            let mut d = AudioTones::with_steady_db(db);
-            let mut out = Vec::new();
-            for (i, c) in a.chunks(160).enumerate() {
-                d.push(&Chunk { audio: c, at: i * 160, named: &[] }, &mut out);
-            }
-            d.finish(&mut out);
-            segs(out)
-        };
-        assert!(heard(6.0).is_empty(), "6 dB: {:?}", heard(6.0));
-        let kept = heard(TONE_STEADY_DB);
-        assert_eq!(kept.len(), 1, "the default keeps it: {kept:?}");
-        assert!(matches!(kept[0].kind, ToneKind::Single(f) if (f - 2375.0).abs() < 2.0), "{kept:?}");
+        let mut d = AudioTones::with_steady_db(db);
+        let mut out = Vec::new();
+        for (i, c) in a.chunks(160).enumerate() {
+            d.push(&Chunk { audio: c, at: i * 160, named: &[] }, &mut out);
+        }
+        d.finish(&mut out);
+        segs(out)
+    }
+
+    /// A tone whose level moves by more than it may vary is one, at its full length, where it holds
+    /// level for 0.3 s (#491): a page's A tone fading 10 dB at its end, as a patched analog feed sent
+    /// it, and tones that swell 23 dB at their start or fade as much.
+    #[test]
+    fn a_tone_that_swells_or_fades_is_one_whole() {
+        type Level = fn(f32) -> f32;
+        let cases: [(f32, f32, Level); 4] = [
+            (6.0, 1.1, |s| -10.0 * ((s - 0.8) / 0.3).max(0.0)),
+            (12.0, 3.0, |s| -23.0 * (1.0 - s / 1.5).max(0.0)),
+            (12.0, 1.0, |s| -23.0 * (1.0 - s / 0.3).max(0.0)),
+            (12.0, 3.0, |s| -23.0 * ((s - 1.5) / 1.5).max(0.0)),
+        ];
+        for (k, &(db, len, level)) in cases.iter().enumerate() {
+            let heard = at_steadiness(db, |a| moving(a, 660.0, len, level));
+            assert_eq!(heard.len(), 1, "case {k}: {heard:?}");
+            assert!(matches!(heard[0].kind, ToneKind::Single(f) if (f - 660.0).abs() < 1.0), "case {k}: {heard:?}");
+            assert!((secs(heard[0].len) - len).abs() < 0.06, "case {k}, its full length: {heard:?}");
+        }
+    }
+
+    /// One that never holds level for 0.3 s is none, at the system's own limit: 30 dB up and down
+    /// each 0.4 s; and 10 dB each 0.4 s, which only a 6 dB limit rejects.
+    #[test]
+    fn a_tone_never_level_is_none() {
+        let sways = |by: f32| move |a: &mut Vec<f32>| moving(a, 660.0, 2.0, |s| -by * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * s / 0.4).cos()));
+        assert!(at_steadiness(TONE_STEADY_DB, sways(30.0)).is_empty(), "{:?}", at_steadiness(TONE_STEADY_DB, sways(30.0)));
+        assert!(at_steadiness(6.0, sways(10.0)).is_empty(), "{:?}", at_steadiness(6.0, sways(10.0)));
+        assert_eq!(at_steadiness(TONE_STEADY_DB, sways(10.0)).len(), 1);
+    }
+
+    /// A page whose A tone swells is a page, not its B tone alone.
+    #[test]
+    fn a_page_whose_first_tone_swells() {
+        let segs = at_steadiness(TONE_STEADY_DB, |a| {
+            moving(a, 660.0, 1.0, |s| -23.0 * (1.0 - s / 0.3).max(0.0));
+            moving(a, 1032.3, 3.0, |_| 0.0);
+        });
+        let p = super::super::pattern::patterns(&segs);
+        assert_eq!(p.iter().map(|p| (p.kind.name(), p.format)).collect::<Vec<_>>(), [("two_tone", Some("Quick Call II"))], "{p:?}");
+    }
+
+    #[test]
+    fn the_steadiest_stretch() {
+        assert_eq!(steadiest(&[], 6.0).0, 0);
+        assert_eq!(steadiest(&[-10.0, -12.0, -9.0], 6.0), (3, (-12.0, -9.0)));
+        // Each longest stretch, however it starts: against every stretch there is.
+        let mut seed = 3u32;
+        for _ in 0..300 {
+            let v: Vec<f32> = (0..24)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    -(((seed >> 8) % 20) as f32)
+                })
+                .collect();
+            let span = |s: &[f32]| s.iter().copied().fold(f32::MIN, f32::max) - s.iter().copied().fold(f32::MAX, f32::min);
+            let want = (0..v.len()).flat_map(|i| (i + 1..=v.len()).map(move |j| (i, j))).filter(|&(i, j)| span(&v[i..j]) <= 12.0).map(|(i, j)| j - i).max();
+            let (n, (lo, hi)) = steadiest(&v, 12.0);
+            assert_eq!(Some(n), want, "{v:?}");
+            assert!(hi - lo <= 12.0);
+        }
     }
 }

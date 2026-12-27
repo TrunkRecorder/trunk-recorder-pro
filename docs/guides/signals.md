@@ -56,9 +56,9 @@ anything you like, then press **Add** there to keep it. Once a pattern is a sign
 when it has none) shows as a chip in place of **Add**, as on the Listen page; hover it for the id.
 
 Above the table, the system's signals are listed as chips (or "No signals yet"). **Show** chooses
-what is listed: **Heard** (without beeps), **With beeps**, or only **Signals of <system>**, each
-with its count. Beeps are hidden unless you ask for them (**With beeps**): most are speech or
-background noise.
+what is listed: every pattern **Heard**, or only **Signals of <system>**, each with its count. A lone
+beep is listed only when it's one of the system's signals: most others are speech or background noise.
+A call's JSON has them all.
 
 ## Editing signals
 
@@ -66,7 +66,8 @@ A system's signals are in Setup → Systems, in the system's card, under **Call 
 → **Signals** (a disclosure, listing how many there are). Type
 one in from a paging list: each kind asks for what it is, a page's tone A and tone B, a long tone's
 one tone, DTMF or KNOX digits, a Morse ID's text. Lengths are only what ▶ plays (pressed again, it
-stops): they aren't matched, since pagers vary them. A signal is kept once it has what it needs.
+stops): they aren't matched, since pagers vary them. A long tone's signal also counts a `beep` of
+0.85 s or more, as a 1 s tone may be heard a little short; the pattern is still listed as a beep. A signal is kept once it has what it needs.
 Each signal has **Edit**, **Remove** and ▶ buttons, and a plugin that can use signals (to add one to its own settings, say) adds a button of its own.
 
 ## How near a tone has to be
@@ -84,7 +85,8 @@ Digits and Morse text match exactly.
 
 - **The call's JSON**: `tone_patterns` lists every pattern with the signals it is, and `signals`
   lists the call's signals. See [Recordings](recordings.md#the-call-json).
-- **The log**: each pattern heard, and the signals it is, as an info line.
+- **The log**: each pattern heard, and the signals it is, as an info line. Here and for plugins, a lone
+  beep counts only when it's a signal.
 - **The event feed** on the dashboard: each signal heard.
 - **Listen**: each call's signals by name, on its row and on the display; the calls' filter box
   finds them, and **Signals only** lists just those calls. See [Listen](interface.md#calls).

@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
+import { cardOf, takeOut, signalKey } from "./cards.ts";
 import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
@@ -215,7 +216,8 @@ export const signalsAnchor = (at: SystemRef, shortName: string) => (typeof at ==
 
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
-  const [editing, setEditing] = useState<number | null>(null);
+  /** The one open, by card key (cards.ts). */
+  const [editing, setEditing] = useState<string | null>(null);
   // (A pattern the Tones card's Add sent here: the new signal, to look over before adding.)
   const [draft, setDraft] = useState<SignalDef | null>(() => {
     const d = heard && sameRef(heard.at, props.system) ? heard.d : null;
@@ -229,11 +231,7 @@ export function SystemSignals(props: { system: SystemRef }) {
   const defs = sys.signals ?? [];
   const edit = (fn: (all: SignalDef[]) => SignalDef[]) => editList(props.system, "signals", fn);
   const taken = (i: number | null) => (id: string) => defs.some((x, j) => j !== i && x.id === id);
-  const remove = (i: number) => {
-    edit((all) => all.filter((_, j) => j !== i));
-    // (The one open stays open: it moves up a row if this was above it.)
-    setEditing((e) => (e === null || e === i ? null : e > i ? e - 1 : e));
-  };
+  const remove = (key: string) => edit((all) => (takeOut(all, key), all));
   const add = () => {
     if (!draft || signalProblem(draft) || taken(null)(draft.id)) return;
     edit((all) => [...all, draft]);
@@ -263,8 +261,9 @@ export function SystemSignals(props: { system: SystemRef }) {
             <tbody>
               {defs.flatMap((d, i) => {
                 const bad = signalProblem(d);
+                const key = signalKey(d, i, defs);
                 return [
-                  <tr key={i}>
+                  <tr key={key}>
                     <td>
                       <span className="mono">{d.id || "—"}</span>
                       {d.name && <div className="muted small">{d.name}</div>}
@@ -276,19 +275,19 @@ export function SystemSignals(props: { system: SystemRef }) {
                     <td className="nowrap">
                       <SignalButtons system={sys.shortName} d={d} />
                       <PlayButton spec={defSpec(d)} />
-                      <button type="button" className="btn ghost small" onClick={() => setEditing(editing === i ? null : i)}>
-                        {editing === i ? "Done" : "Edit"}
+                      <button type="button" className="btn ghost small" onClick={() => setEditing(editing === key ? null : key)}>
+                        {editing === key ? "Done" : "Edit"}
                       </button>
-                      <button type="button" className="btn ghost small danger" aria-label={`Remove signal ${d.id || i + 1}`} onClick={() => remove(i)}>
+                      <button type="button" className="btn ghost small danger" aria-label={`Remove signal ${d.id || i + 1}`} onClick={() => remove(key)}>
                         Remove
                       </button>
                     </td>
                   </tr>,
-                  ...(editing === i
+                  ...(editing === key
                     ? [
-                        <tr key={`${i}+`} className="rule-edit">
+                        <tr key={`${key}+`} className="rule-edit">
                           <td colSpan={5}>
-                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => all.map((o, j) => (j === i ? x : o)))} />
+                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => all.map((o) => (cardOf(o) === key ? x : o)))} />
                           </td>
                         </tr>,
                       ]

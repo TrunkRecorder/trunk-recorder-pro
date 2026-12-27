@@ -147,6 +147,10 @@ readings of a carrier is better is said beside it, `identify::Hearing`, for two 
 (`replaces`) and for whether it's news (`is_news`); so is how near two carriers are one signal (`same_signal`, the
 web's `sameSignal` by the generated `signals.gen.ts`).
 
+A system known only by its licenses is looked for with every receiver, its kind being a guess (`Bundle.likely`, never
+`system.type`), for as long as the slowest kind needs; `SurveyConfig::found_s` (`lookFor.untilFound`) ends a hop sooner
+once a control channel decodes on one of its frequencies.
+
 **Finding signals while recording** (`findSignals`; `trunk-core/src/finder.rs`) runs in each source's decoding, on its
 channelizer, only while it's on: `SourceRx::finder` is none otherwise. Four times a second a `Finder` picks the
 carriers out of the spectrum as the survey does (`survey::find_peaks`), asks what is wanted of each new one, and runs one
@@ -530,7 +534,12 @@ frame:
   RS(24,16,9). HDU: Golay(18,6) + RS(36,20,17). TDULC: Golay(24,12) + RS(24,12).
 - Voice: `VoiceTracker` (`trunk/tracker.rs`) follows HDU/LDU/TDU, reads talkgroup, source,
   emergency, encryption and talker aliases, and vocodes the best IMBE codewords. Encrypted frames
-  are not vocoded.
+  are not vocoded. A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
+  it with is no voice. When a terminator comes right after an LDU, the frames at that LDU's end that
+  are lost, name a pitch no encoder sends or have as many errors as TIA repeats a frame for were
+  filler, and the tracker says how many (`TrackerOut::Filler`). They were played as they came; the
+  call's frame counts leave them out from then on (`CallFrames::filler`), and its saved audio does
+  (`Recorded::trim`), after the length rules, which take a transmission as long as it was on the air.
 
 ### 4.2 P25 Phase 2 (TDMA voice)
 
@@ -694,7 +703,8 @@ short key-up still settles.
   analog level;
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
-  `errorList`, `freq_error`. The same typed record goes to the file, the call store and the
+  `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
+  by their own superframes (Phase 1 on the last LDU's grid only: `frames::blocks_lost`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 
@@ -719,7 +729,9 @@ the frame carries the tone it played, repeats included (`VoiceFrame::tone`, from
 How alike, how near and how long tones are is said once, in `dsp::inband`: two audio tones are one
 within `AUDIO_APART` (`audio_same`), a gap is bridged by `bridges` (`BRIDGE_S`, `LONG_BRIDGE_S`),
 and a tone alone is too short under `MIN_TONE_S` (`LONE_BEEP_S`, `LONE_KEY_S` for a beep or a key
-from the audio). The audio detector bridges its own tones, at their level, and `pattern` takes
+from the audio). A tone's level may vary by the system's `toneSteadyDb` throughout, or, if it holds
+within that for 0.3 s together (`audio::steadiest`), by any amount: it is then a tone at its full
+length. The audio detector bridges its own tones, at their level, and `pattern` takes
 them as they come; `pattern` bridges only tone frames' tones (their sameness is the 31.25 Hz step).
 
 `trunk::inband::InBand`, one per call (in its `Recorded`), owns its detectors and gathers what
@@ -732,8 +744,9 @@ middle of one (`Detector::busy_since`). Each pattern is told once, as it settles
 the call JSON's `tone_patterns` are the same patterns, moved with the audio when it's trimmed.
 
 The engine tells each pattern as `Event::TonePattern(PatternHeard)`: with the radio talking where
-it starts (`Recorded::talkers`), the system's signals it is (`signal::Signal::matches`), and
-whether its voice was decrypted. A multi-site call's patterns are told from the copy its live audio
+it starts (`Recorded::talkers`), the system's signals it is (`signal::Signal::matches`: a long tone's
+also a beep that is `pattern::nearly_long`), and
+whether its voice was decrypted. A lone beep is told only when it's a signal. A multi-site call's patterns are told from the copy its live audio
 comes from (`MultiSite::leads`). The session gives it to plugins (topic `tone_pattern`, only to
 those allowed decrypted calls when it was), the log, and the stats: the radio registry's tones log
 and, for a signal, the event feed (`MonitorEvent::TonePattern`).
@@ -1280,6 +1293,7 @@ U+FFFD), so a stray byte never stops the reading.
 | `manage.rs` | `Plugins`: runtime state for the UI, reloads (`Plugins::host()` hands out the running host), stats, installs |
 | `store.rs` | the plugin registry, over the shared `trunk-pro/src/store.rs` |
 | `archive.rs` | `plan` (which of a call's files are written and kept); follows each finished call to its plugins: their `call.result`s decide when files can be deleted, and time each delivery |
+| `frames.rs` | the list of vocoder frames files written and not deleted yet, kept on disk, so what a crash leaves is deleted at the next start |
 | `encode.rs` | ffmpeg / afconvert / fdkaac M4A (the finish pool calls it) |
 | `subject.rs` | `Subject`: what a message is about (its system, site, talkgroup, decrypted or not) |
 | `hold.rs` | what is held back from a plugin until it's due; how long is `trunk-app/src/delay.rs`'s |
@@ -1325,7 +1339,7 @@ calls, for "Share decrypted calls" and delays, is `trunk_app::plugins::Takes`.
    calls with `calls.query` (answered `calls`, by request number), not by opening the store.
 2. Plugin → `ready` (or `status: error` and exit 78 for a config error).
 3. Host → events for subscribed topics: `call.start`, `call.update`, `call.end`, `call.concluded`
-   (with json / wav / m4a paths), `unit`, `audio`, `voice`, `status` (every 5 s, with the problems list), `totals` (every
+   (with json / wav / m4a / frames paths), `unit`, `audio`, `voice`, `status` (every 5 s, with the problems list), `totals` (every
    10 s), `tone_pattern` and `log`.
 4. Plugin → `log`, `status` { ok | warning | error }, `metrics`, and `call.result` { path,
    ok | skipped | declined | failed, message, url } for each `call.concluded`.
@@ -1372,7 +1386,8 @@ takers, `archive::plan` writes only what the Keep rules keep, and the call settl
 **Across a restart** a call is what its `Ticket` says: its rules, its files, and whether a plugin has `failed` on it.
 Those a plugin still has are written to `plugin-waiting.json` as recording stops (`Archive::keep_in`); one held back
 by a delay has its ticket in its `plugin-hold/` file from the start, written again when another plugin fails on it
-(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. A held call's file is
+(`Archive::on_failed`), so a crash doesn't lose the failure either. `take_up` reads both. (`SavedWaiting` reads what
+v0.8.1 wrote, `failed` beside the ticket.) A held call's file is
 deleted once it's given; one that can't be is emptied, so the next run doesn't give the call again
 (`Hold::done_with`).
 
@@ -1385,6 +1400,17 @@ waiting and the plugin's own upload (`took_ms`, when it says), per plugin as run
 its files are written. The WAV, or a denoised call's cleaned copy, goes to the
 encoder on stdin (afconvert gets a temporary file), so the WAV is written only when it's kept, a
 plugin takes WAV, or encoding failed; `call.concluded`'s `wav` path may not exist for a plugin that asked for M4A.
+
+**Vocoder frames only when asked for.** While a running plugin has `frames` in its `audio_formats`,
+the calls that begin on the systems it's on for (`PluginHost::topics` → `PluginTopics::frames` →
+`Engine::keep_frames`, for each system) keep their `VoiceFrame`s
+(`CallFrames::keeping`), cut with the audio by `Recorded::trim`; `save_call` places them in it
+(`Concluded::frames`: none if they aren't exactly the audio's length). The finisher writes them as
+`<rel>.frames.jsonl` (`Plan::write_frames`), which the archive deletes once the plugins are done.
+Each is in `plugin-frames.jsonl` (`plugins/frames.rs`: a line as it's written, another as it's settled) until then. At
+startup those of calls that neither `plugin-waiting.json` nor `plugin-hold/` has are deleted
+(`Archive::keep_frames_in`). It goes by that list, never by the name: a frames file a plugin's failure kept,
+or one copied beside a call, stays.
 
 **Writing files** (`trunk_app::files`). Every file the app writes, and every folder it makes,
 moves or deletes, goes through `files`: `make_dir`, `write`, `write_atomic`, `write_private`
@@ -1638,7 +1664,8 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 
 **`Concluded`** (`trunk/record.rs`): `call: Call`, `record: CallRecord` (the call JSON),
 `short_name`, `site`, `base_name` (`<tg>-<startEpoch>_<freq>[.slot]`), `audio: Vec<f32>`
-(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is).
+(8 kHz), `cleaning: Option<denoise::Cleaning>` (a cleaned copy for the .m4a, made where that is),
+`frames: Option<Vec<CallFrame>>` (its vocoder frames, when plugins take them).
 
 ### 9.4 Engine output
 
@@ -1890,7 +1917,7 @@ doesn't work either out.
 **Tuning a gain while recording** (`tuneGain`; `trunk-app/src/gain.rs`, `trunk-app/src/tune.rs`,
 `trunk-pro/src/tune.rs`). `GainPlan::of` is each radio kind's gain as something to search: its
 axes (a table step, the overall gain, or stages), the moves in order (front of the chain first, the
-VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and Find my system
+VGA last, a HackRF's amp gated on its LNA) and the ranges config validation and the scan
 read too. A tuning thread walks the plan (`Walk`), comparing each candidate with the best so far by
 turns; each candidate goes on the radio through `Ctx::trial_gain` (the radio's `Control`, as a
 live edit, but `Ctx.run` and the config keep what they had, so putting it back is setting the run's
@@ -2270,8 +2297,8 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `bandplanProblem`. For signals found on the air: `Owners` (`Config::owner_of` and
-`Config::maybe_of`, kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
+`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`). For signals found on the air: `Owners` (`Config::owner_of` and
+`Config::maybe_of`, and where a conventional channel goes: `homes.rs` `channel_home`, `channels_fit`, `channels_missed` and `records_beside`; kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
 `licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
 (`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),
 `sitesListed` (`sites::sites_listed`), `smartnetFixedPlan` (`smartnet::plan::fixed_plan`) and `configSystemIds`
@@ -2460,6 +2487,8 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Finding signals while recording | `trunk-core/src/finder.rs` |
 | Signals found on the air: the list, the channel each is on | `trunk-app/src/found.rs`; what's the recorder's own, `trunk-app/src/stats/mod.rs` (`Ours`) |
 | Whose a frequency is | `trunk-app/src/config.rs` (`owner_of`, `maybe_of`, `listed_hz`) |
+| Holding on to a config entry in the page (rows ticked, a destination, over a question) as other browsers edit the lists | by its card key, never its place: `web/src/cards.ts` (`placeOf`, `heldIn`, `takeOut`; `keepCards` carries the keys over) |
+| Which conventional system a channel belongs in (Discovered's Add, Move, Start's message) | `trunk-app/src/homes.rs`; in the page, `putChannels` in `web/src/controller.ts` and `web/src/ChannelsTo.tsx` |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |
 | Messages, P25 parsing (`P25Parser`) · typed P25 OSPs | `trunk-core/src/trunk/message.rs` · `trunk-core/src/p25/osp.rs` |

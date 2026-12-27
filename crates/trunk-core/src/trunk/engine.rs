@@ -233,6 +233,8 @@ pub struct SystemConfig {
     pub keys: Option<Arc<Keyring>>,
     /// The signal taps on for its channels ([`super::taps`]).
     pub taps: TapSet,
+    /// Its calls keep their vocoder frames, to be saved with ([`Concluded::frames`]).
+    pub keep_frames: bool,
     /// Trunked: its sites (one at least). Conventional: none.
     pub sites: Vec<SiteConfig>,
     /// The tone signals it sends, by id.
@@ -263,6 +265,7 @@ impl SystemConfig {
             unit_tags: UnitTags::default(),
             keys: None,
             taps: TapSet::NONE,
+            keep_frames: false,
             sites: Vec::new(),
             signals: Vec::new(),
             pins: Pins::any(),
@@ -282,7 +285,7 @@ impl SystemConfig {
     /// What its voice channels are decoded with, trunked or conventional: its keys, taps and tone
     /// steadiness, with the receivers, vocoder, analog tuning and codec tables of the channel's radio.
     pub fn decoding(&self, vocoder: mbe::Profile, bank: BankConfig, analog: crate::dsp::AnalogTuning, codecs: CodecTables) -> Decoding {
-        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, tone_steady_db: self.tone_steady_db, codecs }
+        Decoding { vocoder, bank, analog, keys: self.keys.clone(), taps: self.taps, keep_frames: self.keep_frames, tone_steady_db: self.tone_steady_db, codecs }
     }
 
     /// How its site `site` is named outside the engine.
@@ -1478,7 +1481,7 @@ impl SysHost<'_> {
             call.id,
             Recording {
                 // Analog: who is talking, by the unit IDs it sends.
-                rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)),
+                rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)).keeping_frames(self.decoding.keep_frames),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
             },
@@ -2955,6 +2958,11 @@ impl Core {
                         }
                     }
                 }
+                TrackerOut::Filler(n) => {
+                    if let Some(rec) = rec {
+                        rec.rec.frames.filler(n, 0);
+                    }
+                }
                 // (Only conventional FM asks for it.)
                 TrackerOut::Subaudible(_) => {}
                 // (Handled above.)
@@ -2988,14 +2996,18 @@ impl Core {
     /// Patterns a call's tones made, as news (each with who sent it, and
     /// the system's signals it is): from the site a multi-site talkgroup's
     /// live audio comes from. A lone beep is no news (speech taken for a
-    /// tone, a tone in the background).
+    /// tone, a tone in the background) unless it's one of the signals: a
+    /// beep's, or a long tone's heard a little short.
     fn tone_patterns(&mut self, call: &Call, heard: Vec<(Pattern, u32)>, decrypted: bool, now: f64) {
         if call.site.is_some_and(|site| !self.multisite.leads(LiveKey::of(call), site, now)) {
             return;
         }
         let signals: &[Signal] = self.systems.get(call.system as usize).map_or(&[], |s| &s.cfg.signals);
-        for (pattern, src) in heard.into_iter().filter(|(p, _)| p.kind != PatternKind::Beep) {
-            let signals = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+        for (pattern, src) in heard {
+            let signals: Vec<String> = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+            if pattern.kind == PatternKind::Beep && signals.is_empty() {
+                continue;
+            }
             self.events.push(Event::TonePattern(PatternHeard {
                 system: call.system,
                 site: call.site,
@@ -3229,6 +3241,7 @@ impl Core {
                 units: Some(&sys.aliases),
                 unit_tags: Some(&sys.cfg.unit_tags).filter(|t| !t.is_empty() || t.mode != Default::default()),
                 signals: &sys.cfg.signals,
+                vocoder: self.radio.vocoder,
                 first_s,
                 call_num,
                 first_talker,
@@ -3517,6 +3530,14 @@ impl Engine {
         }
         *self.shared.systems.held() = Arc::new(c.system_configs());
     }
+    /// Whether system `system`'s calls keep their vocoder frames ([`Concluded::frames`]): those begun from now on.
+    pub fn keep_frames(&self, system: u16, on: bool) {
+        let mut c = self.core();
+        if let Some(s) = c.systems.get_mut(system as usize) {
+            s.cfg.keep_frames = on;
+        }
+        *self.shared.systems.held() = Arc::new(c.system_configs());
+    }
     pub fn set_keys(&self, system: u16, keys: Option<Arc<Keyring>>) -> bool {
         let mut c = self.core();
         let ok = c.set_keys(system, keys);
@@ -3789,17 +3810,17 @@ mod tests {
     }
 
     /// A conventional system's tone steadiness reaches its calls' tone detector (by its system's
-    /// rules, as its keys do): a page tone that fades 10 dB is kept at the default (12 dB) and
-    /// missed where its system allows only 6.
+    /// rules, as its keys do): a tone that sways by 10 dB, never level for
+    /// long, is kept at the default (12 dB) and missed where its system allows only 6.
     #[test]
     fn a_conventional_systems_tone_steadiness_reaches_its_calls() {
         let tones = |db: f32| {
             let e = on_a_stream(SystemConfig { tone_steady_db: db, ..SystemConfig::conventional("feed") }, vec![stream_row(7)]);
             let mut audio = tone(1000.0, -80.0, 3.0);
-            // The page's tone: held 0.8 s, then faded 10 dB over 0.3 s.
+            // Down 10 dB and back each 0.4 s.
             audio.extend((0..8800).map(|i| {
                 let s = i as f32 / 8000.0;
-                let fade = if s < 0.8 { 1.0 } else { 10f32.powf(-10.0 * (s - 0.8) / 0.3 / 20.0) };
+                let fade = 10f32.powf(-10.0 * (0.5 - 0.5 * (std::f32::consts::TAU * s / 0.4).cos()) / 20.0);
                 0.4 * fade * (std::f32::consts::TAU * 2375.0 * i as f32 / 8000.0).sin()
             }));
             audio.extend(tone(1000.0, -80.0, 6.0));
@@ -3807,7 +3828,7 @@ mod tests {
             let calls = concluded(&e.drain_events()).into_iter().map(|c| c.record.tones.len()).collect::<Vec<_>>();
             calls
         };
-        assert_eq!(tones(crate::dsp::inband::audio::TONE_STEADY_DB), [1], "the default: the fading tone is kept");
+        assert_eq!(tones(crate::dsp::inband::audio::TONE_STEADY_DB), [1], "the default: the swaying tone is kept");
         assert_eq!(tones(6.0), [0], "its system allows only 6 dB: it's missed");
     }
 
@@ -3911,6 +3932,31 @@ mod tests {
         e.push_audio(0, &page, 1);
         let heard: Vec<Vec<String>> = e.drain_events().into_iter().filter_map(|x| if let Event::TonePattern(p) = x { Some(p.signals) } else { None }).collect();
         assert!(heard.iter().any(|s| s == &["STATION_1"]), "{heard:?}");
+    }
+
+    /// A lone beep is told when it's one of the system's signals, as its call's JSON names it: a 1 s
+    /// alert heard a little short (#491), or a beep that is one. Any other is no news.
+    #[test]
+    fn a_beep_that_is_a_signal_is_told() {
+        use crate::dsp::inband::{pattern::PatternKind, signal::Signal};
+        let signal = |id: &str, pattern, hz| Signal { id: id.into(), pattern, hz: vec![hz], digits: String::new(), knox: false, extra_pct: 0.0, talkgroups: Vec::new() };
+        let mut sys = SystemConfig::conventional("feed");
+        sys.signals = vec![signal("ALERT", PatternKind::Long, 1010.0), signal("CHIRP", PatternKind::Beep, 1500.0)];
+        let e = on_a_stream(sys, vec![stream_row(7)]);
+        // What's told of a call that carries one tone, and the signals its JSON lists.
+        let heard = |hz: f32, s: f64| {
+            e.push_audio(0, &[tone(1000.0, -80.0, 2.0), tone(hz, -13.0, s), tone(1000.0, -80.0, 6.0)].concat(), 1);
+            let ev = e.drain_events();
+            let told: Vec<(PatternKind, Vec<String>)> = ev.iter().filter_map(|x| if let Event::TonePattern(p) = x { Some((p.pattern.kind, p.signals.clone())) } else { None }).collect();
+            let listed = concluded(&ev).iter().map(|c| c.record.signals.clone()).collect::<Vec<_>>().concat();
+            (told, listed)
+        };
+        let is = |kind, id: &str| (vec![(kind, vec![id.to_string()])], vec![id.to_string()]);
+        assert_eq!(heard(1010.0, 1.4), is(PatternKind::Long, "ALERT"));
+        assert_eq!(heard(1010.0, 0.92), is(PatternKind::Beep, "ALERT"), "heard a little short");
+        assert_eq!(heard(1500.0, 0.5), is(PatternKind::Beep, "CHIRP"));
+        assert_eq!(heard(1010.0, 0.5), (vec![], vec![]), "too short to be the alert");
+        assert_eq!(heard(1200.0, 0.92), (vec![], vec![]), "nobody's");
     }
 
     /// Rows on one stream told apart by their CTCSS tones, as rows on a frequency are: a feed that
@@ -4664,7 +4710,7 @@ mod tests {
             let rec = e.radio.recordings.get_mut(&ids[i]).unwrap();
             for k in 0..100 {
                 let kind = if k < good { mbe::Kind::Voice } else { mbe::Kind::Repeat };
-                rec.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None });
+                rec.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None });
                 if k < audio {
                     rec.rec.audio.extend_from_slice(&[0.1; mbe::FRAME_SAMPLES]);
                 }
@@ -4740,7 +4786,7 @@ mod tests {
         handle(&mut e, 0, &[Message { kind: MessageType::Grant, time_s: 0.0, talkgroup: 101, freq_hz: 851_500_000, ..Default::default() }]);
         let call = e.trunks[0].calls.calls[0].clone();
         let id = call.id;
-        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None };
+        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None, lost: None, air: None };
         // The call is removed (by the control-channel tick) before the voice output is applied.
         e.trunks[0].calls.calls.clear();
         e.radio.pending.push((0, id, TrackerOut::Decrypted));
@@ -4762,7 +4808,7 @@ mod tests {
         let mut e = Core::new(one_site("d", |_| ())).unwrap();
         handle(&mut e, 0, &[Message { kind: MessageType::Grant, time_s: 0.0, talkgroup: 101, freq_hz: 851_500_000, ..Default::default() }]);
         let id = e.trunks[0].calls.calls[0].id;
-        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None };
+        let frame = || VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: crate::mbe::Kind::Voice, tone: None, lost: None, air: None };
         let played = |e: &mut Core| e.drain_events().iter().filter(|x| matches!(x, Event::Audio(_))).count();
         e.radio.pending.push((0, id, TrackerOut::Audio(vec![0.0; 160], frame())));
         e.apply_pending();
@@ -4796,7 +4842,7 @@ mod tests {
         // Voice on site `i`'s call on `f`, at `t`.
         let voice = |e: &mut Core, i: usize, f: u64, t: f64| {
             let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
-            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None };
+            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None };
             e.trunks[i].now_s = t;
             e.radio.pending.push((i as u16, id, TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], frame)));
             e.apply_pending();
@@ -4850,7 +4896,7 @@ mod tests {
         // Voice on site `i`'s call on `f`, at `t`.
         let voice = |e: &mut Core, i: usize, f: u64, t: f64| {
             let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
-            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None };
+            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None };
             e.trunks[i].now_s = t;
             e.radio.pending.push((i as u16, id, TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], frame)));
             e.apply_pending();
@@ -4901,7 +4947,7 @@ mod tests {
         use super::super::frames::{Codec, VoiceFrame};
         let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
         let out = match o {
-            Some(errs) => TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: mbe::Kind::Voice, tone: None }),
+            Some(errs) => TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None }),
             None => TrackerOut::Ended,
         };
         e.trunks[i].now_s = t;
@@ -5187,7 +5233,7 @@ mod tests {
                     4..=5 => tick(&mut e, i, t),
                     6..=7 => {
                         if let Some(id) = e.trunks[i].calls.calls.first().map(|c| c.id) {
-                            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None };
+                            let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None };
                             e.trunks[i].now_s = t;
                             e.radio.pending.push((i as u16, id, TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES], frame)));
                             e.apply_pending();
@@ -5213,7 +5259,7 @@ mod tests {
     fn voice_at(e: &mut Core, i: usize, f: u64, t: f64) {
         use super::super::frames::{Codec, VoiceFrame};
         let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None };
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None };
         e.trunks[i].now_s = t;
         e.radio.pending.push((i as u16, id, TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], frame)));
         e.apply_pending();
@@ -5435,7 +5481,7 @@ mod tests {
         let copy = |id: CallId, site: u16, start_s: f64, until_s: f64, good: usize| {
             let mut rec = Recorded::new(InBandSpec::default());
             for _ in 0..good {
-                rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None });
+                rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None });
                 rec.audio.extend_from_slice(&[0.1; mbe::FRAME_SAMPLES]);
             }
             let call = Call { id, site: Some(site), talkgroup: 61033, start_s, last_audio_s: until_s, last_update_s: until_s, ..Default::default() };

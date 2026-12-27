@@ -100,7 +100,7 @@ It is written on a single line.
 | `freq_error` | How far off the channel the voice was, Hz (0 when not measured). Conventional P25, DMR and NXDN calls have it too; conventional analog receivers don't measure one |
 | `signal`, `noise` | The channel's power during the call and the noise floor under it, dBFS, one decimal; `null` if not measured |
 | `snr` | `signal` minus `noise`, dB |
-| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls |
+| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls. On P25 Phase 1, what fills a transmission's last voice block after the radio unkeys isn't voice: it is left out of the audio and every frame count |
 | `source_num` | The radio it was heard on: its position in `sources`, counting from 0 |
 | `recorder_num` | Trunked: the recorder slot. Conventional: the index of the channel (frequency) it came on |
 | `tdma_slot`, `phase2_tdma` | The slot, and `1` for a P25 Phase 2 call |
@@ -125,14 +125,16 @@ It is written on a single line.
 | `audio_type` | `analog`, `digital` or `digital tdma` |
 | `system_type` | The kind of system it came on: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` (the same words plugins get) |
 | `voice_mode` | What its voice was: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm` or `am`. With `system_type`, a conventional P25 call is `conventional` / `p25`, a SmartNet analog one `smartnet` / `fm` |
+| `vocoder` | What made its audio of its voice frames: for P25 Phase 1 and ProVoice the [vocoder set](../configuration/recording.md) (`fixed`, `enhanced` or `mbelib`), for P25 Phase 2, DMR and NXDN `enhanced`. Absent for analog and TETRA calls, and those with no voice frames |
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
-| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source_id` (the radio it was recorded on, by the `id` its source has in the config; absent when not known, as in a call saved before 0.23), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, and `signal` and `snr` (dB). Every saved copy of a call has the same list |
+| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source_id` (the radio it was recorded on, by the `id` its source has in the config; absent when not known, as in a call saved before 0.23), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, `lost_frames` (its own, as below), and `signal` and `snr` (dB). Every saved copy of a call has the same list |
 | `system_id` | The system's `id` in the config: the same across renames |
 | `patched_talkgroups` | Only when the talkgroup was patched with others: all of them |
 | `freqList` | One entry for the call: `freq`, `time`, `pos` (0), `len` (seconds of audio), `error_count` (FEC errors), `spike_count` (0) |
-| `errorList` | Per 10 s of audio: `pos`, `len`, `frames`, `error_count`, `bad_frames` (repeated, muted or erased), `max_frame_errors` |
+| `errorList` | Per 10 s of audio: `pos`, `len`, `frames`, `error_count`, `bad_frames` (repeated, muted or erased), `max_frame_errors`, and `lost_frames`: those that never arrived just before one of its frames |
+| `lost_frames` | Voice frames that were sent and never arrived (a fade), so are in neither the audio nor any count above: the sum of `errorList`'s. `0`: none known to be missing. Absent: not known (analog calls, and those saved before it was told). Voice missed at a transmission's start or end isn't counted, nor a gap over a second |
 | `srcList` | Each radio heard: `src` (unit ID), `time`, `pos` (seconds into the call), `emergency`, `signal_system` (`MDC1200` or `FLEETSYNC` for an analog radio's ID, else empty), `tag` (its name), `tag_ota` (its talker alias), and `lat` and `lon` when it sent its GPS position (P25, Motorola and L3Harris radios) |
 | `tones` | Only when the voice carried any: each in-band tone in order, `type` (`dtmf`, `knox`, `call_progress`, or `tone` for a single tone), `value` (the digit, `350+440`, or the tone's Hz), `pos` and `len` (seconds), `src` (the radio talking, `0` if not known), `origin` (`frame`: named by a half-rate vocoder's tone frames, so P25 Phase 2, DMR and NXDN; `audio`: found in the audio, so P25 Phase 1, analog FM and AM, and half-rate voice sent without tone frames), and `level` (dBm0, tone frames) |
 | `tone_patterns` | Only when the voice carried any: what the tones make up, in order. `pattern` (`two_tone`, `long`, `hi_low` warble, `pulsed`, `digits` DTMF / KNOX, `morse` (a CW ID), `sequence` of short tones, `beep`), `tones` (Hz: two-tone A then B), `lengths` (seconds; Morse: its dot), `digits` and `knox` for digit strings (Morse: the text), `cycles` (hi-low tones, pulses), `format` (a two-tone page's timing, by Midian's paging timings: `Quick Call II` 1 s + 3 s, `Quick Call II battery save` 2.7 s + 0.8 s, `Quick Call I` 1 s, 0.2 s gap, 1 s, `GE Type 99` 1 s + 1.5 s, `NEC A`, …), `pos`, `len`, `src`, `origin`, `text` (it in words: `two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)`), and `signals` (the ids of the system's [signals](../configuration/systems.md#signals) it is) |
@@ -141,7 +143,7 @@ It is written on a single line.
 Compared with Trunk Recorder's JSON:
 
 - `transmission_id`, `snr`, `clean_voice_pct`, `nac`, `ran`, `talkgroup_ota`, `system_type`,
-  `voice_mode`, `errorList`, `tones`, `tone_patterns`, `signals` and the three tone fields are
+  `voice_mode`, `vocoder`, `errorList`, `lost_frames`, `tones`, `tone_patterns`, `signals` and the three tone fields are
   additions.
 - `signal` and `noise` are in dBFS with a decimal, not whole numbers.
 - `freqList` has one entry for the whole call rather than one per transmission.
@@ -315,6 +317,9 @@ Some examples:
 Also:
 
 - **An M4A made only for a plugin** (with **Keep .m4a** off) is deleted once the plugins are done.
+- **The vocoder frames some plugins ask for** (`.frames.jsonl`) are deleted once the plugins are done,
+  unless one fails and **Keep when a plugin fails** is on. Any a crash or power cut left are deleted at
+  the next start.
 - **A call's audio is never all lost** when some of it is to be kept: if the M4A is to be kept and
   none could be made, the WAV stays in its place.
 - **Nothing that won't be kept is written** when no plugin takes calls. With plugins, the files

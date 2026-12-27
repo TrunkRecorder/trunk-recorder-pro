@@ -364,18 +364,21 @@ pub struct FrameErrors {
     /// AMBE+2: the tone the vocoder played for it, (ID, level) ([`VoiceFrame::tone`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<(u8, u8)>,
+    /// Frames before it that never arrived ([`VoiceFrame::lost`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
 }
 
 impl FrameErrors {
     /// `f`'s.
     pub fn of(f: &VoiceFrame) -> FrameErrors {
-        FrameErrors { codec: f.codec, errs: f.errs, e0: f.e0, erased: f.erased, kind: f.kind, tone: f.tone }
+        FrameErrors { codec: f.codec, errs: f.errs, e0: f.e0, erased: f.erased, kind: f.kind, tone: f.tone, lost: f.lost }
     }
 
     /// The frame it is the note of, whose bits (0 / 1, at least [`Codec::bits`] of them) are `bits`.
     pub fn frame(&self, bits: &[u8]) -> Option<VoiceFrame> {
         let bits = bits.get(..self.codec.bits())?.to_vec();
-        Some(VoiceFrame { codec: self.codec, bits, e0: self.e0, errs: self.errs, erased: self.erased, kind: self.kind, tone: self.tone })
+        Some(VoiceFrame { codec: self.codec, bits, e0: self.e0, errs: self.errs, erased: self.erased, kind: self.kind, tone: self.tone, lost: self.lost, air: None })
     }
 }
 
@@ -589,7 +592,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<VoiceMode>(serde_json::json!("tetra")).unwrap(), VoiceMode::Tetra);
 
         // A vocoded frame: its bits and its note are the frame again, and a saved line of them reads as one.
-        let vf = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 2) as u8).collect(), e0: 0, errs: 3, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)) };
+        let vf = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 2) as u8).collect(), e0: 0, errs: 3, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)), lost: Some(4), air: None };
         let vocoded = TapChunk { tap: Tap::VoiceFrames, offset: 40, decrypted: true, data: TapData::Frames { codec: Codec::Ambe, frames: vec![vf.bits.clone()] }, notes: vec![TapNote::of(0, &FrameErrors::of(&vf))], ..chunk };
         let back: TapChunk = serde_json::from_value(serde_json::to_value(&vocoded).unwrap()).unwrap();
         assert!(back.decrypted);

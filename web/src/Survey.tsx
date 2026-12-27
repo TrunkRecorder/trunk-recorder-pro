@@ -1,4 +1,4 @@
-// "Find my system": the survey. Scan the bands for P25, SmartNet, trunked DMR and NXDN control channels,
+// "Scan for systems": the survey. Scan the bands for P25, SmartNet, trunked DMR and NXDN control channels,
 // listen to the best one, and add it as a system — control channels, site
 // identity, the dongle's frequency correction, gain and centre from what it
 // announces. Neighbouring sites it announces can be added as sites of it too.
@@ -13,6 +13,7 @@
 // The recorder does the work (crates/trunk-core/src/survey.rs); this shows it.
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import { siteKey, sysKey } from "./cards.ts";
 import { SiteNameText } from "./SiteNames.tsx";
 import { siteNamed } from "./siteNames.ts";
 import { siteNumber, deviceId, fccPrimary, formatGain, formatMhz, hasBiasT, desktopOnly, siteNameOf, SOURCE_KINDS, sourceKey, sourceTitle, roaming, sameSignal, siteAddress } from "./config.ts";
@@ -31,7 +32,7 @@ import {
   stopSurvey,
   surveyListen,
   surveyRescan,
-  systemOfSite,
+  siteHome,
   updateConfig,
   useApp,
   type SurveyTarget,
@@ -40,7 +41,7 @@ import {
 import { canListen, fccKey, ownerOf } from "./rules.ts";
 import { findExisting, openImport, toFind } from "./directoryImport.tsx";
 import { scanRangeLabel, ScanPicker, useScanChoice } from "./scanChoice.tsx";
-import { defaultListenS, lookedFreqs, type LookingFor } from "./lookFor.ts";
+import { lookedFreqs, type LookingFor } from "./lookFor.ts";
 import type { Config, FccLicense, FccLicenses, SignalReading, SiteIdentity, Source, SurveyCandidate, SurveyMonitor, SurveySite, SurveySuggestion } from "./protocol.ts";
 import { BiasT } from "./inputs.tsx";
 import { Fig, Figs, Info, levelOf } from "./charts.tsx";
@@ -126,21 +127,18 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
   const rtl = src?.type === "rtlsdr";
   const id = m.identity;
   const gainSteps = m.gain.steps.length;
-  // The site this is already (one of its control channels), else a site of the system it is of, else a new system.
-  const existing = sug
-    ? c.systems.flatMap((x, k) => x.sites.map((y, j) => ({ system: k, site: j, y }))).find(({ y }) => sug.controlChannels.some((f) => y.controlChannelsHz.some((g) => sameSignal(f, g))))
-    : undefined;
-  const of = sug ? systemOfSite(c, sug.identity) : -1;
-  const [picked, setTarget] = useState<SurveyTarget | null>(null);
-  const target: SurveyTarget = picked ?? (existing ? { system: existing.system, site: existing.site } : of >= 0 ? { system: of, site: "new" } : "new");
+  // The site this is already, else a site of the system it is of, else a new system.
+  const home = sug && siteHome(c, sug.type, sug.identity, sug.controlChannels);
+  // (The one picked, held by card keys; gone since: as if none was.)
+  const [picked, setTarget] = useState<string | null>(null);
+  const targets = c.systems.flatMap((x, k) => [
+    { system: k, site: "new" as const, key: `${sysKey(x, k, c.systems)} new` },
+    ...x.sites.map((y, j) => ({ system: k, site: j, key: `${sysKey(x, k, c.systems)} ${siteKey(x, y)}` })),
+  ]);
+  const target: SurveyTarget = picked === "new" ? "new" : (targets.find((x) => x.key === picked) ?? (home ? { system: home.system, site: home.site ?? "new" } : "new"));
   const targetSys = target === "new" ? undefined : c.systems[target.system];
   const replacing = target !== "new" && target.site !== "new";
-  const encode = (t: SurveyTarget) => (t === "new" ? "new" : `${t.system}:${t.site}`);
-  const decode = (v: string): SurveyTarget => {
-    if (v === "new") return "new";
-    const [k, j] = v.split(":");
-    return { system: Number(k), site: j === "new" ? "new" : Number(j) };
-  };
+  const encode = (t: SurveyTarget) => (t === "new" ? "new" : targets.find((x) => x.system === t.system && x.site === t.site)?.key);
   const apply = () => {
     if (!sug) return;
     const done = applySurvey(props.source, sug, target);
@@ -157,10 +155,10 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
     props.onDone();
   };
   // The system set up here that these neighbours' names are kept with, if it is.
-  const by = systemOfSite(c, id);
-  const announcing = by >= 0 ? { shortName: c.systems[by].shortName, identity: id } : undefined;
+  const by = siteHome(c, m.kind, id);
+  const announcing = by ? { shortName: c.systems[by.system].shortName, identity: id } : undefined;
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
-    const name = addSite([a.freqHz], a.identity, m.kind);
+    const { name } = addSite([a.freqHz], a.identity, m.kind);
     setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
   };
   return (
@@ -358,16 +356,16 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
             {!m.ready && <div className="small muted">Still measuring…</div>}
             <div className="row">
               {c.systems.length > 0 && (
-                <select value={encode(target)} onChange={(e) => setTarget(decode(e.target.value))} aria-label="Add as, or replace">
+                <select value={encode(target)} onChange={(e) => setTarget(e.target.value)} aria-label="Add as, or replace">
                   <option value="new">as a new system</option>
                   {/* (Only systems of the kind found: a site isn't replaced by another kind's.) */}
                   {c.systems.map(
                     (x, k) =>
                       x.type === sug.type && (
                         <Fragment key={k}>
-                          <option value={`${k}:new`}>as a site of {x.shortName}</option>
+                          <option value={encode({ system: k, site: "new" })}>as a site of {x.shortName}</option>
                           {x.sites.map((y, j) => (
-                            <option key={j} value={`${k}:${j}`}>
+                            <option key={j} value={encode({ system: k, site: j })}>
                               replacing {x.sites.length > 1 ? `${x.shortName}'s site ${siteNameOf(x, y)}` : x.shortName}
                             </option>
                           ))}
@@ -456,7 +454,7 @@ export function SurveyPanel(props: { c: Config }) {
   return (
     <section className="panel survey">
       <header className="panel-head">
-        <h2>Find my system</h2>
+        <h2>Scan for systems</h2>
         <div className="row">
           {active ? (
             <>
@@ -511,14 +509,14 @@ export function SurveyPanel(props: { c: Config }) {
             {lookingFor && (
               <label className="field">
                 <span className="field-label">Listen to each frequency for</span>
-                <select value={listenS ?? defaultListenS(lookingFor.type)} onChange={(e) => setListenS(Number(e.target.value))}>
+                <select value={listenS ?? lookingFor.listenS} onChange={(e) => setListenS(Number(e.target.value))}>
                   {LISTEN.map((x) => (
                     <option key={x.s} value={x.s}>
                       {x.label}
                     </option>
                   ))}
                 </select>
-                <span className="field-hint">{lookingFor.type === "dmr" ? "Quiet DMR sites need longer" : "Control channels answer within seconds"}</span>
+                <span className="field-hint">{!lookingFor.sites.length ? "Less once its control channel is heard" : lookingFor.type === "dmr" ? "Quiet DMR sites need longer" : "Control channels answer within seconds"}</span>
               </label>
             )}
             {spare && (
@@ -583,7 +581,7 @@ export function SurveyPanel(props: { c: Config }) {
                         inline
                         items={[
                           { k: "Frequencies", v: `${sv.lookFor.probed}/${sv.lookFor.freqs}` },
-                          { k: "Each", v: sv.lookFor.listenS, u: "s" },
+                          { k: sv.sites?.length ? "Each" : "Each, up to", v: sv.lookFor.listenS, u: "s" },
                           { k: "Around", v: formatMhz(sv.progress.centerHz, 3), u: "MHz" },
                         ]}
                       />

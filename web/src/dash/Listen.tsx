@@ -2,7 +2,7 @@
 // (live feed, hold, avoid, pause, replay, skip), the recent calls to pick
 // from, and which systems and talkgroups to hear. See listen.ts.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { formatMhz, systemColor } from "../config.ts";
 import { clockAt, formatter, num } from "../fmt.ts";
 import { Info } from "../charts.tsx";
@@ -38,7 +38,7 @@ import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
 import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
-import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
+import { aliasOf, AirTg, Unit, unitIdOf } from "./Calls.tsx";
 import { CallQuality } from "./CallQuality.tsx";
 import { Products } from "./Products.tsx";
 import { productsText } from "../products.ts";
@@ -111,10 +111,10 @@ const timeOf = (ms: number) => clockAt(ms / 1000, true);
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** The radio that spoke first, by name when known. */
-function unitOf(s: ListenState, c: CallEntry): string {
+function unitOf(s: ListenState, c: CallEntry): ReactNode {
   const u = c.record.srcList?.find((x) => x.src > 0);
-  if (!u) return "";
-  return aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota) ?? unitIdOf(s, systemOf(c), u.src);
+  if (!u) return null;
+  return <Unit id={unitIdOf(s, systemOf(c), u.src)} alias={aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota)} />;
 }
 
 /**

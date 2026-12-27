@@ -306,6 +306,7 @@ impl Held {
             frames: n.frames,
             bad_frames: n.bad,
             error_count: n.errors,
+            lost_frames: self.rec.frames.errors.lost(),
             signal: self.rec.reception.signal_db(),
             snr: self.rec.reception.snr_db(),
         }
@@ -651,7 +652,7 @@ mod tests {
         let mut rec = Recorded::new(InBandSpec::default());
         for k in 0..good + bad {
             let kind = if k < good { Kind::Voice } else { Kind::Repeat };
-            rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind, tone: None });
+            rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind, tone: None, lost: None, air: None });
         }
         rec.audio = vec![0.1; (good + bad) * FRAME_SAMPLES];
         Held::new(call(id, site, id as f64 * 0.1), rec, Default::default())
@@ -738,7 +739,7 @@ mod tests {
             while t <= to + 1e-9 {
                 rec.tx.note(rec.audio.len(), t);
                 for _ in 0..9 {
-                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None });
+                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None });
                 }
                 rec.audio.extend(std::iter::repeat_n(0.1, 9 * FRAME_SAMPLES));
                 t += 0.18;
@@ -1061,7 +1062,7 @@ mod tests {
         let mut h = held(1, 0, 0, 0, 0);
         for k in 0..100 {
             let kind = if k < 50 { Kind::Repeat } else { Kind::Voice };
-            h.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None });
+            h.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None });
         }
         h.rec.audio = vec![0.1; 100 * FRAME_SAMPLES];
         h.rec.tx.note(0, 0.0);

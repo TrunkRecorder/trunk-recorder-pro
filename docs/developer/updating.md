@@ -8,7 +8,73 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
-## The next release
+## Unreleased
+
+### Plugins, interfaces and apps
+
+**A call's record says how many voice frames never arrived**: `lost_frames`, and the same in each of `errorList` and of
+`copies` (that copy's own) ([call JSON](../guides/recordings.md)). It is in the JSON file, `call.concluded` and every call the API answers with. Nothing
+to change. Absent isn't 0: it means it isn't known. The other counts are as they were: of the frames that came. Code that
+builds a `CallRecord`, `ErrorInterval` or `CallCopy` itself, in a test say, needs `lost_frames: None`, or `..Default::default()`.
+
+**A voice frame's `lost` is told for DMR, NXDN, ProVoice and TETRA too**, not P25 alone ([`voice`](plugins/events.md#voice)). Nothing to change.
+
+### Plugins
+
+**A signal heard as a lone beep is sent**: `tone_pattern` with `pattern` `beep`, which never came before
+([`tone_pattern`](plugins/events.md#tone_pattern)). It is a Beep signal, or a Long tone signal heard a little short, and its `signals`
+always names which. A plugin that tells of signals should go by `signals`, not take only `pattern` `long`. A beep that is
+no signal is still only in the call's JSON.
+
+## Recorder 0.8.6 (SDK 0.27.0)
+
+### Plugins
+
+**A P25 voice frame says how many before it never arrived**: `lost`, in the `voice` topic's frames, a call's frames
+file and the `voice.frames` and `voice.errors` taps' notes ([`voice`](plugins/events.md#voice)). Nothing to change. Absent isn't 0: it
+means the recorder doesn't know. Code that builds a `VoiceFrame` or a tap's `FrameErrors` itself, in a test say, needs `lost: None`.
+
+**A call's frames file has each frame as it was received**: `air`, its bits before error correction, how sure the receiver
+was of each, and the errors in each codeword ([the frames file](plugins/events.md#a-calls-vocoder-frames)). Nothing to change, but the file is about
+three times as big. The `voice` topic doesn't have it. Code that builds a `VoiceFrame` itself needs `air: None`.
+
+**A call's record says what made its audio**: `vocoder` ([call JSON](../guides/recordings.md)). In the SDK it's `CallRecord::vocoder`.
+
+### Interfaces and apps
+
+**A P25 voice frame says how many before it never arrived**: `lost`, in the `voice` message's frames
+([Vocoder frames](../api/README.md#vocoder-frames)). Nothing to change, unless you check messages against the schema:
+0.8.6's own `protocol.ts` and `/api/schema` leave it out, so take a later one, or allow for it. Absent isn't 0: it means the recorder doesn't know.
+
+## Recorder 0.8.5 (SDK 0.26.2)
+
+### Plugins
+
+**`hello.host.recorder` says what this recorder is called** (`Setup::host.recorder`): the name its user gave it in
+Setup, else its computer's. Nothing to change. A plugin that names the recorder to a service can use it, and should
+cope with it empty (an older recorder, or `trunk-pro plugin run`). Code that builds a `HostInfo` itself, in a test
+say, needs `recorder: String::new()`, or `..Default::default()`.
+
+## Recorder 0.8.4 (SDK 0.26.1)
+
+### Plugins
+
+**0.26.1 fixes two faults in the SDK: rebuild on it if you use `CallQueue`, `Attempt::from_status` or
+`http::parse_retry_after`.** Nothing to change in the code, and the plugin API is the same.
+
+- `CallQueue::shutdown` returns within its grace period even while an upload is still going, with every call saved
+  (before, it waited for the upload, and a plugin ended meanwhile lost its queue). The upload's call is among those
+  saved, and leaves the file if the upload ends well before the process does. So a call is sent at least once, and twice only when
+  the process ends between the service taking it and the plugin hearing so. Your upload function may still be running
+  when `shutdown` returns: don't take away what it uses there.
+- A `Retry-After` too big for a `Duration` (`1e30`) no longer panics the upload's thread. `parse_retry_after` gives a day at most.
+
+**A digital call's vocoder frames can come with it, as a file**: `"frames"` in `audio_formats`
+(`format::FRAMES`) adds `files.frames` to `call.concluded` (SDK 0.26.0)
+([A call's vocoder frames](plugins/events.md#a-calls-vocoder-frames)). Nothing to change. Code that builds a `CallFiles`
+itself, in a test say, needs `frames: None`, or `..Default::default()`.
+
+## Recorder 0.8.3
 
 ### Interfaces and apps
 
@@ -20,6 +86,10 @@ name there is answered with an `error`, and what the connection hears stays as i
   audio frame still carries that number, not the id.) `status.systems[]` and the config's systems have their `id` too.
 - With client.js: `rec.listen({ system, talkgroup })` and `rec.listen({ filters })` take the id, and so does
   `listenWants(filters, systemId, tg)`. `systemId(status, chunk.system)` is a chunk's system's id.
+
+**A share with the directory that failed says when it's tried again** (nothing to change). `status.systems[].share` has
+`retryS`, Unix s, null while it's being tried, and the new command `shareNow` (`{ "system": 3 }`, client.js
+`rec.shareNow(id)`) tries it at once.
 
 ## SDK 0.25.0 and recorder 0.8.2
 

@@ -142,7 +142,11 @@ export function keyPart(s: string): string {
   return s.trim().replaceAll("/", "_");
 }
 
-/** One CSV line: each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
-export function csvLine(cells: (string | number)[]): string {
-  return cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
+/** A CSV file: its heading and a line a row, each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
+export function csvFile(head: string[], rows: (string | number)[][]): string {
+  const line = (cells: (string | number)[]) => cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
+  return [head, ...rows].map((cells) => `${line(cells)}\n`).join("");
 }
+
+/** A time from Unix seconds as a file has it, in UTC: 2027-01-15T08:00:00.000Z. */
+export const isoAt = (t: number) => new Date(t * 1000).toISOString();

@@ -58,6 +58,36 @@ test("a bundle is the directory's trp-system v1; anything else isn't one", () =>
   assert.equal(parseBundle(null), null);
 });
 
+test("a shared DMR or NXDN system's other frequencies are watched; a kind not known here is asked", () => {
+  const of = (type: string, more: object = {}) =>
+    parseBundle({ ...bundle(), system: { shortName: "x", type, sites: [{ controlChannelsHz: [451_875_000], voiceChannelsHz: [451_875_000, 452_462_500], ...more }] } })!.system;
+  const { dmrChannelsHz, voiceChannelsHz } = of("dmr").sites[0];
+  assert.deepEqual([dmrChannelsHz, voiceChannelsHz], [[452_462_500], []], "its control channel once");
+  assert.deepEqual(of("nxdn").sites[0].nxdnChannelsHz, [452_462_500]);
+  assert.deepEqual(of("p25").sites[0].voiceChannelsHz, [451_875_000, 452_462_500], "granted, not watched");
+  assert.deepEqual(of("dmr", { dmrChannelsHz: [453e6] }).sites[0].dmrChannelsHz, [453e6], "one that says which it watches");
+  assert.equal(of("a kind to come").type, undefined);
+});
+
+test("a DMR site's colour code and channel numbers: added with it; a site you have gets those it lacks", async () => {
+  const theirs = parseBundle({
+    ...bundle(), talkgroupsCsv: "",
+    system: { shortName: "tier3", type: "dmr", directory: { id: "sys_dcfd" }, sites: [{ controlChannelsHz: [451_875_000], voiceChannelsHz: [452_462_500], expect: { site: 2 }, directoryId: "site_2", colorCode: 0, lcnTableHz: { "1": 451_875_000, "7": 452_462_500, "8": 453_000_000 } }] },
+  })!;
+  connected(defaultConfig());
+  addSystem(theirs, "tier3", [0], {});
+  const added = snapshot().config!.systems[0].sites[0];
+  assert.deepEqual([added.colorCode, added.lcnTableHz, added.dmrChannelsHz], [0, { "1": 451_875_000, "7": 452_462_500, "8": 453_000_000 }, [452_462_500]]);
+  await sent300();
+  // Mine: channel 7 on another frequency, and 8's frequency under another number; both stay.
+  const c = defaultConfig();
+  c.systems = [normalizeSystem({ shortName: "mine", type: "dmr", controlChannelsHz: [451_875_000], lcnTableHz: { "7": 452_700_000, "3": 453_000_000 } })];
+  connected(c);
+  updateSystem(theirs, 0, [0], {});
+  const site = snapshot().config!.systems[0].sites[0];
+  assert.deepEqual([site.colorCode, site.lcnTableHz], [0, { "1": 451_875_000, "3": 453_000_000, "7": 452_700_000 }]);
+});
+
 test("a link's import: the bundle's URL, and nothing else", () => {
   const url = "https://trunkrecorder.pro/directory/api/v1/systems/sys_dcfd/config?sites=site_13";
   assert.equal(importUrl(`#import=${encodeURIComponent(url)}`), url);

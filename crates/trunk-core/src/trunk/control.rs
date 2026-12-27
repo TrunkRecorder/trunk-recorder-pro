@@ -23,7 +23,7 @@ use num_complex::Complex32;
 
 use super::engine::{NoteLevel, SmartnetConfig, SiteConfig};
 use super::identity::{site_fields, IdField, Identity};
-use super::message::{Message, MessageType, P25Parser};
+use super::message::{ChannelEntry, Message, MessageType, P25Parser};
 use super::patches;
 use super::calls::Voice;
 use super::voice::VoiceParams;
@@ -101,6 +101,19 @@ pub enum ProtocolStatus {
     /// Which LTR it is, its site, LCN table and repeaters.
     Ltr(ltr::SiteStatus),
     Tetra,
+}
+
+impl ProtocolStatus {
+    /// The site's channel numbers' frequencies, the config's and those learned from the air (none: its grants say the
+    /// frequency, or a band plan does).
+    pub fn channels(&self) -> &[ChannelEntry] {
+        match self {
+            ProtocolStatus::Dmr(d) => &d.channels,
+            ProtocolStatus::Nxdn(n) => &n.channels,
+            ProtocolStatus::Ltr(l) => &l.channels,
+            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs | ProtocolStatus::Tetra => &[],
+        }
+    }
 }
 
 /// Which carriers a system listens to.

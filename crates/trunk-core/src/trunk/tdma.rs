@@ -7,12 +7,12 @@
 //! voice is decrypted (AMBE frame f of a superframe: 4 per 4V burst, then
 //! the 2V's two).
 
-use super::frames::{Codec, VoiceFrame};
+use super::frames::{AirBits, Codec, VoiceFrame};
 use super::calls::Flags;
 use super::taps::{Tap, TapPiece, TapSet};
 use super::tracker::air_frame;
 use super::voice::{CipherId, Crypt, Encryption, TrackerOut};
-use crate::ambe::decode_vcw;
+use crate::ambe::{air_bits, decode_vcw};
 use crate::mbe::{self, Kind, FRAME_SAMPLES};
 use crate::p25::alias::{is_alias_msg, AliasLc, MacAliases};
 use crate::p25::crypt::{next_mi, prev_mi, Keyring, Phase};
@@ -30,6 +30,10 @@ use std::sync::Arc;
 /// A logical channel's voice bursts more than this far apart (s) have a
 /// whole superframe, and so a 2V burst, between them.
 const SUPERFRAME_GAP_S: f64 = 0.3;
+
+/// A superframe's length, s, and the time between a logical channel's bursts in it.
+const SUPERFRAME_S: f64 = 0.36;
+const BURST_S: f64 = SUPERFRAME_S / 6.0;
 
 /// Slot packets heard before the scrambling (NAC, System ID, WACN) is known
 /// wait this long (s) for it: the control channel's, or the voice channel's
@@ -72,6 +76,18 @@ fn radio(id: u32) -> Option<u32> {
     (id != 0 && id != 0xff_ffff).then_some(id)
 }
 
+/// An AMBE frame as it came.
+struct Ambe {
+    /// Its frame of the superframe, 0..18, if known.
+    f: Option<usize>,
+    bits: [u8; 49],
+    errs: u32,
+    /// Frames before it that never arrived.
+    lost: u32,
+    /// Its bits as they came.
+    air: AirBits,
+}
+
 struct Slot {
     dec: mbe::Decoder,
     active: bool,
@@ -88,12 +104,19 @@ struct Slot {
     /// The last voice burst heard (burst 0..4 of its superframe) and when,
     /// to notice a 2V that never arrived.
     last_vb: Option<(i32, f64)>,
-    /// Voice held until the superframe's ESS (frame of the superframe,
-    /// bits, errors): of unknown encryption (joined with no MAC_PTT), or
+    /// The transmission's last burst heard that could have been voice: its place
+    /// among the superframe's five non-SACCH bursts, and when. None before its
+    /// first voice. To count the voice that never arrived ([`Slot::missed`]).
+    last_burst: Option<(usize, f64)>,
+    /// Those it counted at a FACCH, for the next voice burst to tell.
+    missing: u32,
+    /// Frames that never arrived, not yet told with the frame after them ([`VoiceFrame::lost`]).
+    lost: u32,
+    /// Voice held until the superframe's ESS: of unknown encryption (joined with no MAC_PTT), or
     /// encrypted with no sync (joined late, or the last one lost). The ESS
     /// gives the next superframe's MI, and the LFSR run back the one this
     /// voice is under.
-    held: Vec<(Option<usize>, [u8; 49], u32)>,
+    held: Vec<Ambe>,
     end_s: f64,
     /// Who is talking (MAC_PTT, voice channel user messages), and what its
     /// messages said of the transmission. Named until the next transmission
@@ -118,6 +141,9 @@ impl Slot {
             burst_id: -1,
             ess_b: [None; 4],
             last_vb: None,
+            last_burst: None,
+            missing: 0,
+            lost: 0,
             held: Vec::new(),
             end_s: 0.0,
             talker: None,
@@ -137,6 +163,9 @@ impl Slot {
         self.end_s = t;
         self.ess_b = [None; 4];
         self.last_vb = None;
+        self.last_burst = None;
+        self.missing = 0;
+        self.lost = 0;
         self.held.clear();
         self.talker = None;
         self.flags = Flags::default();
@@ -158,10 +187,23 @@ impl Slot {
         t - lt > SUPERFRAME_GAP_S || (b <= last && last != 4)
     }
 
-    /// One AMBE frame (`f`: its frame of the superframe, if known):
+    /// A burst heard at `t`, at `pos` among the superframe's non-SACCH five: the voice
+    /// frames of those between it and the last one, which never arrived. (A 4V's four
+    /// each, where it isn't known yet which was the 2V.)
+    fn missed(&mut self, pos: usize, t: f64) -> u32 {
+        let Some((last, lt)) = self.last_burst.replace((pos, t)) else { return 0 };
+        let ahead = pos as i64 - last as i64;
+        let superframes = ((t - lt - ahead as f64 * BURST_S) / SUPERFRAME_S).round() as i64;
+        let was_2v = |k: i64| self.first4v.is_some_and(|f| (pos as i64 - k - f as i64).rem_euclid(5) == 4);
+        (1..5 * superframes + ahead).map(|k| if was_2v(k) { 2 } else { 4 }).sum()
+    }
+
+    /// One AMBE frame:
     /// decrypted when it must be and can be, then vocoded. Returns whether
     /// the vocoder took it for something other than voice.
-    fn voice(&mut self, c: usize, f: Option<usize>, mut bits: [u8; 49], mut errs: u32, out: &mut Vec<(usize, TrackerOut)>) -> bool {
+    fn voice(&mut self, c: usize, a: Ambe, out: &mut Vec<(usize, TrackerOut)>) -> bool {
+        let Ambe { f, mut bits, mut errs, lost, air } = a;
+        self.lost += lost;
         let mut erased = false;
         if self.crypt.voice.encrypted() {
             match (self.crypt.keystream(), f) {
@@ -179,7 +221,7 @@ impl Slot {
         let mut buf = [0f32; FRAME_SAMPLES];
         let kind = self.dec.ambe(&bits, errs, &mut buf);
         mbe::to_limited(&mut buf);
-        let frame = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs, erased, kind, tone: self.dec.tone_played(kind) };
+        let frame = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs, erased, kind, tone: self.dec.tone_played(kind), lost: Some(std::mem::take(&mut self.lost)), air: Some(air) };
         out.push((c, TrackerOut::Audio(buf.to_vec(), frame)));
         kind != Kind::Voice
     }
@@ -188,8 +230,8 @@ impl Slot {
     /// so it plays; else it is decrypted or muted as it can be).
     fn release_held(&mut self, c: usize, out: &mut Vec<(usize, TrackerOut)>) -> u64 {
         let mut bad = 0;
-        for (f, bits, errs) in std::mem::take(&mut self.held) {
-            bad += self.voice(c, f, bits, errs, out) as u64;
+        for a in std::mem::take(&mut self.held) {
+            bad += self.voice(c, a, out) as u64;
         }
         bad
     }
@@ -276,6 +318,8 @@ impl TdmaTracker {
             if super::voice::regranted(&mut s.granted, tg, s.active, &mut s.talker) {
                 let es = s.crypt.es.take();
                 s.set_es(es, &self.keys);
+                // (Another call's voice follows none of this one's.)
+                (s.last_burst, s.missing) = (None, 0);
             }
         }
     }
@@ -388,6 +432,11 @@ impl TdmaTracker {
             self.voice_burst(c, kind, &x, rel.as_deref(), p, t, out);
         } else if matches!(kind, BURST_SACCH_S | BURST_SACCH_U | BURST_FACCH_S | BURST_FACCH_U) {
             let sacch = matches!(kind, BURST_SACCH_S | BURST_SACCH_U);
+            // A FACCH among the voice was sent instead of it: nothing lost.
+            let s = &mut self.slots[c];
+            if !sacch && s.last_burst.is_some() {
+                s.missing += s.missed(p.sf_slot >> 1, t);
+            }
             if let Some(pdu) = bursts.iter().find_map(|(x, r)| decode_acch(x, *r, !sacch)) {
                 self.mac_pdus += 1;
                 self.mac(c, &pdu, sacch, p, t, out);
@@ -433,6 +482,11 @@ impl TdmaTracker {
             }
             self.bad_frames += s.release_held(c, out);
         }
+        let mut lost = std::mem::take(&mut s.missing) + s.missed(pos, t);
+        if skipped_2v {
+            // Its superframe doesn't go on from the last burst's: another transmission's.
+            lost = 0;
+        }
         s.last_vb = Some((s.burst_id, t));
         if s.burst_id < 4 {
             s.ess_b[s.burst_id as usize] = Some(read_ess_b(x, rel));
@@ -455,7 +509,8 @@ impl TdmaTracker {
         }
         let at: &[usize] = if kind == BURST_4V { &VCW_AT_4V } else { &VCW_AT_2V };
         for (j, &a) in at.iter().enumerate() {
-            let v = decode_vcw(&x[a..a + VCW_DIBITS], rel.map(|r| &r[2 * a..2 * (a + VCW_DIBITS)]));
+            let (d, r) = (&x[a..a + VCW_DIBITS], rel.map(|r| &r[2 * a..2 * (a + VCW_DIBITS)]));
+            let v = decode_vcw(d, r);
             self.frames += 1;
             // Its frame of the superframe (none where the count is off).
             let f = match kind {
@@ -466,10 +521,11 @@ impl TdmaTracker {
                 let note = air_frame(f, v.errs, 0, false, &s.crypt);
                 out.push((c, TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &v.bits, &note))));
             }
+            let a = Ambe { f, bits: v.bits, errs: v.errs, lost: std::mem::take(&mut lost), air: air_bits(d, r, &v) };
             if s.crypt.voice == Encryption::Unknown || (s.crypt.voice.encrypted() && s.crypt.keystream().is_none() && keys.is_some()) {
-                s.held.push((f, v.bits, v.errs));
+                s.held.push(a);
             } else {
-                self.bad_frames += s.voice(c, f, v.bits, v.errs, out) as u64;
+                self.bad_frames += s.voice(c, a, out) as u64;
             }
         }
         if kind == BURST_2V {
@@ -692,6 +748,64 @@ mod tests {
         let want: Vec<&[u8; 49]> = t.voice.iter().enumerate().filter(|(i, _)| !(34..36).contains(i)).map(|(_, v)| v).collect();
         assert_eq!(h.voice.len(), want.len());
         assert!(h.voice.iter().zip(want).all(|((b, e), v)| !e && b == v));
+    }
+
+    /// The voice that never arrived is told with the first frame after it: four frames a 4V burst, two a
+    /// 2V, after voice held for a sync or not. A burst sent as a FACCH instead of voice isn't lost.
+    #[test]
+    fn frames_that_never_arrived_are_counted() {
+        let cipher = (es(ALGID_AES_128, 0x4319), vec![3; 16]);
+        let lost = |tx: &Tx2, p: &[(Packet, f64)]| -> Vec<(usize, u32)> {
+            let mut t = TdmaTracker::new(1, tx.cipher.as_ref().map(|(e, k)| keyring(e.algid, e.keyid, k)));
+            t.set_key(SEED.0, SEED.1, SEED.2);
+            let voice = outs(&mut t, p).into_iter().filter_map(|o| if let TrackerOut::Audio(_, f) = o { Some(f) } else { None }).inspect(|f| {
+                // As received, its errors are the frame's.
+                let air = f.air.as_ref().expect("its bits as they came");
+                assert_eq!((air.bits.len(), air.errs.iter().map(|&e| e as u32).sum::<u32>()), (72, f.errs));
+            });
+            voice.map(|f| f.lost).enumerate().map(|(i, l)| (i, l.expect("P25 says"))).filter(|(_, l)| *l > 0).collect()
+        };
+        for cipher in [None, Some(cipher)] {
+            let t = tx(cipher, 5);
+            let without = |gone: std::ops::Range<usize>| -> Vec<(Packet, f64)> {
+                t.packets().into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, p)| p).collect()
+            };
+            assert_eq!(lost(&t, &t.packets()), []);
+            // (Bursts five a superframe, 18 frames.) A 4V; a 2V; a superframe and more.
+            assert_eq!(lost(&t, &without(6..7)), [(22, 4)]);
+            assert_eq!(lost(&t, &without(9..10)), [(34, 2)]);
+            assert_eq!(lost(&t, &without(6..12)), [(22, 22)]);
+            // In the first superframe, held for its ESS: still where it happened.
+            assert_eq!(lost(&t, &without(2..3)), [(8, 4)]);
+            // A FACCH in a burst's place; and one with the burst before it lost.
+            let mut p = t.packets();
+            p[7].0 = t.mac_packet(p[7].0.sf_slot, BURST_FACCH_S, &pdu(MAC_ACTIVE, 7, &[]), None);
+            assert_eq!(lost(&t, &p), []);
+            p.remove(6);
+            assert_eq!(lost(&t, &p), [(22, 4)]);
+        }
+    }
+
+    /// One transmission's end and the next one's start missed: what's between isn't lost voice when the
+    /// slot was granted for another talkgroup by then, or the next one's superframe is seen to begin elsewhere.
+    #[test]
+    fn quiet_between_transmissions_is_not_lost_voice() {
+        let tx = tx(None, 2);
+        let lost = |first: usize, regranted: bool| -> u32 {
+            let mut t = TdmaTracker::new(1, None);
+            t.set_key(SEED.0, SEED.1, SEED.2);
+            t.listen([Some(100), None]);
+            let mut o = outs(&mut t, &tx.packets());
+            if regranted {
+                t.listen([Some(200), None]);
+            }
+            let next: Vec<_> = tx.packets_from(first).into_iter().map(|(p, at)| (p, at + 3.0 * SUPERFRAME_S)).collect();
+            o.extend(outs(&mut t, &next));
+            o.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = o { f.lost } else { None }).sum()
+        };
+        assert_eq!(lost(0, false), 18, "nothing tells it from a fade");
+        assert_eq!(lost(0, true), 0, "another call's");
+        assert_eq!(lost(4, false), 0, "a 4V where the 2V would be");
     }
 
     /// A MAC PDU's octets: opcode, offset, then `rest`.

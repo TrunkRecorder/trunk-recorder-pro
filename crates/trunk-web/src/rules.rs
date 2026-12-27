@@ -386,6 +386,14 @@ pub fn monitored_kinds() -> String {
     serde_json::json!(Kind::ALL.into_iter().filter(|k| k.monitored()).collect::<Vec<_>>()).to_string()
 }
 
+/// Each kind of signal's kind of system, and whether it is a site's control channel
+/// ([`trunk_core::identify::Kind::system`]): JSON `{ kind: [system, control] | null }`.
+#[wasm_bindgen(js_name = signalSystems)]
+pub fn signal_systems() -> String {
+    use trunk_core::identify::Kind;
+    serde_json::Value::Object(Kind::ALL.into_iter().map(|k| (k.as_str().to_string(), serde_json::json!(k.system()))).collect()).to_string()
+}
+
 /// Whether a source of kind `from` (an [`trunk_core::trunk::OriginKind`]'s name) may name what is `named` already, by
 /// `was` (an `Origin`, JSON; "": not known): [`trunk_core::trunk::may_name`].
 #[wasm_bindgen(js_name = mayName)]
@@ -423,6 +431,24 @@ pub fn sites_listed(system: &str, heard: &str, listed: &str) -> String {
     serde_json::json!(trunk_app::sites::sites_listed(&serde_json::from_str(system).unwrap_or_default(), &heard.into_iter().collect(), &listed)).to_string()
 }
 
+/// Where a site heard belongs among `systems` (JSON), of kind `kind`: JSON `[system, site | null]` by place, or null: a
+/// system that isn't there ([`trunk_app::sites::home_of`]). `heard` as [`sites_listed`]'s; `site`: JSON `ListedSite`.
+#[wasm_bindgen(js_name = homeOf)]
+pub fn home_of(systems: &str, heard: &str, kind: &str, site: &str) -> String {
+    let heard: Vec<(trunk_core::trunk::SiteId, trunk_recorder_plugin::SiteIdentity)> = serde_json::from_str(heard).unwrap_or_default();
+    let systems: Vec<trunk_app::config::System> = serde_json::from_str(systems).unwrap_or_default();
+    let home = serde_json::from_value(kind.into()).ok().and_then(|kind| trunk_app::sites::home_of(&systems, &heard.into_iter().collect(), kind, &serde_json::from_str(site).unwrap_or_default()));
+    serde_json::json!(home).to_string()
+}
+
+/// What a system's (JSON) sites need filled in before it can be recorded, the first that does
+/// ([`trunk_app::config::Site::lacks`]).
+#[wasm_bindgen(js_name = systemLacks)]
+pub fn system_lacks(system: &str) -> Option<String> {
+    let sys: trunk_app::config::System = serde_json::from_str(system).ok()?;
+    sys.sites.iter().filter(|s| s.enabled).find_map(|s| s.lacks(&sys))
+}
+
 /// SmartNet's fixed band plan for a site on control channels `ccs` (Hz), rebanded or a splinter one:
 /// [`trunk_core::smartnet::plan::fixed_plan`].
 #[wasm_bindgen(js_name = smartnetFixedPlan)]
@@ -439,7 +465,7 @@ pub fn config_system_ids(json: &str) -> Option<String> {
     Some(serde_json::json!({ "systems": systems, "conventional": conventional, "next": c.next_system_id }).to_string())
 }
 
-/// Whose a frequency is, by config `json`: made once for a config, asked for each signal.
+/// Whose a frequency is, and where a channel goes, by config `json`: made once for a config, asked for each signal.
 #[wasm_bindgen]
 pub struct Owners(Config);
 
@@ -460,6 +486,26 @@ impl Owners {
     pub fn maybe_of(&self, reading: &str, heard: &str) -> Option<String> {
         let heard: Vec<(trunk_app::config::SystemId, Vec<trunk_recorder_plugin::SiteIdentity>)> = serde_json::from_str(heard).unwrap_or_default();
         self.0.maybe_of(&serde_json::from_str(reading).ok()?, &heard.into_iter().collect()).map(|s| s.short_name.clone())
+    }
+    /// The conventional system, by place, that `channels` (JSON) go in, not `from`; none: a new one ([`Config::channel_home`]).
+    #[wasm_bindgen(js_name = channelHome)]
+    pub fn channel_home(&self, channels: &str, from: Option<usize>) -> Option<usize> {
+        self.0.channel_home(&serde_json::from_str::<Vec<_>>(channels).unwrap_or_default(), from)
+    }
+    /// What of conventional system `k` the radios can't receive with the rest of it, Hz ([`Config::channels_missed`]).
+    #[wasm_bindgen(js_name = channelsMissed)]
+    pub fn channels_missed(&self, k: usize) -> Vec<f64> {
+        self.0.conventional.get(k).map(|v| self.0.channels_missed(v, &[])).unwrap_or_default()
+    }
+    /// Whether `channels` (JSON) fit in conventional system `k` ([`Config::channels_fit`]).
+    #[wasm_bindgen(js_name = channelsFit)]
+    pub fn channels_fit(&self, k: usize, channels: &str) -> bool {
+        k >= self.0.conventional.len() || self.0.channels_fit(k, &serde_json::from_str::<Vec<_>>(channels).unwrap_or_default())
+    }
+    /// Whether conventional system `k` can be recorded beside what else is on ([`Config::records_beside`]).
+    #[wasm_bindgen(js_name = recordsBeside)]
+    pub fn records_beside(&self, k: usize) -> bool {
+        k >= self.0.conventional.len() || self.0.records_beside(k)
     }
 }
 
@@ -650,12 +696,6 @@ fn access_json(a: Option<Access>) -> String {
         v["matchTalkgroup"] = t.into();
     }
     v.to_string()
-}
-
-/// Why a SmartNet band plan can't be used, or none.
-#[wasm_bindgen(js_name = bandplanProblem)]
-pub fn bandplan_problem(name: &str, base_hz: f64, spacing_hz: f64, offset: u16, high_hz: f64) -> Option<String> {
-    trunk_core::smartnet::Bandplan::from_config(name, base_hz, spacing_hz, offset, high_hz).err()
 }
 
 /// What's wrong with a signal (JSON, the config's `signals` entry), or none.

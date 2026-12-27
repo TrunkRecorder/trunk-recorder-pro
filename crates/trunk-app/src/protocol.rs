@@ -1173,6 +1173,9 @@ pub enum Command {
     /// stay open. On: it starts again when it's part of this recording (else at the next Start:
     /// the restart banner says so).
     SetSystemEnabled { system: trunk_core::trunk::SystemId, enabled: bool },
+    /// System `system`'s share with the directory failed (`status.systems[].share.state` `error`): try it
+    /// again now, not when its wait is over. One that isn't failing isn't sent sooner.
+    ShareNow { system: trunk_core::trunk::SystemId },
     /// Release the run's source numbered `source` while recording: its radio is closed (to swap or look at
     /// it) and the other sources record on. Not saved: Stop or the next Start takes it back.
     ReleaseRadio { source: trunk_core::trunk::SourceId },

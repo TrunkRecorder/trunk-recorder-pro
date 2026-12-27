@@ -40,6 +40,9 @@ pub mod format {
     /// The WAV file as well as the M4A: with an .m4a made, the WAV is
     /// otherwise written only when it's kept.
     pub const WAV: &str = "wav";
+    /// Not audio: the vocoder frames a digital call's WAV was made from, as a
+    /// file of their own ([`CallFiles::frames`](super::CallFiles::frames)).
+    pub const FRAMES: &str = "frames";
 }
 
 /// Who a plugin is and what it wants — printed by `plugin --describe`.
@@ -57,8 +60,9 @@ pub struct Manifest {
     pub api: u32,
     /// Topics ([`Topic`]) to receive. Nothing else is sent — or even built. In JSON their names (`call.concluded`, `tap.voice.air`, …).
     pub subscribe: Vec<Topic>,
-    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`. The recorder
-    /// encodes each call once for every plugin that asks, when it can.
+    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`, its vocoder
+    /// frames among them. The recorder makes each once a call for every plugin that asks,
+    /// when it can.
     pub audio_formats: Vec<String>,
     /// JSON Schema of the plugin's settings (an object), for the settings form.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -289,6 +293,11 @@ impl Default for CopyInfo {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
+    /// What this recorder is called: the name its user gave it (Setup's **Recorder name**), else
+    /// its computer's. For telling a service which recorder this is ("Shack"). Empty from a
+    /// recorder older than 0.8.5, and from `trunk-pro plugin run`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub recorder: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -412,6 +421,10 @@ pub struct CallCopy {
     pub frames: u64,
     pub bad_frames: u64,
     pub error_count: u64,
+    /// Frames that were sent and never arrived (a fade), so are in neither the audio nor `frames`
+    /// ([`VoiceFrame::lost`]). None: not known (analog; a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     /// Levels while it was heard, dB (null: not measured).
     #[serde(serialize_with = "tenth_or_null")]
     pub signal: Option<f64>,
@@ -572,6 +585,10 @@ pub struct CallFiles {
     /// When the plugin asked for M4A and the recorder could encode it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub m4a: Option<PathBuf>,
+    /// The vocoder frames the WAV was made from, a [`CallFrame`] a line, when a plugin asked
+    /// for them ([`format::FRAMES`]) and the call has them (an analog one has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<PathBuf>,
 }
 
 /// A call's JSON, in Trunk Recorder's format: the `.json` file beside its
@@ -695,6 +712,10 @@ pub struct CallRecord {
     /// (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub voice_mode: String,
+    /// What made its audio of its vocoder frames: `fixed` or `enhanced`, or `mbelib` (this recorder's
+    /// addition). IMBE follows the user's setting, AMBE+2 is `enhanced`; empty for TETRA and analog.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vocoder: String,
     pub short_name: String,
     /// Its system's id ([`SystemInfo::id`]; this recorder's addition): the
     /// same across renames and runs, unlike `short_name` and `system`. 0: not known.
@@ -721,6 +742,11 @@ pub struct CallRecord {
     /// Voice frame errors over the call, in stretches of its audio.
     #[serde(rename = "errorList")]
     pub error_list: Vec<ErrorInterval>,
+    /// Voice frames that were sent and never arrived (a fade), so are in neither its audio nor its
+    /// `errorList`'s `frames`: the sum of its intervals' (this recorder's). None: not known (analog;
+    /// a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     #[serde(rename = "srcList")]
     pub src_list: Vec<SrcEntry>,
     /// In-band tones sent in its voice (DTMF, KNOX, call progress, single
@@ -783,6 +809,7 @@ impl Default for CallRecord {
             audio_type: "digital".into(),
             system_type: String::new(),
             voice_mode: String::new(),
+            vocoder: String::new(),
             short_name: String::new(),
             site: String::new(),
             system_id: 0,
@@ -791,6 +818,7 @@ impl Default for CallRecord {
             patched_talkgroups: Vec::new(),
             freq_list: Vec::new(),
             error_list: Vec::new(),
+            lost_frames: None,
             src_list: Vec::new(),
             tones: Vec::new(),
             tone_patterns: Vec::new(),
@@ -857,6 +885,9 @@ pub struct ErrorInterval {
     /// Frames too damaged to use.
     pub bad_frames: u64,
     pub max_frame_errors: u64,
+    /// Frames that never arrived, just before one of its own. None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
 }
 
 /// A radio heard on the call.
@@ -1233,6 +1264,75 @@ pub struct VoiceFrame {
     /// frame's, or the one a damaged frame repeated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<(u8, u8)>,
+    /// Frames sent just before this one, in its transmission, that never arrived and aren't in the
+    /// audio (0: none are known to be missing). None: not known (a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
+    /// The frame as it came off the air. In a call's frames file; the `voice` topic leaves it out.
+    /// None: not kept (TETRA's, and one whose voice never came).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air: Option<AirBits>,
+}
+
+/// A vocoder frame's bits as they were received: before error correction, and still encrypted if they were
+/// sent so. Its codewords one after another, deinterleaved, each its highest bit first, with the
+/// vocoder's whitening still on:
+///
+/// - P25 Phase 1: four of 23 (Golay), three of 15 (Hamming), 7 uncoded: 144.
+/// - AMBE+2: 24 and 23 (Golay), 11 and 14 uncoded: 72.
+/// - ProVoice: 19, 24, 23, 23 (Golay), 15, 15 (Hamming), 23 uncoded: 142.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "AirJson", into = "AirJson")]
+pub struct AirBits {
+    /// 0 / 1.
+    pub bits: Vec<u8>,
+    /// How sure the receiver was of each bit, 0–15: 8 is the frame's mean ([`Self::level`]), 0 nothing heard,
+    /// 15 nearly twice the mean or more.
+    pub conf: Vec<u8>,
+    /// The mean of its bits' reliabilities, in the receiver's own units: only frames of one call compare.
+    pub level: f32,
+    /// Bit errors corrected in each coded word, in order (4: more than its code corrects). They add up to
+    /// the frame's `errs`.
+    pub errs: Vec<u8>,
+}
+
+impl AirBits {
+    /// `bits` (0 / 1), with each one's reliability (≥ 0) and the errors corrected in each word.
+    pub fn new(bits: Vec<u8>, rel: &[f32], errs: Vec<u8>) -> AirBits {
+        let level = rel.iter().sum::<f32>() / rel.len().max(1) as f32;
+        let scale = if level > 0.0 { 8.0 / level } else { 0.0 };
+        AirBits { bits, conf: rel.iter().map(|r| (r * scale).round().clamp(0.0, 15.0) as u8).collect(), level, errs }
+    }
+}
+
+/// [`AirBits`] as JSON has it: its bits as hex ([`bits_hex`]), a hex digit of confidence for each.
+#[derive(Serialize, Deserialize)]
+struct AirJson {
+    bits: String,
+    #[serde(default)]
+    conf: String,
+    #[serde(default)]
+    level: f32,
+    #[serde(default)]
+    errs: Vec<u8>,
+}
+
+impl From<AirBits> for AirJson {
+    fn from(a: AirBits) -> AirJson {
+        let conf = a.conf.iter().map(|&c| char::from_digit(c.min(15) as u32, 16).unwrap()).collect();
+        // (Four figures are plenty, and an f32's own would be nine.)
+        AirJson { bits: bits_hex(&a.bits), conf, level: (a.level * 1e4).round() / 1e4, errs: a.errs }
+    }
+}
+
+impl From<AirJson> for AirBits {
+    fn from(a: AirJson) -> AirBits {
+        let conf: Vec<u8> = a.conf.chars().filter_map(|c| c.to_digit(16)).map(|d| d as u8).collect();
+        // (The confidences say how many bits there are: the hex is padded to a whole byte.)
+        let mut bits = hex_bits(&a.bits, a.bits.len() * 4).unwrap_or_default();
+        bits.truncate(if conf.is_empty() { bits.len() } else { conf.len() });
+        AirBits { bits, conf, level: a.level, errs: a.errs }
+    }
 }
 
 impl VoiceFrame {
@@ -1245,13 +1345,46 @@ impl VoiceFrame {
     /// Frames as JSON lines: one a line, in order (frame k
     /// covers the call's audio from k × 20 ms; ACELP k × 30 ms).
     pub fn to_jsonl(frames: &[VoiceFrame]) -> String {
-        frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+        to_jsonl(frames)
     }
 
     /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
     pub fn from_jsonl(text: &str) -> Result<Vec<VoiceFrame>, String> {
-        text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
+        from_jsonl(text)
     }
+}
+
+/// A line of a call's frames file ([`CallFiles::frames`]): a [`VoiceFrame`], where it is in the
+/// call's audio and who was talking. The file has one for every frame of the saved audio, in
+/// order and with no gaps: what was left out of the WAV is left out of it too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallFrame {
+    /// Where its audio starts in the call's WAV, ms. It lasts [`Codec::samples`] at 8 kHz.
+    pub pos_ms: u64,
+    /// Who was talking, as the call's `srcList` places its radios in the audio (0: not known).
+    pub unit: u32,
+    #[serde(flatten)]
+    pub frame: VoiceFrame,
+}
+
+impl CallFrame {
+    /// A frames file's contents.
+    pub fn to_jsonl(frames: &[CallFrame]) -> String {
+        to_jsonl(frames)
+    }
+
+    /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
+    pub fn from_jsonl(text: &str) -> Result<Vec<CallFrame>, String> {
+        from_jsonl(text)
+    }
+}
+
+fn to_jsonl<T: Serialize>(frames: &[T]) -> String {
+    frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+}
+
+fn from_jsonl<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
 }
 
 fn serialize_bits<S: serde::Serializer>(bits: &[u8], s: S) -> Result<S::Ok, S::Error> {
@@ -1272,13 +1405,17 @@ struct FrameJson {
     kind: FrameKind,
     #[serde(default)]
     tone: Option<(u8, u8)>,
+    #[serde(default)]
+    lost: Option<u32>,
+    #[serde(default)]
+    air: Option<AirBits>,
 }
 
 impl TryFrom<FrameJson> for VoiceFrame {
     type Error = String;
     fn try_from(f: FrameJson) -> Result<Self, String> {
         let bits = hex_bits(&f.bits, f.codec.bits()).ok_or_else(|| format!("bits {:?} aren't {} bits of hex", f.bits, f.codec.bits()))?;
-        Ok(VoiceFrame { codec: f.codec, bits, e0: f.e0, errs: f.errs, erased: f.erased, kind: f.kind, tone: f.tone })
+        Ok(VoiceFrame { codec: f.codec, bits, e0: f.e0, errs: f.errs, erased: f.erased, kind: f.kind, tone: f.tone, lost: f.lost, air: f.air })
     }
 }
 
@@ -2003,6 +2140,15 @@ pub mod base64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_recorders_name_is_sent_when_there_is_one() {
+        let host = HostInfo { name: "trunk-pro".into(), version: "0.8.5".into(), recorder: "Shack".into() };
+        assert_eq!(serde_json::to_value(&host).unwrap(), serde_json::json!({ "name": "trunk-pro", "version": "0.8.5", "recorder": "Shack" }));
+        let old: HostInfo = serde_json::from_str(r#"{"name":"trunk-pro","version":"0.8.4"}"#).unwrap();
+        assert_eq!(old.recorder, "", "an older recorder says none");
+        assert!(!serde_json::to_string(&old).unwrap().contains("recorder"));
+    }
+
     /// A tone pattern's kind is one named set, spelled as the call JSON always had it; a kind a newer
     /// recorder has reads as `Other`, and the event with it still reads.
     #[test]
@@ -2070,7 +2216,7 @@ mod tests {
         let HostMessage::CallEnd(c) = read(end) else { panic!("call.end") };
         assert_eq!((c.reason, c.talkgroup), (None, 101));
 
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let mut voice = to_value(HostMessage::Voice(VoiceChunk { call_id: 4, system: 0, system_id: 3, short_name: "sys1".into(), talkgroup: 101, unit: 7, unit_name: String::new(), decrypted: false, frames: vec![frame] })).unwrap();
         voice["frames"][0]["kind"] = "comfort".into();
         let HostMessage::Voice(v) = read(voice) else { panic!("voice") };
@@ -2150,6 +2296,38 @@ mod tests {
         assert_eq!(base64::encode(b"hello"), "aGVsbG8=");
     }
 
+    /// A frames file's line is a voice frame with its place and talker; the file is told of only when
+    /// there is one, and what an older recorder sends still reads.
+    #[test]
+    fn a_calls_frames_file() {
+        let voice = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
+        let tone = VoiceFrame { codec: Codec::Ambe, bits: vec![1; 49], e0: 0, errs: 0, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)), lost: Some(9), air: None };
+        let frames = [CallFrame { pos_ms: 0, unit: 0, frame: voice.clone() }, CallFrame { pos_ms: 20, unit: 1116707, frame: tone.clone() }];
+        let text = CallFrame::to_jsonl(&frames);
+        assert_eq!(text.lines().next(), Some(r#"{"pos_ms":0,"unit":0,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}"#));
+        assert!(text.lines().nth(1).unwrap().ends_with(r#","tone":[5,20],"lost":9}"#));
+        assert_eq!(CallFrame::from_jsonl(&text), Ok(frames.to_vec()));
+        assert_eq!(VoiceFrame::from_jsonl(&text), Ok(vec![voice, tone]), "read as bare frames too");
+        assert!(CallFrame::from_jsonl("{}\n").unwrap_err().starts_with("line 1"));
+        // As it came off the air: its bits, how sure each was, and each word's errors.
+        let air = AirBits::new((0..142).map(|i| (i % 3 == 0) as u8).collect(), &(0..142).map(|i| if i < 2 { 0.0 } else { 0.5 * (i % 4) as f32 }).collect::<Vec<_>>(), vec![0, 3, 0, 0, 1, 0]);
+        assert_eq!((air.conf[..8].to_vec(), air.conf.len()), (vec![0, 0, 11, 15, 0, 5, 11, 15], 142));
+        let f = VoiceFrame { air: Some(air.clone()), ..frames[0].frame.clone() };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!((v["air"]["bits"].as_str().unwrap().len(), v["air"]["conf"].as_str().unwrap().len(), &v["air"]["errs"]), (36, 142, &serde_json::json!([0, 3, 0, 0, 1, 0])));
+        let back: VoiceFrame = serde_json::from_value(v).unwrap();
+        let back = back.air.unwrap();
+        assert_eq!((back.bits, back.conf, back.errs), (air.bits, air.conf, air.errs));
+        assert!((back.level - air.level).abs() < 1e-4);
+        let none = AirBits::new(vec![1; 72], &[0.0; 72], vec![0, 0]);
+        assert_eq!((none.level, none.conf), (0.0, vec![0; 72]), "nothing heard");
+        let old = r#"{"json":"/c/a.json","wav":"/c/a.wav"}"#;
+        let files: CallFiles = serde_json::from_str(old).unwrap();
+        assert_eq!((files.frames.as_ref(), serde_json::to_string(&files).unwrap().as_str()), (None, old));
+        let files = CallFiles { frames: Some("/c/a.frames.jsonl".into()), ..files };
+        assert!(serde_json::to_string(&files).unwrap().ends_with(r#","frames":"/c/a.frames.jsonl"}"#));
+    }
+
     #[test]
     fn unknown_types_and_fields_are_ignored() {
         let m: HostMessage = serde_json::from_str(r#"{"type":"from.the.future","x":1}"#).unwrap();
@@ -2182,8 +2360,8 @@ mod tests {
 
     #[test]
     fn voice_frames_go_as_json_and_come_back() {
-        let ambe = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 3 == 0) as u8).collect(), e0: 0, errs: 2, erased: false, kind: FrameKind::Repeat, tone: None };
-        let imbe = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None };
+        let ambe = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 3 == 0) as u8).collect(), e0: 0, errs: 2, erased: false, kind: FrameKind::Repeat, tone: None, lost: None, air: None };
+        let imbe = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let chunk = VoiceChunk { call_id: 7, talkgroup: 101, unit: 1234, frames: vec![ambe.clone(), imbe.clone()], ..Default::default() };
         let line = serde_json::to_string(&HostMessage::Voice(chunk.clone())).unwrap();
         assert!(line.contains(r#""type":"voice""#) && line.contains(r#""codec":"ambe","bits":"#) && line.contains(r#""kind":"repeat""#) && !line.contains("tone"), "{line}");
@@ -2207,7 +2385,7 @@ mod tests {
             assert_eq!((serde_json::to_value(c).unwrap(), serde_json::from_value::<Codec>(serde_json::json!(c.key())).unwrap()), (c.key().into(), c));
         }
         assert_eq!(Codec::ALL.map(|c| (c.bits(), c.samples())), [(88, 160), (49, 160), (137, 240)]);
-        let acelp = VoiceFrame { codec: Codec::Acelp, bits: (0..137).map(|i| (i % 7 == 2) as u8).collect(), e0: 0, errs: 4, erased: false, kind: FrameKind::Voice, tone: None };
+        let acelp = VoiceFrame { codec: Codec::Acelp, bits: (0..137).map(|i| (i % 7 == 2) as u8).collect(), e0: 0, errs: 4, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let line = serde_json::to_string(&HostMessage::Voice(VoiceChunk { call_id: 9, frames: vec![acelp.clone()], ..Default::default() })).unwrap();
         assert!(line.contains(r#""codec":"acelp","bits":"#), "{line}");
         let HostMessage::Voice(back) = serde_json::from_str(&line).unwrap() else { panic!("{line}") };

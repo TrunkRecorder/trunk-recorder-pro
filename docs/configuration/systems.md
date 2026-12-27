@@ -70,7 +70,7 @@ pattern it doesn't know, a page without its two tones). See [Signals](../guides/
 | `tonesHz` | `[]` | array | Its tones, Hz, in order (two-tone: A then B) |
 | `digits` | `""` | string | Digit strings: the digits. Morse: the text (`WRV713`, either case) |
 | `knox` | `false` | bool | Digit strings: sent as KNOX tones (DTMF otherwise) |
-| `lengthsS` | `[]` | array | Each tone's length, seconds: what ▶ plays (not matched on) |
+| `lengthsS` | `[]` | array | Each tone's length, seconds: what ▶ plays (not matched on; a `long` signal also counts a `beep` of 0.85 s or more) |
 | `extraTolerancePct` | `0` | number | How much further than usual a heard tone may be from `tonesHz`, % of the tone. Usually it's within 1.5 % when found in the audio (P25 Phase 1, analog), and within 15.7 Hz + 0.5 % when a P25 Phase 2 tone frame names it (they name tones on a 31.25 Hz grid); this adds to both |
 | `talkgroups` | `[]` | array | Talkgroups it's sent on: numbers, ranges (`1000-1099`) and patterns (`507*`). Empty: any |
 
@@ -127,6 +127,8 @@ the file waits for one.
 What it sends is what the radio heard of the system, and the names in your config:
 - each site that's decoded: its identity, control channels, modulation, band plan, and the neighbours it
   announces;
+- a DMR site's colour code, and which frequency each of a DMR or NXDN site's channel numbers is: those learned
+  from the air, and those in its `lcnTableHz`;
 - the voice channels granted there, with how many grants, and of those how many no source here covered
   (out of band);
 - the talkgroups granted: their numbers, how many grants, at which sites, whether encrypted;
@@ -253,7 +255,7 @@ A site you record has its own `name`. **Add** on a neighbour gives the new site 
 | `nameOrigin` | | | object | Where its `name` came from: `kind` (`edited`: typed in Setup; `directory`; `radioReference`; `file`: a sites file; `trunkRecorder`: a Trunk Recorder config), `name` (which directory, file or RadioReference system) and `at` (Unix seconds). Kept by the recorder and Setup. A source renames only the sites it named: one you typed, or with no `nameOrigin`, is yours. If you change `name` in the file, take `nameOrigin` out |
 | `controlChannelsHz` | | `[]` | array of numbers | P25 and SmartNet: the control channel and its alternates, Hz. The recorder hunts through them, moving on when one goes quiet for 5 s. DMR and NXDN: every frequency listed is watched at once (NXDN Type-D: the repeaters) |
 | `expect` | | `{}` | object | Site lock: only follow a control channel with this identity. See [Site lock](#site-lock-expect) |
-| `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what Find my system heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |
+| `voiceChannelsHz` | | `[]` | array of numbers | Voice channels: what the scan heard, or ones you list (Setup's **Voice channels**). Used only to place Auto sources so they cover them too (with a DMR or NXDN site's `lcnTableHz`); nothing listens to one until a grant names it |
 
 The protocol keys below are a site's too, except `defaultMode` (SmartNet) and `nxdnType` (NXDN),
 which are the system's.
@@ -277,7 +279,7 @@ P25 Phase 2 voice needs no setting: a Phase 2 grant is followed as Phase 2.
 | `bandplanHighHz` | with `400_custom` | | number | Top of the band, Hz. Must be above `bandplanBaseHz` |
 | `defaultMode` | | `"digital"` | string | `"analog"`: a talkgroup never seen granted before is recorded as analog FM. `"digital"` (or `""`): as P25 digital. Any other value is refused |
 
-Find my system fills in the four `400_custom` numbers for SmartNet OBT systems.
+The scan fills in the four `400_custom` numbers for SmartNet OBT systems.
 
 ## DMR
 
@@ -311,7 +313,7 @@ in the store.
 ## EDACS
 
 EDACS Standard, Networked and Extended Addressing (EA) sites (GE / Ericsson / Harris), with analog FM
-and ProVoice voice. EA is new and hasn't been tried on a live site yet.
+and ProVoice voice. EA is new, and tested on a recording of one real site so far.
 
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|

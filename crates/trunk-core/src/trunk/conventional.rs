@@ -668,6 +668,8 @@ struct Heard {
     row: Option<usize>,
     /// The transmission's terminator came ([`TrackerOut::Ended`]).
     ended: bool,
+    /// Voice frames that were filler ([`TrackerOut::Filler`]): how many, and how many `frames` had come when told.
+    filler: Vec<(usize, usize)>,
 }
 
 impl Heard {
@@ -1399,6 +1401,7 @@ impl Conventional {
                 TrackerOut::Position(p) => h.positions.push(p),
                 TrackerOut::WrongKey(c) => out.push(ConvOut::WrongKey(ch.system as u16, c)),
                 TrackerOut::Ended => h.ended = true,
+                TrackerOut::Filler(n) => h.filler.push((n, h.frames.len())),
                 // (A conventional channel has no grants: the air's talkgroup is its own.)
                 TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
                 TrackerOut::BaseStationId(call_sign) => out.push(ConvOut::Event(Event::CallSign { system: ch.system as u16, freq_hz: ch.freq_hz.round() as u64, call_sign })),
@@ -1546,7 +1549,14 @@ impl Conventional {
     #[allow(clippy::too_many_arguments)]
     fn slot_call(ch: &mut Chan, slot: usize, h: Heard, now_s: f64, num: u32, ids: &CallIds, rules: &CallRules, out: &mut Vec<ConvOut>) {
         let ended = h.ended;
+        // (As the frames after it are counted back from.)
+        let filler: Vec<(usize, usize)> = h.filler.iter().map(|&(n, at)| (n, h.frames.len() - at)).collect();
         Self::slot_heard(ch, slot, h, now_s, num, ids, rules, out);
+        if let Some(l) = ch.open.as_mut().and_then(|o| o.live[slot].as_mut()) {
+            for (n, after) in filler {
+                l.rec.frames.filler(n, after);
+            }
+        }
         // Conversation mode off: the transmission's terminator ends its call
         // now, not on the call timeout (the next one's audio begins its own).
         let Some(o) = ch.open.as_mut().filter(|_| ended && !rules.calls.conversation) else { return };
@@ -1583,6 +1593,7 @@ impl Conventional {
         let fm = mode == ConvMode::Fm;
         let o = ch.open.as_mut().unwrap();
         let spec = o.decoding.inband(fm, fm);
+        let keep_frames = o.decoding.keep_frames;
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
         let row = &ch.rows[r];
@@ -1617,7 +1628,7 @@ impl Conventional {
                 };
                 let next = carry_on.filter(|_| !(new_tg || new_row)).map(|(talking, how)| {
                     let call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
-                    Live { rec: Recorded::new(spec), call, row: l.row }
+                    Live { rec: Recorded::new(spec).keeping_frames(keep_frames), call, row: l.row }
                 });
                 Open::judged(&mut o.judged, Self::end(l, why, on, tune, out));
                 if let Some(n) = next {
@@ -1657,7 +1668,7 @@ impl Conventional {
             // Recorded as a trunked call is: not an ignored talkgroup, nor (asked so) an unknown or encrypted one.
             CallManager::admit(&mut call, rules.calls, rules.policy, &mut Channel);
             out.push(ConvOut::Call(CallEvent::Start(call.clone())));
-            o.live[slot] = Some(Live { call, rec: Recorded::new(spec), row: r });
+            o.live[slot] = Some(Live { call, rec: Recorded::new(spec).keeping_frames(keep_frames), row: r });
         }
         let l = o.live[slot].as_mut().unwrap();
         l.call.last_update_s = now_s;

@@ -6,7 +6,7 @@
 import { useMemo, useState } from "react";
 import { downloadText, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
 import { Card, Choice, Figs, Light } from "../charts.tsx";
-import { ago, clockAt, csvLine, dur, ms } from "../fmt.ts";
+import { ago, clockAt, csvFile, dur, isoAt, ms } from "../fmt.ts";
 import type { Config, MonitorEvent, Problem, ProblemEvent } from "../protocol.ts";
 import { parseLabel } from "../rules.ts";
 import { copyTitle } from "../pluginSettings.ts";
@@ -247,14 +247,13 @@ type Show = "all" | "problems";
 /** The pages events are about, in the navigation's order. */
 const PAGES: View[] = ["radio", "decode", "rf", "plugins", "platform"];
 
-const iso = (t: number) => new Date(t * 1000).toISOString();
-
 /** The rows as CSV: one line each, its start, end, level, page, system, words, seconds it lasted and times it started. */
 export function eventsCsv(rows: EventRow[]): string {
   const c = snapshot().config;
-  const head = csvLine(["start", "end", "level", "page", "system", "event", "lasted_s", "times"]);
-  const lines = rows.map((r) => csvLine([iso(since(r)), r.end ? iso(r.end.t) : "", r.e.level, VIEW_LABEL[eventAt(r.e)[0]], eventSystem(c, r.e) ?? "", eventText(r.e), r.end ? Math.round(r.end.t - since(r)) : "", started(r)?.episode !== undefined ? times(r) : ""]));
-  return [head, ...lines].join("\n") + "\n";
+  return csvFile(
+    ["start", "end", "level", "page", "system", "event", "lasted_s", "times"],
+    rows.map((r) => [isoAt(since(r)), r.end ? isoAt(r.end.t) : "", r.e.level, VIEW_LABEL[eventAt(r.e)[0]], eventSystem(c, r.e) ?? "", eventText(r.e), r.end ? Math.round(r.end.t - since(r)) : "", started(r)?.episode !== undefined ? times(r) : ""]),
+  );
 }
 
 /** Every event the recorder keeps (in memory: since it started), filtered by kind, system and words; saved as CSV. */

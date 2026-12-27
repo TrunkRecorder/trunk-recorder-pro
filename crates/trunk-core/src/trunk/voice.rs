@@ -197,6 +197,10 @@ pub enum TrackerOut {
     /// User): the site gave it to that talkgroup, by a grant not heard
     /// ([`reassigned`]).
     Talkgroup(u32),
+    /// The last so many vocoder frames put out were no voice: what filled the end of the last voice block after
+    /// the radio unkeyed, told by the terminator right after it, just before [`TrackerOut::Ended`]
+    /// ([`super::frames::CallFrames::filler`]).
+    Filler(usize),
     /// The transmission's terminator, after its voice (P25 Phase 1 TDU /
     /// TDULC; Phase 2 MAC_END_PTT, or hangtime or idle in its place; DMR its
     /// terminator's link control; NXDN TX_REL, DISC or Type-D's "go to
@@ -237,6 +241,7 @@ impl TrackerOut {
             | TrackerOut::Position(_)
             | TrackerOut::BaseStationId(_)
             | TrackerOut::Talkgroup(_)
+            | TrackerOut::Filler(_)
             | TrackerOut::Ended => Evidence::Checked,
         }
     }
@@ -523,6 +528,8 @@ pub struct Decoding {
     pub keys: Option<Arc<Keyring>>,
     /// Its signal taps.
     pub taps: TapSet,
+    /// Its calls keep their vocoder frames ([`super::frames::CallFrames::keeping`]).
+    pub keep_frames: bool,
     /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
     /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
     pub tone_steady_db: f32,
@@ -1576,7 +1583,7 @@ mod auto_tests {
         fn push(&mut self, _: &[Complex32], out: &mut Vec<VoiceOut>) {
             self.pushes += 1;
             if self.pushes == 1 {
-                let frame = VoiceFrame { codec: Codec::Imbe, bits: Vec::new(), e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+                let frame = VoiceFrame { codec: Codec::Imbe, bits: Vec::new(), e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
                 out.extend((0..self.frames).map(|_| VoiceOut { slot: 0, out: TrackerOut::Audio(Vec::new(), frame.clone()) }));
                 out.extend((0..self.checked).map(|_| VoiceOut { slot: 0, out: TrackerOut::Cipher(CipherId { algid: 0x80, keyid: 1 }) }));
                 self.air = Some((10.0, 10.18));

@@ -776,14 +776,19 @@ pub fn control_frame(g: &Group, duid: u8) -> ControlFrame {
 /// Per codeword, the candidate the soft decoder overrode least (cost per
 /// unit of reliability), among the group's LDUs.
 pub fn best_imbe(g: &Group) -> [ImbeParams; 9] {
-    let mut best = [ImbeParams::default(); 9];
+    best_imbe_of(g).map(|(p, _)| p)
+}
+
+/// [`best_imbe`], each with which of the group it is from (as it was received: [`ldu_codeword`](super::voice::ldu_codeword)).
+pub fn best_imbe_of(g: &Group) -> [(ImbeParams, usize); 9] {
+    let mut best = [(ImbeParams::default(), 0); 9];
     let mut score = [f32::INFINITY; 9];
-    for f in g.iter().filter(|f| f.nid.duid == LDU1 || f.nid.duid == LDU2) {
+    for (i, f) in g.iter().enumerate().filter(|(_, f)| f.nid.duid == LDU1 || f.nid.duid == LDU2) {
         for (k, p) in ldu_imbe(f, true).into_iter().enumerate() {
             let s = imbe_score(&p);
             if s < score[k] {
                 score[k] = s;
-                best[k] = p;
+                best[k] = (p, i);
             }
         }
     }

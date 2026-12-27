@@ -397,11 +397,13 @@ export interface RadioReferenceStatus {
   updates: Record<string, RadioReferenceUpdated>;
 }
 
-/** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error. */
+/** A shared system's sharing: no FCC call sign yet (not shared until it has one), waiting (to decode it a while first), shared (when last), or its last error, until a share is taken. */
 export interface ShareStatus {
   state: "needsCallSign" | "waiting" | "shared" | "error";
   lastShared: number | null;
   error: string | null;
+  /** When a share that failed is tried again by itself, Unix s (`shareNow`: at once); null while it's being tried, and when none failed. */
+  retryS?: number | null;
 }
 
 /** A kind of system, as the recorder names it (`SystemKind`; the server's tests check the list; "other": one a newer version names). */
@@ -1451,6 +1453,9 @@ export interface VoiceFrame {
   kind: "voice" | "repeat" | "muted" | "erasure" | "tone";
   /** AMBE+2: the tone played for it, [ID, level]. */
   tone?: [number, number];
+  /** Frames sent just before this one that never arrived, so are in neither the audio nor the frames
+   *  (0: none are known to be missing). Absent: not known. */
+  lost?: number;
 }
 
 /** A digital call's live voice as vocoder frames: the `voice` plugin topic's chunk, as it is. */
@@ -1580,6 +1585,8 @@ export interface CallRecord {
   system_type?: SystemKindName;
   /** What its voice was: a conventional row's mode, or a trunked grant's (absent in calls saved before). */
   voice_mode?: VoiceModeName;
+  /** What made its audio of its voice frames (absent: analog, TETRA, no frames, and calls saved before). */
+  vocoder?: "fixed" | "enhanced" | "mbelib";
   /** Conventional analog: the tone it was matched on ("ctcss" / "dcs"), "search" (identified, not required), else "off". */
   tone_mode: "ctcss" | "dcs" | "search" | "off";
   /** The tone heard ("151.4 Hz", "D023N"), or "". */
@@ -1598,7 +1605,9 @@ export interface CallRecord {
   /** The frequencies it was on (one here): `time` Unix s, `pos` / `len` s into the audio. */
   freqList: { freq: number; time: number; pos: number; len: number; error_count: number; spike_count: number }[];
   /** Voice-frame errors over the call (digital), by interval: `pos` / `len` s into the audio. */
-  errorList: { pos: number; len: number; frames: number; error_count: number; bad_frames: number; max_frame_errors: number }[];
+  errorList: { pos: number; len: number; frames: number; error_count: number; bad_frames: number; max_frame_errors: number; lost_frames?: number }[];
+  /** Voice frames sent that never arrived (a fade), so in neither the audio nor `errorList`'s `frames`: its intervals' `lost_frames` together. 0: none known to be missing; absent: not known (analog, or a call saved before it was told). */
+  lost_frames?: number;
   /**
    * The radios that talked: `time` Unix s, `pos` s into the audio. `tag`: the unit's name (the unit names
    * file or the alias heard, by the system's mode); `tag_ota`: the alias heard. `lat`, `lon`: where the radio said it was (GPS, decimal degrees), when it did.
@@ -1647,6 +1656,8 @@ export interface CallCopy {
   frames: number;
   bad_frames: number;
   error_count: number;
+  /** Voice frames this copy missed (as the record's `lost_frames`). */
+  lost_frames?: number;
   /** dB while heard (null: not measured). */
   signal: number | null;
   snr: number | null;
@@ -1902,6 +1913,8 @@ export interface SurveyLookFor {
   sites: { label: string; freqsHz: number[]; expect: SiteIdentity; colorCode?: number }[];
   type?: System["type"];
   listenS?: number;
+  /** Any one frequency will do (licensed ones: which is the control channel isn't known): once a control channel is heard on one, those scanned with it aren't listened to for all of `listenS`. */
+  untilFound?: boolean;
 }
 
 export interface SurveyMonitor {
@@ -2039,6 +2052,8 @@ export interface PluginSchema {
   "x-fixed"?: boolean;
   /** A read-only web address: its open button's label ("Open" when not given). */
   "x-open"?: string;
+  /** A read-only value shown large in a box of its own, with a copy button: one to find at a glance and read off (a code to match). */
+  "x-callout"?: boolean;
   "x-multiline"?: boolean;
   minimum?: number;
   maximum?: number;
@@ -2096,6 +2111,8 @@ export interface PluginActionDef {
   id: string;
   label: string;
   hint?: string;
+  /** Can be pressed only while the object's fields are so (as a field's `x-enabled-when`): when not, it's shown greyed. */
+  "x-enabled-when"?: Record<string, unknown>;
 }
 
 /** A button a plugin adds elsewhere (`contribute`): it adds `item` (its `{placeholders}` filled in) to the settings list `append`. */
@@ -3454,6 +3471,8 @@ export type ToRecorder =
   | { type: "releaseRadio"; source: number }
   /** System `system` (its id, trunked or conventional) switched on or off, as Setup's Record switch: saved, and while recording it acts at once, the others recording on. Off: its calls end and are saved and its channels close; its radios stay open (`releaseRadio` lets one go). On: it starts again when it's part of the recording (else at the next Start: the restart banner says so). */
   | { type: "setSystemEnabled"; system: number; enabled: boolean }
+  /** System `system`'s (its id) share with the directory failed (`status.systems[].share`: `state` `error`): try it again now, not at its `retryS`. One that isn't failing isn't sent sooner. */
+  | { type: "shareNow"; system: number }
   /** Open released radio `source` again, at the centre and gain it had. */
   | { type: "resumeRadio"; source: number }
   /** Who is licensed on these frequencies within `radiusM` of (lat, lon): sent to trunkrecorder.pro; answered with licenseResult. */

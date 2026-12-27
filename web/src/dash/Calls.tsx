@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Card, Figs } from "../charts.tsx";
 import { formatter } from "../fmt.ts";
 import { formatMhz, placeText, systemColor } from "../config.ts";
-import { setListen, setView, systemNamed, systemWithId, useTopic, type AppState } from "../controller.ts";
+import { setListen, setView, systemNamed, systemWithId, useSelect, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
 import { ToneName } from "../ToneName.tsx";
@@ -31,12 +31,19 @@ export function clock(s: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`;
 }
 
-/** A radio: its talker alias when known (the unit ID on hover), else its unit ID (as shown: unitIdOf). */
-export function Unit({ id, alias }: { id: string; alias: string | undefined }) {
+/**
+ * A radio, wherever one is listed: its name when known (its ID on hover, and beside it with **Radio IDs** on, or
+ * `both`), else its ID (as shown: unitIdOf).
+ */
+export function Unit({ id, alias, both }: { id: string; alias: string | undefined; both?: boolean }) {
+  const ids = useSelect((x) => x.unitIds) || both;
   return alias ? (
-    <span className="unit" title={`Unit ${id}`}>
-      {alias}
-    </span>
+    <>
+      <span className="unit" title={`Unit ${id}`}>
+        {alias}
+      </span>
+      {ids && <span className="mono muted"> {id}</span>}
+    </>
   ) : (
     <span className="mono">{id}</span>
   );

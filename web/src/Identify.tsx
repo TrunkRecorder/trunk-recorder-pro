@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
 import { formatMhz, trpBase } from "./config.ts";
 import { fccKey, hzOf } from "./rules.ts";
-import { editFcc, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup } from "./controller.ts";
+import { editFcc, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, snapshot, systemCard, useApp, type SystemRef, type LicenseLookup } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
 import { TableWrap } from "./scrollRow.tsx";
@@ -315,7 +315,7 @@ export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify
 const FROM: Record<string, string> = { air: "heard", lookup: "lookup" };
 
 /** A system's FCC licenses by frequency, to edit: what's typed is the user's (never replaced). */
-export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefined }) {
+export function FccTable(props: { target: SystemRef; fcc: FccLicenses | undefined }) {
   const rows = Object.entries(props.fcc ?? {}).sort(([a], [b]) => Number(a) - Number(b));
   const [mhz, setMhz] = useState("");
   const set = (k: string, l: FccLicense | null) =>
@@ -387,7 +387,7 @@ function identifiable(freqs: number[], fcc: FccLicenses | undefined) {
 }
 
 /** Setup's Identify on a system or a conventional system: names for the call signs heard on the air (no location), and who is licensed on its frequencies near where the user is, into its FCC licenses. */
-export function IdentifyFcc(props: { target: FccTarget; what: string; freqs: number[]; fcc: FccLicenses | undefined }) {
+export function IdentifyFcc(props: { target: SystemRef; what: string; freqs: number[]; fcc: FccLicenses | undefined }) {
   const [open, setOpen] = useState(false);
   const { signals, unnamed } = identifiable(props.freqs, props.fcc);
   return (
@@ -401,7 +401,7 @@ export function IdentifyFcc(props: { target: FccTarget; what: string; freqs: num
 }
 
 /** Identify's dialog: what is kept goes into the config at once (`onClose` can read it there). */
-export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: number[]; fcc: FccLicenses | undefined; intro?: React.ReactNode; onClose: () => void }) {
+export function IdentifyDialog(props: { target: SystemRef; what: string; freqs: number[]; fcc: FccLicenses | undefined; intro?: React.ReactNode; onClose: () => void }) {
   const [where, setWhere] = useState(savedWhere);
   const [l, setL] = useState<LicenseLookup | null>(null);
   const [named, setNamed] = useState<string | null>(null);
@@ -409,9 +409,13 @@ export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: 
   const close = props.onClose;
   const nameThem = () => {
     setNamed("Looking them up…");
+    // (Wherever it is once they're answered.)
+    const { config } = snapshot();
+    if (!config) return;
+    const card = systemCard(config, props.target);
     void lookupCallSigns(unnamed).then((r) => {
       let n = 0;
-      if (!r.error) editFcc(props.target, (f) => void (n = nameCallSigns(f, r.results)));
+      if (!r.error) editFcc(card, (f) => void (n = nameCallSigns(f, r.results)));
       setNamed(r.error ?? `Named ${n}/${unnamed.length}`);
     });
   };

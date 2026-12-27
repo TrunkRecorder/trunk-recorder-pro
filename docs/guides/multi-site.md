@@ -43,10 +43,10 @@ saying whether a source covers them. Open it for its modulation, its protocol's 
 its **Site lock**. A site's **Site name** is how the talkgroup file's **Preferred Site** names it,
 and what calls and the log say for `site`; left empty, it's the system's short name.
 
-The quickest way: set up one site with **Find my system**, then add its neighbours. A P25 control
+The quickest way: set up one site with **Scan for systems**, then add its neighbours. A P25 control
 channel announces its neighbouring sites, and the recorder offers them in two places:
 
-- in **Find my system**, under **Neighbouring sites** in its checklist, each with an **Add**
+- in **Scan for systems**, under **Neighbouring sites** in its checklist, each with an **Add**
   button;
 - while recording, in the **Neighbouring sites** panel in a system's detail on the **Decode** page
   (**Not recorded**), each with an **Add** button. The new site records from the next
@@ -58,7 +58,7 @@ one in by its site number ([Neighbours' names](../configuration/systems.md#neigh
 
 A site added this way takes its name along, if it has one, and becomes a site of its system (a new system, if it isn't set up), with its
 control channel, a site lock (WACN, System ID, RFSS and site) and the modulation of a site you
-already have. **Find my system** can also add a control channel it found **as a site of** a system,
+already have. **Scan for systems** can also add a control channel it found **as a site of** a system,
 or put it in place of one of a system's sites.
 
 **Make them one system.** When two systems set up apart announce the same system on the air (P25:

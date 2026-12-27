@@ -94,7 +94,7 @@ import {
   type SetupTab,
   isRecording,
 } from "./controller.ts";
-import { chanKey, convKey, siteKey, srcKey, sysKey } from "./cards.ts";
+import { chanKey, convKey, takeOut, heldIn, placeOf, siteKey, srcKey, sysKey } from "./cards.ts";
 import { setChannelMode, setRtlLink, setSourceKind } from "./setAside.ts";
 import { M4aSettings, PluginSetupPanel, SystemCallPath, useM4aPlugins } from "./Plugins.tsx";
 import { joinPluginSettings, renameSystemRefs } from "./pluginSettings.ts";
@@ -107,11 +107,12 @@ import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses,
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { FoundPanel } from "./Found.tsx";
+import { MoveChannels } from "./ChannelsTo.tsx";
 import { SurveyPanel } from "./Survey.tsx";
 import { SetupSearch } from "./SetupSearch.tsx";
 import { FccTable, IdentifyFcc } from "./Identify.tsx";
 import { ShareSystem } from "./ShareSystem.tsx";
-import { findOnAir, foundPlace, siteFrequencies, type FccTarget } from "./controller.ts";
+import { findOnAir, newFound, siteFrequencies, snapshot, type SystemRef } from "./controller.ts";
 import { lookForSystem } from "./lookFor.ts";
 import { addCard, Card, ExpandAll, Fold, Group, MenuButton, Section, setCardOpen, Switch } from "./SetupLayout.tsx";
 import { TalkgroupsField, UnitNamesField } from "./TalkgroupsField.tsx";
@@ -128,7 +129,7 @@ import { codecTarget, openTodos, waiting, type Waiting } from "./todo.ts";
 import { problemsOf } from "./dash/data.ts";
 import { allModes, modeInfo } from "./modes.ts";
 import { editedNow, nameSite } from "./origins.ts";
-import { folderProblem, parseAccess, sameAccess, sameChannel, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
+import { folderProblem, parseAccess, sameAccess, sameChannel, systemLacks, toneLabel, type AccessParts, type ToneLabel } from "./rules.ts";
 import { PrivacyCode, ToneName } from "./ToneName.tsx";
 import { dateAt } from "./fmt.ts";
 
@@ -195,7 +196,8 @@ export function showTodo(target: string, tries = 0, focus = false): void {
   // (Or in a folded section of one: a site's plugin settings, say.)
   for (let d = el?.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
   if (focus) (el?.matches("input, select, textarea") ? el : el?.querySelector<HTMLElement>("input, select, textarea"))?.focus({ preventScroll: true });
-  el?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+  // (A card from its top: it may be taller than the page.)
+  el?.scrollIntoView({ behavior: scrollBehavior(), block: el.dataset.card ? "start" : "center" });
   el?.classList.remove("flash");
   void el?.offsetWidth;
   el?.classList.add("flash");
@@ -584,6 +586,7 @@ function RowEditor(props: {
   onDenoise: (db: number | undefined) => void;
   /** The system's noise reduction (Recording's denoiseDb), dB; 0: none. */
   denoiseDb: number;
+  onMove: () => void;
   onDone: () => void;
   /** Columns the table has beside the first. */
   span: number;
@@ -628,6 +631,11 @@ function RowEditor(props: {
             </fieldset>
           )}
           {denoises(ch) && <DenoiseField ch={ch} systemDb={props.denoiseDb} disabled={props.disabled} onChange={props.onDenoise} />}
+          {!props.disabled && (
+            <button className="btn ghost small" title="To another conventional system, or a new one" onClick={props.onMove}>
+              Move…
+            </button>
+          )}
           <button className="btn small" onClick={props.onDone}>
             Done
           </button>
@@ -1304,9 +1312,12 @@ export function SourceCard(props: { c: Config; i: number; advice?: Advice | null
           <button
             className="btn ghost small"
             onClick={async () => {
+              const card = srcKey(src, i, c.sources);
               if (!(await confirmed({ title: `Remove ${sourceTitle(c, i)}?`, question: "Its settings go with it.", action: "Remove" }))) return;
-              web?.removeFile(i);
-              updateConfig((x) => void x.sources.splice(i, 1));
+              const at = placeOf(snapshot().config?.sources ?? [], card);
+              if (at < 0) return;
+              web?.removeFile(at);
+              updateConfig((x) => void takeOut(x.sources, card));
             }}
           >
             Remove
@@ -1825,6 +1836,16 @@ function SystemsTab(props: { c: Config }) {
       x.conventional.push(n);
       addCard(systemKeys(c), convKey(n, x.conventional.length - 1, x.conventional));
     });
+  const fresh = newFound(c, useSelect((s) => s.found));
+  const plural = (n: number, what: string) => (n > 0 ? [`${n} ${what}${n === 1 ? "" : "s"}`] : []);
+  /** A site just added from the discovered list: its card open, and its system's; the others as they were. */
+  const showAdded = (at: { system: number; site: number }, own: boolean) => {
+    const { systems } = snapshot().config!;
+    const sys = systems[at.system];
+    addCard(systemKeys(c), sysKey(sys, at.system, systems));
+    setCardOpen(siteKey(sys, sys.sites[at.site]), true);
+    showTodo(own ? `sys-${sys.shortName}` : `cc-${sys.shortName}-${at.site}`);
+  };
   return (
     <>
       <Section
@@ -1836,6 +1857,11 @@ function SystemsTab(props: { c: Config }) {
             <MenuButton
               label="Add a system"
               items={[
+                {
+                  label: "Discovered",
+                  hint: [...plural(fresh.sites.length, "system"), ...plural(fresh.channels, "channel")].join(" · ") || "Nothing new yet: scan for some",
+                  onClick: () => document.getElementById("found")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }),
+                },
                 { label: "Trunked", hint: "P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA", onClick: addTrunked },
                 { label: "Conventional", hint: "FM, AM, P25, DMR, NXDN channels", onClick: addConventional },
                 { label: "Import…", hint: "A Trunk Recorder config · a directory download", onClick: () => openGuide("import") },
@@ -1852,10 +1878,10 @@ function SystemsTab(props: { c: Config }) {
         {c.conventional.map((x, k) => (
           <ConventionalPanel key={convKey(x, k, c.conventional)} c={c} k={k} />
         ))}
-        {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or find one on the air below.</p>}
+        {systemCount(c) === 0 && <p className="set-empty">No systems yet. Add one, import a Trunk Recorder config, or scan for one below.</p>}
       </Section>
       <SurveyPanel c={c} />
-      <FoundPanel c={c} />
+      <FoundPanel c={c} onSetUp={showAdded} />
     </>
   );
 }
@@ -1889,6 +1915,8 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
   const [pending, setPending] = useState<{ name: string; channels: Channel[]; notes: string[] } | null>(null);
   // (Asked in a dialog: whether its data in the store goes too.)
   const [removing, setRemoving] = useState(false);
+  // Moving channels to another system: from a row (its card key), or the table's button ("some").
+  const [moving, setMoving] = useState<string | null>(null);
   const [filePath, setFilePath] = useState(`${conv.shortName || "conv"}-channels.csv`);
   const linked = can("service") && !!conv.channelFile;
   const [bulkMode, setBulkMode] = useState<Channel["mode"]>("fm");
@@ -1987,7 +2015,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
       actions={
         <>
           <Switch label="Record" checked={conv.enabled} onChange={(v) => edit((x) => void (x.enabled = v))} />
-          <IdentifyFcc target={{ kind: "conventional", index: k }} what={conv.name || conv.shortName} freqs={[...new Set(chans.map((ch) => ch.freqHz).filter((f) => f > 0))]} fcc={conv.fcc} />
+          <IdentifyFcc target={{ conv: k }} what={conv.name || conv.shortName} freqs={[...new Set(chans.map((ch) => ch.freqHz).filter((f) => f > 0))]} fcc={conv.fcc} />
           <button className="btn ghost small" onClick={() => setRemoving(true)}>
             Remove
           </button>
@@ -2034,7 +2062,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
         />
       </Group>
       <FccLicensesGroup
-        target={{ kind: "conventional", index: k }}
+        target={{ conv: k }}
         fcc={conv.fcc}
         foldKey={`fcc:conv:${name}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each channel's frequency (they can be different licensees'). Identify looks them up; Motorola P25 channels say theirs on the air.</Info></>}
@@ -2356,6 +2384,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                           onAutoTune={(on) => editRow(i, (x) => void (on ? (x.autoTune = true) : delete x.autoTune))}
                           onDenoise={(db) => editRow(i, (x) => void (db === undefined ? delete x.denoiseDb : (x.denoiseDb = db)))}
                           denoiseDb={denoiseDb}
+                          onMove={() => setMoving(rowKey(ch, i))}
                           onDone={() => setEditing((e) => (e.delete(rowKey(ch, i)) ? new Set(e) : e))}
                           span={multi ? 9 : 8}
                         />
@@ -2377,11 +2406,19 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
             {!linked && (
               <div className="row">
                 <span className="spacer" />
+                <button className="btn ghost small" title="To another conventional system, or a new one" onClick={() => setMoving("some")}>
+                  Move channels…
+                </button>
+                {moving !== null && <MoveChannels c={c} k={k} start={moving === "some" ? undefined : moving} onClose={() => setMoving(null)} />}
                 <button
                   className="btn ghost small danger"
                   onClick={async () => {
+                    const card = convKey(conv, k, c.conventional);
                     if (!(await confirmed({ title: `Remove all ${chans.length} conventional channels?`, action: "Remove all" }))) return;
-                    edit((x) => void (x.channels = []));
+                    updateConfig((x) => {
+                      const v = heldIn(x.conventional, card);
+                      if (v) v.channels = [];
+                    });
                   }}
                 >
                   Remove all channels
@@ -2815,7 +2852,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
     });
   return (
     <>
-      <Field label="Band plan">
+      <Field label="Band plan" hint={custom ? undefined : "Not said on the air · a scan's Listen finds it"}>
         <select value={custom ? "400_custom" : (site.bandplan ?? "800_standard")} onChange={(e) => edit((x) => void (x.bandplan = e.target.value))}>
           <option value="800_standard">800 MHz standard</option>
           <option value="800_reband">800 MHz rebanded</option>
@@ -2933,11 +2970,15 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
   const typeD = sys.type === "nxdn" && sys.nxdnType === "typeD";
   const remove = async () => {
     if (sys.sites.length === 1) return props.onRemoveSystem();
+    const [card, its] = [sysKey(sys, i, c.systems), siteKey(sys, site)];
     if (!(await confirmed({ title: `Remove the site ${name} from ${sys.shortName}?`, action: "Remove" }))) return;
     updateConfig((x) => {
-      const s = x.systems[i];
-      if (s.preferredSite?.toLowerCase() === name.toLowerCase()) delete s.preferredSite;
-      s.sites.splice(k, 1);
+      const s = heldIn(x.systems, card);
+      const gone = s && heldIn(s.sites, its);
+      // (Its only site now, the others removed meanwhile: a system keeps one.)
+      if (!gone || s.sites.length === 1) return;
+      if (s.preferredSite?.toLowerCase() === siteNameOf(s, gone).toLowerCase()) delete s.preferredSite;
+      takeOut(s.sites, its);
     });
   };
   return (
@@ -3081,7 +3122,7 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
 /** Licenses open at first up to this many; more fold to a line (a statewide system can have dozens). */
 const FCC_OPEN_UP_TO = 6;
 
-function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefined; hint: React.ReactNode; foldKey: string }) {
+function FccLicensesGroup(props: { target: SystemRef; fcc: FccLicenses | undefined; hint: React.ReactNode; foldKey: string }) {
   const rows = Object.values(props.fcc ?? {});
   if (!rows.length) return null;
   // Folded: who holds them, a line for each call sign (its licensee, how many of the frequencies are its).
@@ -3108,10 +3149,10 @@ function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefin
   );
 }
 
-/** Which of a system's sites can be heard here: Find my system, looking for it. */
+/** Which of a system's sites can be heard here: Scan for systems, looking for it. */
 function checkSites(sys: System): void {
   const why = findOnAir(lookForSystem(sys));
-  if (why) setNotice(`${why} Find my system, below, is looking for ${sys.shortName}'s sites when you scan.`);
+  if (why) setNotice(`${why} Scan for systems, below, is looking for ${sys.shortName}'s sites when you scan.`);
 }
 
 /** Where ETSI's EN 300 395-2 archive is published. */
@@ -3160,6 +3201,8 @@ export function SystemCard(props: { c: Config; i: number }) {
   const dupName = c.systems.some((x, k) => k !== i && x.shortName === sys.shortName);
   // Its to-dos on this tab, its sites' among them.
   const todo = openTodos(app).filter((t) => "system" in t.item && t.item.system === sys.shortName && tabOf(t.target) === "systems").length;
+  // What it can't be recorded without.
+  const lacks = systemLacks(sys);
   // Systems set up apart that announce this one on the air.
   const same = sameOnTheAir(c, app.status?.systems ?? []).flatMap(([a, b]) => (a === sys ? [b] : b === sys ? [a] : []));
 
@@ -3192,10 +3235,14 @@ export function SystemCard(props: { c: Config; i: number }) {
     const question =
       `Its ${n === 1 ? "site moves" : `${n} sites move`} here and ${other.shortName} is removed; its recordings stay on disk.` +
       (dropped.length ? ` Its ${dropped.join(", ")} ${dropped.length === 1 ? "is" : "are"} dropped: ${sys.shortName}'s are kept.` : "");
-    if (j < 0 || !(await confirmed({ title: `Make ${other.shortName} a site${n === 1 ? "" : "s"} of ${sys.shortName}?`, question, action: "Make it one system" }))) return;
+    if (j < 0) return;
+    const [mineCard, theirCard] = [sysKey(sys, i, c.systems), sysKey(other, j, c.systems)];
+    if (!(await confirmed({ title: `Make ${other.shortName} a site${n === 1 ? "" : "s"} of ${sys.shortName}?`, question, action: "Make it one system" }))) return;
+    let joined = false;
     updateConfig((x) => {
-      const to = x.systems[i];
-      const from = x.systems[j];
+      const [to, from] = [heldIn(x.systems, mineCard), heldIn(x.systems, theirCard)];
+      if (!to || !from) return;
+      joined = true;
       for (const s of from.sites) {
         const taken = new Set(to.sites.map((y) => siteNameOf(to, y)));
         const want = s.name?.trim() || from.shortName;
@@ -3209,10 +3256,10 @@ export function SystemCard(props: { c: Config; i: number }) {
       // Plugin settings that named it name this one.
       renameSystemRefs(x, from.shortName, to.shortName, plugins);
       if (!mine) moveNames(from.shortName, to.shortName);
-      x.systems.splice(j, 1);
+      takeOut(x.systems, theirCard);
       forgetNames(x, from.shortName);
     });
-    setNotice(`${other.shortName} is a part of ${sys.shortName} now.`);
+    if (joined) setNotice(`${other.shortName} is a part of ${sys.shortName} now.`);
   };
 
   return (
@@ -3243,7 +3290,7 @@ export function SystemCard(props: { c: Config; i: number }) {
       actions={
         <>
           <Switch label="Record" checked={sys.enabled} onChange={(v) => edit((x) => void (x.enabled = v))} />
-          <IdentifyFcc target={{ kind: "system", index: i }} what={sys.name || sys.shortName} freqs={siteFrequencies(sys.sites).map((x) => x.freqHz)} fcc={sys.fcc} />
+          <IdentifyFcc target={i} what={sys.name || sys.shortName} freqs={siteFrequencies(sys.sites).map((x) => x.freqHz)} fcc={sys.fcc} />
           {lookForSystem(sys).sites.length > 0 && (
             <button className="btn ghost small" onClick={() => checkSites(sys)} title="Which sites are heard here: the survey listens to each one's control channels">
               Check sites
@@ -3258,8 +3305,15 @@ export function SystemCard(props: { c: Config; i: number }) {
         </>
       }
       note={
-        same.length > 0 && (
+        (same.length > 0 || lacks) && (
           <div className="set-card-needs">
+            {lacks && (
+              <div className="banner same-system" role="status">
+                <span>
+                  <b>To finish:</b> {lacks} {sys.enabled ? "Recording can't start until then." : "Then turn on Record."}
+                </span>
+              </div>
+            )}
             {same.map((other) => (
               <div key={other.shortName} className="banner same-system">
                 <span>
@@ -3352,7 +3406,7 @@ export function SystemCard(props: { c: Config; i: number }) {
       </Group>
       <NeighbourNames c={c} i={i} foldKey={`names:${sysKey(sys, i, c.systems)}`} />
       <FccLicensesGroup
-        target={{ kind: "system", index: i }}
+        target={i}
         fcc={sys.fcc}
         foldKey={`fcc:${sysKey(sys, i, c.systems)}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each frequency. Motorola P25 sites say their call signs on the air; Identify looks licensees up. Plugins are told them.</Info></>}
@@ -3997,7 +4051,8 @@ const tabOffered = (id: SetupTab) => (id !== "plugins" || can("plugins")) && (id
 function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNode }) {
   const s = useApp();
   const todos = waiting(s);
-  const fresh = s.found.filter((f) => foundPlace(props.c, f) === "new").length;
+  const { sites, channels } = newFound(props.c, s.found);
+  const fresh = sites.length + channels;
   const count: Record<SetupTab, number | null> = {
     systems: systemCount(props.c),
     radios: props.c.sources.length,
@@ -4026,7 +4081,7 @@ function SetupTabs(props: { c: Config; tab: SetupTab; pages: () => React.ReactNo
                       <span>{t.label}</span>
                       {count[t.id] !== null && <span className="tab-count">{count[t.id]}</span>}
                       {t.id === "systems" && fresh > 0 && (
-                        <span className="tab-count found" title={`${fresh} found on the air, not set up`}>
+                        <span className="tab-count found" title={`${fresh} discovered, not set up`}>
                           +{fresh}
                         </span>
                       )}
@@ -4119,7 +4174,7 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
   const { c, tab } = props;
   const s = useApp();
   // A source just added on the Radios tab (measuring its roll-off is offered).
-  const [freshSource, setFreshSource] = useState<number | null>(null);
+  const [freshSource, setFreshSource] = useState<string | null>(null);
   // Better centres and rates for the sources, while they're shown.
   const heard = useHeard(tab === "radios" && !props.quiet ? c : null);
   const advice = useSourceAdvice(tab === "radios" && !props.quiet ? c : null, heard);
@@ -4137,12 +4192,13 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
               <button
                 className="btn"
                 onClick={() => {
-                  setFreshSource(c.sources.length);
                   updateConfig((x) => {
                     const n = newDongle();
                     x.sources.push(n);
                     numberSource(x, n);
-                    addCard(c.sources.map(srcKey), srcKey(n, x.sources.length - 1, x.sources));
+                    const card = srcKey(n, x.sources.length - 1, x.sources);
+                    addCard(c.sources.map(srcKey), card);
+                    setFreshSource(card);
                   });
                 }}
               >
@@ -4153,7 +4209,7 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
         >
           <SourcesAdvice advice={advice} />
           {c.sources.map((x, i) => (
-            <SourceCard key={srcKey(x, i, c.sources)} c={c} i={i} advice={advice} heard={heard} fresh={freshSource === i} onFreshDone={() => setFreshSource(null)} />
+            <SourceCard key={srcKey(x, i, c.sources)} c={c} i={i} advice={advice} heard={heard} fresh={freshSource === srcKey(x, i, c.sources)} onFreshDone={() => setFreshSource(null)} />
           ))}
           <details className="help">
             <summary>Dongle not showing up?</summary>

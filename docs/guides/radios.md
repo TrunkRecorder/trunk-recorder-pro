@@ -80,7 +80,7 @@ placed automatically*. Then type a center yourself.
 
 Auto is a good choice for a single radio on a single system. With several radios, or when you
 want a radio over the busiest voice channels rather than in the middle, set the centers yourself;
-Find my system and the setup guide both do this for you.
+The scan and the setup guide both do this for you.
 
 ### The coverage bar
 
@@ -179,9 +179,9 @@ Anything else about a radio applies when recording starts next: Stop, then Start
 
 How to set it:
 
-- **Let the survey do it.** On an RTL-SDR, Find my system tries gains from 19.7 to 49.6 dB while
+- **Let the survey do it.** On an RTL-SDR, the scan tries gains from 19.7 to 49.6 dB while
   listening to the control channel and keeps the lowest one within 1 dB of the best signal that
-  doesn't clip. See [Find my system](find-my-system.md#gain).
+  doesn't clip. See [Scan for systems](find-my-system.md#gain).
 - **Let `trunk-pro tune` do it.** While recording, `trunk-pro tune` tries gains on the radio,
   following a plan for its kind (an Airspy along its linearity table, here or through SoapySDR,
   an RTL-SDR along its tuner's gains, a HackRF's LNA before its VGA and its amp last, another
@@ -215,7 +215,7 @@ decimals.
 
 There are three ways to find the number:
 
-- **Find my system** measures it: the control channel announces its own frequency, and base
+- **Scan for systems** measures it: the control channel announces its own frequency, and base
   stations are locked to GPS, so the difference between where your radio hears it and where it
   says it is is your radio's error. **Add this system** sets it.
 - **While recording, Setup measures it.** Under the ppm field, a source card shows *Measured
@@ -377,7 +377,7 @@ testing, for reporting a problem, or for trying settings on the same air again a
   right; the file doesn't say.
 - **Real-time pace**: on, it plays back at the speed it was recorded; off, as fast as it decodes.
 
-A capture can't be retuned, so Find my system looks at it once, at its center frequency.
+A capture can't be retuned, so the scan looks at it once, at its center frequency.
 
 To make a capture with an RTL-SDR:
 

@@ -182,7 +182,7 @@ mod tests {
     /// from the first chunk that has it.
     #[test]
     fn vocoded_frames_are_an_sdr_file_and_lines_that_are_frames() {
-        let frame = |k: u32| VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| ((i + k) % 3 == 0) as u8).collect(), e0: 0, errs: k % 4, erased: false, kind: FrameKind::Voice, tone: None };
+        let frame = |k: u32| VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| ((i + k) % 3 == 0) as u8).collect(), e0: 0, errs: k % 4, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let all: Vec<VoiceFrame> = (0..27).map(frame).collect();
         let part = |seq: u32, mode: VoiceMode, f: &[VoiceFrame], offset: u64| TapChunk {
             call_id: (seq > 0).then_some(12),

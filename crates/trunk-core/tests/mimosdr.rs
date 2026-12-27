@@ -70,6 +70,8 @@ fn frames(codec: Codec, n: usize) -> Vec<VoiceFrame> {
             erased: false,
             kind: Kind::Voice,
             tone: None,
+            lost: None,
+            air: None,
         })
         .collect()
 }

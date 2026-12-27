@@ -24,6 +24,8 @@ pub struct ImbeParams {
     pub errs: u32,
     /// Errors in u0 (the pitch).
     pub e0: u32,
+    /// Those in each of u0..u6.
+    pub word_errs: [u8; 7],
     /// Soft decoding: reliability overridden, all words / u0's word.
     pub cost: f32,
     pub cost0: f32,
@@ -70,6 +72,7 @@ pub fn imbe_header_decode(cw: &[u8; 144], soft: Option<&[f32; 144]>) -> ImbePara
     p.u[0] = r0.data;
     p.e0 = count(&r0);
     p.errs = p.e0;
+    p.word_errs[0] = p.e0 as u8;
     p.cost0 = r0.cost;
     p.cost = r0.cost;
     if let Some(s) = soft {
@@ -81,6 +84,7 @@ pub fn imbe_header_decode(cw: &[u8; 144], soft: Option<&[f32; 144]>) -> ImbePara
         let m = pngen(&mut pr, 23);
         let r = golay(extract(cw, 23 * k, 23 * (k + 1)) ^ m, 23 * k);
         p.u[k] = r.data;
+        p.word_errs[k] = count(&r) as u8;
         p.errs += count(&r);
         p.cost += r.cost;
     }
@@ -89,6 +93,7 @@ pub fn imbe_header_decode(cw: &[u8; 144], soft: Option<&[f32; 144]>) -> ImbePara
         let s = 92 + (k - 4) * 15;
         let r = hamming(extract(cw, s, s + 15) ^ m, s);
         p.u[k] = r.data;
+        p.word_errs[k] = count(&r) as u8;
         p.errs += count(&r);
         p.cost += r.cost;
     }

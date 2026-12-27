@@ -17,6 +17,7 @@ pub mod files;
 pub mod found;
 pub mod gain;
 pub mod heard;
+pub mod homes;
 pub mod keys;
 pub mod licenses;
 pub mod limits;

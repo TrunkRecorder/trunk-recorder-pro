@@ -788,6 +788,7 @@ export function Bipartite(props: { left: Node[]; right: Node[]; edges: { a: stri
         })}
         {props.left.map((n, i) => (
           <g key={n.id} className={`bip-node${linked(n.id) ? "" : " faded"}`} onMouseEnter={() => setHot(n.id)} onMouseLeave={() => setHot(null)} onClick={() => props.onClick?.(n, "left")}>
+            {n.sub && <title>{`${n.label} — ${n.sub}`}</title>}
             <rect x={0} y={yl(i) - rowH / 2 + 2} width={xl - 8} height={rowH - 4} rx={4} className="bip-hit" />
             <text x={xl - 14} y={yl(i) + 4} textAnchor="end" className="bip-label">
               {n.label}
@@ -797,6 +798,7 @@ export function Bipartite(props: { left: Node[]; right: Node[]; edges: { a: stri
         ))}
         {props.right.map((n, i) => (
           <g key={n.id} className={`bip-node${linked(n.id) ? "" : " faded"}`} onMouseEnter={() => setHot(n.id)} onMouseLeave={() => setHot(null)} onClick={() => props.onClick?.(n, "right")}>
+            {n.sub && <title>{`${n.label} — ${n.sub}`}</title>}
             <rect x={xr + 8} y={yr(i) - rowH / 2 + 2} width={W - xr - 8} height={rowH - 4} rx={4} className="bip-hit" />
             <circle cx={xr + 4} cy={yr(i)} r={4 + Math.min(4, Math.sqrt(n.weight) / 2)} fill={n.color ?? "var(--series-3)"} className="ring" />
             <text x={xr + 14} y={yr(i) + 4} className="bip-label">

@@ -1342,7 +1342,8 @@ fn tones(system: SystemId, s: &SystemRadio, now: i64, hours: i64, limit: usize, 
                 _ => Vec::new(),
             };
             ids.truncate(4);
-            let heard = Heard { kind: p.pattern, hz: &tones, digits: &p.digits, knox: p.knox, frame };
+            let lens: Vec<f32> = lengths.iter().map(|&s| s as f32).collect();
+            let heard = Heard { kind: p.pattern, hz: &tones, lengths: &lens, digits: &p.digits, knox: p.knox, frame };
             let info = (names.tg)(system, h.tg);
             json!({
                 "tg": h.tg,

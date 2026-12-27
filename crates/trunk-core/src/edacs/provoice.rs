@@ -14,10 +14,11 @@
 
 use crate::p25::fec::{golay23_decode, golay23_encode};
 use crate::p25::voice::pngen;
+use crate::trunk::frames::AirBits;
 
-/// The frame sync, first bit sent highest; EA systems send their own.
+/// The frame sync, first bit sent highest; EA systems send their own (as heard from one, #479).
 pub const SYNC: u64 = 0x5712_3333;
-pub const SYNC_EA: u64 = 0x94DC_0D4D;
+pub const SYNC_EA: u64 = 0x94D8_3523;
 pub const SYNC_BITS: usize = 32;
 /// Bits after the sync.
 pub const BODY_BITS: usize = 736;
@@ -156,18 +157,18 @@ fn k_of(d: &[u8; 88]) -> usize {
     if l < 37 { ((l + 2) as f32 / 3.0) as usize } else { 12 }
 }
 
-/// A frame's words → the 88 information bits in P25's (imbe7200) order, the
-/// errors corrected in c0, and in all.
-pub fn decode(fr: &Words) -> ([u8; 88], u32, u32) {
+/// A frame's words → the 88 information bits in P25's (imbe7200) order, and the
+/// errors corrected in each of c0..c5.
+pub fn decode(fr: &Words) -> ([u8; 88], [u8; 6]) {
     decode_as(fr, false)
 }
 
-fn decode_as(fr: &Words, mbelib: bool) -> ([u8; 88], u32, u32) {
+fn decode_as(fr: &Words, mbelib: bool) -> ([u8; 88], [u8; 6]) {
     let mut fr = *fr;
     // c0: 7 data bits, the Golay word's other five data bits zero.
     let c0 = word(&fr[0], 1, 18);
     let r0 = golay23_decode(c0);
-    let e0 = r0.errs.max(0) as u32;
+    let mut errs = [r0.errs.max(0) as u8, 0, 0, 0, 0, 0];
     for j in 11..18 {
         fr[0][j + 1] = (r0.data >> (j - 11) & 1) as u8;
     }
@@ -185,19 +186,18 @@ fn decode_as(fr: &Words, mbelib: bool) -> ([u8; 88], u32, u32) {
         }
     };
     put(seed, 7);
-    let mut errs = e0;
     for (i, from) in [(1usize, 1usize), (2, 0), (3, 0)] {
         let r = golay23_decode(word(&fr[i], from, 23));
-        errs += r.errs.max(0) as u32;
+        errs[i] = r.errs.max(0) as u8;
         put(r.data, 12);
     }
     for i in [4, 5] {
         let (v, e) = hamming_decode(word(&fr[i], 0, 15) as u16, mbelib);
-        errs += e;
+        errs[i] = e as u8;
         put(v as u32, 11);
     }
     put(word(&fr[6], 0, 23), 23);
-    (to_7200(&d), e0, errs)
+    (to_7200(&d), errs)
 }
 
 /// 88 information bits (P25's order) → a frame's words: [`decode`] backwards.
@@ -267,16 +267,28 @@ pub fn deinterleave(bits: impl Fn(usize) -> u8) -> Words {
     fr
 }
 
+/// A frame as it was received, `soft(i)` its bit `i` in the order sent (positive: a 1): its words in turn.
+pub fn air_bits(soft: impl Fn(usize) -> f32, errs: [u8; 6]) -> AirBits {
+    /// Where each word's last bit (its bit 0) goes.
+    const LAST: [usize; 7] = [18, 42, 65, 88, 103, 118, 141];
+    let (mut bits, mut rel) = (vec![0u8; 142], [0f32; 142]);
+    for i in 0..142 {
+        let to = LAST[W[i] as usize] - X[i] as usize;
+        (bits[to], rel[to]) = ((soft(i) > 0.0) as u8, soft(i).abs());
+    }
+    AirBits::new(bits, &rel, errs.to_vec())
+}
+
 /// The 142 bits in the order sent.
 pub fn interleave(fr: &Words) -> [u8; 142] {
     std::array::from_fn(|i| fr[W[i] as usize][X[i] as usize])
 }
 
-/// A whole frame's bits (sync and body) for four vocoder frames (test signals).
-pub fn frame_bits(frames: &[[u8; 88]; 4]) -> Vec<u8> {
+/// A whole frame's bits (`sync` and body) for four vocoder frames (test signals).
+pub fn frame_bits(sync: u64, frames: &[[u8; 88]; 4]) -> Vec<u8> {
     let mut bits = vec![0u8; SYNC_BITS + BODY_BITS];
     for (i, b) in bits.iter_mut().take(SYNC_BITS).enumerate() {
-        *b = (SYNC >> (31 - i) & 1) as u8;
+        *b = (sync >> (31 - i) & 1) as u8;
     }
     // The 16 bits between the halves are usually 0x2175 (DSD); the rest of the header, zeros.
     for i in 0..16 {
@@ -350,16 +362,22 @@ mod tests {
         for n in 0..300 {
             let b = bits88(&mut s);
             let fr = encode(&b);
-            let (d, e0, et) = decode(&fr);
-            assert_eq!((d, e0, et), (b, 0, 0), "frame {n}");
+            let (d, errs) = decode(&fr);
+            assert_eq!((d, errs), (b, [0; 6]), "frame {n}");
             // One error in each protected word.
             let mut bad = fr;
             for (i, j) in [(0, 13), (1, 5), (2, 20), (3, 0), (4, 9), (5, 14)] {
                 bad[i][j] ^= 1;
             }
-            let (d, e0, et) = decode(&bad);
+            let (d, errs) = decode(&bad);
             assert_eq!(d, b, "frame {n}");
-            assert_eq!((e0, et), (1, 6));
+            assert_eq!(errs, [1; 6]);
+            // As received: each word's highest bit first, the errors where they were made.
+            let (good, sent) = (interleave(&fr), interleave(&bad));
+            let soft = |b: &[u8; 142], i: usize| if b[i] == 1 { 1.0 } else { -1.0 };
+            let (a, clean) = (air_bits(|i| soft(&sent, i), errs), air_bits(|i| soft(&good, i), [0; 6]));
+            assert_eq!((a.bits.len(), a.errs), (142, vec![1; 6]));
+            assert_eq!((0..142).filter(|&i| a.bits[i] != clean.bits[i]).collect::<Vec<_>>(), [18 - 13, 42 - 5, 65 - 20, 88, 103 - 9, 118 - 14]);
         }
     }
 
@@ -374,7 +392,7 @@ mod tests {
             let sent = hex(sent);
             let want = hex(want);
             let fr = deinterleave(|i| sent[2 + i]);
-            let (d, _, _) = decode_as(&fr, true);
+            let (d, _) = decode_as(&fr, true);
             assert_eq!(d.to_vec(), want, "vector {n}");
         }
     }

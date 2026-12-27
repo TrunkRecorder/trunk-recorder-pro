@@ -58,7 +58,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
 | `name`, `version`, `description` | yes | The display name, the plugin's semver, one sentence for the plugin store |
 | `api` | yes | The plugin API version it speaks. The recorder refuses a manifest with none, or a higher one than it knows |
 | `subscribe` | yes | Topics: `call.start`, `call.update`, `call.end`, `call.concluded`, `unit`, `audio`, `voice`, `status`, `totals`, `tone_pattern`, `log` ([Plugin events](events.md)) |
-| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well |
+| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well. `"frames"`: a digital call's [vocoder frames](events.md#a-calls-vocoder-frames) too, as a file |
 | `config`, `system_config` | no | [Settings schemas](#settings-schemas): the plugin's own settings, and those it takes for each system. Leave them out for none |
 | `system_overrides` | no | Top-level keys of `config` a system may set again for itself (another server, say). None: every system has the plugin's settings |
 | `site_overrides` | no | Top-level keys of `system_config` a site of a system may set again for itself (an account for that site). None: a system's sites have its settings |
@@ -79,7 +79,7 @@ The first message is always `hello`, once.
 {
   "type": "hello",
   "api": 2,
-  "host": { "name": "trunk-pro", "version": "0.5.0" },
+  "host": { "name": "trunk-pro", "version": "0.5.0", "recorder": "Shack" },
   "config": { "server": "https://api.openmhz.com" },
   "systems": [
     { "index": 0, "id": 1, "short_name": "county", "kind": "p25", "name": "County Public Safety",
@@ -105,12 +105,12 @@ The first message is always `hello`, once.
 | Field | |
 |---|---|
 | `api` | The recorder's protocol version |
-| `host` | The recorder's `name` and `version` |
+| `host` | The recorder's `name` and `version`, and what its user calls it (`recorder`: Setup's **Recorder name**, else its computer's name; SDK 0.26.2), for telling a service which recorder this is. Not sent by a recorder before 0.8.5 or by `trunk-pro plugin run` |
 | `config` | The settings of this copy of the plugin, as the user entered them; `null` when there are none |
 | `systems` | The systems calls can come from, conventional ones included, but not those the user turned the plugin off for: nothing about those is sent |
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
 | `data_dir` | The plugin's own folder, kept across restarts and upgrades (queues, state) |
-| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make |
+| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make (`m4a`, `frames`) |
 | `sources` | The radios it receives with (Setup's Sources), in Setup's order, as recording started: the same as `totals`' `sources`, less the `key` (known once a radio opens). Missing from a recorder before it: none |
 | `copy` | Which copy of the plugin this process is: its `number` (1 for the first, the copy's for good), its `name` (left out when it's the only copy and has none) and its `label` (the plugin's id for copy 1, `<id>#<number>` for the others: what the recorder's log, delay rules and data folder call it). The user sets a plugin up more than once to upload to two servers, say: each copy is a process of its own, with its own `config`, `systems` and `data_dir`. Most plugins needn't care; one whose copies meet outside the recorder (an MQTT client id) tells them apart by it. Missing from a recorder before copies: the first |
 
@@ -418,10 +418,11 @@ same attribute on the struct.
 | `"readOnly": true` | Shown, not edited: what the plugin fills in itself with `settings.save` (a name it looked up). One that's also `"format": "uri"` shows the address with a button that opens it in a new tab and one that copies it. On an array of objects, a list the plugin fills in (channels it looked up from a service, say): counted, each item its `x-title` over its `x-summary` line, opened with **View** to its fields as the plugin has them (its `x-actions` buttons too), nothing to add, remove, switch or type over; it scrolls when it's long |
 | `"x-fixed": true` on an array of objects | A list whose items the plugin fills in (with `settings.save`) and the user sets up: shown as a `readOnly` one is, but each item is opened with **Edit** to its fields, those marked `readOnly` themselves shown and the rest edited (**View** when there are none to edit), and switched by its `enabled`. Nothing to add or remove. The user's edits are in the settings the plugin gets back: when it looks the list up again, it keeps each item's edited fields (matched by its own key, such as an id) in what it saves, or they're lost. An older recorder draws an ordinary list, so a plugin still puts back what's added or removed |
 | `"x-open": "…"` | A read-only web address's open button's label (default "Open") |
+| `"x-callout": true` on a `readOnly` text | Its value large, in a box of its own, with a copy button: for what the user has to find at a glance and read off, such as a code to match against another screen. An older recorder shows it as any `readOnly` text |
 | A number with both `minimum` and `maximum` | A slider with its box to type in (in Rust, `#[schemars(range(min = 0.0, max = 60.0))]`) |
 | `"x-slider": true` | A number drawn as a slider alone, from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed), for a level like "+3"; saved once it's let go, not at each step |
 | `"x-advanced": true` | What few change: folded under **More**, below the other settings, and open by itself once one is set. A required field is never folded. In Rust, `#[schemars(extend("x-advanced" = true))]` |
-| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited |
+| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited. A button with `"x-enabled-when": {"<field>": <condition>}` (as a field's) can be pressed only while the object's fields are so, and is greyed when not: a Connect button once a field the plugin fills in says it's connected. An older recorder leaves it pressable, so the plugin still answers it |
 | `"x-required": true` | Must be filled in, as `required` on its object |
 
 On any field: `title` (the label; the key spelled out if there's none), `description` (help text

@@ -40,10 +40,11 @@ pub enum Output {
     /// its history entry, which the platform sends as a `concluded` message
     /// once the files are stored.
     /// `cleaning`: its .m4a is made from a cleaned copy, made where the .m4a is (none: from `wav`).
+    /// `frames`: the vocoder frames `wav` was made from, while plugins take them ([`PluginTopics::frames`]; none: analog).
     /// `call`: the call as the engine had it (`call.decrypted`: some of it was decrypted with our keys).
     /// What counts the call as saved (its audio bytes, the frequency's codes heard) waits for its files:
     /// [`Session::saved`], or [`Session::lost`] when they can't be written.
-    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, record: trunk_recorder_plugin::CallRecord },
+    File { rel: String, call: Call, wav: Vec<u8>, cleaning: Option<trunk_core::denoise::Cleaning>, frames: Option<Vec<trunk_recorder_plugin::CallFrame>>, record: trunk_recorder_plugin::CallRecord },
     /// An event for plugins (only those [`Session::plugin_topics`] asks for).
     Plugin(HostMessage),
     /// A piece of a signal tap's stream, for the plugins subscribed to its topic. `save`: its
@@ -193,7 +194,7 @@ const STEP_TOLD_MS: f64 = 500.0;
 const MAX_GAP_S: f64 = 10.0;
 
 /// What plugins subscribe to, so nothing else is built ([`PluginTopics::add`] each one's topics).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PluginTopics {
     pub calls: bool,
     pub call_updates: bool,
@@ -205,6 +206,9 @@ pub struct PluginTopics {
     pub voice: bool,
     /// The signal taps subscribed to (topic `tap.<id>`): turned on for every system.
     pub taps: TapSet,
+    /// The systems a plugin takes concluded calls' vocoder frames of (no topic: its manifest's
+    /// `audio_formats`, and the systems it's on for).
+    pub frames: std::collections::BTreeSet<SystemId>,
 }
 
 impl PluginTopics {
@@ -246,7 +250,8 @@ pub fn voice_chunk(system_id: u32, short_name: &str, unit_name: &str, a: &LiveAu
         unit: a.unit,
         unit_name: unit_name.to_string(),
         decrypted: a.decrypted,
-        frames: a.frames.clone(),
+        // (Not as they came off the air: three times the rest, for the call's frames file.)
+        frames: a.frames.iter().map(|f| trunk_recorder_plugin::VoiceFrame { air: None, ..f.clone() }).collect(),
     })
 }
 
@@ -1002,6 +1007,8 @@ pub struct Session {
     pub plugin_topics: PluginTopics,
     /// Each system's signal taps, as the engine was last told ([`Session::set_taps`]).
     taps: Vec<TapSet>,
+    /// Whether each system's calls keep their vocoder frames, as the engine was last told ([`Self::set_keep_frames`]).
+    keep_frames: Vec<bool>,
     /// The tap streams being saved, each with its files' path ([`Output::Tap`]).
     tap_files: std::collections::HashMap<u64, String>,
     /// How the computer's clock is kept ([`trunk_recorder_plugin::ClockState::sync`]), as the
@@ -1120,6 +1127,7 @@ impl Session {
             recordings,
             plugin_topics: PluginTopics::default(),
             taps: Vec::new(),
+            keep_frames: Vec::new(),
             tap_files: Default::default(),
             clock_sync: None,
             epoch_ms,
@@ -1255,6 +1263,18 @@ impl Session {
                 self.engine.set_taps(i as u16, set);
             }
             self.taps = now;
+        }
+    }
+
+    /// Whether each system's calls keep their vocoder frames for plugins, told to the engine when
+    /// it changes: calls begun from then on do.
+    fn set_keep_frames(&mut self) {
+        let now: Vec<bool> = self.cfg.call_systems().iter().map(|s| self.plugin_topics.frames.contains(&s.id)).collect();
+        if now != self.keep_frames {
+            for (i, &on) in now.iter().enumerate() {
+                self.engine.keep_frames(i as u16, on);
+            }
+            self.keep_frames = now;
         }
     }
 
@@ -1486,6 +1506,7 @@ impl Session {
         self.meas.set_now(now_ms / 1000.0);
         self.fill_quiet(now_ms);
         self.set_taps();
+        self.set_keep_frames();
         for ev in self.engine.drain_events() {
             self.handle(ev, out);
         }
@@ -1740,6 +1761,12 @@ impl Session {
         if let Some(c) = self.cfg.systems.iter_mut().find(|s| s.short_name == sys.short_name) {
             crate::share::sync(c, sys);
         }
+    }
+
+    /// The user asked for system `id`'s share, which failed, to be tried again now.
+    pub fn share_now(&mut self, id: SystemId) {
+        let name = self.short_name(id).to_string();
+        self.share.now(&name);
     }
 
     /// How system `short_name`'s share went.
@@ -2252,7 +2279,7 @@ impl Session {
                 let body = Body::Concluded { length_s: k.audio.len() as f64 / 8000.0, signal_db: r.signal, noise_db: r.noise, snr_db: r.snr, clean_pct: r.clean_voice_pct, ended: r.end_reason };
                 let r = self.call_record(Level::Info, &k.call, body);
                 self.records.push(r);
-                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, record: k.record, call: k.call });
+                out.push(Output::File { rel, wav: trunk_core::wav::encode(&k.audio, 8000), cleaning: k.cleaning, frames: k.frames, record: k.record, call: k.call });
             }
             // Once a run for each frequency and call sign: the platform takes it into the config.
             Event::CallSign { system, freq_hz, call_sign } => {
@@ -2402,6 +2429,7 @@ impl Session {
             epoch_ms_at_zero: self.engine.wall_epoch_at(c.start_s),
             audio_seconds: 0.0,
             errors: &errors,
+            vocoder: Default::default(),
             tones: &[],
             patterns: &[],
             signals: &[],
@@ -4118,6 +4146,29 @@ mod tone_tests {
         assert_eq!(seconds(&mut s, &iq(3), 11), [quiet("problem")]);
     }
 
+    /// Only the systems a plugin takes the frames of keep them: the engine is told each one's as they change.
+    #[test]
+    fn frames_are_kept_for_the_systems_asked_for() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [
+                { "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "p25", "name": "Fire Dispatch" }] },
+                { "shortName": "iron", "channels": [{ "freqHz": 155400000, "mode": "p25", "name": "Police" }] }
+            ]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let kept = |s: &mut Session| {
+            s.set_keep_frames();
+            s.engine.systems().iter().map(|c| c.keep_frames).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&mut s), [false, false]);
+        s.plugin_topics.frames = [s.system_id(1)].into();
+        assert_eq!(kept(&mut s), [false, true]);
+        s.plugin_topics.frames.clear();
+        assert_eq!(kept(&mut s), [false, false]);
+    }
+
     /// Live voice's frames are built only while plugins take topic `voice` or
     /// interfaces listen with it, and go to interfaces only in the second case.
     #[test]
@@ -4129,7 +4180,7 @@ mod tone_tests {
         }))
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let audio = LiveAudio { call_id: 7, system: 0, talkgroup: 1, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
         let live = |s: &mut Session| {
             let mut out = Vec::new();

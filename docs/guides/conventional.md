@@ -139,9 +139,24 @@ Trunk Recorder channel file reads as it is. The columns and how they're read are
 
 Every enabled channel must be inside a source's bandwidth. If a source's center is left on
 **Auto**, it is placed to cover the channels when they fit. If they don't, recording won't start
-and says which ones are outside (`Conventional channel(s) outside the bandwidth of every source
-they may be received on: ... MHz`). See [Radios](radios.md) for centers, sample rates and guard
-bands.
+and says which ones are outside (`county: channels outside the bandwidth of every source
+they may be received on: ... MHz`), of which system, and what would help. See [Radios](radios.md) for
+centers, sample rates and guard bands.
+
+Channels too far apart for your radios belong in systems of their own, a band each, recorded one at a
+time with their **Record** switches. (With a radio for each band, they can share a system.)
+
+### Moving channels to another system
+
+**Move…** in a row's **Edit**, or **Move channels…** under the table, moves channels to another conventional system or a new
+one. **Move channels…** starts with those ticked that your radios can't receive with the rest. Left on
+**Automatic**, they go where [Discovered](find-my-system.md#which-system-a-channel-goes-to) would add them.
+
+- They keep their name, code, slot, TG Number and other settings. A row with no **Squelch** of its own takes its new system's.
+- Every row on a frequency goes together, as a frequency belongs to one system.
+- A new system starts with the old one's settings (squelch, call rules, plugins), and with **Record** off if your radios can't
+  receive both at once.
+- Calls recorded already stay under the old system. So do the names you gave talkgroups and radios there.
 
 ### Frequency correction
 

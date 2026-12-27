@@ -275,7 +275,7 @@ mod tests {
     }
 
     fn voice(errs: u32) -> TrackerOut {
-        TrackerOut::Audio(vec![0.0; 160], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: Kind::Voice, tone: None })
+        TrackerOut::Audio(vec![0.0; 160], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None })
     }
 
     fn nobody(_: u8) -> OnAir {

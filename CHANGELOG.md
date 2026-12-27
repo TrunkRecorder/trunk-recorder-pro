@@ -7,18 +7,166 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
+  (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
+  a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
+- **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
+  `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
+- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
+  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
+  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
+  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
+  on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
+
+### Fixed
+
+- **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
+  `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
+- **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
+  the next both lost to a fade, 0.8.6 said up to 45 frames had gone missing where none were sent. On Phase 2 that is told
+  where the slot was granted for another talkgroup by then, or the voice isn't where the last transmission's would be.
+- **An NXDN Type-C control channel's decode rate no longer drops after a pause**: when the radio stopped for a while, or
+  samples were lost on their way from it, every frame that would have come meanwhile was counted as bad.
+- **A signal heard as a beep is now logged, shown in the event feed and Tones, and told to plugins.** That's a Long tone
+  signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
+  before, so an alert could go by with no notification. Other beeps are still left out. The **Tones** card lists them
+  under **Heard** with the rest, so its **With beeps** choice is gone.
+
+## [0.8.6] — 2026-12-26
+
+Radios that share a name can be told apart: hover one for its ID, or turn on **Radio IDs**. Two fixes keep an edit in
+Setup on what you picked while another browser changes the list, and keep a failed call's files after updating from
+0.8.1. There is nothing to change in your settings. **For plugin makers:** voice frames say more about how they were
+received, and a call's frames file is about three times as big.
+
+### Added
+
+- **P25 voice frames given to plugins say where voice went missing**: `lost`, how many frames sent just before one
+  never arrived. Voice lost whole to a fade left no trace before: the frames on either side were simply next to each other.
+  The audio is as it was.
+- **The voice-frames file given to plugins has each frame as it was received** (P25, DMR, NXDN, ProVoice): its bits before
+  error correction, how sure the receiver was of each, and the errors in each codeword.
+- **A call's JSON says which vocoder made its audio** (`vocoder`).
+- **A radio's ID is on hover wherever it's listed by name** (#496), with **Radio IDs** on a Radio system page to
+  show IDs beside the names. Each browser remembers its own choice.
+
+### Fixed
+
+- **Updating from 0.8.1 no longer forgets that a plugin failed on a call still waiting for another** (#497): with
+  **Keep when a plugin fails** on, its files are kept, as they are on 0.8.1.
+- **An edit in Setup lands on what you picked, though another browser changed the list meanwhile** (#498): channels
+  ticked in **Move channels** and where they go, the system a scan's result is added to, and what a "Remove?" was asked
+  about (a source, a site, all of a system's channels, joining two systems). Before, one added or removed above it
+  elsewhere could shift the edit to its neighbour. What's gone by then is left out.
+- An open card in Setup stays its own system's or source's when another browser adds or removes one before it.
+
+## [0.8.5] — 2026-12-26
+
+Three things for plugins' settings, which the Radio2Text plugin uses: a code to match is shown large in a box of its
+own, a button is greyed while it doesn't apply, and a plugin knows what the recorder is called. There is nothing to
+change in your settings.
+
+### Added
+
+- **A plugin can make a value it fills in stand out** in its settings: large, in a box of its own, with a copy button
+  (`"x-callout"` on a read-only setting). For a code to match against another screen, as when connecting to a service.
+- **A plugin's button can be greyed while it doesn't apply** (`"x-enabled-when"` on an `x-actions` button): a Connect
+  button once the plugin is connected.
+- **Plugins are told what the recorder is called** (`hello.host.recorder`; SDK 0.26.2): its **Recorder name** in Setup,
+  else its computer's name. A plugin that connects the recorder to a service can show it there under the name you know.
+
+## [0.8.4] — 2026-12-25
+
+A channel added from **Discovered** goes to a conventional system your radios can record it in, and channels can be moved
+between systems. Tones that swell or fade are no longer missed, and a DMR system shared with the directory brings its
+channel numbers. There is nothing to change in your settings. **For plugin makers:** rebuild on SDK 0.26.1, so a plugin
+stopped in the middle of an upload keeps its queue.
+
+### Added
+
+- **A DMR system shared with the directory takes its colour code and channel numbers with it**, and an NXDN one its channel
+  numbers: whoever adds it can follow its calls from the first one, without waiting for the numbers to be learned. A site
+  you have already gets those it lacks when you **Update** it from the directory.
+- **Plugins can have a digital call's vocoder frames** with its audio, as a file in step with the WAV (`"frames"` in a
+  plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks, nor for a system it's off
+  for. One a crash or power cut left behind is deleted at the next start.
+- **Discovered: choose where a channel goes** (Setup → Systems). **Add to**, above the channels, takes a **New system** or
+  an existing one; left on **Automatic**, each channel goes to the nearest conventional system it can be recorded in
+  with your radios, or to a new one. Each row's **Add** says which. Before, every channel went to the first
+  system, until its channels were too far apart for the radio and recording couldn't start (#490). A new system your
+  radios can't take beside what's on has its **Record** off.
+- **Move channels between conventional systems** (Setup → Systems): **Move…** in a row's **Edit**, or **Move channels…** under the
+  table, which ticks those too far apart for your radios. They keep their names, codes and other settings, and every row
+  on a frequency goes together.
+
+### Changed
+
+- **Start says which conventional system's channels are out of reach**, and what helps: moving some to another system, or
+  turning off **Record** for another.
+- **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
+  long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
+- **Discovered sorts by any column**: click a heading, and again to turn the order round. When a signal was last heard has
+  a column of its own, and rows keep their places while the pointer is on them, as the dashboard's **Talkgroups** now do.
+- **Discovered exports as CSV**: **Download CSV** saves the signals shown, in the order they're sorted.
+
+### Fixed
+
+- **RadioReference channels that another conventional system has are left there.** An update added them again, and a
+  frequency in two systems stops recording from starting.
+- **A licensed system imported from the directory is found whatever kind it is.** The scan listened only for the kind its
+  license made likely, so a DMR system whose license also lists P25 was never detected. It now listens for every kind, up
+  to a minute on each frequency, and less once a control channel is heard.
+- **Looking for a system with an analog license** (SmartNet, EDACS, LTR) no longer breaks the Setup page.
+- **A scan that finds a DMR, NXDN, EDACS or TETRA control channel says so**, and where to set it up, instead of that there is no
+  P25 or SmartNet one. Looking for a system, it no longer goes on to listen to another system's control channel instead.
+- **A DMR or NXDN system added from the directory watches all of its frequencies**, not only its control channels. One
+  added before: move its **Voice channels** to **Watched frequencies** on its card, or remove and import it again.
+- **Talkgroups pasted from RadioReference** no longer have "Copy" at the end of their category: it came from the button
+  beside each heading on RadioReference's page (#484).
+- **Plugin SDK 0.26.1: a plugin stopped in the middle of a slow upload keeps its queue.** `CallQueue::shutdown` waited for
+  the upload however long it took, so a plugin could be ended before it saved the calls still waiting, and lose them all. It now
+  saves them in time, the one being uploaded too. And a service answering with a huge `Retry-After` no longer
+  stops a plugin's uploads. Plugins get both once rebuilt on it.
+- **A tone that swells or fades is no longer missed.** One whose level moved by more than **Tone steadiness** anywhere in it
+  was dropped whole, so a 3 s alert that started quietly wasn't detected, and a page whose first tone did was
+  read as its second tone alone. It now counts, at its full length, if it holds level for 0.3 s (#491).
+- **A Long tone signal also matches a tone heard a little short**: a beep of 0.85 s or more. A 1 s alert that lost
+  a frame is heard at 0.98 s and listed as a beep, so it took a second signal to catch both (#491).
+
+## [0.8.3] — 2026-12-24
+
+What a scan or the recorder discovers can be set up as a system from the list, a site at a time. The Mac app has a menu
+bar icon, and its download shows how to install it. P25 Phase 1 no longer counts the end of a transmission as lost
+voice, so **Lost** reads lower on a good signal and saved calls can be a little shorter. A share with the directory that
+failed says when it's tried again. **If you use Trunk City 2000 or Trunk-tris:**
+update them (to 0.5.2 and 0.4.2, in **Interfaces**), or live audio with one system on the screen doesn't change to it: it
+is now asked for by the system's id. Trunk Classic, Trunk Rain, TrunkAmp and the live console need the same from their
+authors, who have the fix; until then, choosing one system there (or holding a talkgroup, or a card's live audio)
+doesn't work, and all systems at once does. **For app makers:** what to change is under **Live audio** below and in
+`docs/developer/updating.md`.
+
+### Added
+
+- **Set up a system from what was discovered.** Trunked systems a scan or the recorder found are listed first, a site a
+  row with its control channels, each with **Set up**: it adds the system and opens its card. SmartNet and EDACS systems
+  can be set up from the list too; the card says what's left to fill in, and Record is off until
+  then. **Add a system** has **Discovered**, with how
+  many are new. A scan now reads a SmartNet system's ID and an NXDN site's system and site codes, so one of a system you
+  have is added to it.
 - **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
   has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
   instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
   recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
-- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
-  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
-  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
-  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Made
-  from the published message layouts and tested on synthesized signals, not on a live site yet.
+- **A share with the directory that failed says when it's tried again**, and has **Try now** (Setup → the system).
+  Interfaces have both: `share.retryS` and `shareNow`.
 
 ### Changed
 
+- **Find my system** is now **Scan for systems**, and **Found on the air** is **Discovered**.
+- **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
+  what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
+- **A service that doesn't answer in time is said so**: `No answer from … in time.`, not `Couldn't reach … (timeout:
+  global).`
 - **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`
   filter's `system` is the system's `id`, the number every other command names a system by, so what an app listens to
   survives a rename. `status.systemIds` gives each system's id by the number its calls and audio carry, beside
@@ -32,6 +180,21 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
   after that, in place of a plain folder. The README, license and third-party notices are now inside the app
   (`Contents/Resources`).
+
+### Fixed
+
+- Adding another control channel of a P25 site you already have puts it on that site, from the list or a scan. It made a
+  second copy of the site.
+- A SmartNet System ID is taken only from the message right before the one that marks it. With one lost between them, a
+  scan could read another message's number as the System ID.
+- The setup guide's first page: the step icons line up when a label takes two lines.
+- **P25 Phase 1: the end of a transmission no longer counts as lost voice** (#473). A radio that unkeys partway
+  through a voice block leaves the rest of it to be filled, and what sites fill it with isn't voice. The recorder
+  counted it as lost, so a frequency's **Lost** had a floor however good the signal, and saved it, as up to 0.18 s of
+  repeats or noise. Now, when the end of the transmission is heard right after it, it is left out: of **Lost**,
+  `clean_voice_pct`, `errorList` and the choice between sites' copies, and of the saved audio. Saved calls can be up
+  to 0.18 s shorter for each transmission; the shortest call and transmission kept still go by the time on the air.
+  Voice lost anywhere else, or at an end that wasn't heard, counts as before, and live audio is unchanged.
 
 ## [0.8.2] — 2026-12-24
 

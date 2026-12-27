@@ -85,6 +85,7 @@ archivers.
 | `call` | The call's JSON file (`CallRecord`), in Trunk Recorder's format so existing tools and services understand it. Every field is in [The call JSON](../../guides/recordings.md#the-call-json). `CallRecord` names every field the recorder writes; fields it doesn't know (from another recorder's file) are in `call.extra` |
 | `files.json`, `files.wav` | Full paths. The WAV is 16-bit mono, 8 kHz. A call without an M4A always has it; with an M4A it may not have been written ([Audio](../../plugins/writing-plugins.md#audio)) |
 | `files.m4a` | There only when the plugin asked for M4A and the recorder could make it |
+| `files.frames` | A digital call's [vocoder frames](#a-calls-vocoder-frames). There only when a plugin asked for them; never on an analog call. Since SDK 0.26.0 |
 
 What the SDK adds to `CallRecord`:
 
@@ -123,6 +124,70 @@ Fields worth knowing:
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
+
+### A call's vocoder frames
+
+With `"frames"` in its manifest's `audio_formats` (`format::FRAMES`), a plugin gets `files.frames`
+with each digital call: a file, `<path>.frames.jsonl`, of the vocoder frames the call's WAV was made
+from. For a plugin that needs the coded voice and the audio side by side (a speech dataset, say).
+Since SDK 0.26.0.
+
+It is JSON lines, one frame a line, with no header:
+
+```json
+{"pos_ms":0,"unit":1116707,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}
+{"pos_ms":20,"unit":1116707,"codec":"imbe","bits":"8421084210842108421084","e0":0,"errs":0,"erased":false,"kind":"voice"}
+```
+
+| Field | |
+|---|---|
+| `pos_ms` | Where the frame's audio starts in the WAV, ms: 0, 20, 40, … (`acelp`: 0, 30, 60, …). At the WAV's 8 kHz, sample `pos_ms * 8` |
+| `unit` | Who was talking, as the call's `srcList` places its radios in the audio; 0 when not known. A radio named late is placed where it was named, so the first frames of its transmission can carry the talker before it, or 0 |
+| `codec`, `bits`, `errs`, `e0`, `erased`, `kind`, `tone`, `lost` | As in the [`voice`](#voice) topic's frames |
+| `air` | The frame as it was received, below. Left out for `acelp`, and by recorders before 0.8.6 (SDK 0.27.0) |
+
+`air` is what error correction was given, for software that wants to do better than hard bits (a speech recognizer
+trained on the vocoder's frames, say):
+
+| Field | |
+|---|---|
+| `bits` | The bits as received, as hex, the last byte padded: the codewords one after another, deinterleaved, each its highest bit first. The vocoder's whitening is still on, and encryption if it was sent encrypted |
+| `conf` | How sure the receiver was of each bit, a hex digit a bit: `8` is the frame's mean, `0` nothing heard, `f` nearly twice the mean or more |
+| `level` | That mean, in the receiver's own units: it compares frames of one call, not of two receivers |
+| `errs` | The bit errors corrected in each coded word, in order (4: more than its code corrects). They add up to the frame's `errs` |
+
+| Voice | Bits | Codewords |
+|---|---|---|
+| P25 Phase 1 | 144 | Four of 23 (Golay), three of 15 (Hamming), 7 uncoded |
+| P25 Phase 2, DMR, NXDN | 72 | 24 and 23 (Golay), 11 and 14 uncoded |
+| ProVoice | 142 | 19, 24, 23 and 23 (Golay), 15 and 15 (Hamming), 23 uncoded |
+
+With several receivers on a channel it is of the one whose copy of the frame was used. It makes the frames file about
+three times as big.
+
+- **It matches the WAV frame for frame.** Every frame of the saved audio has a line, in order and with
+  no gaps, bad ones too. What the recorder left out of the audio (short transmissions, encrypted ones
+  it couldn't decrypt, the filler after a radio unkeys) is left out here too. So the lines times the
+  length of a frame is exactly the WAV's length. As in the WAV, the silence between transmissions isn't
+  there: `pos_ms` is a place in the audio, not a time on the air.
+- **The bits are the vocoder's, after error correction** (and decryption): 88 for IMBE, 49 for
+  AMBE+2, 137 for ACELP, the hex padded with zeros to a whole byte. They aren't the codewords sent over
+  the air; those can't be had back from them.
+- **A bad frame** is one with `erased` set, or a `kind` other than `voice` and `tone`
+  (`VoiceFrame::bad()`): the vocoder repeated the frame before it, or was silent. Its `bits` are what
+  was received, not what is heard at that place in the WAV.
+- **The WAV isn't the bits' exact decode**: its level is set after the vocoder (**Normalize**, the
+  gain), and the vocoder's own profile is a setting.
+- `files.frames` is missing on an analog call, a call with no audio, one that began before the plugin
+  was running or on for its system, and when the file couldn't be written: handle a call without it.
+- It's shared by every plugin the call goes to, so one that didn't ask can see it when another did. It
+  is deleted once they're all done with the call, whatever the user keeps (but for a failure, with
+  **Keep when a plugin fails** on): copy what you need before you report on the call. If the recorder
+  itself crashes first, the file is deleted when it next starts, so a call in a queue you saved can
+  name one that's gone.
+
+`CallFrame::from_jsonl` reads it in Rust, each line a `CallFrame`: `pos_ms`, `unit` and `frame` (the
+`VoiceFrame`). `setup.has_format(format::FRAMES)` is `false` on a recorder too old to send them.
 
 ## `call.start`, `call.update` and `call.end`
 
@@ -273,6 +338,17 @@ Each frame:
 | `erased` | The frame was lost; `errs` then means nothing |
 | `kind` | What the vocoder made of it: `voice`, `repeat`, `muted`, `erasure` or `tone` |
 | `tone` | AMBE+2: the tone it played, `[id, level]`: a tone frame's, or the one a damaged frame repeated. Left out otherwise |
+| `lost` | How many frames sent just before this one never arrived (a fade), so are in neither the audio nor the frames. 0: none are known to be missing. Left out: not known (recorders before 0.8.6, SDK 0.27.0; for voice other than P25, 0.8.6 too) |
+
+`lost` is worked out from when the voice before and after came: nine frames for each Phase 1 LDU missed; four or
+two for each Phase 2 burst; three for each DMR burst of the slot's; four for each NXDN or ProVoice frame; two for
+each TETRA slot's (its 18th frames carry none). What it would have been isn't known, so voice a missed burst had given up
+to signalling is counted too. It is only of gaps inside a transmission: voice missed at its start or its end isn't
+counted, nor is a gap over a second. DMR's isn't counted across a data burst (a header, a terminator, signalling), nor
+where the superframe doesn't go on from the last burst heard. A call's record adds them up as `lost_frames`; its `errorList`'s
+other counts and `clean_voice_pct` are of the frames that came.
+
+What was received of each frame (`air`) is only in a call's [frames file](#a-calls-vocoder-frames).
 
 Voice goes where live audio goes: not to a plugin delayed for the call, decrypted only to plugins
 allowed decrypted calls, and encrypted voice the recorder can't decrypt not at all. This topic is as
@@ -356,8 +432,8 @@ place in the stream.
 
 NXDN full-rate voice (EFR) is another codeword and isn't tapped.
 
-`FrameErrors` (`voice.frames`, `voice.errors`): `codec`, `errs`, `e0`, `erased`, `kind` and
-`tone`, as a `voice` frame's. With its frame's bits it is that frame: `chunk.voice_frames()` gives
+`FrameErrors` (`voice.frames`, `voice.errors`): `codec`, `errs`, `e0`, `erased`, `kind`, `tone`
+and `lost`, as a `voice` frame's. With its frame's bits it is that frame: `chunk.voice_frames()` gives
 a `voice.frames` chunk's as `VoiceFrame`s, each with its place in the stream.
 
 `voice.frames` carries what the [`voice`](#voice) topic does, from the channel instead of the
@@ -525,8 +601,8 @@ series appears once it has counted something.
 
 A call's in-band tones made a pattern, as the call JSON's `tone_patterns` will list it, sent as
 soon as it's over (a second after its last tone), whether or not it's one of the system's
-[signals](../../configuration/systems.md#signals). The pattern's fields are in the event itself,
-beside the call's.
+[signals](../../configuration/systems.md#signals); a lone `beep` only when it is one. The pattern's
+fields are in the event itself, beside the call's.
 
 ```json
 {

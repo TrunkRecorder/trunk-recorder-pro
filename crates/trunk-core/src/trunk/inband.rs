@@ -314,7 +314,7 @@ mod tests {
         let mut buf = [0f32; FRAME_SAMPLES];
         for (k, (bits, errs)) in frames.iter().enumerate() {
             let kind = dec.ambe(bits, *errs, &mut buf);
-            let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: *errs, erased: false, kind, tone: dec.tone_played(kind) };
+            let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: *errs, erased: false, kind, tone: dec.tone_played(kind), lost: None, air: None };
             t.frame(&f, k);
         }
         t
@@ -361,7 +361,7 @@ mod tests {
         let mut buf = [0f32; FRAME_SAMPLES];
         let bits = tone_bits(133, 100);
         let kind = dec.ambe(&bits, 0, &mut buf);
-        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind) };
+        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind), lost: None, air: None };
         let mut t = InBand::default();
         t.frame(&f, 0);
         let heard = ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 80, level: None, origin: Origin::Audio, doubtful: false };
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn imbe_frames_carry_no_tones() {
-        let f = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None };
+        let f = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None };
         let mut t = InBand::default();
         t.frame(&f, 0);
         t.frame(&f, 1);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { LivePlayer } from "../../../docs/api/client.js";
 import { defaultConfig, newConventional, newSoapy, newSystem, normalizeSystem } from "../config.ts";
-import { setListen, setSystemEnabled, setView, snapshot, transport, withEvent } from "../controller.ts";
+import { setListen, setSystemEnabled, setUnitIds, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
@@ -17,7 +17,7 @@ import { Overview } from "./Overview.tsx";
 import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
 import { CallsList, callsPage, OriginNote, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
-import { ToneTable } from "./Tones.tsx";
+import { ToneTable, tonesShown } from "./Tones.tsx";
 import { RfPage } from "./Rf.tsx";
 import { PlatformPage } from "./Platform.tsx";
 import { FolderCheck } from "../FolderCheck.tsx";
@@ -389,6 +389,22 @@ test("Radio: a system's page names why a call on the air isn't recorded, and lis
   assert.match(text(renderToString(<RadioPage />)), /Lost calls 1 .* Silent/);
 });
 
+test("Radio: a named radio's ID is on hover, and beside its name with Radio IDs on (#496); an unnamed one's is all there is", (t) => {
+  t.after(() => setUnitIds(false));
+  const on = (id: number, unit: number): Partial<CallView> => ({ id, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100 + id, alphaTag: `TG${id}`, freqHz: 851_600_000, slot: null, state: "recording", reason: null, sources: [unit], startS: 1 });
+  twoSites([on(1, 4101), on(2, 4999)]);
+  transport.onMessage({ type: "unitAlias", system: "dcfd", unit: 4101, alias: "Engine 1" });
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  assert.match(html, /title="Unit 4101">Engine 1</);
+  assert.doesNotMatch(text(html), /4101/, "off at first: the name alone");
+  assert.match(text(html), / 4999 /);
+  setUnitIds(true);
+  const page = text(renderToString(<RadioPage />));
+  assert.match(page, /Engine 1 4101 /);
+  assert.equal(page.match(/4999/g)?.length, 1, "not said twice");
+});
+
 test("Radio: an MDC1200 radio's ID is shown in hex, as radios are programmed (#167); the same number elsewhere in decimal", () => {
   twoSites([
     { id: 7, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, slot: null, state: "recording", reason: null, sources: [7187], startS: 1 },
@@ -428,6 +444,8 @@ test("Radio: a system of several sites says where each talkgroup is most active 
   assert.match(text(dcfd), /Fire .* south \+2 /, "the most active, and how many others heard it");
   assert.match(text(dcfd), /EMS .* dcfd (?!\+)/, "heard on one site: no +");
   assert.match(text(dcfd), /Newest\s*Site/, "sortable by site");
+  const busier = rows.map((r) => ({ ...r, secs: r.tg }));
+  assert.match(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "dcfd")!} rows={busier} hours={24} />)), /Law .*EMS .*Fire /, "the most airtime first");
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={systems.find((x) => x.name === "other")!} rows={rows} hours={24} />)), /Most active site/);
   assert.doesNotMatch(text(renderToString(<Talkgroups sys={{ ...systems.find((x) => x.name === "dcfd")!, bySite: false }} rows={rows} hours={24} />)), /Most active site/, "Activity by site off");
   const lowWrite = { ...snapshot(), config: { ...snapshot().config!, storage: { ...snapshot().config!.storage!, lowWrite: true } } };
@@ -534,6 +552,10 @@ test("Radio: a system's Tones card names its signals and goes to them in Setup; 
   const lines = trs.map((x) => text(x).trim());
   assert.match(lines[0], /^Norwalk EMS 1 20341 two-tone 781\.25 → 875 Hz, 0\.98 \+ 2\.98 s \(Quick Call II\) QC2 126\/128 3 .* E7 ▶ NORWALK_EMS$/, "the recorder's text and its signal");
   assert.match(lines[1], /^20342 DTMF 12# — 3 .* ▶ Add$/, "not a signal yet: Add");
+  // A signal heard as a beep is listed at once, not only when asked for.
+  const beep = row({ pattern: "beep", tones: [1010], lengths: [0.92], text: "1010 Hz, 0.92 s", signals: ["ALERT"] });
+  assert.deepEqual(tonesShown([...rows, beep], "heard"), [...rows, beep]);
+  assert.deepEqual(tonesShown([...rows, beep], "named"), [rows[0], beep]);
   // ▶ plays the call the recorder kept it heard on, when one was kept; else its tones.
   assert.match(trs[0], /title="Play the newest call it was heard on/);
   assert.match(trs[1], /title="Play it here"/);

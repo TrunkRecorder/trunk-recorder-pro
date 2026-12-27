@@ -2235,6 +2235,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let ctx = ctx.clone();
             failed(tokio::task::spawn_blocking(move || ctx.switch_system(system, enabled)).await.unwrap_or_else(|e| Err(e.to_string())))
         }
+        Command::ShareNow { system } => {
+            ctx.tell_engine(crate::runtime::EngineCmd::ShareNow(system));
+            None
+        }
         Command::ReleaseRadio { source } => failed(ctx.release_radio(source, true)),
         Command::ResumeRadio { source } => failed(ctx.release_radio(source, false)),
         Command::SurveyStop => {
@@ -4108,6 +4112,7 @@ mod tests {
             (r#"{"type":"releaseRadio","source":1}"#, C),
             (r#"{"type":"resumeRadio","source":1}"#, C),
             (r#"{"type":"setSystemEnabled","system":1,"enabled":false}"#, C),
+            (r#"{"type":"shareNow","system":1}"#, C),
             (r#"{"type":"licenseQuery","id":1,"lat":0,"lon":0,"radiusM":1,"signals":[]}"#, C),
             (r#"{"type":"callSignQuery","id":1,"callSigns":[]}"#, C),
             (r#"{"type":"profileSource"}"#, C),

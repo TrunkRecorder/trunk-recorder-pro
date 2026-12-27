@@ -1,5 +1,5 @@
 // The bias-T switch where a radio is picked for a scan: the setup guide's
-// radio cards, and Find my system's spare radio. An Airspy, bladeRF or HackRF
+// radio cards, and Scan for systems's spare radio. An Airspy, bladeRF or HackRF
 // (SOURCE_KINDS' `biasT`) powers an LNA through the antenna cable; the recorder
 // sets it when it opens the radio, so a scan on a radio that isn't a source yet
 // needs the switch here.
@@ -49,7 +49,7 @@ test("the setup guide's radio cards offer bias-T on an Airspy and, in the deskto
   assert.ok(dongle.includes(SOURCE_KINDS.rtlsdr.biasTHint!), "the dongle's, from SOURCE_KINDS");
 });
 
-test("Find my system offers bias-T when the scan's radio is a spare Airspy", () => {
+test("Scan for systems offers bias-T when the scan's radio is a spare Airspy", () => {
   connected("running", RADIOS);
   const html = renderToString(<SurveyPanel c={snapshot().config!} />);
   assert.ok(html.includes("Spare: scans while the others record"), "the spare is the radio while recording");
