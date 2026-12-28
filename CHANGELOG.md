@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-28
+
+**If 0.9.0 didn't start because of a system's own `"vocoder": "fixed"`, this version reads that config again.** It also
+fixes work that overlapped: plugins restarted twice in a row, and the recordings folder changed while the old one was
+still being checked.
+
 ### Fixed
 
 - **A config where a system's own voice decoder is `fixed` is read again** (#530): 0.9.0 refused it and didn't start. It
