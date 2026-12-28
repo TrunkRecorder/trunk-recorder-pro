@@ -28,6 +28,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
+  correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
+  **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once
+  what it needed was filled in, and a copy's when it was turned off; and renaming a conventional system could fold its
+  **FCC licenses**. Nothing entered was lost.
 - **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
   whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
   away now, and those already there are removed.

@@ -77,6 +77,13 @@ what it last built.
 what a user relies on seeing there. A new dashboard feature that users depend on adds an
 assertion here.
 
+To test what happens when something is clicked, picked or typed, import `src/testDom.ts` first: it gives the test a page
+(happy-dom), and `mount`, `click`, `pick`, `type` and `later`. `src/setupEditing.tsx` uses it to change every control on
+each of Setup's tabs in turn and check that the card, fold or row it's in stays open (#510), run by
+`src/setupEditing*.test.tsx`. A new control on a tab is checked without a test of its own; a new kind of list, row or
+fold needs an example in its `everything()` config. In the code: replace a config entry with `putFor` (`cards.ts`), which
+keeps its card key, and give a fold that opens by itself its `open`, which never closes it.
+
 ## The interface protocol
 
 `web/src/protocol.ts` is the source of truth; `docs/api/protocol.schema.json` is generated from it.
