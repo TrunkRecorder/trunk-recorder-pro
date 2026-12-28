@@ -3571,8 +3571,6 @@ type Rule =
       inactive?: (r: RecordingRules) => string | undefined;
       /** What the plugins on (those taking an .m4a, by name) make of it, if anything. */
       note?: (m4aPlugins: string[]) => string | undefined;
-      /** Trunked systems' only (not the conventional channels'). */
-      trunked?: boolean;
       /** A change suggested for a system of `sites` sites with these settings, if any. */
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
@@ -3591,7 +3589,6 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
         kind: "bool",
         label: "Conversations",
         hint: "One call until quiet; off: one per transmission",
-        trunked: true,
         suggest: (sites, r) =>
           sites > 1 && r.conversationMode ? "Suggested: Off, for a system with several sites (keeps each transmission's best copy)" : undefined,
       },
@@ -3746,7 +3743,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
       if (v === undefined) delete o[k];
       else (o as Record<string, unknown>)[k] = v;
     });
-  const rules = props.groups.flatMap((g) => g.rules).filter((r) => ruleShown(r) && !(r.kind === "bool" && r.trunked && props.sites === undefined));
+  const rules = props.groups.flatMap((g) => g.rules).filter(ruleShown);
   const m4a = useM4aPlugins().map((p) => p.manifest!.name);
   const mine = rules.filter((r) => own[r.key] !== undefined);
   // The settings this system ends up with (its own, else the Recording tab's).

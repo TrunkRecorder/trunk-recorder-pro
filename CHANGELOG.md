@@ -28,6 +28,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Setup shows Conversations on conventional systems** (#519), under **Call rules** → **Recording**. They always followed
+  it, analog channels too, but Setup hid it there: turned off on the Recording tab, it split their calls at each drop of
+  the carrier with nothing to say why. With it on, a page's tones and the voice after them stay in one call when the gap
+  is shorter than **Call timeout**.
+- **Importing a Trunk Recorder config keeps `conversationMode`**. It was left out, with a note that it isn't supported.
 - **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
   whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
   away now, and those already there are removed.
