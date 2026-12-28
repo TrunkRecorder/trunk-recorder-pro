@@ -916,7 +916,7 @@ P25: the TSBKs and MBTs are first read into typed outbound signalling packets
 | 0x2c | Registration | — |
 | 0x2f | Deregistration | — |
 | 0x30 (MFID 0xa4) | L3Harris (M/A-COM) regroup: PatchAdd / PatchDelete | — |
-| 0x33, 0x34, 0x3d | IDEN_UP*: update the band plan | — |
+| 0x33, 0x34, 0x3d | IDEN_UP*: update the band plan (`BandPlan`: one unlike what's known is taken when it's sent again the same, as a corrupted block can pass its CRC) | — |
 | 0x3a | SysId (system, RFSS, site) | — |
 | 0x3b | Status (WACN, system, CC frequency) | — |
 | 0x3c | Adjacent | — |

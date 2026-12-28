@@ -36,6 +36,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **P25: one corrupted band plan message no longer puts calls on wrong frequencies.** One that passed its checksum by
+  chance was used until the site next sent its own, so grants named channels it doesn't have, and a shared system could
+  take them to the directory (#515). A band plan unlike the one known is now used once the site sends it twice in a row.
+  One corrupted grant can still name a wrong channel.
 - **"Gain may be low" no longer said of a radio that's working** (#509). It was left unsaid for a day after a call, but only
   a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
   calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it
