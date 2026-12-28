@@ -24,10 +24,10 @@ pub const QUIET_DB: f64 = -50.0;
 pub const QUIET_S: usize = 60;
 /// Quiet ends only this far, dB, over where it began (no flapping on the line).
 const QUIET_HYST_DB: f64 = 3.0;
-/// A source that carried a call within this long, s, isn't quiet: its gain
-/// was enough for that call. (A source on a few rarely used voice channels
-/// hears nothing for hours, and its samples stay small at a working gain.)
-pub const VOICE_VOUCHES_S: f64 = 24.0 * 3600.0;
+/// A source that carried a call, trunked or conventional, or a control channel that decoded
+/// well, within this long, s, isn't quiet: its gain was enough for that. (A source on a few
+/// rarely used channels hears nothing for hours, and its samples stay small at a working gain.)
+pub const VOUCHES_S: f64 = 24.0 * 3600.0;
 
 #[derive(Default, Clone)]
 pub struct SampleMeter {
@@ -78,9 +78,9 @@ impl SampleMeter {
     /// (dBFS), `clipPct` (% of samples at the rails), `quiet` (1 while it is,
     /// [`Self::quiet`]), `lateMs` (the latest its samples came, a source over the network:
     /// [`Self::late`]; absent when none came), and the totals `samples` (→ the measured rate),
-    /// `dropped` (and by where, `dropped/driver`, `dropped/queue`, `dropped/unreported`), `errors`. `voiced`: it carried a call within
-    /// [`VOICE_VOUCHES_S`], so it isn't quiet.
-    pub fn report(&mut self, sink: &mut dyn Sink, voiced: bool) {
+    /// `dropped` (and by where, `dropped/driver`, `dropped/queue`, `dropped/unreported`), `errors`. `vouched`: it carried a call or a
+    /// control channel well within [`VOUCHES_S`], so it isn't quiet.
+    pub fn report(&mut self, sink: &mut dyn Sink, vouched: bool) {
         sink.counter("samples", self.samples);
         sink.counter("dropped", self.lost.total());
         for k in crate::protocol::LossKind::ALL {
@@ -100,7 +100,7 @@ impl SampleMeter {
             self.peaks.clear();
         }
         let line = if self.eight_bit { QUIET_DB_8BIT } else { QUIET_DB };
-        self.quiet = !voiced && self.peaks.len() == QUIET_S && self.peak_avg() < line + if self.quiet { QUIET_HYST_DB } else { 0.0 };
+        self.quiet = !vouched && self.peaks.len() == QUIET_S && self.peak_avg() < line + if self.quiet { QUIET_HYST_DB } else { 0.0 };
         if self.quiet {
             sink.gauge("quiet", 1.0);
         }
@@ -251,6 +251,6 @@ mod tests {
         // It carried a call lately: its gain was enough for that.
         m.push_iq(&iq(0.002));
         m.report(&mut G::default(), true);
-        assert_eq!(m.quiet(), None, "voiced");
+        assert_eq!(m.quiet(), None, "vouched");
     }
 }

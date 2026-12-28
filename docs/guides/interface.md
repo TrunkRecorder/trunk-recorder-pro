@@ -181,6 +181,11 @@ page, which lists every event kept. There, **Problems** shows only the amber and
 page buttons (**Radio system**, **Decode**, **RF**, **Plugins**, **Platform**) narrow them to what
 each page is about, the system list to one system, and **Find…** to words in them; **Download CSV**
 saves what's shown (start, end, level, page, system, the event, seconds it lasted, times it came).
+**Types** chooses which types of event are listed, by page: untick one to stop seeing it here, in **Lately** and
+on the Radio system pages. The lights and the pages themselves still show the trouble. *Gain may be
+low* is off to begin with. **Clear** leaves the events so far out of those lists, except what's still going on;
+**Show cleared** brings them back. Both are this browser's own: the recorder keeps its events, and other
+browsers and apps list them as before.
 Each Radio system page lists its own system's latest events too.
 
 A trouble is one of the [problems](../api/README.md#problems) the recorder judges, the same ones
@@ -201,7 +206,7 @@ Switching a site off, releasing its radio or stopping recording ends its trouble
 | `<system>: Control channel decoding panicked 3 times` | red | Its decoding broke three times and is left off until recording starts again. Please report it with the log. |
 | `<source>: Dropping samples …` | red | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
 | `<source>: Gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
-| `<source>: Gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
+| `<source>: Gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and in the last day it carried no call, trunked or conventional, and no control channel that decoded well: the gain may be too low. A suggestion, not a warning, and not listed until you tick it under **Types** (the source's card on the RF page says it either way): a source on a few quiet channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
 | `<plugin>: …` | red / amber | A plugin's own status, or a service it talks to isn't answering. See the Plugins page. |
 | `<system>: Speech codec not set up …` | amber | A TETRA system's calls are followed, not recorded, until its codec is set up in Setup. |
 | `Some hosts checked don't answer: …` / `No host checked answers …` | amber / red | Hosts checked (`monitor.checkHosts`) stopped answering. |

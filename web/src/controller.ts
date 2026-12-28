@@ -260,6 +260,9 @@ export interface AppState {
   countsReset: CountsReset | null;
   /** Radios' IDs shown beside their names, not only on hover (remembered in this browser). */
   unitIds: boolean;
+  /** The kinds of event this browser doesn't list (EventType: dash/Events.tsx), and when its Clear was pressed (Unix s, the recorder's; null: nothing cleared). */
+  eventsOff: string[];
+  eventsClearedS: number | null;
 }
 
 /** The since-start totals when Reset counts was pressed, by counts.ts's keys, and when (Unix s). */
@@ -303,6 +306,10 @@ const TAB_KEY = "trp.setupTab";
 const TODO_KEY = "trp.importTodo";
 const COUNTS_KEY = "trp.countsReset";
 const UNIT_IDS_KEY = "trp.unitIds";
+const EVENTS_OFF_KEY = "trp.eventsOff";
+const EVENTS_CLEARED_KEY = "trp.eventsCleared";
+/** Events not listed until asked for: a gain maybe low is a suggestion for the source's card, often a quiet band's (#509). */
+const EVENTS_OFF = ["gainLow"];
 
 let state: AppState = {
   connected: false,
@@ -382,6 +389,8 @@ let state: AppState = {
   storeTab: { plugins: "settings", interfaces: "settings" },
   countsReset: loadCountsReset(),
   unitIds: loadUnitIds(),
+  eventsOff: loadEventsOff(),
+  eventsClearedS: loadEventsCleared(),
 };
 
 /** Recording, or about to be: calls are coming (Starting or Running; not while Stopping). */
@@ -1924,6 +1933,46 @@ export function setUnitIds(unitIds: boolean): void {
   set({ unitIds });
   try {
     localStorage.setItem(UNIT_IDS_KEY, unitIds ? "1" : "0");
+  } catch {
+    // Not remembered.
+  }
+}
+
+function loadEventsOff(): string[] {
+  try {
+    const off = JSON.parse(localStorage.getItem(EVENTS_OFF_KEY) ?? "null") as unknown;
+    return Array.isArray(off) ? off.filter((k) => typeof k === "string") : EVENTS_OFF;
+  } catch {
+    return EVENTS_OFF;
+  }
+}
+/** List events of `kinds`, or don't (remembered in this browser). */
+export function listEvents(kinds: string[], on: boolean): void {
+  const others = state.eventsOff.filter((k) => !kinds.includes(k));
+  const eventsOff = on ? others : [...others, ...kinds];
+  set({ eventsOff });
+  try {
+    localStorage.setItem(EVENTS_OFF_KEY, JSON.stringify(eventsOff));
+  } catch {
+    // Not remembered.
+  }
+}
+
+function loadEventsCleared(): number | null {
+  try {
+    return Number(localStorage.getItem(EVENTS_CLEARED_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+/** Leave the events so far out of this browser's lists (the recorder keeps them), or, `on` false, list them again. */
+export function clearEvents(on: boolean): void {
+  // (By the recorder's clock, not this browser's: up to its latest event.)
+  const eventsClearedS = on && state.events.length ? Math.max(...state.events.map((e) => e.t)) : null;
+  set({ eventsClearedS });
+  try {
+    if (eventsClearedS !== null) localStorage.setItem(EVENTS_CLEARED_KEY, String(eventsClearedS));
+    else localStorage.removeItem(EVENTS_CLEARED_KEY);
   } catch {
     // Not remembered.
   }

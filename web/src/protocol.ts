@@ -1384,7 +1384,7 @@ export interface SourceStatus {
   opened?: OpenedRadio | null;
   /** Its frequency error, ppm (+: signals come in high), against `settings.ppm`: the median of its last control channel and call measurements; null until measured. */
   errorPpm?: number | null;
-  /** Voice channels opened on it this run. */
+  /** Voice channels opened on it this run, and conventional calls begun on it. */
   voiceChannels?: number;
   /** Nothing the config lists needs it (other sources reach all it does, or it was placed alongside them) and no call has used it this run: it can probably be removed. */
   unused?: boolean;
@@ -2489,7 +2489,7 @@ export type ProblemWhat =
   | { kind: "clipping"; pct: number }
   /** Its peaks, dBFS, at full scale: its gain is too high. */
   | { kind: "fullScale"; peakDb: number }
-  /** A suggestion: its samples a few ADC steps tall for a minute and no call on it for a day (`peakDb`: their average); not when the gain tuner found no better gain. */
+  /** A suggestion: its samples a few ADC steps tall for a minute, and for a day no call on it, nor a control channel that decoded well (`peakDb`: their average); not when the gain tuner found no better gain. */
   | { kind: "gainLow"; peakDb: number }
   /** Its frequency error, ppm (AutoTune off), and the ppm that removes it. */
   | { kind: "ppmOff"; ppm: number; apply: number | null }
