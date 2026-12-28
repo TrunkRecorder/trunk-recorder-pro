@@ -984,7 +984,7 @@ impl Monitor {
         i.modulation = self.bank.modulation();
         i.snr_db = self.snr.map(|r| 10.0 * r.log10());
         i.elapsed_s = t;
-        i.idens = self.dec.parser.tables.len();
+        i.idens = self.dec.parser.plan.identifiers().len();
         i.bandplan = self.dec.parser.bandplan_to_string();
         i.secondary = self.secondary.iter().copied().collect();
         i.adjacent = self.adjacent.list();

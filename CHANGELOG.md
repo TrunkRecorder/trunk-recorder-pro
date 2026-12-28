@@ -53,6 +53,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **P25: one corrupted band plan message no longer puts calls on wrong frequencies.** One that passed its checksum by
+  chance was used until the site next sent its own, so grants named channels it doesn't have, and a shared system could
+  take them to the directory (#515). A band plan unlike the one known is now used once the site sends it twice in a row.
+  One corrupted grant can still name a wrong channel.
 - **The quiet between words is no longer turned into clicks** (#504), which made P25 dispatch consoles sound "pixelated": the Fixed-point
   voice decoder's whole-number arithmetic left a few clicks among silence, there and under a quiet voice, where there should be a soft
   hiss. Every decoder works in full precision now.
