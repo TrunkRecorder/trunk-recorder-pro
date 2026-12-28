@@ -124,7 +124,7 @@ test("Setup's signals: a disclosure on the system's card, a row each with its ki
   assert.match(text(signals), /\+ Add a signal/);
 });
 
-test("a system with several sites: Conversations suggested off, in its own Recording rules; not for one site or conventional channels", () => {
+test("a system with several sites: Conversations suggested off, in its own Recording rules; not for one site or conventional channels, which have the setting all the same", () => {
   const c = defaultConfig();
   const site = (name: string, hz: number) => ({ name, controlChannelsHz: [hz] });
   c.systems = [normalizeSystem({ shortName: "dc", type: "p25", sites: [site("east", 851_012_500), site("west", 851_212_500)] } as never), normalizeSystem({ shortName: "md", type: "p25", controlChannelsHz: [852_000_000] })];
@@ -138,7 +138,16 @@ test("a system with several sites: Conversations suggested off, in its own Recor
   c.systems[0].recording = { conversationMode: false };
   transport.onMessage({ type: "config", config: c, version: 2 } as never);
   assert.doesNotMatch(text(renderToString(<SystemCard c={c} i={0} />)), /suggested/);
-  assert.doesNotMatch(text(renderToString(<ConventionalPanel c={c} k={0} />)), /Conversations/, "conventional channels: not theirs");
+  // Conventional channels follow it too (#519): the Recording tab's, or their own.
+  const town = () => renderToString(<ConventionalPanel c={c} k={0} />);
+  assert.match(text(town()), /Conversations (from Recording )?As Recording \(on\)/);
+  assert.doesNotMatch(text(town()), /suggested|Suggested/, "no sites to suggest it for");
+  c.recording.conversationMode = false;
+  transport.onMessage({ type: "config", config: c, version: 3 } as never);
+  assert.match(text(town()), /Conversations (from Recording )?As Recording \(off\)/, "off for all: it says so");
+  c.conventional[0].recording = { conversationMode: true };
+  transport.onMessage({ type: "config", config: c, version: 4 } as never);
+  assert.match(text(town()), /Recording 1 changed/);
 });
 
 test("a system kept on a source: Setup offers the radios by name, and says the one it's received on — the recorder's choice, pins and all", () => {

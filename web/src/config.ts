@@ -1020,6 +1020,7 @@ function trRecording(sys: Record<string, unknown>): RecordingOverride {
   const set = <K extends keyof RecordingOverride>(k: K, v: RecordingOverride[K] | undefined) => {
     if (v !== undefined) o[k] = v;
   };
+  set("conversationMode", bool("conversationMode"));
   set("recordUnknown", bool("recordUnknown"));
   set("minCallS", num("minDuration"));
   set("maxCallS", num("maxDuration"));
@@ -1393,7 +1394,6 @@ export function importTrunkRecorderConfig(
     }
     for (const o of owners) if (o.recording && !Object.keys(o.recording).length) delete o.recording;
   }
-  if (systems.some((x) => x.conversationMode === false)) notes.push("conversationMode off (one file per transmission) isn't supported: each call is one file.");
   const { plugins, other } = trPlugins(j, names, systemNames);
   if (other.length) todo.push({ kind: "plugins", names: other });
   const added = { sources: addedSources, systems: mine.map((o) => (o as System | Conventional).shortName) };

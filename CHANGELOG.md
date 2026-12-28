@@ -13,6 +13,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
     (`ambeVocoder`, Enhanced by default, which always played them).
   - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
   - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
+- **Listen: pick which sites to hear** (#524), for a system of several: **Sites** on the **Talkgroups** tab. With one
+  picked, the feed plays only the calls that site heard, in their best copy, so sites can stay together under one system
+  (each call saved once) and you still follow the one nearest you. The Calls tab's **Selected talkgroups only** is now
+  **Selected only**, as it goes by site too.
 - **Windows: an icon by the clock instead of a console window** (#512). Open the new `trunk-pro-launcher.exe`: click the
   icon for the interface, right-click it for how the recording is, Start, Stop and Quit. There is no window to close by
   mistake, and a start that fails says why. `trunk-pro.exe` beside it runs as before, for a command prompt or a script,
@@ -47,6 +51,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **P25 Phase 2, DMR and NXDN: the bits that shape the low part of the voice are read in the order radios send them.** They were read in
   the order the standard prints, which real NXDN and Phase 2 transmissions don't follow.
 - **P25 Phase 1 voices follow the radios' own rule for the deepest part of the voice**, where it isn't the one the standard prints.
+- **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
+  correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
+  **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once
+  what it needed was filled in, and a copy's when it was turned off; and renaming a conventional system could fold its
+  **FCC licenses**. Nothing entered was lost.
+- **Setup shows Conversations on conventional systems** (#519), under **Call rules** → **Recording**. They always followed
+  it, analog channels too, but Setup hid it there: turned off on the Recording tab, it split their calls at each drop of
+  the carrier with nothing to say why. With it on, a page's tones and the voice after them stay in one call when the gap
+  is shorter than **Call timeout**.
+- **Importing a Trunk Recorder config keeps `conversationMode`**. It was left out, with a note that it isn't supported.
 - **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
   whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
   away now, and those already there are removed.

@@ -646,7 +646,7 @@ export interface PluginCopy {
 export interface RecordingRules {
   /** A call ends this long after its last grant or audio, s. */
   callTimeoutS: number;
-  /** A call is the talkgroup's conversation, until it's quiet for `callTimeoutS`. Off: each transmission is a call of its own (trunked systems; for several sites, the best copy of each is kept). */
+  /** A call is the talkgroup's conversation, until it's quiet for `callTimeoutS`. Off: each transmission is a call of its own (for several sites, the best copy of each is kept). Trunked and conventional, analog too. */
   conversationMode: boolean;
   /** Talkgroups not in the talkgroup file. */
   recordUnknown: boolean;

@@ -385,7 +385,7 @@ Each saved call also records how strong it was: `signal`, `noise` and `snr` in i
 | Lots of very short calls with only noise | Leave **Auto squelch** on: hiss isn't saved, and the squelch rises over it once the channel has heard real traffic. Without it, raise the channel's squelch a few dB. |
 | Calls appear whenever a strong neighbouring channel is busy | Raise that channel's squelch. Check that your gain isn't so high the dongle is overloading. |
 | Weak units are missing, or calls start mid-word | Lower the squelch, a few dB at a time. Improve the antenna or gain; see [Radios](radios.md). |
-| One conversation is split into many calls | Raise **Call timeout** in the system's **Call rules**. |
+| One conversation, or a page and its dispatch, is split into several calls | In the system's **Call rules** → **Recording**: turn **Conversations** on, and set **Call timeout** longer than the gap. |
 | Separate conversations are merged into one call | Lower **Call timeout**. |
 | Calls are cut into 10-minute pieces | A carrier is stuck on. Raise the squelch, or set **Longest call** if the channel really is that busy. |
 
