@@ -7,7 +7,7 @@ What came of it, in `crates/trunk-core/src/mbe/`:
 
 - The default decoder's fault was its arithmetic, not its method. **Standard** is the same method in full precision.
 - Three places where our decoding followed the printed standard, or mbelib, and radios don't. All three now go by the radios.
-- **Radio-like**, a decoder shaped after the one in the radios, as a choice.
+- **Radio-like**, a decoder shaped after the one in the radios: P25 Phase 1's and ProVoice's default. Enhanced stays Phase 2's, DMR's and NXDN's.
 - **Quieter pauses**, a setting: 12 dB by default, as radios do.
 - A decoder for each codec, IMBE and AMBE+2, and for each system: listeners want different ones ([below](#what-listeners-pick)).
 
@@ -16,7 +16,7 @@ setting ([How digital voice sounds](../docs/guides/recordings.md#how-digital-voi
 
 ## The fault
 
-The recorder's default was a port of Pavel Yazev's 2009 fixed-point decoder (Trunk Recorder's `softVocoder: false`), sample for
+The recorder's default for IMBE was a port of Pavel Yazev's 2009 fixed-point decoder (Trunk Recorder's `softVocoder: false`), sample for
 sample. Its noise comes out of a 16-bit transform that halves its values eight times, so what's left is a multiple of 8. Under
 about −70 dBFS that is a few samples of ±8 among zeros: clicks where a soft hiss was sent. A console sends just such a hiss
 between words; a field radio's background is usually louder, and survives.
@@ -94,12 +94,19 @@ voice paid before.
 +0.063 ± 0.021. All are within 0.1, which is its own noise. It doesn't hear a pause.
 
 **Flutter**, how much stronger loudness moves at 50 Hz than beside it, 2 to 3 kHz, dB, on the calls of the first table: Fixed-point −0.6, Standard −0.3, Enhanced 1.1,
-Radio-like 1.8, mbelib 1.8. It is the one thing Radio-like measures worse in, and a reason it isn't the default.
+Radio-like 1.8, mbelib 1.8. It is the one thing Radio-like measures worse in; one of two listeners picked it all the same.
 
 **Damaged frames** (over 6 bit errors), 99th percentile of their peak: Fixed-point −5.0 dBFS, Standard −11.5. The standard's adaptive smoothing, which
 Fixed-point left out, is on for IMBE with all but mbelib.
 
 **CPU**, 58,806 frames (20 minutes of voice): Standard 0.39 s, Radio-like 0.92, Fixed-point 0.92, Enhanced 1.05, mbelib 5.62.
+
+**Tones** (paging tones, DTMF) are found in what the decoder plays, as IMBE has no frames for them. On 313 real transmissions, Standard, Radio-like and Enhanced
+gave the same 13 tones in the same 11, one of them a two-tone page heard by two receivers, to 0.02 s and 0.1 Hz where it lasted. An encoder's test tones can't say:
+blip25's full-rate encoder makes a wobble of a steady tone. So tones were also given to each decoder past the bits: two-tone pages on
+IMBE's own pitch steps, ±1.5 dB from frame to frame, the other bands noise 30 dB down. Radio-like and Enhanced left 36 of 36 whole, Standard 27, and each all the digits.
+Standard shakes the phase of a voice's upper harmonics when the rest is noise, as the standard prints, which splits a high tone.
+With the noise 25 dB down Enhanced left all of them, and the other two none.
 
 ### Mistakes made in the scoring, for whoever does this next
 
@@ -137,8 +144,9 @@ Two people's picks by 27 December 2026, from [#504](https://github.com/TrunkReco
 | Phase 2 and NXDN, second (8) | 1 | 1 | 6 | 0 |
 
 - **AMBE+2 stays on Enhanced**, which always played it: 13 picks of 15.
-- **IMBE has no agreement.** Standard is its default because it is what played it before, repaired, and one listener's choice in an earlier test on
-  WMATA (October 2026: Fixed-point over the Enhanced of then). One of 11 picks here is for it, so this wants more listeners.
+- **IMBE has no agreement**: 5 picks each for Radio-like and Enhanced, 1 for Standard. Radio-like is the default. It was the choice of the listener who
+  reported the fault, on 5 clips of 6, and is the nearest to what radios play. Nobody picked Fixed-point, which one listener had in an earlier test on
+  WMATA (October 2026, over the Enhanced of then).
 - So the two are set apart, and for each system.
 
 ## How others do it
@@ -162,12 +170,12 @@ listening page ([its README](../tools/vocoder-shootout/README.md)):
 ```
 
 `tr-fixed` is the old default. The rules above are held by tests in `mbe/mod.rs`: `a_pause_is_noise_not_a_few_samples_among_zeros`,
-`ambe_spectrum_bits_are_read_in_the_radios_order`, `a_frame_isnt_predicted_from_the_last_ones_level`,
+`a_page_is_still_one_once_played`, `ambe_spectrum_bits_are_read_in_the_radios_order`, `a_frame_isnt_predicted_from_the_last_ones_level`,
 `silence_frames_dont_predict_the_voice_after_them`, `steady_speech_doesnt_flutter`.
 
 ## Open
 
-- IMBE's default ([What listeners pick](#what-listeners-pick)): more picks, consoles above all. And AMBE+2's on DMR: there was no recording of it long enough for the test.
+- IMBE's default rests on two listeners ([What listeners pick](#what-listeners-pick)): more picks, consoles above all. And AMBE+2's on DMR: there was no recording of it long enough for the test.
 - Scores for AMBE+2, with an encoder that's like a radio's.
 - DMR's bit order, off the air: a long capture of strong DMR voice would settle it. Until then it goes by
   the MD-380's firmware.

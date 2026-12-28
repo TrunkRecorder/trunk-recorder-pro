@@ -10,7 +10,8 @@
 //! (`unitNames.csv`, before v0.3.1: [`unit_names`]), and `receiveOn` naming
 //! sources by label (before they had ids: [`source_ids`]), and plugins' copies
 //! as lists in each system's settings (before config version 1:
-//! [`plugin_copies`]). Everything that reads an older config,
+//! [`plugin_copies`]), and the Fixed-point voice decoder (up to v0.8.6:
+//! [`fixed_vocoder`]). Everything that reads an older config,
 //! or the files kept under a former system's name, goes through here; the
 //! web's side is web/src/migrate.ts. To drop the upgrade, delete both (and
 //! their tests) and the few lines the compiler then points at.
@@ -47,7 +48,21 @@ pub fn config(v: &mut serde_json::Value) -> Vec<String> {
     notes.extend(unit_names(v));
     notes.extend(source_ids(v));
     notes.extend(plugin_copies::plugin_copies(v));
+    notes.extend(fixed_vocoder(v));
     notes
+}
+
+/// The Fixed-point voice decoder is gone, and every config saved while it was the default names it, chosen or
+/// not: so it's no choice of a decoder, and today's default plays instead. Returns what changed, to tell.
+fn fixed_vocoder(v: &mut serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let Some(recording) = v.get_mut("recording").and_then(Value::as_object_mut) else { return vec![] };
+    let named = recording.get("vocoder").and_then(Value::as_str).map(|n| n.trim().to_ascii_lowercase());
+    if !matches!(named.as_deref(), Some("fixed" | "fixed-point")) {
+        return vec![];
+    }
+    recording.remove("vocoder");
+    vec!["The Fixed-point voice decoder is gone: P25 Phase 1 and ProVoice calls are played by Radio-like now. Standard is the nearest to it (Setup → Recording → Advanced → Digital voice).".into()]
 }
 
 /// `receiveOn` named sources by label ("RTL-SDR SN 200"); a source has an id now, and it names those
@@ -536,6 +551,26 @@ mod tests {
         assert_eq!(kept["a"][0].origin.as_ref().map(|o| (o.kind, o.name.as_str())), Some((trunk_core::trunk::OriginKind::File, "a.unit-names.csv")));
         assert!(dir.join("a.unit-names.csv.imported").exists() && !dir.join("a.unit-names.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Fixed-point decoder is gone, and a config that names it only says what was the default: it gets
+    /// today's, told once. Any other is a choice, and stays.
+    #[test]
+    fn the_fixed_point_decoder_becomes_the_default() {
+        use crate::config::Vocoder;
+        let read = |name: &str| Config::from_json(&format!(r#"{{ "recording": {{ "vocoder": "{name}", "minCallS": 2 }} }}"#)).unwrap();
+        let told = |c: &Config| c.notes.iter().filter(|n| n.contains("Fixed-point")).count();
+        for old in ["fixed", "Fixed-Point"] {
+            let c = read(old);
+            assert_eq!((c.recording.vocoder, c.recording.min_call_s, told(&c)), (Config::default().recording.vocoder, 2.0, 1), "{old}");
+            let again = Config::from_json(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!((again.recording.vocoder, told(&again)), (c.recording.vocoder, 0), "{old}, once saved");
+        }
+        for (name, chosen) in [("standard", Vocoder::Standard), ("enhanced", Vocoder::Enhanced), ("mbelib", Vocoder::Mbelib)] {
+            let c = read(name);
+            assert_eq!((c.recording.vocoder, told(&c)), (chosen, 0), "{name}");
+        }
+        assert_eq!(told(&Config::from_json("{}").unwrap()), 0);
     }
 
     /// The `files` store is gone: a config that had it reads as the default.

@@ -673,8 +673,8 @@ export interface RecordingRules {
   /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
   /**
-   * What plays P25 Phase 1 and ProVoice calls (IMBE): "standard" (the standard's synthesis, the default; "fixed" is
-   * read as it), "radio" (shaped like the radios' own decoder), "enhanced" (Trunk Recorder's) or "mbelib".
+   * What plays P25 Phase 1 and ProVoice calls (IMBE): "standard" (the standard's synthesis), "radio" (shaped like the
+   * radios' own decoder; the default), "enhanced" (Trunk Recorder's) or "mbelib".
    */
   vocoder: VocoderName;
   /** What plays P25 Phase 2, DMR and NXDN calls (AMBE+2): the same choice, "enhanced" by default. */

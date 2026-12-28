@@ -762,8 +762,6 @@ use trunk_recorder_plugin::Codec;
 pub enum Profile {
     /// The standard's synthesis, as Pavel Yazev's fixed-point decoder does it (Trunk
     /// Recorder's `softVocoder: false`) but in full precision ([`synth::Standard`]).
-    /// Listeners on WMATA found that decoder the most natural-sounding
-    /// (tools/vocoder-shootout).
     Standard,
     /// Shaped like the decoder in the radios themselves ([`synth::Radio`]).
     Radio,
@@ -835,10 +833,10 @@ impl Sound {
     }
 }
 
-/// What always played each (research/vocoder-quality.md has what listeners pick).
+/// What listeners pick for each (research/vocoder-quality.md).
 impl Default for Sound {
     fn default() -> Self {
-        Sound { imbe: Profile::Standard, ambe: Profile::Enhanced, quiet_db: Self::QUIET_DB }
+        Sound { imbe: Profile::Radio, ambe: Profile::Enhanced, quiet_db: Self::QUIET_DB }
     }
 }
 
@@ -1784,6 +1782,62 @@ mod tests {
         }
     }
 
+    /// IMBE has no tone frames: a page or a digit is a harmonic or two of a voice, at a pitch near enough, its level
+    /// wavering and noise in the other bands. It's found in the audio, so what plays it by default has to leave it a
+    /// tone. (Standard splits a quarter of these pages: research/vocoder-quality.md.)
+    #[test]
+    fn a_page_is_still_one_once_played() {
+        use crate::dsp::inband::pattern::PatternKind;
+        use crate::trunk::{inband::InBandSpec, recorded::Recorded};
+        /// The pitch IMBE can send (b0) with harmonics nearest `hz`, and which they are.
+        fn pitch(hz: &[f64]) -> (f64, Vec<usize>) {
+            let of = |w0: f64| hz.iter().map(|f| ((2.0 * PI * f / 8000.0 / w0).round() as usize).max(1)).collect::<Vec<_>>();
+            let off = |w0: f64| hz.iter().zip(of(w0)).map(|(f, k)| (k as f64 * w0 * 8000.0 / (2.0 * PI) / f - 1.0).abs()).fold(0.0, f64::max);
+            let w0 = (0..208).map(|b0| 4.0 * PI / (b0 as f64 + 39.5)).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+            (w0, of(w0))
+        }
+        // What's found of `parts` (the tones of each, and its frames) in a call that starts and ends with a pause.
+        let heard = |profile: Profile, level: f64, parts: &[(&[f64], usize)]| {
+            let (mut dec, mut rand, mut rec) = (Decoder::new(lcg(1), profile), lcg(9), Recorded::new(InBandSpec::default()));
+            let pause: (&[f64], usize) = (&[], 25);
+            for &(hz, frames) in std::iter::once(&pause).chain(parts).chain([&pause]) {
+                let (w0, tones) = if hz.is_empty() { (0.09, vec![]) } else { pitch(hz) };
+                for _ in 0..frames {
+                    let cur = &mut dec.cur;
+                    (cur.w0, cur.l, cur.pause) = (w0, (0.9254 * (PI / w0 + 0.25).floor()) as usize, 0.0);
+                    for l in 1..=cur.l {
+                        let tone = tones.contains(&l);
+                        cur.vl[l] = tone as i8;
+                        cur.ml[l] = level * 10f64.powf((1.5 * (2.0 * rand() - 1.0) - if tone { 0.0 } else { 30.0 }) / 20.0);
+                        cur.log2ml[l] = cur.ml[l].log2();
+                        cur.envelope[l] = cur.log2ml[l];
+                    }
+                    let mut out = [0f32; FRAME_SAMPLES];
+                    dec.play(&ENHANCED, IMBE_SCALE, &mut out);
+                    to_limited(&mut out);
+                    rec.push(&out, &[], 0.0);
+                }
+            }
+            rec.finish();
+            rec.inband.patterns().to_vec()
+        };
+        let plan: [f64; 12] = [349.0, 410.8, 489.8, 569.1, 651.9, 757.5, 879.0, 1006.9, 1153.4, 1251.4, 1433.4, 1687.2];
+        let digits: [&[f64]; 4] = [&[770.0, 1336.0], &[941.0, 1336.0], &[852.0, 1477.0], &[697.0, 1209.0]];
+        for profile in [Profile::Radio, Profile::Enhanced] {
+            for level in [300.0, 1000.0, 3000.0] {
+                for (i, &a) in plan.iter().enumerate() {
+                    let b = plan[(5 * i + 3) % plan.len()];
+                    let got = heard(profile, level, &[(&[a], 50), (&[b], 150)]);
+                    let near = |got: f32, hz: f64| (got as f64 / hz - 1.0).abs() < 0.015;
+                    assert!(matches!(&got[..], [p] if p.kind == PatternKind::TwoTone && near(p.hz[0], a) && near(p.hz[1], b)), "{}: {a} then {b} at {level}: {got:?}", profile.name());
+                }
+                let parts: Vec<(&[f64], usize)> = digits.iter().flat_map(|&d| [(d, 6), (&[][..], 6)]).collect();
+                let got = heard(profile, level, &parts);
+                assert!(matches!(&got[..], [p] if p.digits == "5091"), "{}: digits at {level}: {got:?}", profile.name());
+            }
+        }
+    }
+
     /// Each kind of frame is played by its own choice, whatever the other's is.
     #[test]
     fn each_codec_is_played_by_its_own_profile() {
@@ -1808,7 +1862,7 @@ mod tests {
             }
         }
         let s = Sound::default();
-        assert_eq!([Codec::Imbe, Codec::Ambe, Codec::Acelp].map(|c| s.of(c)), [Some(Profile::Standard), Some(Profile::Enhanced), None]);
+        assert_eq!([Codec::Imbe, Codec::Ambe, Codec::Acelp].map(|c| s.of(c)), [Some(Profile::Radio), Some(Profile::Enhanced), None]);
     }
 
     #[test]

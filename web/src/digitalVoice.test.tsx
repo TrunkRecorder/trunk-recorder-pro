@@ -35,13 +35,13 @@ test("Each kind of digital voice has its decoder, under Advanced, in the browser
     const html = shown("recording", undefined, can);
     const advanced = html.slice(html.indexOf(">Advanced<"));
     assert.match(advanced, /Digital voice/);
-    assert.deepEqual(choice(advanced, FULL_RATE), { options: NAMES, picked: "standard" });
+    assert.deepEqual(choice(advanced, FULL_RATE), { options: NAMES, picked: "radio" });
     assert.deepEqual(choice(advanced, HALF_RATE), { options: NAMES, picked: "enhanced" });
     assert.match(advanced, /aria-label="Quieter pauses[^"]*"[^>]*value="12"/);
     assert.equal(html.split(HALF_RATE).length, 2, "in one place");
   }
-  const html = shown("recording", (c) => (c.recording.ambeVocoder = "radio"));
-  assert.deepEqual([choice(html, FULL_RATE).picked, choice(html, HALF_RATE).picked], ["standard", "radio"], "one leaves the other be");
+  const html = shown("recording", (c) => (c.recording.ambeVocoder = "mbelib"));
+  assert.deepEqual([choice(html, FULL_RATE).picked, choice(html, HALF_RATE).picked], ["radio", "mbelib"], "one leaves the other be");
 });
 
 /** A system's card, its own rules `recording`. */

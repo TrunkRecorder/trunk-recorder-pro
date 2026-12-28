@@ -672,9 +672,9 @@ short key-up still settles.
   [research/vocoder-quality.md](../../research/vocoder-quality.md).
 - `mbe::Sound` is how it sounds: a `Profile` for each codec (`imbe`, `ambe`) and `quiet_db`. The
   `Decoder` is given the whole of it and plays each frame by its codec's (`Decoder::play_by`), so
-  nothing on the way there chooses. Profiles: `standard` (`synth::Standard`,
-  IMBE's default: the standard's synthesis as Pavel Yazev's fixed-point decoder did it, in full
-  precision), `radio` (`synth::Radio`: pitch pulses, two models a frame, one stream of noise, as
+  nothing on the way there chooses. Profiles: `standard` (`synth::Standard`: the standard's
+  synthesis as Pavel Yazev's fixed-point decoder did it, in full precision), `radio`
+  (`synth::Radio`, IMBE's default: pitch pulses, two models a frame, one stream of noise, as
   DVSI's), `enhanced` (Trunk Recorder's float synthesis, AMBE+2's default), `mbelib`. `quiet_db` turns a pause down
   (`Parms::pause`: an IMBE frame's mean log2 magnitude, an AMBE+2 silence frame), not for `mbelib`.
 - `Sound` is a system's own: `Recording::sound()` → `SystemConfig.sound` → `VoiceSpec.sound`. `replay`

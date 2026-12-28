@@ -679,7 +679,7 @@ mod tests {
         // What made its audio: the setting's for its codec, for those that have a choice.
         assert_eq!(r.vocoder, "", "no voice frames");
         use trunk_recorder_plugin::Codec;
-        for (codec, name) in [(Codec::Imbe, "standard"), (Codec::Ambe, "enhanced"), (Codec::Acelp, "")] {
+        for (codec, name) in [(Codec::Imbe, "radio"), (Codec::Ambe, "enhanced"), (Codec::Acelp, "")] {
             let mut errors = FrameErrors::default();
             errors.add(&super::super::frames::VoiceFrame { codec, kind: trunk_recorder_plugin::FrameKind::Voice, errs: 0, e0: 0, erased: false, bits: vec![], tone: None, lost: None, air: None });
             assert_eq!(call_record(&call, &ConcludeInfo { errors: &errors, ..info }).0.vocoder, name);

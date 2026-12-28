@@ -9964,7 +9964,7 @@
         },
         "vocoder": {
           "$ref": "#/definitions/VocoderName",
-          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis), \"radio\" (shaped like the radios' own decoder; the default), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
         },
         "ambeVocoder": {
           "$ref": "#/definitions/VocoderName",
@@ -10182,7 +10182,7 @@
         },
         "vocoder": {
           "$ref": "#/definitions/VocoderName",
-          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis), \"radio\" (shaped like the radios' own decoder; the default), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
         },
         "ambeVocoder": {
           "$ref": "#/definitions/VocoderName",

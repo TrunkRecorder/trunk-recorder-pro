@@ -125,7 +125,7 @@ It is written on a single line.
 | `audio_type` | `analog`, `digital` or `digital tdma` |
 | `system_type` | The kind of system it came on: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` (the same words plugins get) |
 | `voice_mode` | What its voice was: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm` or `am`. With `system_type`, a conventional P25 call is `conventional` / `p25`, a SmartNet analog one `smartnet` / `fm` |
-| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system and kind of voice (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed` for `standard`, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
+| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system and kind of voice (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed`, a decoder since replaced, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
@@ -443,14 +443,14 @@ There are two kinds of digital voice, and one decoder can suit one and not the o
 
 | Kind of voice | Key | Default |
 |---|---|---|
-| **P25 Phase 1, ProVoice** | `vocoder` | Standard |
+| **P25 Phase 1, ProVoice** | `vocoder` | Radio-like |
 | **P25 Phase 2, DMR, NXDN** | `ambeVocoder` | Enhanced |
 
 A P25 system can carry both: calls on Phase 1 channels go by the first, those on Phase 2 channels by the second.
 
 | Decoder | Value | How it sounds |
 |---|---|---|
-| **Standard** | `standard` | The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it |
+| **Standard** | `standard` | The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it. Nearest to **Fixed-point**, which played Phase 1 up to 0.8.6 |
 | **Radio-like** | `radio` | Shaped after the decoder in the radios themselves. It follows the voice in steps of 10 ms, not 20 |
 | **Enhanced** | `enhanced` | Trunk Recorder's `softVocoder: true`. Brighter: the high notes are raised by up to 3 dB |
 | **mbelib** | `mbelib` | As DSD and other older programs sound. For comparing |

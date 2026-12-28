@@ -1856,10 +1856,10 @@ impl NxdnRate {
 choice! {
     /// What can play decoded voice: P25, DMR, NXDN and ProVoice.
     pub enum Vocoder {
-        /// The standard's synthesis ("fixed", as it was called: Trunk Recorder's softVocoder false).
-        #[default]
-        Standard = "standard" | "fixed" | "fixed-point",
+        /// The standard's synthesis (Trunk Recorder's softVocoder false).
+        Standard = "standard",
         /// Shaped like the radios' own decoder.
+        #[default]
         Radio = "radio",
         /// Trunk Recorder's float synthesis.
         Enhanced = "enhanced",
@@ -2974,7 +2974,7 @@ impl Default for Recording {
             analog_level_db: 0.0,
             denoise_db: 0,
             tone_steady_db: trunk_core::dsp::inband::audio::TONE_STEADY_DB as f64,
-            vocoder: Vocoder::Standard,
+            vocoder: Vocoder::Radio,
             ambe_vocoder: Vocoder::Enhanced,
             quiet_db: trunk_core::mbe::Sound::QUIET_DB as f64,
             archive_wav: true,
@@ -5501,7 +5501,7 @@ mod tests {
         use trunk_core::mbe::{Profile, Sound};
         let c = Config::from_json(r#"{ "recording": { "vocoder": "mbelib", "quietDb": 6 },
             "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }, { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "vocoder": "radio", "quietDb": 0 } }],
-            "conventional": [{ "shortName": "c", "recording": { "ambeVocoder": "fixed" }, "channels": [{ "freqHz": 155000000, "mode": "dmr" }] }] }"#).unwrap();
+            "conventional": [{ "shortName": "c", "recording": { "ambeVocoder": "standard" }, "channels": [{ "freqHz": 155000000, "mode": "dmr" }] }] }"#).unwrap();
         let got: Vec<_> = c.engine_config(0.0, &Default::default()).systems.iter().map(|s| (s.short_name.clone(), s.sound)).collect();
         let want = |s: &str, imbe, ambe, quiet_db| (s.to_string(), Sound { imbe, ambe, quiet_db });
         // (A `vocoder` alone, as every config had it, is Phase 1's and ProVoice's: the rest are played as they were.)
@@ -5929,10 +5929,10 @@ mod tests {
         assert!(sys("p25", "both").is_err());
         let c = sys("", "").unwrap();
         assert_eq!((c.systems[0].kind, c.systems[0].sites[0].modulation), (SystemKind::P25, Modulation::Auto));
-        let c = Config::from_json(r#"{ "log": { "color": "" }, "recording": { "vocoder": "fixed-point", "m4a": { "encoder": "none" } } }"#).unwrap();
-        assert_eq!((c.log.color, c.recording.vocoder, c.recording.m4a.encoder), (LogColor::Auto, Vocoder::Standard, M4aEncoder::None));
+        let c = Config::from_json(r#"{ "log": { "color": "" }, "recording": { "vocoder": "", "m4a": { "encoder": "none" } } }"#).unwrap();
+        assert_eq!((c.log.color, c.recording.vocoder, c.recording.m4a.encoder), (LogColor::Auto, Vocoder::Radio, M4aEncoder::None));
         let back = serde_json::to_value(&c).unwrap();
-        assert_eq!((back["log"]["color"].as_str(), back["recording"]["vocoder"].as_str()), (Some(""), Some("standard")), "saved as the interface writes them");
+        assert_eq!((back["log"]["color"].as_str(), back["recording"]["vocoder"].as_str()), (Some(""), Some("radio")), "saved as the interface writes them");
     }
 
     /// A conventional system names what its digital channels hear by its own
@@ -7218,7 +7218,7 @@ mod tests {
     #[test]
     fn a_closed_choice_reads_in_any_case_and_is_saved_in_its_own() {
         let c = Config::from_json(r#"{ "systems": [{ "shortName": "a", "type": "P25", "sites": [{ "controlChannelsHz": [1], "modulation": "QPSK" }], "unitNames": { "mode": " OTA " } }],
-            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 1, "mode": "NXDN48" }] }], "recording": { "vocoder": "Fixed-Point", "m4a": { "encoder": "FFmpeg" } } }"#).unwrap();
+            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 1, "mode": "NXDN48" }] }], "recording": { "vocoder": "Standard", "m4a": { "encoder": "FFmpeg" } } }"#).unwrap();
         assert_eq!((c.systems[0].kind, c.systems[0].sites[0].modulation, c.systems[0].unit_names.mode), (SystemKind::P25, Modulation::Qpsk, UnitNamesMode::Ota));
         assert_eq!((c.conventional[0].channels[0].mode, c.recording.vocoder, c.recording.m4a.encoder), (ConvMode::Nxdn(trunk_core::nxdn::Rate::N48), Vocoder::Standard, M4aEncoder::Ffmpeg));
         let saved = serde_json::to_string(&c).unwrap();
