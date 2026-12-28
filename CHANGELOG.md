@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-28
+
+**P25 Phase 1 and ProVoice calls sound different after updating:** a new decoder, Radio-like, plays them, unless you had
+chosen Enhanced or mbelib. To stay nearest to how they sounded, choose **Standard** under Setup → Recording → **Advanced** →
+**Digital voice**. Each system can have a voice of its own there now too. Also new: EDACS Extended Addressing sites, picking
+which sites to hear in Listen, choosing which events are listed, and an icon by the clock on Windows. One corrupted P25
+message no longer puts calls on wrong frequencies.
+
 ### Added
 
 - **A choice of how digital voice sounds, for each system** (#504): Setup → Recording → **Advanced** → **Digital voice**, and in a
@@ -30,12 +38,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
 - **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
   `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
+- **Plugin SDK 0.28.0** has what recorder 0.9.0 says of a call's voice frames: `lost_frames` in `CallRecord`, `ErrorInterval` and
+  `CallCopy`. Code that builds one of those itself needs the new field. Plugins already built keep working.
 - **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
   reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
   ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
   now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
   on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
-
 - **Choose which events are listed** (#509). Events → **Types** has a tick for each type, by page: untick one and it's
   gone from the Events page, **Lately** and the Radio system pages. **Clear** leaves out the events so far, except what's
   still going on; **Show cleared** brings them back. Both are kept in your browser and change nothing for anyone else.

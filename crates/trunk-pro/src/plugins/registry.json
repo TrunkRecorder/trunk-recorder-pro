@@ -99,26 +99,26 @@
       "repository": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts",
       "license": "MIT",
       "tier": "community",
-      "version": "0.2.1",
-      "api": 1,
-      "tag": "v0.2.1",
-      "commit": "d8925cff953a615019a3ed76c1a50c5f1164e963",
+      "version": "0.2.2",
+      "api": 2,
+      "tag": "v0.2.2",
+      "commit": "86ea79c6222f68d6bcc89534ee024429b41337fd",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "ffcc56a022b445e7708e1f965cd1a34dfdf99d9bc8640c91f7e163c5b0846fbb"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.2/decode-rate-notifications-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "19c5aa8147ec22790a8d25011eb41e0c942a8bd681f79832dce0a94b9e7b1af4"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "3ca776100e1ec3caf5da1c6dca1d44939c1378b811f1a14084297ab793d59980"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.2/decode-rate-notifications-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "dd8e3119557d01cc374dc41e923522dacfa6219aec11e90e8cd88863da5b1065"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-universal-apple-darwin.tar.gz",
-          "sha256": "ed0a8ee6cd6623d30e96ec11a39c9d342eabde60774a8762c50b0c829e8ddf28"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.2/decode-rate-notifications-0.2.2-universal-apple-darwin.tar.gz",
+          "sha256": "e40ab7dd9aacda02b1deeb5c97645e30546759af8de34278ae5a4f7a19164fbe"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.1/decode-rate-notifications-0.2.1-x86_64-pc-windows-msvc.zip",
-          "sha256": "8adf2ac3379c9863b6d86175d12e92e366708bdcadff9d4025c2033b008765d6"
+          "url": "https://github.com/penguinzephyr/trunk-plugin-decode-rate-alerts/releases/download/v0.2.2/decode-rate-notifications-0.2.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "c8bc550526d1cb989b918e21cde7da71efc1624adc49b6ad8950cc849e46cffa"
         }
       }
     },
@@ -129,56 +129,52 @@
       "repository": "https://github.com/cofire719/trunk-plugin-discord-voice",
       "license": "MIT",
       "tier": "community",
-      "version": "0.1.1",
+      "version": "0.2.1",
       "api": 1,
-      "tag": "v0.1.1",
-      "commit": "a29c8fa0003f18378c783b54c98c09748a0e9609",
+      "tag": "v0.2.1",
+      "commit": "b6080af715ea49b803a78917858b867c07a4cf2c",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "fa9494e9153f758e5deccfa7f26f324a11685b1033c053a5699eebb04c4f32fb"
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.2.1/discord-voice-0.2.1-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "a0784f8111944ffc9dd7d1766ea07e091bdead04671b48f06eb960b20b1cbbe2"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "87d0de96a98ee304db872807e029f4d0816e4a2f2f7edb943d6c56eef91e2d3e"
-        },
-        "universal-apple-darwin": {
-          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-universal-apple-darwin.tar.gz",
-          "sha256": "f92ef02aa2c7bc742d0d1c70c57a4f60595fedf1c497437a27ffc8940268de72"
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.2.1/discord-voice-0.2.1-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "5f29cdbf5480620244e2565c20a16701634f25ba2c163888ee02debe07345aad"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.1.1/discord-voice-0.1.1-x86_64-pc-windows-msvc.zip",
-          "sha256": "5d3b068c0650b7325655e1c63730f24af2b121a5a54c9c92b66f4d6e46ca1e1c"
+          "url": "https://github.com/cofire719/trunk-plugin-discord-voice/releases/download/v0.2.1/discord-voice-0.2.1-x86_64-pc-windows-msvc.zip",
+          "sha256": "e7771bc37f52161ecf8d917ac0f6379a3a3b8fb771666d0c3d75e9d60713d24f"
         }
       }
     },
     {
       "id": "iarliveaudio",
       "name": "IamResponding Live Audio",
-      "description": "Sends Trunk Recorder Pro call audio directly to IamResponding Live Audio channels.",
+      "description": "Sends Trunk Recorder Pro call audio directly to IamResponding Live Audio channels. Trunk Recorder Pro's own plugin delay must be none for this plugin to get audio. To send delayed audio to IaR, set Delay (seconds) on this plugin's IaR channel settings instead.",
       "repository": "https://github.com/IamResponding/trunk-plugin-iarliveaudio",
       "license": "GPL-3.0-or-later",
       "tier": "community",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "api": 1,
-      "tag": "v0.2.2",
-      "commit": "9bc10349f842a435b95f9b9dc9eb2a6698e08368",
+      "tag": "v0.3.0",
+      "commit": "eb28d705e1ae27250d75c5363d82763f41c0b2cd",
       "assets": {
         "x86_64-unknown-linux-gnu": {
-          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
-          "sha256": "2845b8ebab845c4923366574f0a3d7f821943e426e5ac3bd66e216d242dd74b8"
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.3.0/iarliveaudio-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "4af8ac1dba619b257c25a59a8b0934069a5b0bff12dc2ae49cb1c05e5e661b8e"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
-          "sha256": "354a96dcd4b330463363483368fa2eee62a9d959e7150c46e8f343f159acfeb5"
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.3.0/iarliveaudio-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "292b2792a6b23f33530009d7849c76923761447958e82cddc9b8ca46b0f45f48"
         },
         "universal-apple-darwin": {
-          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-universal-apple-darwin.tar.gz",
-          "sha256": "9b3420939457f14dc25975fc4986c47d3326069dce06cf638e6c34b95f089891"
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.3.0/iarliveaudio-0.3.0-universal-apple-darwin.tar.gz",
+          "sha256": "444109a5199d8a9e0aac08e9e04f4ce3d8389aa552e5d1c150cbcde9338fe252"
         },
         "x86_64-pc-windows-msvc": {
-          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.2.2/iarliveaudio-0.2.2-x86_64-pc-windows-msvc.zip",
-          "sha256": "ed68256bdfa509d73fe1fe16d3fa9931f80a0110c6ee1f1954937e7612f56381"
+          "url": "https://github.com/IamResponding/trunk-plugin-iarliveaudio/releases/download/v0.3.0/iarliveaudio-0.3.0-x86_64-pc-windows-msvc.zip",
+          "sha256": "1356c6c89b435ef75d0ab74f839e7edd03a8310a249524d0dcbd41b372cc6b3f"
         }
       }
     },
@@ -390,6 +386,37 @@
         "x86_64-pc-windows-msvc": {
           "url": "https://github.com/cofire719/trunk-plugin-prometheus/releases/download/v0.3.0/prometheus-0.3.0-x86_64-pc-windows-msvc.zip",
           "sha256": "02ec123d5a5cbeec7624557df39c404fa871e721de0088692200b76154d9a2f8"
+        }
+      }
+    },
+    {
+      "id": "radio2text",
+      "name": "Radio2Text",
+      "description": "Sends a varied sample of your calls to Radio2Text, an open speech-to-text dataset for public safety radio.",
+      "repository": "https://github.com/TrunkRecorder/trunk-plugin-radio2text",
+      "homepage": "https://radio2text.com",
+      "license": "MIT",
+      "tier": "official",
+      "version": "0.2.2",
+      "api": 2,
+      "tag": "v0.2.2",
+      "commit": "8ff997d2e968f1167979311556e8dab85ea37bd9",
+      "assets": {
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-radio2text/releases/download/v0.2.2/radio2text-0.2.2-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "bff70d9c9e4995eacc418015163302705eda5aca7f1aba539b7f8a07ede3dce1"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-radio2text/releases/download/v0.2.2/radio2text-0.2.2-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "39eb973c4964f52ba5343435fe51ab14eae9885b46e8c1750edf56fbbcad2bd0"
+        },
+        "universal-apple-darwin": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-radio2text/releases/download/v0.2.2/radio2text-0.2.2-universal-apple-darwin.tar.gz",
+          "sha256": "f5f825b2c04683f25e1f998fb1129e1dc05d72fbd258beeea23b70ef8869b872"
+        },
+        "x86_64-pc-windows-msvc": {
+          "url": "https://github.com/TrunkRecorder/trunk-plugin-radio2text/releases/download/v0.2.2/radio2text-0.2.2-x86_64-pc-windows-msvc.zip",
+          "sha256": "3e269f91cdd5b89c296636290e3ba96553e904a7cd929088391dfe0e5c83bf67"
         }
       }
     },
