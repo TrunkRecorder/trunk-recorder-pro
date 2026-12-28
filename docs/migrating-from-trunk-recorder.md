@@ -99,6 +99,7 @@ value on every system becomes the global one on the **Recording** tab instead.
 
 | Trunk Recorder | Trunk Recorder Pro |
 |---|---|
+| `conversationMode` | `conversationMode` |
 | `recordUnknown` | `recordUnknown` |
 | `compressWav` | `archiveM4a` |
 | `audioArchive` | `archiveWav` (and `archiveM4a: false` when `audioArchive` is false) |
@@ -160,8 +161,6 @@ The browser version has no plugins, so there these settings aren't kept.
 - **A conventional system's `talkgroupsFile`.** Not imported. Load it into the conventional system in
   Setup (**Talkgroup names** appears once the system has a P25, DMR or NXDN channel), or name the
   channels in the channel rows.
-- **`conversationMode: false`** (a file per transmission). Each call is one file here; the import
-  notes it.
 - **Unsupported system types** (anything but the six above) are skipped, with a note.
 - Anything else Trunk Recorder has that isn't in the tables above (`ver`, `tempDir`, `instanceId`,
   `hideEncrypted`, analog filter settings and so on) isn't read.
