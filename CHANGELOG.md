@@ -5,6 +5,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A config where a system's own voice decoder is `fixed` is read again** (#530): 0.9.0 refused it and didn't start. It
+  takes a config edited by hand, as 0.8.6 and before had no such setting for a system. The system now follows Setup → Recording's
+  decoder, and the log says so.
+- **macOS: changing the recordings folder during the Spotlight check** (#531) no longer leaves
+  `trunk-pro-spotlight-check-….txt` in the old folder, or has the Platform page say the wrong thing about the new one.
+
 ## [0.9.0] — 2026-12-28
 
 **P25 Phase 1 and ProVoice calls sound different after updating:** a new decoder, Radio-like, plays them, unless you had
