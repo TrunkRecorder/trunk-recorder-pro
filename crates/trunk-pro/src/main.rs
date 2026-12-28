@@ -112,6 +112,7 @@ mod api_v1;
 mod clock;
 mod corpus;
 mod data;
+mod desktop;
 mod diagnostics;
 mod iq_capture;
 mod iq_rules;
@@ -125,7 +126,6 @@ mod kept;
 mod licenses;
 mod radioreference;
 mod logging;
-mod macos;
 mod mdns;
 mod monitor;
 mod nxdntool;
@@ -188,7 +188,7 @@ pub struct Args {
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
     "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "f32", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "until-found",
+    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "tray", "until-found",
 ];
 
 impl Args {
@@ -266,6 +266,7 @@ usage:
       --ui serves a folder with an index.html as an interface for this run,
       on the next free port, and opens it. See docs/interfaces.
       --start begins recording with the saved settings at once.
+      --tray (Windows): an icon by the clock, as trunk-pro-launcher starts it.
       --log-level debug: more in the log (stderr; files and syslog as set up).
   trunk-pro devices [--usrp]
       List RTL-SDRs, HackRFs, Airspys, HydraSDRs, bladeRFs and SoapySDR
@@ -1059,8 +1060,11 @@ fn capture(a: &Args) {
 /// launcher there is no terminal to print to, so also show a dialog.
 fn fatal(msg: &str) -> ! {
     use std::io::IsTerminal;
-    if !std::io::stderr().is_terminal() {
-        let text = format!("Trunk Recorder Pro couldn't start.\n\n{msg}");
+    let text = format!("Trunk Recorder Pro couldn't start.\n\n{msg}");
+    if desktop::tray() {
+        // (Its console is there, but nobody sees it.)
+        desktop::alert(&text);
+    } else if !std::io::stderr().is_terminal() {
         if cfg!(target_os = "macos") {
             let script = format!("display alert \"Trunk Recorder Pro\" message {:?} as critical", text);
             let _ = std::process::Command::new("osascript").args(["-e", &script]).status();
@@ -1075,6 +1079,9 @@ fn serve(a: &Args) {
     use std::sync::{Arc, Mutex};
     // (Asked now: where the OS can't say when this process started, this moment stands in, not the first connection's.)
     platform::started_at();
+    if a.flag("tray") {
+        desktop::ask_tray();
+    }
     let config_path = paths::config_path(a.get("config"));
     paths::init(&config_path);
     let mut cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
@@ -1296,14 +1303,15 @@ fn serve(a: &Args) {
     let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
     let (hub, also) = (ctx.hub.clone(), sources.clone());
     radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
-    // (As the Mac app, beside its menu bar or Dock icon.)
-    macos::run(&ctx.clone(), shown, move || {
+    // (Beside its icon: the Mac app's in the menu bar or Dock, Windows' by the clock.)
+    desktop::run(&ctx.clone(), shown, move || {
         let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));
         if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
             fatal(&format!("web server on {addr}: {e}"));
         }
         ctx.advertiser.stop();
         mdns::shutdown();
+        spotlight::quit();
         ctx.db.checkpoint();
         if let Err(e) = ctx.db.flush() {
             log::warn!("Call store: {e}");

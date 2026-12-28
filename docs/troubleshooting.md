@@ -623,7 +623,8 @@ sign-in page, and a program gets `401` (`Sign in first: an access token as Autho
 
 ## Where is the log?
 
-The log always goes to the terminal (stderr) unless you turn that off. Set it up in Setup →
+The log always goes to the terminal (stderr) unless you turn that off. Opened as the Mac app or with
+Windows' `trunk-pro-launcher.exe` there is no terminal to see: turn on **To files**. Set it up in Setup →
 Recording → **Log**, or in the config's `log` section:
 
 | Setting | What it does |

@@ -236,7 +236,7 @@ jobs:
         env: { RUSTFLAGS: "-C target-feature=+crt-static -C llvm-args=-x86-branches-within-32B-boundaries" }
         shell: bash
         run: |
-          cargo build --locked --profile dist -p trunk-pro --target ${{ matrix.target }}
+          cargo build --locked --profile dist -p trunk-pro -p trunk-pro-launcher --target ${{ matrix.target }}
           echo "BIN=target/${{ matrix.target }}/dist/trunk-pro.exe" >> "$GITHUB_ENV"
 
       - name: Smoke test
@@ -245,6 +245,11 @@ jobs:
         run: |
           "./$BIN" --version
           "./$BIN" --help | head -3
+
+      - name: Smoke test (Windows' launcher, icon and console)
+        if: startsWith(matrix.kind, 'windows')
+        shell: pwsh
+        run: packaging/windows/smoke.ps1 (Split-Path $env:BIN)
 
       # Notarized for a release only: Apple's notary service can keep a build waiting for hours, and
       # only a release's DMG is what people download. (Without these, package.sh signs and skips it.)

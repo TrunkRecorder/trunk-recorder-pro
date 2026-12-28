@@ -56,6 +56,7 @@ you press **Start** in the interface, or right away with `--start` or the config
 | `--no-open` | | Don't open a browser (headless machines, services). |
 | `--start` | `server.autoStart` | Start recording at once with the saved settings. If the settings can't start, the reason is logged as `Not started: …` and the app keeps running. |
 | `--ui folder` | | Serve a folder with an `index.html` as an interface for this run, with control access, on the first free port above the built-in interface's, and open it instead of the built-in one. Nothing is saved. See [Interfaces](interfaces/README.md). |
+| `--tray` | | Windows: an icon by the clock, as `trunk-pro-launcher.exe` starts it ([Windows](install/windows.md#running-it)). Nothing elsewhere. |
 | `--log-level level` | `log.level` (`info`) | `trace`, `debug`, `info`, `warning` (or `warn`), `error` or `fatal`. Overrides the config's level for this run. |
 
 Where the default config lives:

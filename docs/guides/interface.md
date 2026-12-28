@@ -221,7 +221,8 @@ interface.
 **Quit** stops recording (calls in progress are saved), stops the app, and shows
 `Trunk Recorder Pro has quit`. If it's recording, it asks first. Ctrl-C in the terminal and
 `SIGTERM` (`systemctl --user stop trunk-pro`) do the same. On macOS,
-**Quit** in the menu of the app's [menu bar or Dock icon](../install/macos.md#running-it) does too; on Windows, closing the console window does the same.
+**Quit** in the menu of the app's [menu bar or Dock icon](../install/macos.md#running-it) does too, and on Windows that of its
+[icon by the clock](../install/windows.md#running-it) (or, run in a console, closing the console window).
 
 To start recording again after a restart without touching anything, turn on **Record when the app starts** in Setup → Recording (or start with `--start`).
 
