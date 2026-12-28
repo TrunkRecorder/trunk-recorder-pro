@@ -144,9 +144,9 @@ Two people's picks by 27 December 2026, from [#504](https://github.com/TrunkReco
 | Phase 2 and NXDN, second (8) | 1 | 1 | 6 | 0 |
 
 - **AMBE+2 stays on Enhanced**, which always played it: 13 picks of 15.
-- **IMBE has no agreement**: 5 picks each for Radio-like and Enhanced, 1 for Standard. Radio-like is the default. It was the choice of the listener who
-  reported the fault, on 5 clips of 6, and is the nearest to what radios play. Nobody picked Fixed-point, which one listener had in an earlier test on
-  WMATA (October 2026, over the Enhanced of then).
+- **IMBE has no agreement**: 5 picks each for Radio-like and Enhanced, 1 for Standard. Radio-like is the default, a choice between equals: it is shaped after
+  what radios play. The first listener, who reported the fault, picked Enhanced each time, and can set it. Nobody picked Fixed-point, which one listener had in an
+  earlier test on WMATA (October 2026, over the Enhanced of then).
 - So the two are set apart, and for each system.
 
 ## How others do it
