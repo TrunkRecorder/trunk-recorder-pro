@@ -11801,7 +11801,7 @@
         },
         "voiceChannels": {
           "type": "number",
-          "description": "Voice channels opened on it this run."
+          "description": "Voice channels opened on it this run, and conventional calls begun on it."
         },
         "unused": {
           "type": "boolean",

@@ -30,8 +30,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
   on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
 
+- **Choose which events are listed** (#509). Events → **Types** has a tick for each type, by page: untick one and it's
+  gone from the Events page, **Lately** and the Radio system pages. **Clear** leaves out the events so far, except what's
+  still going on; **Show cleared** brings them back. Both are kept in your browser and change nothing for anyone else.
+
 ### Fixed
 
+- **"Gain may be low" no longer said of a radio that's working** (#509). It was left unsaid for a day after a call, but only
+  a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
+  calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it
+  under **Types**: the source's card on the RF page still suggests it.
 - **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
   correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
   **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once

@@ -314,6 +314,12 @@ pub fn site(f: &SiteFacts) -> Option<Problem> {
     Some(problem(&About::Site(f.id.0), w))
 }
 
+/// Whether a site's control channel is decoding, as well as it should, for long enough to say: the gain
+/// of the radio it's on is enough for it ([`crate::stats::SampleMeter::quiet`]).
+pub fn decodes_well(f: &SiteFacts) -> bool {
+    !f.off && f.locked == Some(true) && f.rate.is_some_and(|r| r > 0.0) && site(f).is_none()
+}
+
 /// A system's problems: its voice or conventional channels left off after their decoding panicked (`stopped_hz`,
 /// their frequencies, Hz), and calls lost for want of a recorder, or outside every band, within
 /// [`MISSED_S`] (`no_recorder`, `no_source`: when the last was, Unix s) of `now`.
@@ -656,6 +662,17 @@ mod tests {
         assert_eq!(k(SiteFacts { usual: Some(40.0), ..f.clone() }).as_deref(), Some("underUsual:warning"));
         assert_eq!(k(SiteFacts { usual: Some(30.0), ..f.clone() }), None, "20 of 30 is two thirds");
         assert_eq!(k(SiteFacts { rate: Some(1.0), usual: Some(4.0), ..f.clone() }), None, "a channel that quiet has no usual to fall from");
+        // Decoding well, it says its radio's gain is enough (#509); starting, lost, poor or off, it says nothing of it.
+        assert!(decodes_well(&f));
+        for (why, not) in [
+            ("starting", SiteFacts { rate: None, ..f.clone() }),
+            ("lost", SiteFacts { locked: Some(false), ..f.clone() }),
+            ("poor", SiteFacts { good: 85.0, bad: 15.0, ..f.clone() }),
+            ("nothing decoded", SiteFacts { rate: Some(0.0), ..f.clone() }),
+            ("off", SiteFacts { off: true, ..f.clone() }),
+        ] {
+            assert!(!decodes_well(&not), "{why}");
+        }
     }
 
     #[test]
