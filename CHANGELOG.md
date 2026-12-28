@@ -26,8 +26,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
   on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
 
+- **Choose which events are listed** (#509). Events → **Types** has a tick for each type, by page: untick one and it's
+  gone from the Events page, **Lately** and the Radio system pages. **Clear** leaves out the events so far, except what's
+  still going on; **Show cleared** brings them back. Both are kept in your browser and change nothing for anyone else.
+
 ### Fixed
 
+- **"Gain may be low" no longer said of a radio that's working** (#509). It was left unsaid for a day after a call, but only
+  a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
+  calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it
+  under **Types**: the source's card on the RF page still suggests it.
 - **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
   whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
   away now, and those already there are removed.

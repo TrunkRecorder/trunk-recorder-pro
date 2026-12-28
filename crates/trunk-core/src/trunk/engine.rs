@@ -737,7 +737,7 @@ pub struct SourceReport {
     pub applied_ppm: f64,
     /// The correction comes from an earlier run's score (nothing measured yet).
     pub seeded: bool,
-    /// Voice channels opened on it this run.
+    /// Voice channels opened on it this run, and conventional calls begun on it.
     pub voice_channels: u64,
 }
 
@@ -795,7 +795,7 @@ struct Source {
     seed: Option<f64>,
     /// The correction new channels get, ppm.
     tune_ppm: f64,
-    /// Voice channels opened on it this run.
+    /// Voice channels opened on it this run, and conventional calls begun on it.
     voice_channels: u64,
     /// Being fed silence for samples that never came ([`Engine::push_gap`]).
     in_gap: bool,
@@ -2813,6 +2813,8 @@ impl Core {
                 // (A source with none of its channels isn't watched.)
                 if let Some(noise) = &src.watched {
                     self.conv.on_block(source, &mut src.front, noise, dsp.time, dsp.in_gap, tuning, &self.call_ids, &|i| Some(&self.systems[i]).filter(|s| s.enabled).map(|s| &s.cfg), &mut out);
+                    // (Each call, not each time its squelch opened: noise opens it too.)
+                    src.voice_channels += out.iter().filter(|o| matches!(o, ConvOut::Call(CallEvent::Start(_)))).count() as u64;
                 }
             }
             self.emit_conv(out);
@@ -3850,6 +3852,7 @@ mod tests {
         let secs = c.audio.len() as f64 / 8000.0;
         assert!((2.0..2.7).contains(&secs), "its voice, and little of the quiet: {secs} s");
         assert!((c.call.start_s - 3.0).abs() < 0.4, "it began when the voice did: {}", c.call.start_s);
+        assert_eq!(e.status().sources[0].voice_channels, 1, "the source carried it, as it does a trunked call");
     }
 
     /// A conventional system switched off mid-call: the call ends then, saved, and its channel

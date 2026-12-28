@@ -506,11 +506,11 @@ export const RELEASED = "Radio released";
 /** A system switched off while recording goes on. */
 export const NOT_RECORDING_ALONE = "Not recording — the others record on";
 
-/** What's on radio `src` this run, for its card (what releasing it cuts): each site whose control channel it has, and its voice channels. */
+/** What's on radio `src` this run, for its card (what releasing it cuts): each site whose control channel it has, and the calls it carried. */
 export function onRadio(s: AppState, src: SourceStatus): string[] {
   const sites = (s.status?.systems ?? []).flatMap((x) => x.sites.filter((y) => y.source === src.index).map((y) => (y.name && y.name !== x.shortName ? `${x.shortName} ${y.name}` : x.shortName)));
   const voice = src.voiceChannels ?? 0;
-  return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} voice channel${voice === 1 ? "" : "s"} opened this run`] : [])];
+  return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} call${voice === 1 ? "" : "s"} carried this run`] : [])];
 }
 
 /** A source: the recorder's problems with it (drops, an error, its gain too high, its frequency error, its rate; its gain maybe low is only the card's suggestion); nothing wrong but nothing for it to do. */

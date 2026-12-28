@@ -4,10 +4,10 @@
 // page, and the Events page: every event kept, filtered, and saved as CSV.
 
 import { useMemo, useState } from "react";
-import { downloadText, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
+import { clearEvents, downloadText, listEvents, problemEvent, setView, snapshot, useApp, VIEW_LABEL, type AppState, type View } from "../controller.ts";
 import { Card, Choice, Figs, Light } from "../charts.tsx";
 import { ago, clockAt, csvFile, dur, isoAt, ms } from "../fmt.ts";
-import type { Config, MonitorEvent, Problem, ProblemEvent } from "../protocol.ts";
+import type { Config, MonitorEvent, Problem, ProblemEvent, ProblemWhat, WatchersEvent } from "../protocol.ts";
 import { parseLabel } from "../rules.ts";
 import { copyTitle } from "../pluginSettings.ts";
 import { dashSystems, folderFailing, folderWhy, OUT_OF_BAND, PROBLEM_LIGHT, problems, problemText, sameProblem, systemOfAbout, type Place } from "./data.ts";
@@ -125,6 +125,101 @@ function eventSystem(c: Config | null, e: MonitorEvent): string | undefined {
 
 const open = (e: MonitorEvent) => () => setView(...eventAt(e));
 
+// ── types ────────────────────────────────────────────────────────────────────
+
+/** What an event is, for choosing which are listed: a problem's kind (its start and its end alike), else its own. */
+export type EventType = ProblemWhat["kind"] | Exclude<MonitorEvent["kind"], ProblemEvent["kind"] | WatchersEvent["kind"]>;
+
+export const eventType = (e: MonitorEvent): string => problemEvent(e)?.problem.what.kind ?? e.kind;
+
+/** Every type, by the page it's about (eventAt), and what it's called; those called the same are one choice. */
+export const EVENT_TYPES: Record<EventType, [page: View, label: string]> = {
+  tgFirstSeen: ["radio", "New talkgroup"],
+  unitFirstSeen: ["radio", "New radio"],
+  tonePattern: ["radio", "Signal heard"],
+  noRecorder: ["radio", "No free recorder"],
+  outOfBand: ["radio", "Calls out of band"],
+  noCodec: ["radio", "Speech codec missing"],
+  updateFailing: ["radio", "Update or sharing failing"],
+  controlLost: ["decode", "Control channel lost"],
+  controlPoor: ["decode", "Control messages lost"],
+  underUsual: ["decode", "Under usual rate"],
+  noControlChannel: ["decode", "No control channel"],
+  otherSystem: ["decode", "Another system's channel"],
+  controlElsewhere: ["decode", "Control channel elsewhere"],
+  decoderStopped: ["decode", "Decoding stopped"],
+  dropping: ["rf", "Dropping samples"],
+  radioError: ["rf", "Radio error"],
+  clipping: ["rf", "Gain too high"],
+  fullScale: ["rf", "Gain too high"],
+  gainLow: ["rf", "Gain may be low"],
+  ppmOff: ["rf", "Frequency off"],
+  rateOff: ["rf", "Sample rate off"],
+  alert: ["plugins", "Alerts"],
+  pluginProblem: ["plugins", "Can't run"],
+  pluginState: ["plugins", "Plugin's own status"],
+  serviceDown: ["plugins", "Service not answering"],
+  callsFailing: ["plugins", "Calls failing"],
+  callsUnreported: ["plugins", "Calls unreported"],
+  unwritable: ["platform", "Can't write files"],
+  diskFull: ["platform", "Disk full"],
+  spoolFull: ["platform", "RAM spool filling"],
+  spoolFilling: ["platform", "RAM spool filling"],
+  spoolGone: ["platform", "RAM spool deleted"],
+  spoolRemoved: ["platform", "RAM spool deleted"],
+  memoryShort: ["platform", "Memory short"],
+  cpuBusy: ["platform", "CPU busy"],
+  hot: ["platform", "Running hot"],
+  throttled: ["platform", "Pi throttled"],
+  hostsDown: ["platform", "Hosts not answering"],
+  clockOff: ["platform", "Clock off"],
+  clockStep: ["platform", "Clock jumped"],
+  noEncoder: ["platform", "No M4A encoder"],
+  storeOff: ["platform", "Call store failing"],
+  writerStopped: ["platform", "Call store failing"],
+  writeFailed: ["platform", "Call store failing"],
+  backupFailed: ["platform", "Backup failed"],
+  retentionFailed: ["platform", "Clean-up failed"],
+};
+
+/** The pages events are about, in the navigation's order. */
+const PAGES: View[] = ["radio", "decode", "rf", "plugins", "platform"];
+
+/** Each page's choices: what it's called, and the types it is. */
+const CHOICES = PAGES.map((page) => {
+  const by = new Map<string, string[]>();
+  for (const [kind, [at, label]] of Object.entries(EVENT_TYPES)) if (at === page) by.set(label, [...(by.get(label) ?? []), kind]);
+  return { page, choices: [...by].map(([label, kinds]) => ({ label, kinds })) };
+});
+
+/** Which types of event are listed, in this browser: here, on the Overview and on each system's page. */
+function EventTypes({ off }: { off: string[] }) {
+  const on = (kinds: string[]) => !kinds.some((k) => off.includes(k));
+  return (
+    <Card title="Listed">
+      {CHOICES.map(({ page, choices }) => {
+        const all = choices.flatMap((x) => x.kinds);
+        return (
+          <div className="tg-system" key={page} role="group" aria-label={VIEW_LABEL[page]}>
+            <label className="tg-system-head">
+              <input type="checkbox" checked={on(all)} ref={(x) => void (x && (x.indeterminate = !on(all) && choices.some((c) => on(c.kinds))))} onChange={(e) => listEvents(all, e.target.checked)} />
+              <b>{VIEW_LABEL[page]}</b>
+            </label>
+            <div className="tg-grid">
+              {choices.map(({ label, kinds }) => (
+                <label className="tg-cell" key={label}>
+                  <input type="checkbox" checked={on(kinds)} onChange={(e) => listEvents(kinds, e.target.checked)} />
+                  <span className="tg-cell-name">{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
+
 // ── rows ─────────────────────────────────────────────────────────────────────
 
 /** An event, or a trouble's episode: its start (`e`) and its end, if it ended; `at`, the latest of them. */
@@ -180,8 +275,14 @@ export function lasted(s: AppState, r: EventRow): string | null {
 /** A row's light: its level's, as a problem's is (PROBLEM_LIGHT); an end of its own, clear. */
 const lightOf = (e: MonitorEvent) => (e.kind === "problemGone" ? "ok" : PROBLEM_LIGHT[e.level]);
 
-/** The problems going on now that count as trouble (warnings and errors), for "Going on". */
-const troubles = (s: AppState) => problems(s).filter((p) => p.level !== "info");
+/** The problems going on now that count as trouble (warnings and errors), of the types listed, for "Going on". */
+const troubles = (s: AppState) => problems(s).filter((p) => p.level !== "info" && !s.eventsOff.includes(p.what.kind));
+
+/** `rows` as this browser lists them: the types it lists, since its Clear (what's still going on stays). */
+export function listed(s: AppState, rows: EventRow[]): EventRow[] {
+  const { eventsOff: off, eventsClearedS: cleared } = s;
+  return rows.filter((r) => !off.includes(eventType(r.e)) && (cleared === null || r.at > cleared || going(s, r)));
+}
 
 /** A row's words in full: the event's, with when it ended. */
 const rowTip = (r: EventRow) => [eventTip(r.e), r.end ? `Ended ${clockAt(r.end.t, true)}${times(r) > 1 ? `, started ${times(r)} times since ${clockAt(since(r))}` : ""}` : undefined].filter(Boolean).join(" · ") || undefined;
@@ -216,8 +317,10 @@ function Feed({ rows, empty }: { rows: EventRow[]; empty: string }) {
 /** The Overview's: the latest few, the rest on the Events page; "Going on", the problems the recorder has now. */
 export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limit?: number }) {
   // (Made again as events come, not on every message the page re-renders for: up to 1500 kept.)
-  const rows = useMemo(() => eventRows(events), [events]);
-  const on = troubles(useApp()).length;
+  const all = useMemo(() => eventRows(events), [events]);
+  const s = useApp();
+  const rows = listed(s, all);
+  const on = troubles(s).length;
   return (
     <Card
       title="Lately"
@@ -232,8 +335,10 @@ export function EventFeed({ events, limit = 12 }: { events: MonitorEvent[]; limi
 
 /** A system's (its problems and its sites', by id; new talkgroups and radios, signals): on its Radio system page (`system`, its short name). */
 export function SystemEvents({ events, system, limit = 8 }: { events: MonitorEvent[]; system: string; limit?: number }) {
-  const c = useApp().config;
-  const rows = useMemo(() => eventRows(events.filter((e) => eventSystem(c, e) === system)), [events, c, system]);
+  const s = useApp();
+  const c = s.config;
+  const all = useMemo(() => eventRows(events.filter((e) => eventSystem(c, e) === system)), [events, c, system]);
+  const rows = listed(s, all);
   return (
     <Card title={<>Events{rows.length > 0 && <span className="count">{rows.length}</span>}</>} onTitle={() => setView("events", system)}>
       <Feed rows={rows.slice(0, limit)} empty="Nothing notable yet." />
@@ -244,8 +349,6 @@ export function SystemEvents({ events, system, limit = 8 }: { events: MonitorEve
 // ── the page ─────────────────────────────────────────────────────────────────
 
 type Show = "all" | "problems";
-/** The pages events are about, in the navigation's order. */
-const PAGES: View[] = ["radio", "decode", "rf", "plugins", "platform"];
 
 /** The rows as CSV: one line each, its start, end, level, page, system, words, seconds it lasted and times it started. */
 export function eventsCsv(rows: EventRow[]): string {
@@ -256,20 +359,21 @@ export function eventsCsv(rows: EventRow[]): string {
   );
 }
 
-/** Every event the recorder keeps (in memory: since it started), filtered by kind, system and words; saved as CSV. */
 /** Rows the Events page lists at once (it's drawn again with every message: #449). */
 const SHOWN = 300;
 
+/** Every event the recorder keeps (in memory: since it started) of the types listed, filtered by kind, system and words; cleared; saved as CSV. */
 export function EventsPage() {
   const s = useApp();
   const system = s.path[0] ?? "";
   const [show, setShow] = useState<Show>("all");
   const [page, setPage] = useState<View | "all">("all");
   const [q, setQ] = useState("");
+  const [choosing, setChoosing] = useState(false);
   const systems = dashSystems(s).map((x) => x.name);
   const all = useMemo(() => eventRows(s.events), [s.events]);
   const words = q.trim().toLowerCase();
-  const rows = useMemo(
+  const found = useMemo(
     () =>
       all.filter(
         (r) =>
@@ -280,6 +384,8 @@ export function EventsPage() {
       ),
     [all, show, page, system, s.config, words],
   );
+  const rows = listed(s, found);
+  const off = CHOICES.flatMap((x) => x.choices).filter((x) => x.kinds.some((k) => s.eventsOff.includes(k))).length;
   const oldest = s.events.reduce((a, e) => Math.min(a, e.t), Infinity);
   // (Going on: the recorder's problems now, of the page and system shown.)
   const on = troubles(s).filter((p) => (page === "all" || problemAt(s.config, p)[0] === page) && (!system || systemOfAbout(s.config, p.about) === system)).length;
@@ -303,10 +409,22 @@ export function EventsPage() {
         )}
         <input className="search" type="search" placeholder="Find…" value={q} onChange={(e) => setQ(e.target.value)} />
         <span className="spacer" />
+        <button className="btn ghost small" aria-expanded={choosing} onClick={() => setChoosing(!choosing)} title="Which types of event are listed, in this browser">
+          Types{off > 0 && ` · ${off} off`}
+        </button>
+        {s.eventsClearedS !== null && (
+          <button className="btn ghost small" onClick={() => clearEvents(false)} title={`Cleared up to ${clockAt(s.eventsClearedS)}: list them again`}>
+            Show cleared
+          </button>
+        )}
+        <button className="btn ghost small" disabled={!s.events.length} onClick={() => clearEvents(true)} title="Leave the events so far out of this browser's lists; what's still going on stays">
+          Clear
+        </button>
         <button className="btn ghost small" disabled={!rows.length} onClick={() => downloadText(`events${system ? `-${system}` : ""}.csv`, eventsCsv(rows))} title="These events, as a CSV file">
           Download CSV
         </button>
       </div>
+      {choosing && <EventTypes off={s.eventsOff} />}
       <Card title={null}>
         {rows.length === 0 ? (
           <p className="empty">{all.length ? "None like that." : "Nothing notable yet."}</p>

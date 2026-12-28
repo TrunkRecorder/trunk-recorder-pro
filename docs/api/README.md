@@ -1454,7 +1454,7 @@ default). The live values come in `stats` (and `host`); the history answers
 
 | Series | What |
 |---|---|
-| `<source>/noise`, `peak`, `clipPct`, `quiet` | A radio's noise floor (dBFS per FFT bin), its peaks (dBFS), the share of samples at full scale, and 1 while its samples are too small (gain may be low: the last minute's peaks under −30 dBFS on an 8-bit radio, −50 dBFS on others, and no call on it in the last day; absent otherwise) |
+| `<source>/noise`, `peak`, `clipPct`, `quiet` | A radio's noise floor (dBFS per FFT bin), its peaks (dBFS), the share of samples at full scale, and 1 while its samples are too small (gain may be low: the last minute's peaks under −30 dBFS on an 8-bit radio, −50 dBFS on others, and in the last day no call on it, trunked or conventional, and no control channel that decoded well; absent otherwise) |
 | `<source>/samples`, `dropped`, `errors` | Samples a second, samples lost a second, driver errors |
 | `<source>/ppm`, `tune` | Its frequency error as measured on the control channels, and the correction applied (ppm) |
 | `<source>/lateMs` | A radio over the network (`rtl_tcp`, SpyServer, SoapyRemote; not a stream): how late its samples came in the second, ms, against its sample clock, which follows the link at its best. Late is not lost: a delay that lasts fades from it as the clock follows it (over 30 s to 10 min), or the clock re-anchors to it (over 1 s). Absent for a radio on this computer |

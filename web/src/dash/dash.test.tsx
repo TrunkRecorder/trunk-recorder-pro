@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { LivePlayer } from "../../../docs/api/client.js";
 import { defaultConfig, newConventional, newSoapy, newSystem, normalizeSystem } from "../config.ts";
-import { setListen, setSystemEnabled, setUnitIds, setView, snapshot, transport, withEvent } from "../controller.ts";
+import { clearEvents, listEvents, setListen, setSystemEnabled, setUnitIds, setView, snapshot, transport, withEvent } from "../controller.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "../events.gen.ts";
 import { clearSeries, feedSeries } from "../series.ts";
 import { coverage, dashSystems, highest, pageHealth, problemText, rangesFor, sameProblem, siteHealth, sourceHealth, sourceName, type DetailedSite } from "./data.ts";
@@ -14,7 +14,7 @@ import type { AdjacentSite, CallEntry, CallView, Channel, ChannelSnapshot, Dropp
 import { DecodePage, FrequencyTable, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
-import { EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, lasted } from "./Events.tsx";
+import { EVENT_TYPES, EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, eventType, lasted, problemAt } from "./Events.tsx";
 import { CallsList, callsPage, OriginNote, OutOfBand, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
 import { ToneTable, tonesShown } from "./Tones.tsx";
@@ -1105,7 +1105,7 @@ test("RF: a radio is released and resumed while recording; its card says what's 
   assert.notEqual(siteHealth(snapshot(), { name: "dcfd", key: "sys/dcfd", status: systems[0].sites[0] }).why, "Radio released");
   setView("rf");
   let page = text(renderToString(<RfPage />));
-  assert.match(page, /Release On it: dcfd control channel, 3 voice channels opened this run/);
+  assert.match(page, /Release On it: dcfd control channel, 3 calls carried this run/);
   assert.match(page, /Released Closed while the others record on.* Resume Was on it: other control channel/);
   assert.equal(page.match(/ Release /g)?.length, 1, "a capture file has no Release");
   // A recorder that can't (the browser build): no buttons, the chip still says so.
@@ -1326,6 +1326,55 @@ test("Events: a control channel lost and regained is one row with how long it la
   assert.match(feed, /dcfd site south: Control channel lost, hunting · 851\.50* MHz .* 3 m/);
   assert.doesNotMatch(feed, /Going on/, "it ended: nothing going on");
   assert.deepEqual(eventAt(rows[0].e), ["decode", "dcfd"], "its site's system, by id");
+});
+
+test("Events: a type turned off isn't listed anywhere, a gain maybe low until asked for; Clear leaves what's going on (#509)", () => {
+  const now = Date.now() / 1000;
+  transport.onConnection(true);
+  twoSites();
+  host({});
+  const low = problem("source", 1, "info", { kind: "gainLow", peakDb: -32 });
+  const lost = problem("site", 1, "error", { kind: "controlLost", hz: null });
+  for (const e of [
+    { t: now - 50, level: "error", kind: "problem", problem: lost, system: "dcfd", episode: 90, sinceS: now - 50 },
+    { t: now - 45, level: "info", kind: "problem", problem: low, title: "Source 1", episode: 91, sinceS: now - 45 },
+    { t: now - 40, level: "info", kind: "tgFirstSeen", system: "dcfd", talkgroup: 78, alphaTag: "Ladder" },
+  ] as MonitorEvent[])
+    transport.onMessage({ ...e, type: "monitorEvent" } as MonitorEvent);
+  problems(lost, low);
+  setView("events");
+  const page = () => text(renderToString(<EventsPage />));
+  const feed = () => text(renderToString(<EventFeed events={snapshot().events} />));
+  assert.doesNotMatch(page() + feed(), /Gain may be low/);
+  assert.match(page(), /Types · 1 off/, "and says so");
+  listEvents(["gainLow"], true);
+  assert.match(page(), /Source 1: Gain may be low/);
+  assert.match(feed(), /Source 1: Gain may be low/);
+  listEvents(["tgFirstSeen", "controlLost"], false);
+  assert.doesNotMatch(page() + feed(), /Ladder|Control channel lost|Going on/);
+  assert.match(page(), /Types · 2 off/);
+  listEvents(["tgFirstSeen", "controlLost"], true);
+  clearEvents(true);
+  assert.doesNotMatch(page() + feed(), /Ladder/);
+  assert.match(page(), /Control channel lost.*going on/, "still going on");
+  assert.match(page(), /Show cleared/);
+  transport.onMessage({ type: "monitorEvent", t: now, level: "info", kind: "tgFirstSeen", system: "dcfd", talkgroup: 79, alphaTag: "Engine" });
+  assert.match(feed(), /Engine/, "what comes after is listed");
+  clearEvents(false);
+  assert.match(page(), /Ladder/);
+  listEvents(["gainLow"], false);
+});
+
+test("Events: each type is under the page its events open", () => {
+  const c = snapshot().config;
+  const types = EVENT_TYPES as Record<string, [string, string]>;
+  assert.equal(eventType({ type: "monitorEvent", t: 0, level: "info", kind: "problemGone", problem: problem("source", 1, "info", { kind: "gainLow", peakDb: -32 }) }), "gainLow", "an end is its problem's type");
+  const about = { rf: ["source", 1], plugins: ["plugin", "openmhz"], platform: ["computer", undefined] } as const;
+  for (const [kind, [page]] of Object.entries(types)) {
+    if (["tgFirstSeen", "unitFirstSeen", "tonePattern", "alert", "clockStep", "spoolFull"].includes(kind)) continue;
+    const [of, id] = page === "decode" ? (["site", 1] as const) : page === "radio" ? (["system", 1] as const) : about[page as keyof typeof about];
+    assert.equal(problemAt(c, problem(of, id, "warning", { kind } as never))[0], page, kind);
+  }
 });
 
 test("Events: the page lists every event kept, by system and kind, and Lately and a system's page show the latest", () => {

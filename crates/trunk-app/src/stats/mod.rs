@@ -511,7 +511,8 @@ pub struct Stats {
     problems: List,
     /// Per source: released while recording ([`Stats::released`]).
     released: Vec<bool>,
-    /// Per source: voice channels opened on it so far, and when the count last rose (unix s).
+    /// Per source: the voice it carried so far ([`trunk_core::trunk::SourceReport::voice_channels`]), and when its gain
+    /// last showed it was enough: that count rose, or a control channel on it decoded well (unix s).
     voice: Vec<(u64, Option<f64>)>,
     /// Calls this minute, per system (CallVolume for watchers).
     minute_calls: BTreeMap<String, u32>,
@@ -745,15 +746,15 @@ impl Stats {
         engine.report(&self.keys, &mut self.agg);
         let status = engine.status();
         for (i, m) in self.meters.iter().enumerate() {
-            // A source that carried a call lately has gain enough for its calls, however small its samples (meter::VOICE_VOUCHES_S).
+            // A source that carried a call lately, or a control channel well, has gain enough for them, however small its samples (meter::VOUCHES_S).
             let (n, at) = &mut self.voice[i];
             let opened = status.sources.get(i).map_or(0, |r| r.voice_channels);
             if opened > *n {
                 (*n, *at) = (opened, Some(self.now));
             }
-            let voiced = at.is_some_and(|t| self.now - t < meter::VOICE_VOUCHES_S);
+            let vouched = at.is_some_and(|t| self.now - t < meter::VOUCHES_S);
             if let Some(k) = &self.keys[i] {
-                m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, k.clone()), voiced);
+                m.lock().unwrap().report(&mut Scoped::new(&mut self.agg, k.clone()), vouched);
             }
         }
         self.count_air(engine, site_names);
@@ -872,6 +873,9 @@ impl Stats {
                 bad: avg(&w.bad).unwrap_or(0.0),
                 usual: w.usual.rate(local_s),
             };
+            if let Some((_, at)) = y.and_then(|y| y.source).filter(|_| problems::decodes_well(&f)).and_then(|i| self.voice.get_mut(i)) {
+                *at = Some(self.now);
+            }
             list.extend(problems::site(&f));
         }
         for (i, s) in systems.iter().enumerate() {

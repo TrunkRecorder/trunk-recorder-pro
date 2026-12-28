@@ -93,7 +93,7 @@ pub enum What {
     Clipping { pct: f64 },
     /// Its peaks, dBFS, at full scale.
     FullScale { peak_db: f64 },
-    /// Its samples a few ADC steps tall for a minute, and no call on it for a day: its gain may be low
+    /// Its samples a few ADC steps tall for a minute, and for a day no call on it, nor a control channel that decoded well: its gain may be low
     /// (a suggestion: a band can be that quiet at a working gain). `peak_db`: that minute's average.
     GainLow { peak_db: f64 },
     /// Its frequency error, ppm, and the ppm that removes it.
