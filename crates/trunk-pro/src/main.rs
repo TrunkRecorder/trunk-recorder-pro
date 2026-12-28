@@ -1300,6 +1300,7 @@ fn serve(a: &Args) {
         }
         ctx.advertiser.stop();
         mdns::shutdown();
+        spotlight::quit();
         ctx.db.checkpoint();
         if let Err(e) = ctx.db.flush() {
             log::warn!("Call store: {e}");
