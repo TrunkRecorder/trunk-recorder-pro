@@ -755,15 +755,15 @@ fn decode_ambe2450_parms(d: &[u8; 49], cur: &mut Parms, prev: &mut Parms) -> Amb
 
 /// What the vocoder made of a frame (the plugin SDK's: a frame carries it).
 pub use trunk_recorder_plugin::FrameKind as Kind;
+use trunk_recorder_plugin::Codec;
 
 /// What plays the decoded frames.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// The standard's synthesis, as Pavel Yazev's fixed-point decoder does it (Trunk
     /// Recorder's `softVocoder: false`) but in full precision ([`synth::Standard`]).
     /// Listeners on WMATA found that decoder the most natural-sounding
     /// (tools/vocoder-shootout).
-    #[default]
     Standard,
     /// Shaped like the decoder in the radios themselves ([`synth::Radio`]).
     Radio,
@@ -797,11 +797,16 @@ impl Profile {
 
 serde_by_name!(Profile, name, from_name, "vocoder");
 
-/// How decoded voice sounds: a system's choice.
+/// How decoded voice sounds: a system's choice, for each kind of frame its own.
+/// (A tape's `vocoder` was always IMBE's: AMBE+2 had none to choose, and was played by [`Profile::Enhanced`].)
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sound {
+    /// What plays IMBE: P25 Phase 1 and ProVoice.
     #[serde(rename = "vocoder")]
-    pub profile: Profile,
+    pub imbe: Profile,
+    /// What plays AMBE+2: P25 Phase 2, DMR and NXDN.
+    #[serde(rename = "ambe_vocoder", default = "Sound::ambes")]
+    pub ambe: Profile,
     /// How far pauses are turned down, dB: the background between words, as the sender's vocoder
     /// coded it. (Not by [`Profile::Mbelib`].)
     #[serde(default = "Sound::radios_quiet_db")]
@@ -815,17 +820,32 @@ impl Sound {
     fn radios_quiet_db() -> f32 {
         Self::QUIET_DB
     }
-}
 
-impl Default for Sound {
-    fn default() -> Self {
-        Profile::default().into()
+    fn ambes() -> Profile {
+        Self::default().ambe
+    }
+
+    /// What plays `codec`'s frames; none: a codec of its own does (TETRA's).
+    pub fn of(&self, codec: Codec) -> Option<Profile> {
+        match codec {
+            Codec::Imbe => Some(self.imbe),
+            Codec::Ambe => Some(self.ambe),
+            Codec::Acelp => None,
+        }
     }
 }
 
+/// What always played each (research/vocoder-quality.md has what listeners pick).
+impl Default for Sound {
+    fn default() -> Self {
+        Sound { imbe: Profile::Standard, ambe: Profile::Enhanced, quiet_db: Self::QUIET_DB }
+    }
+}
+
+/// Every frame played by one.
 impl From<Profile> for Sound {
     fn from(profile: Profile) -> Self {
-        Sound { profile, quiet_db: Self::QUIET_DB }
+        Sound { imbe: profile, ambe: profile, quiet_db: Self::QUIET_DB }
     }
 }
 
@@ -882,7 +902,10 @@ const AMBE_SCALE: f64 = 0.5;
 pub struct Decoder {
     rand: Rng,
     sound: Sound,
-    synth: Box<Synth>,
+    /// What plays the frames it's given: `sound`'s for their codec ([`Decoder::play_by`]).
+    profile: Profile,
+    /// Its synthesis, once it has played one.
+    synth: Option<Box<Synth>>,
     cur: Parms,
     /// The frame before: what a lost one repeats, and (IMBE, and AMBE+2 in mbelib) what the next is predicted from.
     prev: Parms,
@@ -946,12 +969,13 @@ pub fn imbe_doubtful(u: &[u32; 8], e0: u32, et: u32, erased: bool) -> bool {
 }
 
 impl Decoder {
-    pub fn new(mut rand: Rng, sound: impl Into<Sound>) -> Self {
+    pub fn new(rand: Rng, sound: impl Into<Sound>) -> Self {
         let sound = sound.into();
         Decoder {
-            synth: Box::new(Synth::new(sound.profile, &mut rand)),
             rand,
             sound,
+            profile: sound.imbe,
+            synth: None,
             cur: first_parms(),
             prev: first_parms(),
             voice: first_parms(),
@@ -965,7 +989,20 @@ impl Decoder {
 
     /// The voice as `sound` plays it, from the next frame on.
     pub fn set_sound(&mut self, sound: Sound) {
-        (self.sound, *self.synth) = (sound, Synth::new(sound.profile, &mut self.rand));
+        (self.sound, self.synth) = (sound, None);
+    }
+
+    /// The frames from here on are played by `profile`.
+    fn play_by(&mut self, profile: Profile) {
+        if self.profile != profile {
+            (self.profile, self.synth) = (profile, None);
+        }
+    }
+
+    /// Plays `cur` ([`Synth::play`]).
+    fn play(&mut self, opts: &SynthOpts, scale: f64, out: &mut [f32; FRAME_SAMPLES]) {
+        let synth = self.synth.get_or_insert_with(|| Box::new(Synth::new(self.profile, &mut self.rand)));
+        synth.play(&mut self.cur, opts, scale, &mut self.rand, out);
     }
 
     /// Error counts come from hard-decision FEC: TIA's repeat rule.
@@ -987,7 +1024,8 @@ impl Decoder {
     /// [`to_limited`] or [`to_unit`] for [−1, 1]). `e0`/`et`: FEC errors in u0 / in total;
     /// `erased`: the frame is known lost.
     pub fn imbe(&mut self, d: &[u8; 88], e0: u32, et: u32, erased: bool, out: &mut [f32; FRAME_SAMPLES]) -> Kind {
-        if self.sound.profile == Profile::Mbelib {
+        self.play_by(self.sound.imbe);
+        if self.profile == Profile::Mbelib {
             let ok = decode_imbe4400_parms(d, &mut self.cur, &mut self.prev);
             return self.mbelib(ok && !erased && et <= 5, out);
         }
@@ -1021,7 +1059,8 @@ impl Decoder {
     /// frames ([`Decoder::play_tone`]); mbelib doesn't, and reads them as a
     /// pitch.
     pub fn ambe(&mut self, d: &[u8; 49], errs: u32, out: &mut [f32; FRAME_SAMPLES]) -> Kind {
-        if self.sound.profile == Profile::Mbelib {
+        self.play_by(self.sound.ambe);
+        if self.profile == Profile::Mbelib {
             return match decode_ambe2450_parms(d, &mut self.cur, &mut self.prev) {
                 Ambe::Voice | Ambe::Silence => self.mbelib(errs <= AMBE_MAX_ERRS, out),
                 Ambe::Erasure | Ambe::Tone => self.cut(out, Kind::Erasure),
@@ -1113,7 +1152,7 @@ impl Decoder {
         }
         move_parms(&self.cur, &mut self.prev);
         spectral_amp_enhance(&mut self.cur);
-        self.synth.play(&mut self.cur, &ENHANCED, 1.0, &mut self.rand, out);
+        self.play(&ENHANCED, 1.0, out);
         if ok { Kind::Voice } else { Kind::Repeat }
     }
 
@@ -1137,7 +1176,7 @@ impl Decoder {
         }
         let quiet = 10f64.powf(-self.sound.quiet_db as f64 * self.cur.pause / 20.0);
         self.cur.ml.iter_mut().for_each(|m| *m *= quiet);
-        self.synth.play(&mut self.cur, &ENHANCED, scale, &mut self.rand, out);
+        self.play(&ENHANCED, scale, out);
     }
 
     /// A tone frame (TIA-102.BABA-A §16.2, §16.3): the Annex T row for `id`
@@ -1165,7 +1204,7 @@ impl Decoder {
         for h in [h1, h2] {
             cur.ml[h] = magnitude;
         }
-        self.synth.play(&mut self.cur, &TONE_SYNTH, AMBE_SCALE, &mut self.rand, out);
+        self.play(&TONE_SYNTH, AMBE_SCALE, out);
     }
 
     /// A zero-amplitude frame holding the last good pitch: the previous
@@ -1176,7 +1215,7 @@ impl Decoder {
             self.cur.ml[l] = 0.0;
             self.cur.vl[l] = 0;
         }
-        self.synth.play(&mut self.cur, &ENHANCED, scale, &mut self.rand, out);
+        self.play(&ENHANCED, scale, out);
     }
 }
 
@@ -1542,7 +1581,7 @@ mod tests {
     /// 16-bit samples of `frames` frames of an IMBE frame repeated as sent, the first 10 left out.
     fn imbe_frames(profile: Profile, quiet_db: f32, hex: &str, frames: usize) -> Vec<f64> {
         let d: [u8; 88] = std::array::from_fn(|i| u8::from_str_radix(&hex[i / 8 * 2..i / 8 * 2 + 2], 16).unwrap() >> (7 - i % 8) & 1);
-        let mut dec = Decoder::new(lcg(1), Sound { profile, quiet_db });
+        let mut dec = Decoder::new(lcg(1), Sound { quiet_db, ..profile.into() });
         let mut audio = Vec::new();
         for _ in 0..frames {
             let mut out = [0f32; FRAME_SAMPLES];
@@ -1595,9 +1634,9 @@ mod tests {
                 let less = |f: &dyn Fn(f32) -> f64| f(0.0) - f(db);
                 let imbe = less(&|q| level(imbe_frames(profile, q, PAUSE, 100)));
                 assert!((imbe - db as f64).abs() < 0.1, "{name}: IMBE {imbe:.2} dB for {db}");
-                let quiet = less(&|q| ambe(124, Sound { profile, quiet_db: q }));
+                let quiet = less(&|q| ambe(124, Sound { quiet_db: q, ..profile.into() }));
                 assert!((quiet - db as f64).abs() < 0.1, "{name}: AMBE+2 {quiet:.2} dB for {db}");
-                let voice = less(&|q| ambe(60, Sound { profile, quiet_db: q }));
+                let voice = less(&|q| ambe(60, Sound { quiet_db: q, ..profile.into() }));
                 assert!(voice.abs() < 0.1, "{name}: voice {voice:.2} dB for {db}");
             }
         }
@@ -1711,7 +1750,7 @@ mod tests {
                 cur.ml[l] = 2f64.powf(cur.log2ml[l]);
             }
             let mut out = [0f32; FRAME_SAMPLES];
-            dec.synth.play(&mut dec.cur, &ENHANCED, IMBE_SCALE, &mut dec.rand, &mut out);
+            dec.play(&ENHANCED, IMBE_SCALE, &mut out);
             if n > 2 {
                 // (A frame's end is its own model; its middle, the one between: each heard for 10 ms around it.)
                 for (i, &v) in out.iter().enumerate() {
@@ -1745,6 +1784,33 @@ mod tests {
         }
     }
 
+    /// Each kind of frame is played by its own choice, whatever the other's is.
+    #[test]
+    fn each_codec_is_played_by_its_own_profile() {
+        let imbe: [u8; 88] = std::array::from_fn(|i| u8::from_str_radix(&PAUSE[i / 8 * 2..i / 8 * 2 + 2], 16).unwrap() >> (7 - i % 8) & 1);
+        let play = |sound: Sound, half_rate: bool| {
+            let mut dec = Decoder::new(lcg(1), sound);
+            let mut a = Vec::new();
+            for _ in 0..10 {
+                let mut out = [0f32; FRAME_SAMPLES];
+                if half_rate { dec.ambe(&[0; 49], 0, &mut out) } else { dec.imbe(&imbe, 0, 0, false, &mut out) };
+                a.extend(out);
+            }
+            a
+        };
+        for half_rate in [false, true] {
+            let alone = Profile::ALL.map(|p| play(p.into(), half_rate));
+            for (i, imbe) in Profile::ALL.into_iter().enumerate() {
+                for (k, ambe) in Profile::ALL.into_iter().enumerate() {
+                    assert_eq!(play(Sound { imbe, ambe, ..Default::default() }, half_rate), alone[if half_rate { k } else { i }], "{} and {}", imbe.name(), ambe.name());
+                }
+                assert!((0..i).all(|k| alone[i] != alone[k]), "{}: a sound of its own", imbe.name());
+            }
+        }
+        let s = Sound::default();
+        assert_eq!([Codec::Imbe, Codec::Ambe, Codec::Acelp].map(|c| s.of(c)), [Some(Profile::Standard), Some(Profile::Enhanced), None]);
+    }
+
     #[test]
     fn profiles_are_named_and_a_reset_keeps_the_sound() {
         for p in Profile::ALL {
@@ -1752,7 +1818,7 @@ mod tests {
         }
         assert_eq!(Profile::from_name("Fixed-Point"), Some(Profile::Standard), "as it was called");
         assert_eq!(Profile::from_name("op25"), None);
-        let sound = Sound { profile: Profile::Radio, quiet_db: 3.0 };
+        let sound = Sound { quiet_db: 3.0, ..Profile::Radio.into() };
         let mut d = Decoder::new(lcg(1), sound);
         d.hard_fec();
         d.reset();

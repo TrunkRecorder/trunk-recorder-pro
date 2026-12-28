@@ -8,7 +8,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ### Added
 
 - **A choice of how digital voice sounds, for each system** (#504): Setup → Recording → **Advanced** → **Digital voice**, and in a
-  system's own card. It is for P25, DMR, NXDN and ProVoice; before, it was for P25 Phase 1 alone.
+  system's own card. Before, there was one choice, for P25 Phase 1 and ProVoice, and none for a system of its own.
+  - **P25 Phase 1 and ProVoice** have one decoder (`vocoder`, Standard by default), **P25 Phase 2, DMR and NXDN** another
+    (`ambeVocoder`, Enhanced by default, which always played them).
   - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
   - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
 - **Lists of frequencies say the site** (#514), for a system of several: **Channels on this source** on the RF page,
@@ -27,12 +29,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Changed
 
-- **P25 Phase 2, DMR and NXDN calls are played by the Standard decoder**, as P25 Phase 1 calls are; they were always Enhanced. If you
-  liked them as they were, set **Voice decoder** to **Enhanced** for that system.
 - The **Fixed-point** voice decoder is called **Standard**, and a call's JSON says `standard` where it said `fixed`. A config with `"fixed"` still works.
 - With the **Enhanced** decoder, a P25 Phase 1 frame right at the limit of too many bit errors is now refused, as it always was with the
   default decoder, and voice lost to a fade is repeated for 3 frames, not 4, before it goes quiet. A call's `bad_frames` can be a few higher.
-- `tool voice` and `tool revoice` play the voice as the recorder does unless told otherwise: Standard, not Enhanced.
+- `tool voice` and `tool revoice` play P25 Phase 1 and ProVoice as the recorder does unless told otherwise: Standard, not Enhanced.
 
 ### Fixed
 

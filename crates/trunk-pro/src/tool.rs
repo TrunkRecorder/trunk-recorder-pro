@@ -476,7 +476,6 @@ fn run_revoice(a: &Args) {
     let path = a.positional.get(1).unwrap_or_else(|| die("tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav>"));
     let out = a.positional.get(2).unwrap_or_else(|| die("tool revoice: no output .wav"));
     let sound = a.sound();
-    let mbelib = sound.profile == mbe::Profile::Mbelib;
     let mut dec = mbe::Decoder::new(mbe::lcg(a.num("seed", 1.0) as u32), sound);
     if a.flag("hard-fec") {
         dec.hard_fec();
@@ -493,7 +492,7 @@ fn run_revoice(a: &Args) {
         if s16 {
             pcm.extend(to_s16(f.codec, &buf));
         }
-        to_audio(f.codec, &mut buf, mbelib);
+        to_audio(f.codec, &mut buf, sound.of(f.codec) == Some(mbe::Profile::Mbelib));
         audio.extend_from_slice(&buf);
         frames += 1;
     }

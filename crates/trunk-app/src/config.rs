@@ -24,6 +24,7 @@ use trunk_core::trunk::Pins;
 use trunk_core::identify::same_signal;
 use crate::found::Reading;
 use trunk_core::metrics::{self, DeviceId};
+use trunk_recorder_plugin::Codec;
 
 /// A source: the radio or capture it reads ([`SourceKind`]), where and how fast.
 /// Stored flat — `{"type": "rtlsdr", "serial": "…", "centerHz": …}` — the
@@ -1769,6 +1770,8 @@ pub struct KindInfo {
     /// shows of a site, and (but its own fields, [`IdField::own_field`]) what Setup offers as its site lock
     /// ([`KindInfo::site_lock`]).
     pub site_fields: &'static [IdField],
+    /// The codecs its digital voice comes in (none: its voice is analog).
+    pub codecs: &'static [Codec],
     /// Its sites can be shared with the directory ([`crate::share`]).
     pub shareable: bool,
     /// A survey looking for it listens to each frequency this long when not asked otherwise, s: long enough for
@@ -1780,14 +1783,14 @@ impl SystemKind {
     pub fn info(self) -> KindInfo {
         let fields = site_fields(self.into());
         match self {
-            SystemKind::P25 => KindInfo { label: "P25", choice: "P25", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Smartnet => KindInfo { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Dmr => KindInfo { label: "DMR", choice: "DMR (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 60.0 },
-            SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
-            SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
+            SystemKind::P25 => KindInfo { label: "P25", choice: "P25", watched: false, site_fields: fields, codecs: &[Codec::Imbe, Codec::Ambe], shareable: true, listen_s: 5.0 },
+            SystemKind::Smartnet => KindInfo { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, site_fields: fields, codecs: &[Codec::Imbe], shareable: true, listen_s: 5.0 },
+            SystemKind::Dmr => KindInfo { label: "DMR", choice: "DMR (trunked)", watched: true, site_fields: fields, codecs: &[Codec::Ambe], shareable: true, listen_s: 60.0 },
+            SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, codecs: &[Codec::Ambe], shareable: true, listen_s: 5.0 },
+            SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, codecs: &[Codec::Imbe], shareable: false, listen_s: 5.0 },
+            SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, codecs: &[], shareable: false, listen_s: 5.0 },
             // (Its site is the cell's location area. Not shared with the directory yet.)
-            SystemKind::Tetra => KindInfo { label: "TETRA", choice: "TETRA", watched: false, site_fields: fields, shareable: false, listen_s: 5.0 },
+            SystemKind::Tetra => KindInfo { label: "TETRA", choice: "TETRA", watched: false, site_fields: fields, codecs: &[Codec::Acelp], shareable: false, listen_s: 5.0 },
         }
     }
 }
@@ -1851,7 +1854,7 @@ impl NxdnRate {
 }
 
 choice! {
-    /// What plays decoded voice: P25, DMR, NXDN and ProVoice.
+    /// What can play decoded voice: P25, DMR, NXDN and ProVoice.
     pub enum Vocoder {
         /// The standard's synthesis ("fixed", as it was called: Trunk Recorder's softVocoder false).
         #[default]
@@ -2659,8 +2662,10 @@ recording! {
             /// the detector's own, 12, by default). A tone that fades or dips (a patched analog
             /// feed's) is missed at 6.
             pub tone_steady_db: f64,
-            /// What plays its digital voice.
+            /// What plays its P25 Phase 1 and ProVoice calls (IMBE).
             pub vocoder: Vocoder,
+            /// What plays its P25 Phase 2, DMR and NXDN calls (AMBE+2).
+            pub ambe_vocoder: Vocoder,
             /// How far the background between words is turned down in digital voice, dB
             /// ([`trunk_core::mbe::Sound::quiet_db`]; 12, as radios do, by default); 0 = as it was sent.
             pub quiet_db: f64,
@@ -2970,6 +2975,7 @@ impl Default for Recording {
             denoise_db: 0,
             tone_steady_db: trunk_core::dsp::inband::audio::TONE_STEADY_DB as f64,
             vocoder: Vocoder::Standard,
+            ambe_vocoder: Vocoder::Enhanced,
             quiet_db: trunk_core::mbe::Sound::QUIET_DB as f64,
             archive_wav: true,
             archive_m4a: false,
@@ -3015,7 +3021,7 @@ impl Recording {
 
     /// How its decoded voice sounds, for the engine: [`SystemConfig::sound`].
     fn sound(&self) -> trunk_core::mbe::Sound {
-        trunk_core::mbe::Sound { profile: self.vocoder.engine(), quiet_db: self.quiet_db as f32 }
+        trunk_core::mbe::Sound { imbe: self.vocoder.engine(), ambe: self.ambe_vocoder.engine(), quiet_db: self.quiet_db as f32 }
     }
 
     /// What the engine does with a finished call.
@@ -5321,19 +5327,19 @@ fn system_kinds_ts() -> String {
         let l = f.label();
         format!("{{ key: \"{}\", label: \"{}{}\", hex: {} }}", f.key(), l[..1].to_uppercase(), &l[1..], f.hex())
     };
+    let codecs = |of: &[Codec]| of.iter().map(|c| format!("\"{}\"", c.key())).collect::<Vec<_>>().join(", ");
     for k in SystemKind::ALL {
         let i = k.info();
         let fields: Vec<String> = i.site_fields.iter().copied().map(field).collect();
         let lock: Vec<String> = i.site_lock().map(field).collect();
         ts += &format!(
-            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
-            k.name(), i.label, i.choice, i.watched, i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
+            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
+            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
     // (And the vocoders a system's frames are counted by: `voice/<codec>/…` series.)
-    let codecs: Vec<String> = trunk_recorder_plugin::Codec::ALL.iter().map(|c| format!("\"{}\"", c.key())).collect();
-    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs.join(", "));
+    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs(&Codec::ALL));
     ts
 }
 
@@ -5493,12 +5499,13 @@ mod tests {
     #[test]
     fn each_system_has_its_own_sound() {
         use trunk_core::mbe::{Profile, Sound};
-        let c = Config::from_json(r#"{ "recording": { "vocoder": "enhanced", "quietDb": 6 },
+        let c = Config::from_json(r#"{ "recording": { "vocoder": "mbelib", "quietDb": 6 },
             "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }, { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "vocoder": "radio", "quietDb": 0 } }],
-            "conventional": [{ "shortName": "c", "recording": { "vocoder": "fixed" }, "channels": [{ "freqHz": 155000000, "mode": "dmr" }] }] }"#).unwrap();
+            "conventional": [{ "shortName": "c", "recording": { "ambeVocoder": "fixed" }, "channels": [{ "freqHz": 155000000, "mode": "dmr" }] }] }"#).unwrap();
         let got: Vec<_> = c.engine_config(0.0, &Default::default()).systems.iter().map(|s| (s.short_name.clone(), s.sound)).collect();
-        let want = |s: &str, profile, quiet_db| (s.to_string(), Sound { profile, quiet_db });
-        assert_eq!(got, [want("a", Profile::Enhanced, 6.0), want("b", Profile::Radio, 0.0), want("c", Profile::Standard, 6.0)]);
+        let want = |s: &str, imbe, ambe, quiet_db| (s.to_string(), Sound { imbe, ambe, quiet_db });
+        // (A `vocoder` alone, as every config had it, is Phase 1's and ProVoice's: the rest are played as they were.)
+        assert_eq!(got, [want("a", Profile::Mbelib, Profile::Enhanced, 6.0), want("b", Profile::Radio, Profile::Enhanced, 0.0), want("c", Profile::Mbelib, Profile::Standard, 6.0)]);
         assert_eq!(Recording::default().sound(), Sound::default(), "the decoder's own, unless asked");
     }
 

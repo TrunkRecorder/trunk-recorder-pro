@@ -513,7 +513,7 @@ trunk-pro tool voice|frames <capture.cu8> --center Hz --rate Hz --freq Hz [optio
 | `--softfec 0` | on | `voice`: hard-decision voice FEC |
 | `--flywheel 0` `--nidrecover 0` | on | Turn off the framer's flywheel or NID recovery |
 | `--audio out.f32` | | `voice`: write the decoded audio (8 kHz, 32-bit float) |
-| `--profile standard\|radio\|enhanced\|mbelib` | `standard` | `voice`: [the voice decoder](guides/recordings.md#how-digital-voice-sounds) |
+| `--profile standard\|radio\|enhanced\|mbelib` | the recorder's | `voice`: [the voice decoder](guides/recordings.md#how-digital-voice-sounds) |
 | `--quiet-db N` | 12 | `voice`: how far the background between words is turned down, dB |
 | `--iq out.cf32` | | Write the channel's IQ |
 
@@ -583,7 +583,7 @@ trunk-pro tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--pro
 ```
 
 Runs a transmission's saved vocoder frames through the vocoder again, for example to hear it with another
-[voice decoder](guides/recordings.md#how-digital-voice-sounds) (`standard`, as recording's own, unless `--profile` says otherwise). The frames are those the
+[voice decoder](guides/recordings.md#how-digital-voice-sounds) (unless `--profile` says, the recorder's own defaults: `standard` for P25 Phase 1 and ProVoice, `enhanced` for P25 Phase 2, DMR and NXDN). The frames are those the
 [`voice.frames` signal tap](configuration/recording.md#taps) saves (Setup → Recording → Advanced → Signal taps, or
 `replay --taps voice.frames`): its `.sdr` or its `.jsonl`; or TETRA speech `tool tetra --speech` wrote (`.chd`). `--hard-fec`
 uses the standard's repeat rule. Instead of a WAV, `--f32` writes raw 32-bit float samples, as a recording has them before it is

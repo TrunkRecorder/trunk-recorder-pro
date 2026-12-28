@@ -673,10 +673,12 @@ export interface RecordingRules {
   /** How much a tone's level may vary, dB, and still count as one. Raise it for a patched analog feed's fading tones. */
   toneSteadyDb: number;
   /**
-   * What plays decoded voice (P25, DMR, NXDN, ProVoice): "standard" (the standard's synthesis, the default; "fixed" is
+   * What plays P25 Phase 1 and ProVoice calls (IMBE): "standard" (the standard's synthesis, the default; "fixed" is
    * read as it), "radio" (shaped like the radios' own decoder), "enhanced" (Trunk Recorder's) or "mbelib".
    */
   vocoder: VocoderName;
+  /** What plays P25 Phase 2, DMR and NXDN calls (AMBE+2): the same choice, "enhanced" by default. */
+  ambeVocoder: VocoderName;
   /** How far the background between words is turned down in digital voice, dB; 0 = as sent. Radios do 12. Not by "mbelib". */
   quietDb: number;
   /** Desktop: keep each call's .wav once every upload plugin has handled it (with archiveM4a, Trunk Recorder's audioArchive). */
@@ -698,7 +700,7 @@ export interface RecordingRules {
 
 export type RecordingOverride = Partial<RecordingRules>;
 
-/** What can play decoded voice ({@link RecordingRules.vocoder}). */
+/** What can play decoded voice ({@link RecordingRules.vocoder}, {@link RecordingRules.ambeVocoder}). */
 export type VocoderName = "standard" | "radio" | "enhanced" | "mbelib";
 
 /**

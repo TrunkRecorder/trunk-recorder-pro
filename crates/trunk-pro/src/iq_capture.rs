@@ -808,7 +808,7 @@ pub(crate) fn keep<K: AsRef<str>>(v: &Value, keys: &[K]) -> Value {
     Value::Object(keys.iter().filter_map(|k| v.get(k.as_ref()).map(|x| (k.as_ref().to_string(), x.clone()))).collect::<Map<_, _>>())
 }
 
-pub(crate) const RECORDING_KEYS: &[&str] = &["callTimeoutS", "conversationMode", "recordUnknown", "recordEncrypted", "recordUnitToUnit", "keepSilentCalls", "minCallS", "maxCallS", "minTransmissionS", "prerollS", "maxRecorders", "vocoder", "quietDb", "normalizeAudio", "digitalLevelDb", "analogLevelDb", "toneSteadyDb", "dropDuplicateCalls"];
+pub(crate) const RECORDING_KEYS: &[&str] = &["callTimeoutS", "conversationMode", "recordUnknown", "recordEncrypted", "recordUnitToUnit", "keepSilentCalls", "minCallS", "maxCallS", "minTransmissionS", "prerollS", "maxRecorders", "vocoder", "ambeVocoder", "quietDb", "normalizeAudio", "digitalLevelDb", "analogLevelDb", "toneSteadyDb", "dropDuplicateCalls"];
 const SYSTEM_KEYS: &[&str] = &["shortName", "type", "enabled", "defaultMode", "nxdnType", "preferredSite", "receiveOn", "sites", "recording"];
 const SITE_KEYS: &[&str] = &["name", "enabled", "controlChannelsHz", "modulation", "expect", "voiceChannelsHz", "bandplan", "bandplanBaseHz", "bandplanSpacingHz", "bandplanOffset", "bandplanHighHz", "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk", "extendedAddressing"];
 const CONVENTIONAL_KEYS: &[&str] = &["shortName", "enabled", "squelchDb", "demod", "channels", "recording"];
@@ -1346,7 +1346,7 @@ mod tests {
     fn secret_config() -> Config {
         Config::from_value(json!({
             "sources": [{ "type": "usrp", "args": "addr=SECRET-ADDRESS,serial=SECRET-SERIAL", "gainDb": 30, "centerHz": 858000000, "rateHz": 8000000, "name": "SECRET-RADIO-NAME" }],
-            "recording": { "captureDir": "/SECRET-PATH", "recordEncrypted": true, "vocoder": "mbelib", "normalizeAudio": false },
+            "recording": { "captureDir": "/SECRET-PATH", "recordEncrypted": true, "vocoder": "mbelib", "ambeVocoder": "radio", "normalizeAudio": false },
             "keys": { "a": { "file": "/SECRET-KEY-FILE" } },
             "systems": [{
                 "shortName": "dcfd", "name": "SECRET-SYSTEM-TITLE", "type": "p25", "keys": "a", "receiveOn": [1],
@@ -1384,7 +1384,7 @@ mod tests {
         assert_eq!(a.systems.len(), b.systems.len());
         assert_eq!(a.systems[0].sites[0].control_channels, b.systems[0].sites[0].control_channels);
         assert!(b.systems[0].calls.record_encrypted);
-        assert_eq!(b.systems[0].sound.profile, trunk_core::mbe::Profile::Mbelib, "the vocoder decides the audio");
+        assert_eq!(b.systems[0].sound, trunk_core::mbe::Sound { imbe: trunk_core::mbe::Profile::Mbelib, ambe: trunk_core::mbe::Profile::Radio, ..Default::default() }, "the vocoders decide the audio");
         assert!(!b.systems[0].save.normalize);
         assert!(b.systems[0].pins.allows(0), "still received on its radio");
         assert_eq!(a.sources[0].center_hz, b.sources[0].center_hz);

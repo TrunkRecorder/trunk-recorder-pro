@@ -222,14 +222,15 @@ impl Args {
     pub fn num(&self, k: &str, d: f64) -> f64 {
         self.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
     }
-    /// `--profile`, `--quiet-db`: how a tool's decoded voice sounds, by default as the recorder's.
+    /// `--profile` (for every codec), `--quiet-db`: how a tool's decoded voice sounds, by default as the recorder's.
     pub fn sound(&self) -> trunk_core::mbe::Sound {
         use trunk_core::mbe::{Profile, Sound};
         let quiet = trunk_app::limits::QUIET_DB;
         let names = || Profile::ALL.map(Profile::name).join("|");
+        let sound = self.get("profile").map_or(Sound::default(), |p| Profile::from_name(p).unwrap_or_else(|| die(&format!("--profile: {}", names()))).into());
         Sound {
-            profile: self.get("profile").map_or(Profile::default(), |p| Profile::from_name(p).unwrap_or_else(|| die(&format!("--profile: {}", names())))),
             quiet_db: quiet.read::<f64>(self.num("quiet-db", Sound::QUIET_DB as f64)).unwrap_or_else(|| die(&format!("--quiet-db: {quiet} dB"))) as f32,
+            ..sound
         }
     }
     pub fn flag(&self, k: &str) -> bool {
@@ -783,7 +784,7 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
     r.preroll_s = a.num("preroll", 1.0);
     r.max_recorders = a.num("recorders", 32.0) as usize;
     // (Replay's own: what the regression runs and the CPU gate measure.)
-    r.vocoder = config::Vocoder::Enhanced;
+    (r.vocoder, r.ambe_vocoder) = (config::Vocoder::Enhanced, config::Vocoder::Enhanced);
     let lcns = || lcn_table(a).into_iter().map(|(l, hz)| (l.to_string(), hz as f64)).collect();
     // Trunked systems: --cc (one, named --short-name) and/or --system (repeatable; sites of one system share its name).
     let ccs = hz_list("cc");

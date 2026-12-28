@@ -9964,7 +9964,11 @@
         },
         "vocoder": {
           "$ref": "#/definitions/VocoderName",
-          "description": "What plays decoded voice (P25, DMR, NXDN, ProVoice): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+        },
+        "ambeVocoder": {
+          "$ref": "#/definitions/VocoderName",
+          "description": "What plays P25 Phase 2, DMR and NXDN calls (AMBE+2): the same choice, \"enhanced\" by default."
         },
         "quietDb": {
           "type": "number",
@@ -10068,6 +10072,7 @@
         }
       },
       "required": [
+        "ambeVocoder",
         "analogLevelDb",
         "archiveFilesOnFailure",
         "archiveM4a",
@@ -10177,7 +10182,11 @@
         },
         "vocoder": {
           "$ref": "#/definitions/VocoderName",
-          "description": "What plays decoded voice (P25, DMR, NXDN, ProVoice): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+          "description": "What plays P25 Phase 1 and ProVoice calls (IMBE): \"standard\" (the standard's synthesis, the default; \"fixed\" is read as it), \"radio\" (shaped like the radios' own decoder), \"enhanced\" (Trunk Recorder's) or \"mbelib\"."
+        },
+        "ambeVocoder": {
+          "$ref": "#/definitions/VocoderName",
+          "description": "What plays P25 Phase 2, DMR and NXDN calls (AMBE+2): the same choice, \"enhanced\" by default."
         },
         "quietDb": {
           "type": "number",
@@ -15533,7 +15542,7 @@
         "enhanced",
         "mbelib"
       ],
-      "description": "What can play decoded voice ( {@link  RecordingRules.vocoder } )."
+      "description": "What can play decoded voice ( {@link  RecordingRules.vocoder } ,  {@link  RecordingRules.ambeVocoder } )."
     },
     "VoiceChunk": {
       "type": "object",

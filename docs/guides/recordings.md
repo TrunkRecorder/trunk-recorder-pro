@@ -125,7 +125,7 @@ It is written on a single line.
 | `audio_type` | `analog`, `digital` or `digital tdma` |
 | `system_type` | The kind of system it came on: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` (the same words plugins get) |
 | `voice_mode` | What its voice was: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm` or `am`. With `system_type`, a conventional P25 call is `conventional` / `p25`, a SmartNet analog one `smartnet` / `fm` |
-| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed` for `standard`, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
+| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system and kind of voice (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed` for `standard`, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
@@ -435,19 +435,31 @@ Digital radios don't send sound. They send a description of the voice 50 times a
 of the spectrum is, which parts hum and which hiss), and the decoder makes speech of it. Which way is best is a matter
 of taste, and depends on the system: its radios and dispatch consoles. So there's a choice, under Setup → Recording →
 **Advanced** → **Digital voice** for every system, and in a system's own card under **Call rules** → **Digital voice**
-for that one. It is for P25, DMR, NXDN and ProVoice.
+for that one, which shows what applies to it.
 
-| Voice decoder | `vocoder` | How it sounds |
+There are two kinds of digital voice, and one decoder can suit one and not the other, so each has its own:
+
+| Kind of voice | Key | Default |
 |---|---|---|
-| **Standard** | `standard` | Usually the most natural, and the default. The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it |
+| **P25 Phase 1, ProVoice** | `vocoder` | Standard |
+| **P25 Phase 2, DMR, NXDN** | `ambeVocoder` | Enhanced |
+
+A P25 system can carry both: calls on Phase 1 channels go by the first, those on Phase 2 channels by the second.
+
+| Decoder | Value | How it sounds |
+|---|---|---|
+| **Standard** | `standard` | The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it |
 | **Radio-like** | `radio` | Shaped after the decoder in the radios themselves. It follows the voice in steps of 10 ms, not 20 |
-| **Enhanced** | `enhanced` | Trunk Recorder's `softVocoder: true`: the high notes raised by up to 3 dB |
+| **Enhanced** | `enhanced` | Trunk Recorder's `softVocoder: true`. Brighter: the high notes are raised by up to 3 dB |
 | **mbelib** | `mbelib` | As DSD and other older programs sound. For comparing |
+
+You can hear them on the same calls, names hidden, in the
+[listening test](https://trunkrecorder.pro/listen/voice-decoders/).
 
 **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words: the hiss of a dispatch console's line,
 say. Radios do it too, by about 12 dB. Raise it for a noisy console; 0 leaves the background as it was sent.
 
-To compare them on the same transmission, save its voice frames (the tap below) and play them with each:
+To compare them on a transmission of your own, save its voice frames (the tap below) and play them with each:
 `trunk-pro tool revoice call.sdr radio.wav --profile radio` ([tool revoice](../command-line.md#tool-revoice)).
 
 ## Signal taps

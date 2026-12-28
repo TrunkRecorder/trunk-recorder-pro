@@ -261,24 +261,26 @@ mod tests {
 
     #[test]
     fn a_decoders_settings_read_back_the_same() {
-        let spec = VoiceSpec { kind: VoiceKind::Tdma, rate: 37500.0, t0: 1.5, seed: 77, sound: Sound { profile: Profile::Enhanced, quiet_db: 6.0 }, bank: BankConfig { soft: false, ..Default::default() }, squelch: 0.25, subaudible: true, analog: AnalogTuning { data_mute: true, ..Default::default() }, audio: false, conventional: false, ignore_hz: vec![(1.0, 2.0)], keys: None, taps: Default::default(), acelp: None };
+        let spec = VoiceSpec { kind: VoiceKind::Tdma, rate: 37500.0, t0: 1.5, seed: 77, sound: Sound { imbe: Profile::Radio, ambe: Profile::Mbelib, quiet_db: 6.0 }, bank: BankConfig { soft: false, ..Default::default() }, squelch: 0.25, subaudible: true, analog: AnalogTuning { data_mute: true, ..Default::default() }, audio: false, conventional: false, ignore_hz: vec![(1.0, 2.0)], keys: None, taps: Default::default(), acelp: None };
         let v = serde_json::to_value(&spec).unwrap();
         let back = VoiceSpec::deserialize(&v).unwrap();
         assert_eq!(format!("{spec:?}"), format!("{back:?}"));
         // As tapes were written before their types wrote themselves, so those still replay.
         let (b, a) = (&spec.bank, &spec.analog);
         let before = json!({
-            "kind": "p25_phase2", "rate": 37500.0, "t0_s": 1.5, "seed": 77, "vocoder": "enhanced", "quiet_db": 6.0,
+            "kind": "p25_phase2", "rate": 37500.0, "t0_s": 1.5, "seed": 77, "vocoder": "radio", "ambe_vocoder": "mbelib", "quiet_db": 6.0,
             "bank": { "cqpsk": b.cqpsk, "cqpsk_eq": b.cqpsk_eq, "c4fm": b.c4fm, "eq_taps": b.eq_taps, "eq_mu": b.eq_mu, "soft": false, "detect": b.detect, "flywheel": b.framer.flywheel, "flywheel_errs": b.framer.flywheel_errs, "nid_recover": b.framer.nid_recover, "nid_max_errs": b.framer.nid_max_errs },
             "squelch": 0.25, "subaudible": true,
             "analog": { "half_bw_hz": a.half_bw_hz, "deemph_tau_s": a.deemph_tau_s, "level_tau_s": a.level_tau_s, "low_cut_hz": a.low_cut_hz, "open_s": a.squelch.open_s, "hang_s": a.squelch.hang_s, "data_mute": true },
             "ignore_hz": [[1.0, 2.0]],
         });
         assert_eq!(v, before);
-        // One made before pauses were a setting: turned down as they are by default.
+        // One made before pauses and AMBE+2's decoder were settings: turned down as they are by default, and Enhanced, as it was.
         let mut older = before;
-        older.as_object_mut().unwrap().remove("quiet_db");
-        assert_eq!(VoiceSpec::deserialize(&older).unwrap().sound, Profile::Enhanced.into());
+        for k in ["quiet_db", "ambe_vocoder"] {
+            older.as_object_mut().unwrap().remove(k);
+        }
+        assert_eq!(VoiceSpec::deserialize(&older).unwrap().sound, Sound { imbe: Profile::Radio, ..Sound::default() });
         for k in VoiceKind::ALL {
             assert_eq!(serde_json::from_value::<VoiceKind>(serde_json::to_value(k).unwrap()).unwrap(), k);
         }

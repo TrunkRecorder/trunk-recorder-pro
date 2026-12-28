@@ -670,14 +670,16 @@ short key-up still settles.
   prediction below the first harmonic, the order of AMBE+2's low spectrum bits, silence frames not
   predicting the voice after them. Each is noted in the code, and measured in
   [research/vocoder-quality.md](../../research/vocoder-quality.md).
-- `mbe::Sound` is how it sounds: a `Profile` and `quiet_db`. Profiles: `standard` (`synth::Standard`,
-  the default: the standard's synthesis as Pavel Yazev's fixed-point decoder did it, in full
+- `mbe::Sound` is how it sounds: a `Profile` for each codec (`imbe`, `ambe`) and `quiet_db`. The
+  `Decoder` is given the whole of it and plays each frame by its codec's (`Decoder::play_by`), so
+  nothing on the way there chooses. Profiles: `standard` (`synth::Standard`,
+  IMBE's default: the standard's synthesis as Pavel Yazev's fixed-point decoder did it, in full
   precision), `radio` (`synth::Radio`: pitch pulses, two models a frame, one stream of noise, as
-  DVSI's), `enhanced` (Trunk Recorder's float synthesis), `mbelib`. `quiet_db` turns a pause down
+  DVSI's), `enhanced` (Trunk Recorder's float synthesis, AMBE+2's default), `mbelib`. `quiet_db` turns a pause down
   (`Parms::pause`: an IMBE frame's mean log2 magnitude, an AMBE+2 silence frame), not for `mbelib`.
 - `Sound` is a system's own: `Recording::sound()` → `SystemConfig.sound` → `VoiceSpec.sound`. `replay`
   without a config, as the CPU gate and the corpus's one-channel captures run it, stays on
-  `enhanced`; with one, it goes by the config, as a recording does.
+  `enhanced` for both; with one, it goes by the config, as a recording does.
 - AMBE+2 tone frames (`û0(11..6)` all ones, Golay-protected; BABA-A §16.1, §16.2): the tone ID
   (sent four times, bitwise majority) indexes Annex T (`mbe/tone_table.rs`) for the fundamental and
   the one or two harmonics; those are voiced at `16384·10^(0.03555·(level−127))` and the rest

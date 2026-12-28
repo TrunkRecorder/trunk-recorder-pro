@@ -3239,7 +3239,7 @@ impl Core {
                 units: Some(&sys.aliases),
                 unit_tags: Some(&sys.cfg.unit_tags).filter(|t| !t.is_empty() || t.mode != Default::default()),
                 signals: &sys.cfg.signals,
-                vocoder: sys.cfg.sound.profile,
+                sound: sys.cfg.sound,
                 first_s,
                 call_num,
                 first_talker,

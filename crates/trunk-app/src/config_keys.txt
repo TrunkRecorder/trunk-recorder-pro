@@ -143,6 +143,7 @@ RadioReferenceChannels.keepUpdated boolean
 RadioReferenceChannels.subcats array
 RadioReferenceLink.keepUpdated boolean
 RadioReferenceLink.sid number
+Recording.ambeVocoder string
 Recording.analogLevelDb number
 Recording.archiveFilesOnFailure boolean
 Recording.archiveM4a boolean
@@ -173,6 +174,7 @@ Recording.recordUnknown boolean
 Recording.taps array
 Recording.toneSteadyDb number
 Recording.vocoder string
+RecordingOverride.ambeVocoder string
 RecordingOverride.analogLevelDb number
 RecordingOverride.archiveFilesOnFailure boolean
 RecordingOverride.archiveM4a boolean

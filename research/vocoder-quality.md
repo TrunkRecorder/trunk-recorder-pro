@@ -9,8 +9,9 @@ What came of it, in `crates/trunk-core/src/mbe/`:
 - Three places where our decoding followed the printed standard, or mbelib, and radios don't. All three now go by the radios.
 - **Radio-like**, a decoder shaped after the one in the radios, as a choice.
 - **Quieter pauses**, a setting: 12 dB by default, as radios do.
+- A decoder for each codec, IMBE and AMBE+2, and for each system: listeners want different ones ([below](#what-listeners-pick)).
 
-A blind listening test is at [trunkrecorder.pro/listen/voice-decoders](https://trunkrecorder.pro/listen/voice-decoders/); nobody's picks are in yet. Everything below is measured, and what can't be settled by measuring is a
+The rest is measured, and what can't be settled by measuring is a
 setting ([How digital voice sounds](../docs/guides/recordings.md#how-digital-voice-sounds)).
 
 ## The fault
@@ -123,6 +124,23 @@ Fixed-point left out, is on for IMBE with all but mbelib.
   [LSPnet](https://www.isca-archive.org/interspeech_2025/zhang25l_interspeech.pdf)). We found none for IMBE or AMBE+2. Such a model could also
   make up a word that wasn't said, which a recording of a dispatcher can't have. Not tried.
 
+## What listeners pick
+
+A blind test, real calls with the decoders' names hidden: [trunkrecorder.pro/listen/voice-decoders](https://trunkrecorder.pro/listen/voice-decoders/).
+Two people's picks by 27 December 2026, from [#504](https://github.com/TrunkRecorder/trunk-recorder-pro/issues/504):
+
+| | Standard | Radio-like | Enhanced | Fixed-point, or Enhanced as it was |
+|---|---|---|---|---|
+| P25 Phase 1, first listener (5 clips) | 0 | 0 | 5 | 0 |
+| P25 Phase 1, second (6) | 1 | 5 | 0 | 0 |
+| Phase 2 and NXDN, first (7) | 0 | 0 | 7 | 0 |
+| Phase 2 and NXDN, second (8) | 1 | 1 | 6 | 0 |
+
+- **AMBE+2 stays on Enhanced**, which always played it: 13 picks of 15.
+- **IMBE has no agreement.** Standard is its default because it is what played it before, repaired, and one listener's choice in an earlier test on
+  WMATA (October 2026: Fixed-point over the Enhanced of then). One of 11 picks here is for it, so this wants more listeners.
+- So the two are set apart, and for each system.
+
 ## How others do it
 
 | | |
@@ -149,8 +167,7 @@ listening page ([its README](../tools/vocoder-shootout/README.md)):
 
 ## Open
 
-- What people pick in the [listening test](https://trunkrecorder.pro/listen/voice-decoders/), consoles above all, and whether Phase 2, DMR and NXDN are to
-  stay on Standard or go back to Enhanced. Its half-rate clips are real Phase 2 and NXDN; there was no DMR long enough.
+- IMBE's default ([What listeners pick](#what-listeners-pick)): more picks, consoles above all. And AMBE+2's on DMR: there was no recording of it long enough for the test.
 - Scores for AMBE+2, with an encoder that's like a radio's.
 - DMR's bit order, off the air: a long capture of strong DMR voice would settle it. Until then it goes by
   the MD-380's firmware.
