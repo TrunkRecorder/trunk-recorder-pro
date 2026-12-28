@@ -7,6 +7,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Listen: pick which sites to hear** (#524), for a system of several: **Sites** on the **Talkgroups** tab. With one
+  picked, the feed plays only the calls that site heard, in their best copy, so sites can stay together under one system
+  (each call saved once) and you still follow the one nearest you. The Calls tab's **Selected talkgroups only** is now
+  **Selected only**, as it goes by site too.
 - **Windows: an icon by the clock instead of a console window** (#512). Open the new `trunk-pro-launcher.exe`: click the
   icon for the interface, right-click it for how the recording is, Start, Stop and Quit. There is no window to close by
   mistake, and a start that fails says why. `trunk-pro.exe` beside it runs as before, for a command prompt or a script,
