@@ -4,7 +4,7 @@
 // recorder only sends each call as it concludes, and older ones when asked.
 // Playback lives here, not in the page, so it goes on in other tabs. A call
 // heard on several sites of a system is its system's, whichever site's copy
-// was kept.
+// was kept; with sites picked, it's heard when one of them heard it.
 
 import { useRef, useSyncExternalStore } from "react";
 import { callsQuery, onRecorderMessage, setListen, shallowEqual, snapshot, subscribe, transport } from "./controller.ts";
@@ -12,7 +12,7 @@ import { merge, nextPages, withPages, type Cursors } from "./callPages.ts";
 import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
 import { tell } from "./frame.ts";
-import { systemOf, type CallEntry } from "./protocol.ts";
+import { systemOf, type CallEntry, type Config } from "./protocol.ts";
 import { radioKey, type RadioRef } from "./units.ts";
 
 /** What to hear, kept in this browser. Talkgroups are `<system>:<talkgroup>`. */
@@ -21,6 +21,8 @@ export interface Selection {
   offSystems: string[];
   /** Talkgroups switched off (any not here is on, new ones too). */
   offTalkgroups: string[];
+  /** The sites (by id) picked of a system, by its name: only calls they heard are. A system not here: every site's. */
+  onlySites: Record<string, number[]>;
   /** Only this system (talkgroup null), or this talkgroup, for now. */
   hold: { system: string; talkgroup: number | null } | null;
   /** Talkgroups avoided: until when (Unix ms; 0 = until let go). */
@@ -70,15 +72,19 @@ function loadSelection(): Selection {
   }
 }
 
+/** Sites picked, by system: a system with none picked isn't there (every site's calls are heard). */
+const picks = (of: [string, number[]][]): Record<string, number[]> => Object.fromEntries(of.filter(([, ids]) => ids.length));
+
 /** A selection as this browser kept it (any version's), or none. */
 export function readSelection(kept: unknown): Selection {
   const v = kept as (Partial<Selection> & { sites?: unknown }) | null;
-  if (!v || typeof v !== "object") return { offSystems: [], offTalkgroups: [], hold: null, avoid: {} };
+  if (!v || typeof v !== "object") return { offSystems: [], offTalkgroups: [], onlySites: {}, hold: null, avoid: {} };
   const { name, key } = migrateSelection(v);
   const strings = (x: unknown) => (Array.isArray(x) ? x.filter((y): y is string => typeof y === "string") : []);
   return {
     offSystems: strings(v.offSystems).map(name),
     offTalkgroups: strings(v.offTalkgroups).map(key),
+    onlySites: picks(Object.entries(v.onlySites && typeof v.onlySites === "object" ? v.onlySites : {}).map(([k, ids]) => [k, Array.isArray(ids) ? ids.filter((x) => typeof x === "number") : []])),
     hold: v.hold && typeof v.hold.system === "string" ? { system: name(v.hold.system), talkgroup: typeof v.hold.talkgroup === "number" ? v.hold.talkgroup : null } : null,
     avoid: v.avoid && typeof v.avoid === "object" ? Object.fromEntries(Object.entries(v.avoid).map(([k, t]) => [key(k), t])) : {},
   };
@@ -142,6 +148,15 @@ export const tgKey = (system: string, talkgroup: number) => `${system}:${talkgro
 /** Its talkgroup and any patched with it. */
 const talkgroupsOf = (c: CallEntry) => [c.record.talkgroup, ...(c.record.patched_talkgroups ?? [])];
 
+/**
+ * The sites (by id) a saved call was heard on: the one it was kept from, and those whose copy it stands for (a
+ * duplicate of it, or one not saved). Not a site whose copy was saved as well: that's a call of its own.
+ */
+export function heardOn(c: CallEntry): number[] {
+  const stoodFor = (c.record.copies ?? []).filter((x) => !x.fate || x.fate === "duplicate" || x.not_saved);
+  return [c.record.site_id, ...stoodFor.map((x) => x.site_id)].filter((x): x is number => !!x);
+}
+
 /** Whether a call can be played at all: it has audio, and it's not encrypted (or was decrypted). */
 export const playable = (c: CallEntry) => c.audio !== false && (!c.record.encrypted || !!c.record.decrypted);
 
@@ -153,9 +168,12 @@ export function avoided(sel: Selection, key: string, now = Date.now()): boolean 
 /** Whether the scanner plays this call (it can be played, and is [`selected`]). */
 export const wanted = (sel: Selection, c: CallEntry, now = Date.now()): boolean => playable(c) && selected(sel, c, now);
 
-/** Whether a call is of a talkgroup picked to be heard (held, or selected and not avoided): the lists show a data call by it too. */
+/** Whether a call is of a talkgroup picked to be heard (held, or selected and not avoided), on a site picked: the lists show a data call by it too. */
 export function selected(sel: Selection, c: CallEntry, now = Date.now()): boolean {
   const system = systemOf(c);
+  // (A hold is of what's heard: the sites picked still count.)
+  const sites = sel.onlySites[system];
+  if (sites && !heardOn(c).some((x) => sites.includes(x))) return false;
   if (sel.hold) return sel.hold.system === system && (sel.hold.talkgroup === null || talkgroupsOf(c).includes(sel.hold.talkgroup));
   if (sel.offSystems.includes(system)) return false;
   return talkgroupsOf(c).some((tg) => {
@@ -180,6 +198,23 @@ export function setSystemOn(system: string, on: boolean): void {
   setSelection({ ...state.sel, offSystems: on ? off : [...off, system] });
 }
 
+/** Hear only the calls these sites (by id) of a system heard; none: every site's. */
+export function setSites(system: string, ids: number[]): void {
+  setSelection({ ...state.sel, onlySites: picks(Object.entries({ ...state.sel.onlySites, [system]: ids })) });
+}
+
+/** Sites picked that a system no longer has go (with none left, or one site in all, every call of it is heard again: there's nothing to pick by). */
+function dropGoneSites(c: Config): void {
+  const was = state.sel.onlySites;
+  const now = picks(
+    Object.entries(was).map(([name, ids]) => {
+      const sites = c.systems.find((x) => x.shortName === name)?.sites;
+      return [name, !sites ? ids : sites.length < 2 ? [] : ids.filter((id) => sites.some((x) => x.id === id))];
+    }),
+  );
+  if (JSON.stringify(now) !== JSON.stringify(was)) setSelection({ ...state.sel, onlySites: now });
+}
+
 /** A talkgroup key's system. */
 const systemOfKey = (key: string) => key.slice(0, key.lastIndexOf(":"));
 
@@ -200,9 +235,9 @@ export function setTalkgroupsOn(keys: string[], on: boolean, known: string[] = [
   setSelection({ ...state.sel, offSystems: state.sel.offSystems.filter((x) => !waking.has(x)), offTalkgroups: off, avoid });
 }
 
-/** Everything on (or every listed system and talkgroup off). */
+/** Everything on, every site's (or every listed system and talkgroup off). */
 export function setAll(on: boolean, systems: string[], keys: string[]): void {
-  setSelection({ ...state.sel, offSystems: on ? [] : systems, offTalkgroups: on ? [] : keys });
+  setSelection({ ...state.sel, offSystems: on ? [] : systems, offTalkgroups: on ? [] : keys, ...(on ? { onlySites: {} } : {}) });
 }
 
 /** The call the buttons act on: the one playing, else the last played. */
@@ -403,6 +438,9 @@ export function clearFound(): void {
 
 onRecorderMessage((m) => {
   switch (m.type) {
+    case "config":
+      dropGoneSites(m.config);
+      break;
     case "history":
       set({ calls: merge(state.calls, m.entries, CALLS_MAX), olderCursor: m.next ?? null, ...(m.next ? {} : { moreOlder: false }) });
       break;

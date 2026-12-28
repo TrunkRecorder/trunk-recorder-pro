@@ -136,8 +136,8 @@ kept as M4A plays the M4A, else the WAV.
 ### Calls
 
 The calls recorded, newest first: the 300 newest in the call store when the app started, then
-each new one. Click a call to play it now; the feed goes on after it. **Selected talkgroups only**
-hides the calls you wouldn't hear. **Load older** reads further back, 200 calls at a time, as far
+each new one. Click a call to play it now; the feed goes on after it. **Selected only**
+hides the calls you wouldn't hear (their system, site or talkgroup isn't picked). **Load older** reads further back, 200 calls at a time, as far
 as the store keeps calls (`storage.retentionDays`, 120 days by default). In **Low-write** mode, or
 with the store off, only the recent calls are listed. The filter box finds the listed calls by
 talkgroup (number or name), by a radio that talked on them (its ID, as shown, or its name or
@@ -164,6 +164,11 @@ Untick a system or a talkgroup to stop hearing it; the **Groups** and **Tags** c
 talkgroup file's Category and Tag) switch all of theirs at once, and a dashed chip means some are
 on. **All on** and **All off** do everything. Talkgroups heard but not in a file are on until you
 turn them off.
+
+A system of [several sites](multi-site.md) has a **Sites** row. Pick a site (the one nearest you, say), or a
+few, to hear only the calls they heard; **All** goes back to every site's. A call that several sites heard
+is saved once, so what plays is its best copy, which may have come from another site. A call counts for a site
+that recorded it, not one that only announced it. **All on** goes back to every site too.
 
 What you pick, holds and avoids are kept in this browser, so another browser (or another
 computer) has its own.

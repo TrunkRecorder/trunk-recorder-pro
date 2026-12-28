@@ -158,6 +158,8 @@ Once saved, its reception in the Listen list and on the talkgroup's page shows e
 how much of it decoded cleanly, and why the one kept was kept (see
 [A saved call's reception](dashboard.md#a-saved-calls-reception)). The call JSON has the same, in `copies`. Live listening plays one site
 at a time for each talkgroup and stays with it until it goes quiet, however the sites divide the talkgroup into calls.
+To hear only the calls a particular site heard, pick it under **Sites** on the Listen page's
+[Talkgroups](interface.md#talkgroups) tab.
 
 **Turning it off.** **One copy per multi-site call** on the **Recording** tab
 (`recording.dropDuplicateCalls`, on by default). Off, every site's copy is saved in the system's

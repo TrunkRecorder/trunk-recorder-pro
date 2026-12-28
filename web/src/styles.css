@@ -1373,6 +1373,7 @@ table.calls tr.ignored td { opacity: 0.55; }
 .chip3.off { color: var(--muted); }
 .tg-system { margin-top: 14px; }
 .tg-system-head { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.tg-sites { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0 2px; }
 .tg-system-head input, .tg-cell input { accent-color: var(--accent); }
 .tg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 10px; padding-top: 6px; }
 .tg-cell { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; min-width: 0; }

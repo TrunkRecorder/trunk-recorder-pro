@@ -3,7 +3,7 @@
 // from, and which systems and talkgroups to hear. See listen.ts.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { formatMhz, systemColor } from "../config.ts";
+import { formatMhz, siteNameOf, systemColor } from "../config.ts";
 import { clockAt, formatter, num } from "../fmt.ts";
 import { Info } from "../charts.tsx";
 import { downloadCall, useSelect, web, type AppState } from "../controller.ts";
@@ -22,6 +22,7 @@ import {
   seek,
   setAll,
   setFeed,
+  setSites,
   setSystemOn,
   setTalkgroupsOn,
   skip,
@@ -34,7 +35,7 @@ import {
   type Selection,
 } from "../listen.ts";
 import { merge } from "../callPages.ts";
-import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
+import type { CallEntry, Config, RecordingOverride, System } from "../protocol.ts";
 import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
@@ -353,9 +354,9 @@ function CallList({ s }: { s: ListenState }) {
     <>
       <div className="row listen-tools">
         <input className="search" placeholder="Filter talkgroup, radio or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <label className="toggle">
+        <label className="toggle" title="Only the calls Live feed would play: of the systems, sites and talkgroups picked">
           <input type="checkbox" checked={onlySelected} onChange={(e) => setOnlySelected(e.target.checked)} />
-          <span>Selected talkgroups only</span>
+          <span>Selected only</span>
         </label>
         {signals && (
           <label className="toggle" title="Only the calls that carried one of a system's signals (a page, an alert tone)">
@@ -461,6 +462,32 @@ function Chips({ title, by, sel, tgs, known }: { title: string; by: (t: Tg) => s
   );
 }
 
+/** Which of a system's sites to hear: all, or the calls those picked heard. */
+function SitePick({ sys, picked }: { sys: System; picked: number[] }) {
+  const ids = sys.sites.flatMap((x) => x.id ?? []);
+  const toggle = (id: number) => {
+    const next = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+    setSites(sys.shortName, next.length === ids.length ? [] : next);
+  };
+  return (
+    <div className="tg-sites" role="group" aria-label={`Sites of ${sys.shortName} to hear`}>
+      <span className="muted small">Sites</span>
+      <button type="button" className={`chip tick${picked.length ? "" : " on"}`} aria-pressed={!picked.length} onClick={() => setSites(sys.shortName, [])}>
+        All
+      </button>
+      {sys.sites.map((x, i) => {
+        const on = x.id !== undefined && picked.includes(x.id);
+        return (
+          <button type="button" key={x.id ?? `new${i}`} className={`chip tick${on ? " on" : ""}`} aria-pressed={on} disabled={x.id === undefined} onClick={() => toggle(x.id!)}>
+            {siteNameOf(sys, x)}
+          </button>
+        );
+      })}
+      <Info label="Sites">Pick one or more to hear only the calls they heard. A call several sites heard plays its best copy, whichever site that came from.</Info>
+    </div>
+  );
+}
+
 export function Talkgroups({ s }: { s: ListenState }) {
   const l = useListen((x) => ({ calls: x.calls, sel: x.sel }));
   const cat = useMemo(() => catalog(s, l.calls), [s.config, s.talkgroups, l.calls]);
@@ -517,7 +544,8 @@ export function Talkgroups({ s }: { s: ListenState }) {
       {[...cat].map(([system, tgs]) => {
         const sysOn = !sel.offSystems.includes(system);
         const shown = tgs.filter(match);
-        const sites = s.config?.systems.find((x) => x.shortName === system)?.sites.length ?? 0;
+        const sys = s.config?.systems.find((x) => x.shortName === system);
+        const sites = sys?.sites.length ?? 0;
         if (f && !shown.length) return null;
         return (
           <div key={system} className="tg-system">
@@ -530,6 +558,7 @@ export function Talkgroups({ s }: { s: ListenState }) {
                 <b>{sysOn ? tgs.filter((t) => !sel.offTalkgroups.includes(t.key)).length : 0}</b> of {tgs.length} talkgroups
               </span>
             </label>
+            {sys && sites > 1 && <SitePick sys={sys} picked={sel.onlySites[system] ?? []} />}
             <div className="tg-grid">
               {shown.map((t) => {
                 // (Ticked: heard. A system that's off has none; ticking one brings it back.)
@@ -554,7 +583,7 @@ export function Talkgroups({ s }: { s: ListenState }) {
 export function ListenPage({ tab: first = "calls" }: { tab?: "calls" | "talkgroups" } = {}) {
   const s: ListenState = useSelect((x) => ({ connected: x.connected, config: x.config, units: x.units, mdcUnits: x.mdcUnits, unitNames: x.unitNames, talkgroups: x.talkgroups }));
   const [tab, setTab] = useState<"calls" | "talkgroups">(first);
-  const off = useListen((x) => x.sel.offSystems.length + x.sel.offTalkgroups.length);
+  const off = useListen((x) => x.sel.offSystems.length + x.sel.offTalkgroups.length + Object.keys(x.sel.onlySites).length);
   return (
     <div className="listen">
       <Scanner s={s} />
