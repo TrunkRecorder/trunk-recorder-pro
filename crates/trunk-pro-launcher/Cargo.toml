@@ -1,0 +1,15 @@
+[package]
+name = "trunk-pro-launcher"
+description = "Starts Trunk Recorder Pro on Windows with an icon by the clock and no console window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

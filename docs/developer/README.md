@@ -220,6 +220,7 @@ threads and how the pieces connect.
 | `…/src/radio/` | The drivers: RTL-SDR (`rtlsdr-nusb`) and HackRF (`nusb`), pure Rust with no libusb / librtlsdr; Airspy and HydraSDR (`crates/libairspy-rs`), pure Rust too; bladeRF, SDRplay, SoapySDR and USRP (UHD's C API), loaded at run time when installed |
 | `…/src/plugins/` | The plugin host, store and command line |
 | `…/src/interfaces/` | The other interfaces: their servers, store and command line |
+| `crates/trunk-pro-launcher` | `trunk-pro-launcher.exe`: starts `trunk-pro.exe --tray` on Windows with no console window |
 | `crates/trunk-recorder-plugin` | The plugin protocol, and a Rust SDK for writing plugins (on crates.io) |
 | `crates/trunk-web` | The browser build: `Session` and the RTL-SDR driver (WebUSB) exported to JavaScript with `wasm-bindgen` |
 | `web/` | The browser interface (React + Vite), embedded in the binary; `src/web/` runs the engine in a worker for the browser version |

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/trunk-core", "crates/trunk-app", "crates/trunk-pro", "crates/trunk-web", "crates/trunk-recorder-plugin", "crates/rtlsdr-nusb", "crates/libairspy-rs"]
+members = ["crates/trunk-core", "crates/trunk-app", "crates/trunk-pro", "crates/trunk-pro-launcher", "crates/trunk-web", "crates/trunk-recorder-plugin", "crates/rtlsdr-nusb", "crates/libairspy-rs"]
 
 [workspace.package]
 version = "0.8.6"

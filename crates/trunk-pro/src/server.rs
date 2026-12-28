@@ -1410,7 +1410,7 @@ fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
     Capability::ALL.iter().copied().filter(|c| match c {
         Capability::Calls => ctx.db.indexes_calls(),
         Capability::History => !ctx.db.is_disabled(),
-        Capability::MacIcon => crate::macos::in_app(),
+        Capability::MacIcon => crate::desktop::in_app(),
         _ => true,
     }).collect()
 }
@@ -1868,7 +1868,7 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
         ctx.announce();
     }
     if old.server.mac_icon != new.server.mac_icon {
-        crate::macos::show(new.server.mac_icon);
+        crate::desktop::show(new.server.mac_icon);
     }
     // Interfaces turned on or off, moved, added: served so at once.
     if old.server.interfaces != new.server.interfaces {
