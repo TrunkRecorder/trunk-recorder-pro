@@ -36,6 +36,16 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
   calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it
   under **Types**: the source's card on the RF page still suggests it.
+- **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
+  correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
+  **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once
+  what it needed was filled in, and a copy's when it was turned off; and renaming a conventional system could fold its
+  **FCC licenses**. Nothing entered was lost.
+- **Setup shows Conversations on conventional systems** (#519), under **Call rules** → **Recording**. They always followed
+  it, analog channels too, but Setup hid it there: turned off on the Recording tab, it split their calls at each drop of
+  the carrier with nothing to say why. With it on, a page's tones and the voice after them stay in one call when the gap
+  is shorter than **Call timeout**.
+- **Importing a Trunk Recorder config keeps `conversationMode`**. It was left out, with a note that it isn't supported.
 - **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
   whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
   away now, and those already there are removed.

@@ -402,13 +402,15 @@ blue dot.
 - **Conversations** (`conversationMode`, on): a call is the talkgroup's whole conversation, until
   it has been quiet for the call timeout. Off, each transmission is a call of its own, ended by its
   voice channel's terminator (P25 Phase 1 and 2, DMR, NXDN; EDACS ProVoice: its frames stopped for
-  half a second; analog: its squelch shut for half a second), or the next transmission's audio on its channel, or the call timeout when neither comes. Trunked systems only. Setup suggests Off for a system with several sites; see
+  half a second; analog: its squelch shut for half a second), or the next transmission's audio on
+  its channel, or the call timeout when neither comes. Conventional channels follow it too, analog
+  ones included: on, a carrier that drops for less than the call timeout (between a page's tones and
+  the voice, say) stays in one call. Setup suggests Off for a system with several sites; see
   [Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
 
-The first two and **Conversations** apply to trunked systems; they have no effect on conventional
-channels. On the Recorder card, **One copy per multi-site call** (`recording.dropDuplicateCalls`,
-on) saves only the best copy of a call heard on several sites; see
-[Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
+**Unit-to-unit calls** has no effect on conventional channels. On the Recorder card, **One copy per
+multi-site call** (`recording.dropDuplicateCalls`, on) saves only the best copy of a call heard on
+several sites; see [Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
 
 **Which calls are kept**
 

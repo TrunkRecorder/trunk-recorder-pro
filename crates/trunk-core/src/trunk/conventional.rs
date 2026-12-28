@@ -2203,6 +2203,13 @@ mod tests {
         assert_eq!(ends(&run(fs, 4.5, &mut two(), ch()).0), [Some(CallEnd::Timeout)], "a conversation");
         let (calls, _, _) = run_systems(fs, 4.5, &mut two(), ch(), with(&|s| s.calls.conversation = false));
         assert_eq!(ends(&calls), [Some(CallEnd::Squelch); 2], "conversation off: a call each, over once its squelch has been shut the transmission gap");
+        // A page, the carrier down 2 s, then the dispatch (#519): one call on the usual timeout, with neither lost.
+        let page = || [tx(vec![(0.5, 1.5), (3.5, 5.0)])];
+        let usual = |conversation| with(&|s| s.calls = CallConfig { conversation, ..Default::default() });
+        let (calls, _, _) = run_systems(fs, 9.0, &mut page(), ch(), usual(true));
+        assert_eq!(ends(&calls), [Some(CallEnd::Timeout)], "a page and its dispatch");
+        assert!(calls[0].1 as f64 / 8000.0 > 2.3, "both are in it: {} samples", calls[0].1);
+        assert_eq!(run_systems(fs, 9.0, &mut page(), ch(), usual(false)).0.len(), 2, "conversation off: a call each");
         let (calls, _, _) = run_systems(fs, 4.5, &mut [tx(vec![(0.5, 3.8)])], ch(), with(&|s| s.calls.max_call_s = 1.5));
         assert!(calls.len() >= 2, "{} call(s): past 1.5 s it carries on in another", calls.len());
     }

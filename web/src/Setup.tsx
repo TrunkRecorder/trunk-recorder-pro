@@ -174,13 +174,15 @@ function tabOf(target: string): SetupTab {
 /** Show a setup field (`need-<target>`): switch to its page and tab, scroll to it and flash it
  * (and with `focus`, ready to type in: it, or the first field in it). */
 export function showTodo(target: string, tries = 0, focus = false): void {
+  // (Its tab isn't being drawn: left alone, rather than gone back to for good.)
+  if (tries > 40) return;
   if (currentView() !== "setup") {
     setView("setup");
-    return void setTimeout(() => showTodo(target, tries, focus), 60);
+    return void setTimeout(() => showTodo(target, tries + 1, focus), 60);
   }
   if (currentTab() !== tabOf(target) || (tabOf(target) === "plugins" && currentHalf() !== "settings")) {
     setSetupTab(tabOf(target), "settings");
-    return void setTimeout(() => showTodo(target, tries, focus), 60);
+    return void setTimeout(() => showTodo(target, tries + 1, focus), 60);
   }
   const el = document.getElementById(`need-${target}`);
   // Not drawn yet (a plugin just installed, say): a moment more.
@@ -190,7 +192,7 @@ export function showTodo(target: string, tries = 0, focus = false): void {
   for (let card = el?.closest<HTMLElement>("[data-card]"); card; card = card.parentElement?.closest<HTMLElement>("[data-card]")) if (card.dataset.collapsed) folded.push(card);
   if (folded.length) {
     for (const card of folded) setCardOpen(card.dataset.card!, true);
-    return void setTimeout(() => showTodo(target, tries, focus), 60);
+    return void setTimeout(() => showTodo(target, tries + 1, focus), 60);
   }
   if (el instanceof HTMLDetailsElement) el.open = true;
   // (Or in a folded section of one: a site's plugin settings, say.)
@@ -1938,6 +1940,12 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
       if (!n.delete(id)) n.add(id);
       return n;
     });
+  // One whose code can't be read opens by itself, and stays open once it can: it's being put right.
+  const unreadable = chans.flatMap((ch, i) => ("error" in parseAccess(ch.mode, ch.code ?? "") ? [rowKey(ch, i)] : []));
+  useEffect(() => {
+    if (unreadable.length) setEditing((e) => (unreadable.every((id) => e.has(id)) ? e : new Set([...e, ...unreadable])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unreadable.join("\n")]);
   /** The last row on row i's frequency. */
   const lastOfFreq = (i: number) => chans.reduce((at, o, k) => (sameChannel(o, chans[i]) ? Math.max(at, k) : at), i);
   /** Another row on row i's frequency (after the last of them), for another code — `access` when it is known. */
@@ -2064,7 +2072,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
       <FccLicensesGroup
         target={{ conv: k }}
         fcc={conv.fcc}
-        foldKey={`fcc:conv:${name}`}
+        foldKey={`fcc:${convKey(conv, k, c.conventional)}`}
         hint={<>Who holds each frequency <Info>Who is licensed on each channel's frequency (they can be different licensees'). Identify looks them up; Motorola P25 channels say theirs on the air.</Info></>}
       />
       <RadioReferenceConventional v={conv} k={k} />
@@ -2373,7 +2381,7 @@ export function ConventionalPanel(props: { c: Config; k: number }) {
                         </span>
                         </td>
                       </tr>
-                      {(editing.has(rowKey(ch, i)) || "error" in parseAccess(ch.mode, ch.code ?? "")) && (
+                      {(editing.has(rowKey(ch, i)) || unreadable.includes(rowKey(ch, i))) && (
                         <RowEditor
                           key={`e${ch.mode}`}
                           ch={ch}
@@ -2934,8 +2942,9 @@ function PreferredSite(props: { sys: System; edit: (fn: (x: System) => void) => 
     <Field label="Preferred site" hint={<>Its copy is kept <Info>Its copy of a call is kept unless another site's is clearly cleaner. A talkgroup's Preferred Site comes first.</Info></>}>
       <select value={value} onChange={(e) => edit((x) => void (e.target.value ? (x.preferredSite = e.target.value) : delete x.preferredSite))}>
         <option value="">None: cleanest copy</option>
-        {names.map((n) => (
-          <option key={n} value={n}>
+        {/* (Two sites may have one name while they're being named: each its own.) */}
+        {names.map((n, k) => (
+          <option key={siteKey(sys, sys.sites[k])} value={n}>
             {n}
           </option>
         ))}
@@ -3571,8 +3580,6 @@ type Rule =
       inactive?: (r: RecordingRules) => string | undefined;
       /** What the plugins on (those taking an .m4a, by name) make of it, if anything. */
       note?: (m4aPlugins: string[]) => string | undefined;
-      /** Trunked systems' only (not the conventional channels'). */
-      trunked?: boolean;
       /** A change suggested for a system of `sites` sites with these settings, if any. */
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
@@ -3591,7 +3598,6 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
         kind: "bool",
         label: "Conversations",
         hint: "One call until quiet; off: one per transmission",
-        trunked: true,
         suggest: (sites, r) =>
           sites > 1 && r.conversationMode ? "Suggested: Off, for a system with several sites (keeps each transmission's best copy)" : undefined,
       },
@@ -3746,7 +3752,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
       if (v === undefined) delete o[k];
       else (o as Record<string, unknown>)[k] = v;
     });
-  const rules = props.groups.flatMap((g) => g.rules).filter((r) => ruleShown(r) && !(r.kind === "bool" && r.trunked && props.sites === undefined));
+  const rules = props.groups.flatMap((g) => g.rules).filter(ruleShown);
   const m4a = useM4aPlugins().map((p) => p.manifest!.name);
   const mine = rules.filter((r) => own[r.key] !== undefined);
   // The settings this system ends up with (its own, else the Recording tab's).

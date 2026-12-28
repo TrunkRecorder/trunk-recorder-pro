@@ -8,7 +8,7 @@
 // open dialog, a destination picked, what a "Remove?" was asked about. A place
 // in a list is only right for the config it was read from (another browser may
 // add or remove one meanwhile), so hold the card key, and look it up in the
-// config as it is when it's used (placeOf, heldIn, takeOut).
+// config as it is when it's used (placeOf, heldIn, takeOut, putFor).
 import { siteNameOf } from "./config.ts";
 import type { Channel, Config, Conventional, SignalDef, Site, Source, System } from "./protocol.ts";
 
@@ -53,6 +53,18 @@ export const heldIn = <T extends object>(list: readonly T[], card: string): T | 
 export function takeOut<T extends object>(list: T[], card: string): T | undefined {
   const at = placeOf(list, card);
   return at < 0 ? undefined : list.splice(at, 1)[0];
+}
+
+/**
+ * Put `x` in `list` (in an updateConfig) in place of the entry with card key `card`, as that entry: it keeps the key,
+ * however `x` was made (a signal of another kind, a source of another), so what's open on it stays open. Gone
+ * already: nothing.
+ */
+export function putFor<T extends object>(list: T[], card: string, x: T): void {
+  const at = placeOf(list, card);
+  if (at < 0) return;
+  setCard(x, card);
+  list[at] = x;
 }
 
 /** Each kind of entry's card key, seeded from what it is now; `all`: its list. */
