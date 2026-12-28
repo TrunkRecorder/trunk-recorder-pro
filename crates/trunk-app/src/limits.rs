@@ -94,6 +94,7 @@ pub const MIN_TRANSMISSION_S: Limit = Limit::new("Recording.minTransmissionS", 0
 pub const DIGITAL_LEVEL_DB: Limit = Limit::new("Recording.digitalLevelDb", -20.0, 20.0);
 pub const ANALOG_LEVEL_DB: Limit = Limit::new("Recording.analogLevelDb", -20.0, 20.0);
 pub const TONE_STEADY_DB: Limit = Limit::new("Recording.toneSteadyDb", 6.0, 20.0);
+pub const QUIET_DB: Limit = Limit::new("Recording.quietDb", 0.0, 40.0);
 pub const PREROLL_S: Limit = Limit::new("Recording.prerollS", 0.0, 3.0);
 pub const MAX_RECORDERS: Limit = Limit::new("Recording.maxRecorders", 1.0, 256.0);
 pub const M4A_BITRATE_KBPS: Limit = Limit::new("Recording.m4a.bitrateKbps", 8.0, 320.0);
@@ -109,7 +110,7 @@ pub const SQUELCH_HANG_MS: Limit = Limit::new("Demod.squelchHangMs", 0.0, 1000.0
 pub const COMMIT_SECONDS: Limit = Limit::new("StorageSettings.commitSeconds", 10.0, 3600.0);
 
 /// Every range: the web's table is written from it.
-pub const ALL: [Limit; 20] = [
+pub const ALL: [Limit; 21] = [
     CALL_TIMEOUT_S,
     MIN_CALL_S,
     MAX_CALL_S,
@@ -117,6 +118,7 @@ pub const ALL: [Limit; 20] = [
     DIGITAL_LEVEL_DB,
     ANALOG_LEVEL_DB,
     TONE_STEADY_DB,
+    QUIET_DB,
     PREROLL_S,
     MAX_RECORDERS,
     M4A_BITRATE_KBPS,

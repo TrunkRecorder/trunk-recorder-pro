@@ -84,7 +84,7 @@
 //!     Phase 2 slots, a SmartNet control channel, one DMR / NXDN channel,
 //!     every DMR / NXDN carrier in a capture, a synthetic NXDN or P25 capture,
 //!     weak-signal curves (each tool's module documents its options).
-//! trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile fixed|enhanced|mbelib]
+//! trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile standard|radio|enhanced|mbelib] [--quiet-db N]
 //!     Vocode saved frames (the voice.frames signal tap) again.
 //! trunk-pro tool sdr <frames.sdr> [--frames]
 //!     A saved .sdr file's metadata as MimoSDR reads it, or its frames as JSON lines.
@@ -187,7 +187,7 @@ pub struct Args {
 /// value (`--quiet capture.cu8` is a flag and a positional). `--k=v` sets
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
-    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
+    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "f32", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
     "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "tray", "until-found",
 ];
 
@@ -221,6 +221,17 @@ impl Args {
     }
     pub fn num(&self, k: &str, d: f64) -> f64 {
         self.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
+    }
+    /// `--profile` (for every codec), `--quiet-db`: how a tool's decoded voice sounds, by default as the recorder's.
+    pub fn sound(&self) -> trunk_core::mbe::Sound {
+        use trunk_core::mbe::{Profile, Sound};
+        let quiet = trunk_app::limits::QUIET_DB;
+        let names = || Profile::ALL.map(Profile::name).join("|");
+        let sound = self.get("profile").map_or(Sound::default(), |p| Profile::from_name(p).unwrap_or_else(|| die(&format!("--profile: {}", names()))).into());
+        Sound {
+            quiet_db: quiet.read::<f64>(self.num("quiet-db", Sound::QUIET_DB as f64)).unwrap_or_else(|| die(&format!("--quiet-db: {quiet} dB"))) as f32,
+            ..sound
+        }
     }
     pub fn flag(&self, k: &str) -> bool {
         self.get(k).is_some_and(|v| v != "0")
@@ -328,7 +339,7 @@ usage:
       The recordings regression tests run on (trunkrecorder.pro/corpus): `run` replays them into --out and compares each with its expected output.
   trunk-pro tool snr <capture.cu8> --center Hz --rate Hz --freq Hz --kind dmr|p25|smartnet|p2 [--snr 40,20,…]
       Weak-signal curves: one channel decoded again with noise added.
-  trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile fixed|enhanced|mbelib]
+  trunk-pro tool revoice <frames.sdr | frames.jsonl> <out.wav> [--profile standard|radio|enhanced|mbelib] [--quiet-db N]
       Vocode a call's saved frames (recording setting \"Save vocoder frames\") again.
   trunk-pro tool sdr <frames.sdr> [--frames]
       A saved .sdr file's metadata as MimoSDR reads it, or (--frames) its frames as JSON lines.
@@ -774,7 +785,7 @@ fn replay_config(a: &Args, sources: Vec<config::Source>) -> (config::Config, tru
     r.preroll_s = a.num("preroll", 1.0);
     r.max_recorders = a.num("recorders", 32.0) as usize;
     // (Replay's own: what the regression runs and the CPU gate measure.)
-    r.vocoder = config::Vocoder::Enhanced;
+    (r.vocoder, r.ambe_vocoder) = (config::Vocoder::Enhanced, config::Vocoder::Enhanced);
     let lcns = || lcn_table(a).into_iter().map(|(l, hz)| (l.to_string(), hz as f64)).collect();
     // Trunked systems: --cc (one, named --short-name) and/or --system (repeatable; sites of one system share its name).
     let ccs = hz_list("cc");

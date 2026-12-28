@@ -37,7 +37,7 @@ struct Slot {
 
 impl Slot {
     fn new(seed: u32) -> Self {
-        Slot { dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Profile::Enhanced), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false, gaps: VoiceGaps::default(), pos: None }
+        Slot { dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Sound::default()), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false, gaps: VoiceGaps::default(), pos: None }
     }
 
     /// A voice burst at `t`, `pos` of its superframe as decoded: the voice frames before it that never arrived.
@@ -84,6 +84,12 @@ impl DmrVoice {
             frames: 0,
             bad_frames: 0,
         }
+    }
+
+    /// Its decoded voice as `sound` plays it.
+    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
+        self.slots.iter_mut().for_each(|s| s.dec.set_sound(sound));
+        self
     }
 
     /// With `taps` on.

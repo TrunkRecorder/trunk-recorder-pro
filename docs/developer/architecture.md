@@ -662,11 +662,24 @@ short key-up still settles.
 
 ### 4.8 Vocoders and saving
 
-- `mbe/`: IMBE 7200×4400 (P25 Phase 1) and AMBE+2 3600×2450 (Phase 2, DMR, NXDN), ported from
-  mbelib in double precision, with TIA-102.BABA-A concealment. 160 samples (20 ms) at 8 kHz per
-  frame.
-- Profiles: `fixed` (Pavel Yazev's fixed-point IMBE, the app default for Phase 1), `enhanced`,
-  `mbelib`. AMBE always uses `enhanced`.
+- `mbe/`: IMBE 7200×4400 (P25 Phase 1, ProVoice) and AMBE+2 3600×2450 (Phase 2, DMR, NXDN), with
+  TIA-102.BABA-A concealment. 160 samples (20 ms) at 8 kHz per frame. Two halves: a frame's bits →
+  the speech model's parameters (`Parms`: pitch, each harmonic's magnitude and whether it's voiced),
+  ported from mbelib in double precision; and `Synth`, which plays them. Both codecs go through both.
+- Where the printed standard and the radios' own decoder (DVSI's) part, the radios win: IMBE's
+  prediction below the first harmonic, the order of AMBE+2's low spectrum bits, silence frames not
+  predicting the voice after them. Each is noted in the code, and measured in
+  [research/vocoder-quality.md](../../research/vocoder-quality.md).
+- `mbe::Sound` is how it sounds: a `Profile` for each codec (`imbe`, `ambe`) and `quiet_db`. The
+  `Decoder` is given the whole of it and plays each frame by its codec's (`Decoder::play_by`), so
+  nothing on the way there chooses. Profiles: `standard` (`synth::Standard`: the standard's
+  synthesis as Pavel Yazev's fixed-point decoder did it, in full precision), `radio`
+  (`synth::Radio`, IMBE's default: pitch pulses, two models a frame, one stream of noise, as
+  DVSI's), `enhanced` (Trunk Recorder's float synthesis, AMBE+2's default), `mbelib`. `quiet_db` turns a pause down
+  (`Parms::pause`: an IMBE frame's mean log2 magnitude, an AMBE+2 silence frame), not for `mbelib`.
+- `Sound` is a system's own: `Recording::sound()` → `SystemConfig.sound` → `VoiceSpec.sound`. `replay`
+  without a config, as the CPU gate and the corpus's one-channel captures run it, stays on
+  `enhanced` for both; with one, it goes by the config, as a recording does.
 - AMBE+2 tone frames (`û0(11..6)` all ones, Golay-protected; BABA-A §16.1, §16.2): the tone ID
   (sent four times, bitwise majority) indexes Annex T (`mbe/tone_table.rs`) for the fundamental and
   the one or two harmonics; those are voiced at `16384·10^(0.03555·(level−127))` and the rest
@@ -796,7 +809,7 @@ Routing, streams, files, the plugin topic and Setup's table need nothing.
 each source can be fed from a thread of its own while another reads events and status. Its config
 is an `EngineConfig`: the sources (kept once, as one `Arc<[SourceConfig]>`), the systems
 (`EngineConfig.systems`, trunked and conventional), the conventional channels, and the settings
-every system shares (pre-roll, `maxRecorders`, the vocoder). Its parts:
+every system shares (pre-roll, `maxRecorders`). Its parts:
 
 - **`Radio`** is shared by all systems: the sources, each behind a lock of its own (`SourceRx`),
   the recordings and the recorder pool (section 6.1).
@@ -1654,7 +1667,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 **`VoiceFrame`**: `codec` (Imbe | Ambe), `bits: Vec<u8>`, `e0`, `errs: u32`, `erased: bool`,
 `kind`.
 
-**`VoiceSpec`**: `kind`, `rate`, `t0`, `seed`, `vocoder`, `bank`, `squelch`, `subaudible`,
+**`VoiceSpec`**: `kind`, `rate`, `t0`, `seed`, `sound`, `bank`, `squelch`, `subaudible`,
 `analog: AnalogTuning`, `ignore_hz`, `keys`. **`VoiceParams`**: `tdma_key: Option<(nac, sysid,
 wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 `VoiceDecoder::quality()` and `ControlChannel::quality()` report).
@@ -1888,11 +1901,11 @@ calls give it): the session's file name formats and the runtime's file rules.
 
 `Config::engine_config(epoch_ms, &NameLists)` builds trunk-core's `EngineConfig`, whose
 `systems` are kept once for a whole system: each active system → a `SystemConfig` (short name,
-`CallConfig`, `SaveRules`, its talkgroup file, unit tags; keys are set by the app) with its active
+`CallConfig`, `SaveRules`, its `Sound`, its talkgroup file, unit tags; keys are set by the app) with its active
 sites, each a `SiteConfig` (name, control channels, receiver bank, `expect`, protocol); then each
 active conventional system → a `SystemConfig` with no sites and its own talkgroup file; enabled
 channels → conventional channel rows naming their system's number; sources with resolved
-centres; `prerollS`, `maxRecorders`, `dropDuplicateCalls`, `vocoder`. File names,
+centres; `prerollS`, `maxRecorders`, `dropDuplicateCalls`. File names,
 archive rules, M4A, spool, server, log, monitor and plugins stay in the platform.
 
 `Config::call_systems` numbers every system as the engine does: active trunked systems 0, 1, …,

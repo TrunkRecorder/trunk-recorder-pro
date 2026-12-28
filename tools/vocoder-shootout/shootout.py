@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Vocoder Shootout: decode the same P25 IMBE frames with several vocoders,
-score them, and build a blind listening page.
+"""Vocoder Shootout: decode the same voice frames (IMBE: P25 Phase 1, ProVoice; AMBE+2:
+P25 Phase 2, DMR, NXDN) with several vocoders, score them, and build a blind listening page.
 
     ./shootout.py setup [--tr-source DIR]     build the TR harness, install Python deps, fetch DNSMOS
     ./shootout.py decoders                    list decoders and whether each is available
     ./shootout.py run INPUT... [options]      render, score, write a report and a listening page
+    ./shootout.py join DIR... -o FILE.html    several runs' listening pages as one, each under its title
     ./shootout.py stats INPUT...              voicing statistics of the encoded speech
 
-INPUT is a file or a directory (searched recursively) of IMBE frames:
+INPUT is a file or a directory (searched recursively) of frames, a run's all IMBE or all AMBE+2:
   *.sdr           trunk-pro's vocoder frames: the voice.frames signal tap's file, a
                   transmission each (Setup → Recording → Advanced → Signal taps), with its
                   .jsonl sidecar beside it for the talkgroup; read with trunk-pro
                   (tool sdr --frames)
   *.frames.jsonl  the tap's sidecar alone, or a call's frames as older trunk-pro versions
                   saved them (with the call's .json record beside it)
-  *.hex           one frame per line: 22 hex digits (u0..u7), optionally followed by E0 and ET
+  *.hex           one frame per line: 22 hex digits (IMBE's u0..u7) or 14 (AMBE+2's 49 bits),
+                  optionally followed by E0 and ET
   *.imbe          raw 11-byte frames (u0..u7 packed MSB first)
 
 run options:
@@ -25,6 +27,7 @@ run options:
   --page-clips N         calls on the listening page (default 4)
   --clip-seconds S       length of each page clip (default 8)
   --title TEXT           page title (default "Vocoder Shootout")
+  --about TEXT           a line under the title: what the calls are, whom to credit
   --no-score             skip DNSMOS
   --no-zip               don't bundle DIR.zip
 
@@ -37,9 +40,11 @@ import argparse
 import base64
 import datetime
 import glob
+import html
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +64,7 @@ PY_DEPS = ["numpy", "scipy", "soundfile", "onnxruntime"]
 
 # Speech level every clip is brought to before scoring and listening, dBFS.
 LEVEL_DB = -18.0
+RECORDED_DB = -12.0  # where the recorder brings speech (trunk-core's loudness.rs) before it writes 16 bits
 
 
 def die(msg):
@@ -203,14 +209,15 @@ def render(dec, frames, out_wav, have):
     import numpy as np
     import soundfile as sf
 
-    tmp = out_wav + (".s16" if dec["output"] == "s16" else ".tmp.wav")
+    raw = {"s16": np.int16, "f32": np.float32}.get(dec["output"])
+    tmp = out_wav + (".raw" if raw else ".tmp.wav")
     vals = {"in": frames, "out": tmp, "here": HERE, **{k: v or "" for k, v in have.items()}}
     cmd = [c.format(**vals) for c in dec["cmd"]]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode or not os.path.exists(tmp):
         raise RuntimeError(f"{' '.join(cmd)}: {r.stderr.strip()[-400:]}")
-    if dec["output"] == "s16":
-        x = np.fromfile(tmp, dtype=np.int16).astype(np.float32) / 32768
+    if raw:
+        x = np.fromfile(tmp, dtype=raw).astype(np.float32) / (32768 if raw is np.int16 else 1)
     else:
         x, rate = sf.read(tmp, dtype="float32")
         if rate != 8000:
@@ -247,15 +254,16 @@ def call_name(path):
 
 
 def normalise(path, dst):
-    """Any input format → trunk-pro frames.jsonl at dst; returns (frames, metadata)."""
-    recs = []
+    """Any input format → trunk-pro frames.jsonl at dst; returns (frames, metadata), its `codec` "imbe" or "ambe"."""
+    recs, codec = [], "imbe"
     if path.endswith(".imbe"):
         data = open(path, "rb").read()
         recs = [{"bits": data[i : i + 11].hex(), "e0": 0, "errs": 0} for i in range(0, len(data) - 10, 11)]
     elif path.endswith(".hex"):
         for line in open(path):
             t = line.split()
-            if t and len(t[0]) == 22:
+            if t and len(t[0]) in (22, 14):
+                codec = "imbe" if len(t[0]) == 22 else "ambe"
                 recs.append({"bits": t[0].lower(), "e0": int(t[1]) if len(t) > 1 else 0, "errs": int(t[2]) if len(t) > 2 else 0})
     else:
         if path.endswith(".sdr"):
@@ -269,14 +277,16 @@ def normalise(path, dst):
             line = line.strip()
             if line:
                 r = json.loads(line)
-                if r.get("codec") == "imbe":
+                if r.get("codec") in ("imbe", "ambe"):
+                    codec = r["codec"]
                     recs.append(r)
     with open(dst, "w") as f:
         for i, r in enumerate(recs):
-            r = {"pos": round(i * 0.02, 2), "codec": "imbe", "bits": r["bits"], "e0": r.get("e0", 0), "errs": r.get("errs", 0),
-                 "erased": r.get("erased", False), "out": r.get("out", "voice")}
+            # As trunk-pro writes a frame now; recordings from before call `kind` `out`.
+            r = {"pos_ms": i * 20, "codec": codec, "bits": r["bits"], "e0": r.get("e0", 0), "errs": r.get("errs", 0),
+                 "erased": r.get("erased", False), "kind": r.get("kind") or r.get("out", "voice")}
             f.write(json.dumps(r, separators=(",", ":")) + "\n")
-    meta = {"name": call_name(path), "desc": "", "tag": ""}
+    meta = {"name": call_name(path), "desc": "", "tag": "", "codec": codec}
     # A voice.frames tap's stream: its sidecar's first line says what it was of.
     side = path[: -len(".sdr")] + ".jsonl" if path.endswith(".sdr") else path
     if side.endswith(".voice.frames.jsonl") and os.path.exists(side):
@@ -325,11 +335,11 @@ def speech_level(x):
     return 10 * np.log10(k.mean()) if len(k) >= 10 else None
 
 
-def level_match(x):
+def level_match(x, db=LEVEL_DB):
     import numpy as np
 
     l = speech_level(x)
-    return np.clip(x * 10 ** ((LEVEL_DB - l) / 20), -0.98, 0.98) if l is not None else x
+    return np.clip(x * 10 ** ((db - l) / 20), -0.98, 0.98) if l is not None else x
 
 
 class Dnsmos:
@@ -359,6 +369,46 @@ class Dnsmos:
         return [float(v) for v in np.mean(out, 0)]
 
 
+def pauses_of(x, frames):
+    """Where a decoder pauses: (first frame, last) of each 0.2 s or more 40 dB under its speech, less a frame at either end.
+    Of the frames that came without errors (`frames`: the call's file): what a decoder makes of junk is another matter."""
+    import numpy as np
+
+    l = speech_level(x)
+    if l is None:
+        return []
+    n = len(x) // 160
+    clean = np.array([not r["errs"] and not r["erased"] for r in map(json.loads, open(frames))])[:n]
+    quiet = clean & (10 * np.log10((x[: n * 160].astype(np.float64).reshape(-1, 160) ** 2).mean(1) + 1e-20) < l - 40)
+    edge = np.flatnonzero(np.diff(np.r_[0, quiet, 0]))
+    return [(a + 1, b - 1) for a, b in zip(edge[::2], edge[1::2]) if b - a >= 10]
+
+
+def quality(xs, pauses):
+    """What DNSMOS doesn't hear, over a decoder's calls `xs`, each as a recording of it is written: its pauses (`pauses`: the
+    first decoder's, a list a call) and its flutter."""
+    import numpy as np
+    from scipy.signal import butter, sosfiltfilt
+
+    quiet, beat, beside = [], 0.0, 0.0
+    band = butter(4, [2000, 3000], "band", fs=8000, output="sos")
+    for x, ps in zip(xs, pauses):
+        x = np.round(level_match(x, RECORDED_DB).astype(np.float64) * 32767)
+        quiet += [x[a * 160 : b * 160].reshape(-1, 160) for a, b in ps]
+        e = np.log(np.convolve(sosfiltfilt(band, x) ** 2, np.ones(16) / 16, "same")[::8] + 4)
+        for s in range(0, len(e) - 1999, 1000):  # 2 s of the band's loudness, a value a ms: 0.5 Hz a bin
+            m = np.abs(np.fft.rfft((e[s : s + 2000] - e[s : s + 2000].mean()) * np.hanning(2000))) ** 2
+            beat, beside = beat + m[98:103].mean(), beside + np.r_[m[78:95], m[106:123]].mean()
+    out = {"flutter_db": float(10 * np.log10(beat / beside)) if beside else None}
+    if quiet:
+        q = np.concatenate(quiet)
+        sounding = q[q.std(1) > 0]
+        z = sounding / sounding.std(1, keepdims=True) if len(sounding) else sounding
+        out.update(pause_seconds=len(q) * 0.02, zeros=float((q == 0).mean()), peakiness=float((z**4).mean()) if len(z) else None,
+                   pause_level_db=float(10 * np.log10((q**2).mean() / 32768**2 + 1e-20) - RECORDED_DB))
+    return out
+
+
 # ---------------------------------------------------------------- run
 
 
@@ -383,7 +433,16 @@ def run(a):
         else:
             os.remove(dst)
     if not calls:
-        die(f"no IMBE calls of {a.min_seconds} s or more in the inputs")
+        die(f"no IMBE or AMBE+2 calls of {a.min_seconds} s or more in the inputs")
+    codecs = {c["codec"] for c in calls}
+    if len(codecs) > 1:
+        die("some of these are IMBE and some AMBE+2: run each kind by itself (join puts both on one page)")
+    if codecs == {"ambe"}:
+        for k in [k for k, d in decs.items() if not d.get("ambe")]:
+            print(f"skipping {k}: it plays IMBE alone")
+            del decs[k]
+        if not decs:
+            die("none of these decoders plays AMBE+2")
     calls = sorted(calls, key=lambda c: -c["nframes"])[: a.max_calls]
     print(f"{len(calls)} calls, {len(decs)} decoders: {', '.join(decs)}")
 
@@ -418,11 +477,16 @@ def run(a):
             wins = sum(1 for c in results if results[c] and max(results[c], key=lambda j: results[c][j][2]) == k)
             summary[k] = {"sig": float(m[0]), "bak": float(m[1]), "ovrl": float(m[2]), "calls": len(rows), "wins": wins}
 
-    stats = voicing_stats([c["path"] for c in calls], have)
+    ref = next(iter(decs))
+    whole = [c for c in calls if len(audio[c["id"]]) == len(decs)]
+    found = [pauses_of(audio[c["id"]][ref], c["path"]) for c in whole]
+    beyond = {k: quality([audio[c["id"]][k] for c in whole], found) for k in decs} if whole else {}
+
+    stats = voicing_stats([c["path"] for c in calls], have) if codecs == {"imbe"} else None
     with open(os.path.join(out, "scores.json"), "w") as f:
         json.dump({"decoders": {k: {"label": d["label"], "note": d["note"]} for k, d in decs.items()}, "summary": summary,
-                   "per_call": results, "calls": [{k: v for k, v in c.items() if k != "path"} for c in calls], "voicing": stats}, f, indent=1)
-    write_report(out, decs, summary, calls, stats)
+                   "quality": beyond, "per_call": results, "calls": [{k: v for k, v in c.items() if k != "path"} for c in calls], "voicing": stats}, f, indent=1)
+    write_report(out, decs, summary, beyond, calls, stats)
     if not a.no_page:
         write_page(out, a, decs, calls, audio, summary, stats)
     print(f"\nWrote {out}/report.md" + ("" if a.no_page else f" and {out}/shootout.html"))
@@ -455,13 +519,21 @@ def voicing_stats(frame_files, have):
     return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
 
 
-def write_report(out, decs, summary, calls, stats):
+def write_report(out, decs, summary, beyond, calls, stats):
     lines = ["# Vocoder Shootout", "", f"{len(calls)} calls, {sum(c['nframes'] for c in calls) * 0.02:.0f} s of audio.", ""]
     if summary:
         lines += ["DNSMOS (1–5) on each whole call, level-matched; wins = calls where the decoder scored highest overall.", "",
                   "| Decoder | Signal | Background | Overall | Wins |", "|---|---|---|---|---|"]
         for k, s in sorted(summary.items(), key=lambda kv: -kv[1]["ovrl"]):
             lines.append(f"| {decs[k]['label']} | {s['sig']:.2f} | {s['bak']:.2f} | {s['ovrl']:.2f} | {s['wins']} |")
+        lines.append("")
+    if beyond:
+        s = max(q.get("pause_seconds", 0) for q in beyond.values())
+        show = lambda v, f: "" if v is None else format(v, f)
+        lines += [f"Pauses ({s:.0f} s of them) and flutter. Noise has a peakiness of about 3; zeros with spikes among them sound pixelated.", "",
+                  "| Decoder | Zeros | Peakiness | Pause level, dB | Flutter, dB |", "|---|---|---|---|---|"]
+        for k, q in beyond.items():
+            lines.append(f"| {decs[k]['label']} | {show(q.get('zeros'), '.0%')} | {show(q.get('peakiness'), '.1f')} | {show(q.get('pause_level_db'), '.0f')} | {show(q.get('flutter_db'), '+.1f')} |")
         lines.append("")
     if stats:
         lines += ["Encoded speech (from the radios' parameters, the same for every decoder):", "",
@@ -507,15 +579,41 @@ def write_page(out, a, decs, calls, audio, summary, stats):
                 enc[k] = base64.b64encode(open(wav, "rb").read()).decode()
             os.remove(wav)
         clips.append({"id": c["id"], "name": c["name"], "desc": c["desc"], "tag": c["tag"], "seconds": round(min(W, n) * 0.02, 1), "audio": enc})
-    data = {"title": a.title, "mime": "audio/mp4" if aac else "audio/wav", "calls": len(calls),
+    data = {"title": a.title, "about": a.about, "mime": "audio/mp4" if aac else "audio/wav", "calls": len(calls),
             "decoders": {k: {"name": d["label"], "note": d["note"], "dns": [summary[k][j] for j in ("sig", "bak", "ovrl")] if k in summary else None}
                          for k, d in decs.items()},
             "clips": clips, "voicing": stats}
+    fill_page(os.path.join(out, "shootout.html"), data)
+
+
+def fill_page(path, data):
     with open(os.path.join(HERE, "page", "template.html")) as f:
-        html = f.read()
-    html = html.replace("__TITLE__", a.title).replace("__DATA__", json.dumps(data, separators=(",", ":")))
-    with open(os.path.join(out, "shootout.html"), "w") as f:
-        f.write(html)
+        page = f.read()
+    # (In a script, "</" would end it.)
+    page = page.replace("__TITLE__", html.escape(data["title"])).replace("__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
+    with open(path, "w") as f:
+        f.write(page)
+
+
+def join(a):
+    """The pages of several runs as one: each run's clips under its own title and `--about`."""
+    parts = []
+    for d in a.runs:
+        with open(os.path.join(d, "shootout.html")) as f:
+            found = re.search(r"^const DATA = (\{.*\});$", f.read(), re.M)
+        if not found:
+            die(f"{d}/shootout.html isn't a page of ours")
+        parts.append(json.loads(found[1]))
+    if len({p["mime"] for p in parts}) > 1:
+        die("some of these pages carry AAC and some WAV: make them all with ffmpeg, or all without")
+    fill_page(a.out, {
+        "title": a.title, "about": a.about, "mime": parts[0]["mime"], "voicing": None,
+        # A decoder's scores are of its own run's calls: not to be set beside another run's.
+        "decoders": {k: {**d, "dns": None} for p in parts for k, d in p["decoders"].items()},
+        "calls": sum(p["calls"] for p in parts),
+        "clips": [{**c, "group": {"title": p["title"], "about": p.get("about", "")}} for p in parts for c in p["clips"]],
+    })
+    print(f"Wrote {a.out} ({os.path.getsize(a.out) / 1e6:.1f} MB)")
 
 
 def active(x):
@@ -560,13 +658,19 @@ def main():
     p.add_argument("--page-clips", type=int, default=4)
     p.add_argument("--clip-seconds", type=float, default=8.0)
     p.add_argument("--title", default="Vocoder Shootout")
+    p.add_argument("--about", default="", help="a line on the page, under its title")
     p.add_argument("--no-score", action="store_true")
     p.add_argument("--no-page", action="store_true")
     p.add_argument("--no-zip", action="store_true")
+    p = sub.add_parser("join")
+    p.add_argument("runs", nargs="+")
+    p.add_argument("-o", "--out", required=True)
+    p.add_argument("--title", default="Vocoder Shootout")
+    p.add_argument("--about", default="")
     p = sub.add_parser("stats")
     p.add_argument("inputs", nargs="+")
     a = ap.parse_args()
-    {"setup": setup, "decoders": list_decoders, "run": run, "stats": stats_cmd}[a.cmd](a)
+    {"setup": setup, "decoders": list_decoders, "run": run, "join": join, "stats": stats_cmd}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -16,11 +16,13 @@
 //! JSON lines, then OSW counts and the measured carrier offset.
 //!
 //! `tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav> [--profile
-//! enhanced|fixed|mbelib] [--seed 1] [--hard-fec] [--s16] [--tetra-codec path]` —
+//! standard|radio|enhanced|mbelib] [--quiet-db 12] [--seed 1] [--hard-fec]
+//! [--f32 | --s16] [--tetra-codec path]` —
 //! vocode a transmission's saved frames (the `voice.frames` signal tap, or
 //! `tool tetra --speech`'s) again, e.g. with another vocoder profile;
-//! `--hard-fec` uses TIA's repeat rule, `--s16` writes raw 16-bit samples at
-//! the vocoder's own scale instead of a WAV. TETRA's frames need its codec's
+//! `--hard-fec` uses TIA's repeat rule. Instead of a WAV, `--f32` writes the
+//! audio as a recording has it before its loudness is set and it's rounded to
+//! 16 bits (raw 32-bit floats), `--s16` raw 16-bit samples at the vocoder's own scale. TETRA's frames need its codec's
 //! tables (`--tetra-codec`, else the recorder's `tetra-codec` folder).
 //!
 //! `tool sdr <frames.sdr> [--frames]` — an `.sdr` file's call as MimoSDR
@@ -110,7 +112,7 @@ fn run_p25(a: &Args, mode: &str) {
     let mut bank = Bank::new(rate, cfg);
     let mut iq_out = AudioOut::open(a, "iq");
     let mut audio_out = AudioOut::open(a, "audio");
-    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), if a.get("profile") == Some("mbelib") { mbe::Profile::Mbelib } else { mbe::Profile::Enhanced });
+    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), a.sound());
     if !soft_fec {
         vocoder.hard_fec();
     }
@@ -401,7 +403,7 @@ fn run_tones(a: &Args) {
         if path.ends_with(".wav") {
             rec.push(&call_audio(path), &[], 0.0);
         } else {
-            let mut v = Vocoders::new(a, mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced));
+            let mut v = Vocoders::new(a, mbe::Decoder::new(mbe::lcg(1), a.sound()));
             let mut at = 0;
             for f in load_frames(path) {
                 let (mut buf, f) = v.vocode(&f);
@@ -473,9 +475,8 @@ fn run_denoise(a: &Args) {
 fn run_revoice(a: &Args) {
     let path = a.positional.get(1).unwrap_or_else(|| die("tool revoice <frames.sdr | frames.jsonl | speech.chd> <out.wav>"));
     let out = a.positional.get(2).unwrap_or_else(|| die("tool revoice: no output .wav"));
-    let profile = a.get("profile").map_or(mbe::Profile::Enhanced, |p| mbe::Profile::from_name(p).unwrap_or_else(|| die("tool revoice: --profile enhanced|fixed|mbelib")));
-    let mbelib = profile == mbe::Profile::Mbelib;
-    let mut dec = mbe::Decoder::new(mbe::lcg(a.num("seed", 1.0) as u32), profile);
+    let sound = a.sound();
+    let mut dec = mbe::Decoder::new(mbe::lcg(a.num("seed", 1.0) as u32), sound);
     if a.flag("hard-fec") {
         dec.hard_fec();
     }
@@ -491,11 +492,15 @@ fn run_revoice(a: &Args) {
         if s16 {
             pcm.extend(to_s16(f.codec, &buf));
         }
-        to_audio(f.codec, &mut buf, mbelib);
+        to_audio(f.codec, &mut buf, sound.of(f.codec) == Some(mbe::Profile::Mbelib));
         audio.extend_from_slice(&buf);
         frames += 1;
     }
-    let bytes = if s16 { pcm.iter().flat_map(|v| v.to_le_bytes()).collect() } else { trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE) };
+    let bytes = match (s16, a.flag("f32")) {
+        (true, _) => pcm.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        (_, true) => audio.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        _ => trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE),
+    };
     std::fs::write(out, bytes).unwrap_or_else(|e| die(&format!("{out}: {e}")));
     eprintln!("{frames} frames ({:.2} s) → {out}: {kinds:?}; {differ} decoded differently from the recording", audio.len() as f64 / mbe::SAMPLE_RATE as f64);
 }
@@ -517,7 +522,7 @@ fn run_p2(a: &Args) {
     let (head, _, _) = chz.add_head(freq - center, a.num("cutoff", trunk_core::trunk::voice::VoiceKind::Tdma.width().cutoff_hz), 0.0);
     let mut rx = Cqpsk::new(rate, cqpsk::Options { baud: phase2::SYMBOL_RATE, eq_taps: a.num("eq", 0.0) as usize, ..Default::default() });
     let mut framer = phase2::Framer::new();
-    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced);
+    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), a.sound());
     let mut audio_out = AudioOut::open(a, "audio");
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());

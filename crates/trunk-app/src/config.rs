@@ -24,6 +24,7 @@ use trunk_core::trunk::Pins;
 use trunk_core::identify::same_signal;
 use crate::found::Reading;
 use trunk_core::metrics::{self, DeviceId};
+use trunk_recorder_plugin::Codec;
 
 /// A source: the radio or capture it reads ([`SourceKind`]), where and how fast.
 /// Stored flat — `{"type": "rtlsdr", "serial": "…", "centerHz": …}` — the
@@ -1769,6 +1770,8 @@ pub struct KindInfo {
     /// shows of a site, and (but its own fields, [`IdField::own_field`]) what Setup offers as its site lock
     /// ([`KindInfo::site_lock`]).
     pub site_fields: &'static [IdField],
+    /// The codecs its digital voice comes in (none: its voice is analog).
+    pub codecs: &'static [Codec],
     /// Its sites can be shared with the directory ([`crate::share`]).
     pub shareable: bool,
     /// A survey looking for it listens to each frequency this long when not asked otherwise, s: long enough for
@@ -1780,14 +1783,14 @@ impl SystemKind {
     pub fn info(self) -> KindInfo {
         let fields = site_fields(self.into());
         match self {
-            SystemKind::P25 => KindInfo { label: "P25", choice: "P25", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Smartnet => KindInfo { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Dmr => KindInfo { label: "DMR", choice: "DMR (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 60.0 },
-            SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, shareable: true, listen_s: 5.0 },
-            SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
-            SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, shareable: false, listen_s: 5.0 },
+            SystemKind::P25 => KindInfo { label: "P25", choice: "P25", watched: false, site_fields: fields, codecs: &[Codec::Imbe, Codec::Ambe], shareable: true, listen_s: 5.0 },
+            SystemKind::Smartnet => KindInfo { label: "SmartNet", choice: "SmartNet / SmartZone", watched: false, site_fields: fields, codecs: &[Codec::Imbe], shareable: true, listen_s: 5.0 },
+            SystemKind::Dmr => KindInfo { label: "DMR", choice: "DMR (trunked)", watched: true, site_fields: fields, codecs: &[Codec::Ambe], shareable: true, listen_s: 60.0 },
+            SystemKind::Nxdn => KindInfo { label: "NXDN", choice: "NXDN (trunked)", watched: true, site_fields: fields, codecs: &[Codec::Ambe], shareable: true, listen_s: 5.0 },
+            SystemKind::Edacs => KindInfo { label: "EDACS", choice: "EDACS (analog / ProVoice)", watched: true, site_fields: fields, codecs: &[Codec::Imbe], shareable: false, listen_s: 5.0 },
+            SystemKind::Ltr => KindInfo { label: "LTR", choice: "LTR / LTR-Net / Passport", watched: true, site_fields: fields, codecs: &[], shareable: false, listen_s: 5.0 },
             // (Its site is the cell's location area. Not shared with the directory yet.)
-            SystemKind::Tetra => KindInfo { label: "TETRA", choice: "TETRA", watched: false, site_fields: fields, shareable: false, listen_s: 5.0 },
+            SystemKind::Tetra => KindInfo { label: "TETRA", choice: "TETRA", watched: false, site_fields: fields, codecs: &[Codec::Acelp], shareable: false, listen_s: 5.0 },
         }
     }
 }
@@ -1851,11 +1854,13 @@ impl NxdnRate {
 }
 
 choice! {
-    /// The IMBE vocoder for P25 Phase 1 voice.
+    /// What can play decoded voice: P25, DMR, NXDN and ProVoice.
     pub enum Vocoder {
-        /// Pavel Yazev's fixed-point decoder (Trunk Recorder's softVocoder false).
+        /// The standard's synthesis (Trunk Recorder's softVocoder false).
+        Standard = "standard",
+        /// Shaped like the radios' own decoder.
         #[default]
-        Fixed = "fixed" | "fixed-point",
+        Radio = "radio",
         /// Trunk Recorder's float synthesis.
         Enhanced = "enhanced",
         Mbelib = "mbelib",
@@ -1865,7 +1870,8 @@ choice! {
 impl Vocoder {
     pub fn engine(self) -> trunk_core::mbe::Profile {
         match self {
-            Vocoder::Fixed => trunk_core::mbe::Profile::Fixed,
+            Vocoder::Standard => trunk_core::mbe::Profile::Standard,
+            Vocoder::Radio => trunk_core::mbe::Profile::Radio,
             Vocoder::Enhanced => trunk_core::mbe::Profile::Enhanced,
             Vocoder::Mbelib => trunk_core::mbe::Profile::Mbelib,
         }
@@ -2656,6 +2662,13 @@ recording! {
             /// the detector's own, 12, by default). A tone that fades or dips (a patched analog
             /// feed's) is missed at 6.
             pub tone_steady_db: f64,
+            /// What plays its P25 Phase 1 and ProVoice calls (IMBE).
+            pub vocoder: Vocoder,
+            /// What plays its P25 Phase 2, DMR and NXDN calls (AMBE+2).
+            pub ambe_vocoder: Vocoder,
+            /// How far the background between words is turned down in digital voice, dB
+            /// ([`trunk_core::mbe::Sound::quiet_db`]; 12, as radios do, by default); 0 = as it was sent.
+            pub quiet_db: f64,
             /// Keep each call's .wav once every upload plugin has handled
             /// it; off, it's deleted then (with `archive_m4a`, Trunk
             /// Recorder's audioArchive and compressWav: [`crate::migrate`]).
@@ -2684,8 +2697,6 @@ recording! {
         /// (each is recorded; the one decoded most cleanly, or the talkgroup's
         /// preferred site, is kept). Trunk Recorder's multiSite.
         pub drop_duplicate_calls: bool,
-        /// IMBE vocoder for P25 Phase 1 voice.
-        pub vocoder: Vocoder,
         /// M4A for the plugins that upload it, encoded once per call.
         pub m4a: M4a,
         /// Calls waiting for the upload plugins kept in memory, not on the disk.
@@ -2963,6 +2974,9 @@ impl Default for Recording {
             analog_level_db: 0.0,
             denoise_db: 0,
             tone_steady_db: trunk_core::dsp::inband::audio::TONE_STEADY_DB as f64,
+            vocoder: Vocoder::Radio,
+            ambe_vocoder: Vocoder::Enhanced,
+            quiet_db: trunk_core::mbe::Sound::QUIET_DB as f64,
             archive_wav: true,
             archive_m4a: false,
             call_log: true,
@@ -2970,7 +2984,6 @@ impl Default for Recording {
             data_only: false,
             filename_format: String::new(),
             drop_duplicate_calls: true,
-            vocoder: Vocoder::Fixed,
             m4a: M4a::default(),
             ram_spool: RamSpool::default(),
         }
@@ -2993,6 +3006,7 @@ impl RecordingOverride {
             (&mut self.digital_level_db, DIGITAL_LEVEL_DB),
             (&mut self.analog_level_db, ANALOG_LEVEL_DB),
             (&mut self.tone_steady_db, TONE_STEADY_DB),
+            (&mut self.quiet_db, QUIET_DB),
         ];
         said.extend(ranged.into_iter().filter_map(|(v, l)| l.hold(whose, v.as_mut())));
         said.extend(DENOISE_DB.hold(whose, self.denoise_db.as_mut()));
@@ -3003,6 +3017,11 @@ impl Recording {
     /// How much a tone's level may vary and still be one, dB, for the engine: [`SystemConfig::tone_steady_db`].
     fn tone_steady_db(&self) -> f32 {
         self.tone_steady_db as f32
+    }
+
+    /// How its decoded voice sounds, for the engine: [`SystemConfig::sound`].
+    fn sound(&self) -> trunk_core::mbe::Sound {
+        trunk_core::mbe::Sound { imbe: self.vocoder.engine(), ambe: self.ambe_vocoder.engine(), quiet_db: self.quiet_db as f32 }
     }
 
     /// What the engine does with a finished call.
@@ -5090,6 +5109,7 @@ impl Config {
                     calls: rules.call_config(),
                     save: rules.save_rules(),
                     tone_steady_db: rules.tone_steady_db(),
+                    sound: rules.sound(),
                     talkgroups: tg(sys.id),
                     // (One that isn't a talkgroup list stops Start: [`Config::problem`].)
                     picked: sys.record_talkgroups.filter().unwrap_or_default(),
@@ -5111,6 +5131,7 @@ impl Config {
                 calls: r.call_config(),
                 save: r.save_rules(),
                 tone_steady_db: r.tone_steady_db(),
+                sound: r.sound(),
                 talkgroups: tg(v.id),
                 unit_tags: units(v.id, &v.unit_names),
                 signals: engine_signals(&v.signals),
@@ -5128,7 +5149,6 @@ impl Config {
             conv: ConvConfig::default(),
             tapes: self.diagnostics.needs_tapes(),
             drop_duplicates: self.recording.drop_duplicate_calls,
-            vocoder: self.recording.vocoder.engine(),
             // (Found while it runs: [`crate::Session::share_codecs`].)
             codecs: Default::default(),
             // (Its own from 1; a session hands it the app's: [`crate::Session::on`].)
@@ -5307,19 +5327,19 @@ fn system_kinds_ts() -> String {
         let l = f.label();
         format!("{{ key: \"{}\", label: \"{}{}\", hex: {} }}", f.key(), l[..1].to_uppercase(), &l[1..], f.hex())
     };
+    let codecs = |of: &[Codec]| of.iter().map(|c| format!("\"{}\"", c.key())).collect::<Vec<_>>().join(", ");
     for k in SystemKind::ALL {
         let i = k.info();
         let fields: Vec<String> = i.site_fields.iter().copied().map(field).collect();
         let lock: Vec<String> = i.site_lock().map(field).collect();
         ts += &format!(
-            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
-            k.name(), i.label, i.choice, i.watched, i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
+            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
+            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
     // (And the vocoders a system's frames are counted by: `voice/<codec>/…` series.)
-    let codecs: Vec<String> = trunk_recorder_plugin::Codec::ALL.iter().map(|c| format!("\"{}\"", c.key())).collect();
-    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs.join(", "));
+    ts += &format!("\n/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`), the recorder's `Codec::ALL`. */\nexport const CODECS = [{}] as const;\n", codecs(&Codec::ALL));
     ts
 }
 
@@ -5475,12 +5495,26 @@ mod tests {
         assert!(!far.hold_to_limits().is_empty() && far.recording.denoise_db == 30);
     }
 
+    /// How decoded voice sounds is each system's, trunked or conventional: the Recording tab's where it says nothing.
+    #[test]
+    fn each_system_has_its_own_sound() {
+        use trunk_core::mbe::{Profile, Sound};
+        let c = Config::from_json(r#"{ "recording": { "vocoder": "mbelib", "quietDb": 6 },
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }] }, { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "vocoder": "radio", "quietDb": 0 } }],
+            "conventional": [{ "shortName": "c", "recording": { "ambeVocoder": "standard" }, "channels": [{ "freqHz": 155000000, "mode": "dmr" }] }] }"#).unwrap();
+        let got: Vec<_> = c.engine_config(0.0, &Default::default()).systems.iter().map(|s| (s.short_name.clone(), s.sound)).collect();
+        let want = |s: &str, imbe, ambe, quiet_db| (s.to_string(), Sound { imbe, ambe, quiet_db });
+        // (A `vocoder` alone, as every config had it, is Phase 1's and ProVoice's: the rest are played as they were.)
+        assert_eq!(got, [want("a", Profile::Mbelib, Profile::Enhanced, 6.0), want("b", Profile::Radio, Profile::Enhanced, 0.0), want("c", Profile::Mbelib, Profile::Standard, 6.0)]);
+        assert_eq!(Recording::default().sound(), Sound::default(), "the decoder's own, unless asked");
+    }
+
     /// Every range is some setting's: [`Config::hold_to_limits`] holds each one in [`limits::ALL`].
     #[test]
     fn every_range_is_held() {
         let mut c = Config::default();
         let r = &mut c.recording;
-        (r.call_timeout_s, r.min_call_s, r.max_call_s, r.min_transmission_s, r.digital_level_db, r.analog_level_db, r.tone_steady_db) = (-1.0, -1.0, -1.0, -1.0, -99.0, -99.0, -1.0);
+        (r.call_timeout_s, r.min_call_s, r.max_call_s, r.min_transmission_s, r.digital_level_db, r.analog_level_db, r.tone_steady_db, r.quiet_db) = (-1.0, -1.0, -1.0, -1.0, -99.0, -99.0, -1.0, -1.0);
         (r.preroll_s, r.max_recorders, r.m4a.bitrate_kbps, r.ram_spool.size_mb, r.denoise_db, c.storage.commit_seconds) = (-1.0, 0, 0, 0, 31, 0);
         let mut row = Channel::new(154_430_000.0, ConvMode::Fm);
         (row.squelch_db, row.bandwidth_khz, row.denoise_db) = (Some(0.0), Some(0.0), Some(31));
@@ -5895,10 +5929,10 @@ mod tests {
         assert!(sys("p25", "both").is_err());
         let c = sys("", "").unwrap();
         assert_eq!((c.systems[0].kind, c.systems[0].sites[0].modulation), (SystemKind::P25, Modulation::Auto));
-        let c = Config::from_json(r#"{ "log": { "color": "" }, "recording": { "vocoder": "fixed-point", "m4a": { "encoder": "none" } } }"#).unwrap();
-        assert_eq!((c.log.color, c.recording.vocoder, c.recording.m4a.encoder), (LogColor::Auto, Vocoder::Fixed, M4aEncoder::None));
+        let c = Config::from_json(r#"{ "log": { "color": "" }, "recording": { "vocoder": "", "m4a": { "encoder": "none" } } }"#).unwrap();
+        assert_eq!((c.log.color, c.recording.vocoder, c.recording.m4a.encoder), (LogColor::Auto, Vocoder::Radio, M4aEncoder::None));
         let back = serde_json::to_value(&c).unwrap();
-        assert_eq!((back["log"]["color"].as_str(), back["recording"]["vocoder"].as_str()), (Some(""), Some("fixed")), "saved as the interface writes them");
+        assert_eq!((back["log"]["color"].as_str(), back["recording"]["vocoder"].as_str()), (Some(""), Some("radio")), "saved as the interface writes them");
     }
 
     /// A conventional system names what its digital channels hear by its own
@@ -7184,11 +7218,11 @@ mod tests {
     #[test]
     fn a_closed_choice_reads_in_any_case_and_is_saved_in_its_own() {
         let c = Config::from_json(r#"{ "systems": [{ "shortName": "a", "type": "P25", "sites": [{ "controlChannelsHz": [1], "modulation": "QPSK" }], "unitNames": { "mode": " OTA " } }],
-            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 1, "mode": "NXDN48" }] }], "recording": { "vocoder": "Fixed-Point", "m4a": { "encoder": "FFmpeg" } } }"#).unwrap();
+            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 1, "mode": "NXDN48" }] }], "recording": { "vocoder": "Standard", "m4a": { "encoder": "FFmpeg" } } }"#).unwrap();
         assert_eq!((c.systems[0].kind, c.systems[0].sites[0].modulation, c.systems[0].unit_names.mode), (SystemKind::P25, Modulation::Qpsk, UnitNamesMode::Ota));
-        assert_eq!((c.conventional[0].channels[0].mode, c.recording.vocoder, c.recording.m4a.encoder), (ConvMode::Nxdn(trunk_core::nxdn::Rate::N48), Vocoder::Fixed, M4aEncoder::Ffmpeg));
+        assert_eq!((c.conventional[0].channels[0].mode, c.recording.vocoder, c.recording.m4a.encoder), (ConvMode::Nxdn(trunk_core::nxdn::Rate::N48), Vocoder::Standard, M4aEncoder::Ffmpeg));
         let saved = serde_json::to_string(&c).unwrap();
-        assert!(saved.contains(r#""type":"p25""#) && saved.contains(r#""modulation":"qpsk""#) && saved.contains(r#""mode":"ota""#) && saved.contains(r#""vocoder":"fixed""#), "{saved}");
+        assert!(saved.contains(r#""type":"p25""#) && saved.contains(r#""modulation":"qpsk""#) && saved.contains(r#""mode":"ota""#) && saved.contains(r#""vocoder":"standard""#), "{saved}");
         let e = Config::from_json(r#"{ "systems": [{ "shortName": "a", "type": "p26" }] }"#).unwrap_err().to_string();
         assert!(e.contains("p26") && e.contains("smartnet"), "names the value and the choices: {e}");
         let c = Config::from_json(r#"{ "sources": [{ "type": "RTLSDR", "serial": "", "centerHz": 0, "rateHz": 2.4e6, "ppm": 0 }], "log": { "level": "Warn", "frequencyFormat": "MHz", "talkgroupDisplayFormat": "ID_TAG" },

@@ -70,7 +70,7 @@ impl NxdnVoice {
             framer: Framer::new(),
             frames: Vec::new(),
             sf: SacchAssembler::default(),
-            dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Profile::Enhanced),
+            dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Sound::default()),
             talkgroup: None,
             source: None,
             group: true,
@@ -91,6 +91,12 @@ impl NxdnVoice {
             vch: 0,
             bad_vch: 0,
         }
+    }
+
+    /// Its decoded voice as `sound` plays it.
+    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
+        self.dec.set_sound(sound);
+        self
     }
 
     /// With `taps` on.

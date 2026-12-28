@@ -1,3 +1,7 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -35,12 +39,14 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { background: var(--ground); color: var(--ink); font: 16px/1.55 var(--f-body); margin: 0; padding-inline: 16px; padding-block: 28px 56px; }
 .wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 22px; }
 h1 { font: 700 2.4rem/1.05 var(--f-display); letter-spacing: 0.01em; margin: 0; text-wrap: balance; }
 h2 { font: 600 1.45rem/1.15 var(--f-display); margin: 0; text-wrap: balance; }
 p { margin: 0; max-width: 65ch; }
 .lede { color: var(--muted); }
+a { color: var(--accent); }
 .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
 .switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; cursor: pointer; }
 .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
@@ -69,6 +75,8 @@ p { margin: 0; max-width: 65ch; }
 .pick { border: 1px solid var(--rule); background: transparent; color: var(--ink); border-radius: 4px; padding: 8px 12px; cursor: pointer; font: 700 0.9rem/1 var(--f-body); }
 .pick[aria-pressed="true"] { border-color: var(--pick); color: var(--pick); }
 .now { font-size: 0.9rem; color: var(--muted); min-height: 1.4em; }
+.pick:disabled { opacity: 0.5; cursor: default; }
+.group { display: grid; gap: 4px; margin-top: 10px; }
 .legend { display: grid; gap: 10px; }
 .legend dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; }
 .legend dt { font: 700 1rem/1.4 var(--f-display); letter-spacing: 0.02em; }
@@ -86,11 +94,12 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
   <header style="display:grid;gap:10px">
     <h1 id="title"></h1>
     <p class="lede" id="lede"></p>
+    <p id="about" hidden></p>
   </header>
 
   <div class="controls">
     <label class="switch"><input type="checkbox" id="reveal"> Show decoder names</label>
-    <span class="hint">Keys are shuffled per call while names are hidden. Mark the least robotic one in each call, then reveal.</span>
+    <span class="hint">Keys are shuffled per call while names are hidden. Mark the one that sounds best in each call, then reveal.</span>
   </div>
 
   <section id="clips" class="wrap" style="gap:18px"></section>
@@ -98,6 +107,7 @@ td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
   <section class="card"><div class="card-body legend">
     <h2>Your picks</h2>
     <p class="picks" id="picks">No picks yet.</p>
+    <div class="controls"><button class="pick" id="copy" type="button" disabled>Copy my picks</button><span class="hint" id="copied" role="status"></span></div>
   </div></section>
 
   <section class="card"><div class="card-body legend">
@@ -128,8 +138,12 @@ const KEYS = Object.keys(DECODERS);
 const LETTERS = "ABCDEFGHIJKLMNOP".split("");
 const STRIPES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6"];
 document.getElementById("title").textContent = DATA.title;
-document.getElementById("lede").textContent = `${DATA.clips.length} calls, each decoded from the exact same IMBE bits by ${KEYS.length} vocoders. Levels are matched` +
+document.getElementById("lede").textContent = `${DATA.clips.length} clips, each decoded from the exact same bits by ${Math.max(...DATA.clips.map(c => Object.keys(c.audio).length))} vocoders. Levels are matched` +
   (DATA.mime === "audio/mp4" ? " and every clip is AAC at 16 kHz, the way OpenMHz receives it." : ".") + " Switch decoders while a clip plays; playback continues from the same moment.";
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const linked = s => esc(s).replace(/https:\/\/[^\s,)]*[^\s,.)]/g, u => `<a href="${u}">${u.slice(8)}</a>`);
+if (DATA.about) { const a = document.getElementById("about"); a.innerHTML = linked(DATA.about); a.hidden = false; }
 
 const ns = "vs-" + [...DATA.title + KEYS.join()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
 const store = {
@@ -138,7 +152,15 @@ const store = {
 };
 let seed = store.get("seed", null);
 if (seed === null) { seed = Math.floor(Math.random() * 1e9); store.set("seed", seed); }
-function rng(s) { return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+// (Mulberry32: seeds near each other give orders that have nothing to do with each other.)
+function rng(s) {
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 const picks = store.get("picks", {});
 const revealBox = document.getElementById("reveal");
 revealBox.checked = store.get("reveal", false);
@@ -149,7 +171,6 @@ function toUrl(b64) {
   return URL.createObjectURL(new Blob([u], { type: DATA.mime }));
 }
 const fmt = t => (isFinite(t) ? t : 0).toFixed(1) + " s";
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 const players = [];
 DATA.clips.forEach((clip, ci) => {
@@ -157,18 +178,25 @@ DATA.clips.forEach((clip, ci) => {
   const order = KEYS.filter(k => clip.audio[k]);
   for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
   const urls = Object.fromEntries(order.map(k => [k, toUrl(clip.audio[k])]));
+  // Several runs on one page: each run's clips under its title.
+  if (clip.group && clip.group.title !== DATA.clips[ci - 1]?.group?.title) {
+    const g = document.createElement("div");
+    g.className = "group";
+    g.innerHTML = `<h2>${esc(clip.group.title)}</h2><p class="lede">${linked(clip.group.about)}</p>`;
+    document.getElementById("clips").appendChild(g);
+  }
   const card = document.createElement("article");
   card.className = "card";
   card.innerHTML = `
     <div class="lines"><span style="background:var(${STRIPES[ci % STRIPES.length]})"></span></div>
     <div class="card-body">
-      <div class="meta"><h2>${esc(clip.name)}</h2><span class="desc">${esc(clip.desc || "")}</span><span class="tag">${esc([clip.tag, clip.seconds + " s"].filter(Boolean).join(" · "))}</span></div>
+      <div class="meta"><h2>${ci + 1}. ${esc(clip.name)}</h2><span class="desc">${esc(clip.desc || "")}</span><span class="tag">${esc([clip.tag, clip.seconds + " s"].filter(Boolean).join(" · "))}</span></div>
       <div class="keys" role="group" aria-label="Decoder for ${esc(clip.name)}"></div>
       <div class="transport">
         <button class="play" id="play-${ci}">Play</button>
         <div class="bar" role="slider" aria-label="Position" aria-valuemin="0" aria-valuemax="${clip.seconds}" tabindex="0"><i></i></div>
         <span class="time">0.0 s</span>
-        <button class="pick" id="pick-${ci}" aria-pressed="false">Least robotic</button>
+        <button class="pick" id="pick-${ci}" aria-pressed="false">Sounds best</button>
       </div>
       <p class="now" id="now-${ci}"></p>
     </div>`;
@@ -219,10 +247,18 @@ function render() {
   });
   const made = players.filter(st => picks[st.clip.id]);
   const el = document.getElementById("picks");
-  if (!made.length) el.textContent = "No picks yet. Mark one decoder per call with Least robotic.";
+  if (!made.length) el.textContent = "No picks yet. Mark one decoder per call with Sounds best.";
   else if (!reveal) el.textContent = `${made.length} of ${players.length} calls picked. Turn on decoder names to see which ones you chose.`;
-  else el.textContent = made.map(st => `${st.clip.name}: ${DECODERS[picks[st.clip.id]].name}`).join(" · ");
+  else el.textContent = made.map(pickLine).join(" · ");
+  document.getElementById("copy").disabled = !made.length;
 }
+const pickLine = st => `${players.indexOf(st) + 1}. ${st.clip.name}: ${DECODERS[picks[st.clip.id]].name}`;
+document.getElementById("copy").addEventListener("click", async () => {
+  const said = document.getElementById("copied");
+  const text = players.filter(st => picks[st.clip.id]).map(pickLine).join("\n");
+  try { await navigator.clipboard.writeText(text); said.textContent = "Copied, with the decoders' names."; }
+  catch (e) { revealBox.checked = true; store.set("reveal", true); render(); said.textContent = "Couldn't copy: select the text above."; }
+});
 document.getElementById("legend").innerHTML = KEYS.map(k => `<dt>${esc(DECODERS[k].name)}</dt><dd>${esc(DECODERS[k].note)}</dd>`).join("");
 revealBox.addEventListener("change", () => { store.set("reveal", revealBox.checked); render(); });
 

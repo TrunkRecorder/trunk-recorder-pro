@@ -712,8 +712,9 @@ pub struct CallRecord {
     /// (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub voice_mode: String,
-    /// What made its audio of its vocoder frames: `fixed` or `enhanced`, or `mbelib` (this recorder's
-    /// addition). IMBE follows the user's setting, AMBE+2 is `enhanced`; empty for TETRA and analog.
+    /// What made its audio of its vocoder frames, as its system is set: `standard`, `radio`, `enhanced` or
+    /// `mbelib` (this recorder's addition). Up to recorder 0.8.6: `fixed` for `standard`, and AMBE+2 always
+    /// `enhanced`. Empty for TETRA and analog.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub vocoder: String,
     pub short_name: String,
