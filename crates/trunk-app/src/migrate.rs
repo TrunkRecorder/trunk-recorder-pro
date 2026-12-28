@@ -607,6 +607,33 @@ mod tests {
         assert_eq!(told, ["a", "c"]);
     }
 
+    /// Recording settings as earlier versions wrote them. One retired, renamed or given other values goes
+    /// here, as it was.
+    const OLD_RECORDING: &[&str] = &[
+        r#"{ "vocoder": "fixed" }"#,
+        r#"{ "vocoder": "Fixed-Point", "minCallS": 2 }"#,
+        r#"{ "audioArchive": false }"#,
+        r#"{ "audioArchive": true, "compressWav": true }"#,
+    ];
+
+    /// Whatever a system can set of the recording settings is upgraded there as at the top (#530): on a
+    /// trunked system, one from before sites, and a conventional one, the config reads, and the system
+    /// records as a recorder with those settings at the top does.
+    #[test]
+    fn a_systems_own_recording_settings_are_upgraded_as_the_top_ones() {
+        for old in OLD_RECORDING {
+            let top = Config::from_json(&format!(r#"{{ "recording": {old} }}"#)).unwrap_or_else(|e| panic!("{old}, at the top: {e}")).recording;
+            let c = Config::from_json(&format!(
+                r#"{{ "systems": [{{ "shortName": "a", "sites": [{{ "controlChannelsHz": [851012500] }}], "recording": {old} }}, {{ "shortName": "b", "controlChannelsHz": [852012500], "recording": {old} }}],
+                "conventional": [{{ "shortName": "c", "channels": [{{ "freqHz": 154100000 }}], "recording": {old} }}] }}"#
+            ))
+            .unwrap_or_else(|e| panic!("{old}, a system's own: {e}"));
+            for own in c.systems.iter().map(|s| &s.recording).chain(c.conventional.iter().map(|v| &v.recording)) {
+                assert_eq!(c.recording.with(own), top, "{old}");
+            }
+        }
+    }
+
     /// The `files` store is gone: a config that had it reads as the default.
     #[test]
     fn the_files_store_becomes_the_default() {

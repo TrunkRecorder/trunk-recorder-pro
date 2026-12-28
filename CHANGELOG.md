@@ -12,6 +12,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   decoder, and the log says so.
 - **macOS: changing the recordings folder during the Spotlight check** (#531) no longer leaves
   `trunk-pro-spotlight-check-….txt` in the old folder, or has the Platform page say the wrong thing about the new one.
+- **Plugins restarted twice in a row** (two edits in Setup, or one turned off and on again) no longer run beside the ones
+  still stopping, which use the same data folder, and calls that came in between still reach them.
+- **Changing the recordings folder while the old one is still being checked**, as when a network share hangs, now checks the
+  new one too. Before, a folder that can't take calls wasn't reported until a call failed to save.
+- **Two saves of one file at the same moment** no longer make one of them fail.
 
 ## [0.9.0] — 2026-12-28
 

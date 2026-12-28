@@ -25,6 +25,11 @@ How to run the tests, and which ones a change needs. Building comes first: see
   so a field moved or renamed is lost without an error (#497). Each such type (a waiting call, a held call, the
   sign-in state, a capture's send) has a test that reads what earlier releases wrote with `saved::read_whole`; add the old form as a
   sample when you change one. The config's are `trunk_app::migrate`'s.
+- **A recording setting retired, renamed or given other values** is upgraded for a system's own `recording` as for the
+  top-level one (#530): add how it was written to `OLD_RECORDING` in `migrate.rs`, whose test reads each in every place.
+- **Work done aside whose answer can be out of date** (a folder checked, a program asked) takes a turn of
+  `newest::Newest`, and a file made for a moment has `files::unique()` in its name (#531). Test it with a second one
+  begun before the first is done.
 - A change that moves decoding results says so: a new reference for `regress.sh`, or
   `--bless next` for the corpus.
 

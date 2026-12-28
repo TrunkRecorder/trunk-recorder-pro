@@ -9,22 +9,23 @@
 //! process), so that's "unknown".
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-/// The file written for the purpose: this, the process's number, `-`, the check's, `.txt`
-/// (up to v0.9.0, the process's alone).
+use crate::newest::{Newest, Turn};
+
+/// The file written for the purpose: this, [`trunk_app::files::unique`], `.txt` (up to v0.9.0, the
+/// process's number alone).
 const PROBE: &str = "trunk-pro-spotlight-check-";
 /// Spotlight is asked for it this many times, this far apart.
 const ASKS: u32 = 24;
 const ASK_EVERY: Duration = Duration::from_secs(5);
 
-/// The number of the newest check. One before it is for a folder calls no longer go to (or a day
-/// old): it stops, and its answer isn't taken.
-static NEWEST: AtomicU32 = AtomicU32::new(0);
+/// The checks. One before the newest is for a folder calls no longer go to (or a day old): it stops,
+/// and its answer isn't taken.
+static CHECKS: LazyLock<Newest> = LazyLock::new(Newest::default);
 
 /// The files there now, for [`quit`].
 static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -33,8 +34,8 @@ static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 struct Probe(PathBuf);
 
 impl Probe {
-    fn write(dir: &Path, check: u32) -> Result<Probe, String> {
-        let probe = Probe(dir.join(format!("{PROBE}{}-{check}.txt", std::process::id())));
+    fn write(dir: &Path) -> Result<Probe, String> {
+        let probe = Probe(dir.join(format!("{PROBE}{}.txt", trunk_app::files::unique())));
         WRITTEN.lock().unwrap().push(probe.0.clone());
         trunk_app::files::write(&probe.0, "Trunk Recorder checks whether Spotlight indexes this folder. Safe to delete.\n").map_err(|p| p.to_string())?;
         Ok(probe)
@@ -58,12 +59,11 @@ pub fn quit() {
 /// Check `dir` on a thread of its own, the answer ([`check`]'s) put in `out`. One still going on is
 /// given up.
 pub fn start(dir: PathBuf, out: Arc<Mutex<Option<Value>>>) {
-    let me = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
-    let wanted = move || NEWEST.load(Ordering::Relaxed) == me;
+    let me = CHECKS.begin();
     let _ = std::thread::Builder::new().name("spotlight".into()).spawn(move || {
-        let answer = check(&dir, me, &wanted);
+        let answer = check(&dir, &me);
         let mut out = out.lock().unwrap();
-        if wanted() {
+        if me.is_newest() {
             *out = answer;
         }
     });
@@ -83,17 +83,17 @@ fn clear_leftovers(dir: &Path, age: Duration) {
 }
 
 /// `{path, state: "indexed" | "excluded" | "unknown", why}`; None off macOS
-/// or when the folder isn't there, or when the check (number `me`) is no longer `wanted`.
-fn check(dir: &Path, me: u32, wanted: &dyn Fn() -> bool) -> Option<Value> {
+/// or when the folder isn't there, or when the check (`me`) is no longer the newest.
+fn check(dir: &Path, me: &Turn) -> Option<Value> {
     if !cfg!(target_os = "macos") || !dir.is_dir() {
         return None;
     }
     clear_leftovers(dir, ASKS * ASK_EVERY * 2);
-    let (state, why) = state(dir, me, wanted)?;
+    let (state, why) = state(dir, me)?;
     Some(json!({ "path": dir.display().to_string(), "state": state, "why": why }))
 }
 
-fn state(dir: &Path, me: u32, wanted: &dyn Fn() -> bool) -> Option<(&'static str, String)> {
+fn state(dir: &Path, me: &Turn) -> Option<(&'static str, String)> {
     if dir.components().any(|c| c.as_os_str().to_string_lossy().ends_with(".noindex")) {
         return Some(("excluded", "its name ends in .noindex".into()));
     }
@@ -107,18 +107,18 @@ fn state(dir: &Path, me: u32, wanted: &dyn Fn() -> bool) -> Option<(&'static str
         return Some(("indexed", format!("Spotlight finds {n} of its calls")));
     }
     // Nothing found (an empty folder, or one excluded): a file of our own.
-    ask(dir, me, wanted)
+    ask(dir, me)
 }
 
 /// Whether Spotlight finds a file written to `dir` for the purpose.
-fn ask(dir: &Path, me: u32, wanted: &dyn Fn() -> bool) -> Option<(&'static str, String)> {
-    let probe = match Probe::write(dir, me) {
+fn ask(dir: &Path, me: &Turn) -> Option<(&'static str, String)> {
+    let probe = match Probe::write(dir) {
         Ok(p) => p,
         Err(p) => return Some(("unknown", format!("couldn't write to it. {p}"))),
     };
     let query = format!("kMDItemFSName == \"{}\"", probe.0.file_name()?.to_string_lossy());
     for _ in 0..ASKS {
-        if !wanted() {
+        if !me.is_newest() {
             return None;
         }
         std::thread::sleep(ASK_EVERY);
@@ -159,15 +159,17 @@ mod tests {
     #[test]
     fn each_check_takes_away_its_own_file() {
         let (a, b) = (crate::db::TestDir::new("spotlight-a"), crate::db::TestDir::new("spotlight-b"));
-        let first = Probe::write(&a, 1).unwrap();
-        let second = Probe::write(&b, 2).unwrap();
-        let third = Probe::write(&a, 3).unwrap();
+        let first = Probe::write(&a).unwrap();
+        let second = Probe::write(&b).unwrap();
+        let third = Probe::write(&a).unwrap();
         let there = [first.0.clone(), second.0.clone(), third.0.clone()];
         let now = || there.each_ref().map(|p| p.exists());
         assert_eq!(now(), [true, true, true]);
         drop(first);
         assert_eq!(now(), [false, true, true]);
-        assert!(ask(&a, 4, &|| false).is_none());
+        let (checks, old) = { let c = Newest::default(); let old = c.begin(); (c, old) };
+        checks.begin();
+        assert!(ask(&a, &old).is_none());
         assert_eq!(std::fs::read_dir(&*a).unwrap().count(), 1, "only the third's");
         drop(second);
         assert_eq!(now(), [false, false, true]);

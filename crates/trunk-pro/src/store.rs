@@ -443,7 +443,7 @@ pub fn stage(dest: &Path, data: &[u8], zip: bool) -> Result<(Staging, PathBuf), 
     let cant = |p: Problem| format!("Can't install into {}. Plugins and interfaces go beside the config file, so the user Trunk Recorder Pro runs as has to be able to write there. {p}", dir.display());
     files::make_dir(dir).map_err(cant)?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let staging = Staging(dir.join(format!(".installing-{name}-{}", unique())));
+    let staging = Staging(dir.join(format!(".installing-{name}-{}", files::unique())));
     let _ = files::remove_dir_all(&staging.0);
     files::make_dir(&staging.0).map_err(cant)?;
     unpack(data, zip, &staging.0)?;
@@ -470,7 +470,7 @@ fn only_folder(dir: &Path) -> Option<PathBuf> {
 
 /// Move `new` to `dest`, keeping the old `dest` until the move has worked.
 pub fn put_in_place(new: &Path, dest: &Path) -> Result<(), String> {
-    let old = dest.with_file_name(format!(".old-{}-{}", dest.file_name().unwrap_or_default().to_string_lossy(), unique()));
+    let old = dest.with_file_name(format!(".old-{}-{}", dest.file_name().unwrap_or_default().to_string_lossy(), files::unique()));
     let _ = files::remove_dir_all(&old);
     let had = dest.exists();
     if had {
@@ -559,14 +559,6 @@ impl Provenance {
     pub fn read(dir: &Path) -> Option<Provenance> {
         serde_json::from_str(&std::fs::read_to_string(dir.join(PROVENANCE)).ok()?).ok()
     }
-}
-
-
-/// A name part no other install (in this process or another) is using:
-/// two installs of one thing at once mustn't share a staging folder.
-fn unique() -> String {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(test)]

@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 pub use trunk_app::files::Problem;
 use trunk_app::files::{self, Doing};
 
+use crate::newest::{Newest, Turn};
+
 /// Files not written, said at most this often while a folder fails.
 const LOG_EVERY: Duration = Duration::from_secs(60);
 
@@ -82,7 +84,7 @@ fn present(dir: &Path, make: bool) -> Result<(), Problem> {
 /// if not, why.
 pub fn probe(dir: &Path, make: bool) -> Result<(), Problem> {
     present(dir, make)?;
-    let file = dir.join(format!(".trunk-pro-write-check-{}", std::process::id()));
+    let file = dir.join(format!(".trunk-pro-write-check-{}", files::unique()));
     let mut f = files::create(&file)?;
     let written = f.write_all(b"Trunk Recorder Pro checks it can write here. Safe to delete.\n").and_then(|_| f.sync_all());
     if let Err(e) = written {
@@ -130,11 +132,14 @@ pub struct Folder {
     /// need one); else a folder with none is off (the spool).
     needed: bool,
     state: Mutex<State>,
+    /// A new one for each place it's put (its path, the folders in it): what a check finds of the
+    /// place before isn't said of this one. (Changed with `state` locked.)
+    place: Newest,
 }
 
 impl Folder {
     fn new(name: &'static str, what: &'static str, needed: bool) -> Folder {
-        Folder { name, what, needed, state: Default::default() }
+        Folder { name, what, needed, state: Default::default(), place: Default::default() }
     }
 
     pub fn path(&self) -> PathBuf {
@@ -148,7 +153,8 @@ impl Folder {
         if s.path == path {
             return false;
         }
-        *s = State { path: path.to_path_buf(), within: std::mem::take(&mut s.within), checking: s.checking, ..Default::default() };
+        *s = State { path: path.to_path_buf(), within: std::mem::take(&mut s.within), ..Default::default() };
+        self.place.begin();
         true
     }
 
@@ -159,7 +165,8 @@ impl Folder {
         if s.within == within {
             return false;
         }
-        (s.within, s.checked) = (within, None);
+        (s.within, s.checked, s.checking) = (within, None, false);
+        self.place.begin();
         true
     }
 
@@ -174,9 +181,9 @@ impl Folder {
     /// Check it now: there (made when it hasn't been at this path), and a
     /// file written ([`probe`]) in each folder calls go to. Gives what was found.
     pub fn check(&self) -> Result<(), Problem> {
-        let (path, seen, within) = {
+        let (path, seen, within, place) = {
             let s = self.state.lock().unwrap();
-            (s.path.clone(), s.seen, s.within.clone())
+            (s.path.clone(), s.seen, s.within.clone(), self.place.now())
         };
         if path.as_os_str().is_empty() && !self.needed {
             return Ok(());
@@ -184,31 +191,39 @@ impl Folder {
         let dirs: Vec<PathBuf> = if within.is_empty() { vec![path.clone()] } else { within.iter().map(|w| if w.is_empty() { path.clone() } else { path.join(w) }).collect() };
         // (Its folders are made as a call's would be.)
         let r = present(&path, !seen).and_then(|_| dirs.iter().try_for_each(|d| probe(d, true)));
-        let mut s = self.state.lock().unwrap();
-        if s.path != path {
-            return r;
-        }
-        s.checked = Some(Instant::now());
-        drop(s);
-        self.note(&r, false);
+        self.checked(&place, &r);
         r
     }
 
+    /// A check of `place` found `r`: said, if that's where it still is.
+    fn checked(&self, place: &Turn, r: &Result<(), Problem>) {
+        let mut s = self.state.lock().unwrap();
+        if place.is_newest() {
+            s.checked = Some(Instant::now());
+            self.note_in(&mut s, r, false);
+        }
+    }
+
     /// Checked on a thread of its own (a network share can hang), when it
-    /// hasn't been at this path; one check at a time.
+    /// hasn't been at this path; one check of a place at a time. (One of the place before may still
+    /// be going on, hung: this doesn't wait for it.)
     fn check_new(self: &Arc<Self>) {
-        {
+        let place = {
             let mut s = self.state.lock().unwrap();
             let due = (self.needed || !s.path.as_os_str().is_empty()) && s.checked.is_none();
             if !due || s.checking {
                 return;
             }
             s.checking = true;
-        }
+            self.place.now()
+        };
         let me = self.clone();
         let started = std::thread::Builder::new().name(format!("check-{}", self.name)).spawn(move || {
             let _ = me.check();
-            me.state.lock().unwrap().checking = false;
+            let mut s = me.state.lock().unwrap();
+            if place.is_newest() {
+                s.checking = false;
+            }
         });
         if started.is_err() {
             self.state.lock().unwrap().checking = false;
@@ -267,7 +282,10 @@ impl Folder {
     /// logged, the failures between counted (its row of [`Folders::report`],
     /// whence the computer's `unwritable` problem and its events).
     fn note(&self, r: &Result<(), Problem>, file: bool) {
-        let mut s = self.state.lock().unwrap();
+        self.note_in(&mut self.state.lock().unwrap(), r, file);
+    }
+
+    fn note_in(&self, s: &mut State, r: &Result<(), Problem>, file: bool) {
         s.seen |= r.is_ok();
         let path = s.path.display().to_string();
         match (r, s.failing.as_mut()) {
@@ -374,6 +392,37 @@ mod tests {
         assert_eq!(f.report()[0]["ok"], true);
         assert!(!f.recordings.set_path(&d), "the same path: nothing new");
         let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// The folder changed while the one before was still being checked (a network share can hang for
+    /// minutes): the new one is checked all the same, and so are other folders in it.
+    #[test]
+    fn a_folder_changed_during_a_check_is_checked() {
+        let root = dir("changed");
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("b/blocked"), b"in the way").unwrap();
+        let f = Folders::default();
+        let becomes = |ok: bool| {
+            let t0 = Instant::now();
+            while f.report()[0]["ok"] != ok && t0.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(f.report()[0]["ok"], ok, "{}", f.report());
+        };
+        f.recordings.set_path(&root.join("a"));
+        f.recordings.state.lock().unwrap().checking = true;
+        f.recordings.follow(&root.join("b"), vec![]);
+        becomes(true);
+        f.recordings.state.lock().unwrap().checking = true;
+        f.recordings.follow(&root.join("b"), vec!["blocked".into()]);
+        becomes(false);
+        // What a check of the place before finds, late, isn't said of this one.
+        let late = f.recordings.place.now();
+        f.recordings.follow(&root.join("b"), vec![]);
+        becomes(true);
+        f.recordings.checked(&late, &Err(Problem::new("Folder is gone", String::new(), None)));
+        assert_eq!(f.report()[0]["ok"], true);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A file where the folder should be: said (logged, the report), its writes
