@@ -107,9 +107,9 @@ pub(super) fn air_frame(n: Option<usize>, errs: u32, e0: u32, erased: bool, cryp
 
 impl VoiceTracker {
     /// `keys`: the system's, to decrypt the voice it has keys for.
-    pub fn new(rng: mbe::Rng, vocoder: mbe::Profile, keys: Option<Arc<Keyring>>) -> Self {
+    pub fn new(rng: mbe::Rng, sound: mbe::Sound, keys: Option<Arc<Keyring>>) -> Self {
         VoiceTracker {
-            dec: mbe::Decoder::new(rng, vocoder),
+            dec: mbe::Decoder::new(rng, sound),
             active: false,
             crypt: Crypt::new(Phase::One),
             keys,
@@ -528,7 +528,7 @@ mod tests {
     use super::super::voice::CipherId;
 
     fn tracker(keys: Option<Keyring>) -> VoiceTracker {
-        VoiceTracker::new(mbe::lcg(1), mbe::Profile::Enhanced, keys.map(Arc::new))
+        VoiceTracker::new(mbe::lcg(1), mbe::Sound::default(), keys.map(Arc::new))
     }
 
     fn imbe(ldu: usize, k: usize, u: [u32; 8], e0: u32, errs: u32) -> Imbe {

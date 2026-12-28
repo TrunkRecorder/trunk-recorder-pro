@@ -8,7 +8,7 @@ use super::calls::{Call, NotSaved};
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
-use super::frames::{Codec, FrameErrors};
+use super::frames::FrameErrors;
 use super::multisite::Held;
 use super::recorded::{Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
@@ -29,8 +29,8 @@ pub struct ConcludeInfo<'a> {
     pub epoch_ms_at_zero: f64,
     pub audio_seconds: f64,
     pub errors: &'a FrameErrors,
-    /// What synthesizes IMBE ([`super::EngineConfig::vocoder`]).
-    pub vocoder: mbe::Profile,
+    /// How its voice was played: its system's ([`super::SystemConfig::sound`]).
+    pub sound: mbe::Sound,
     /// Its in-band tones, and the patterns they made (as told live), placed in the saved audio.
     pub tones: &'a [ToneSeg],
     pub patterns: &'a [inband::pattern::Pattern],
@@ -330,13 +330,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         audio_type: if call.voice.analog() { "analog" } else if call.voice.tdma() { "digital tdma" } else { "digital" }.into(),
         system_type: info.system_type.name().to_string(),
         voice_mode: call.voice.mode().name().to_string(),
-        // (Only IMBE has a choice: AMBE+2 is always synthesized the one way.)
-        vocoder: match info.errors.codec() {
-            Some(Codec::Imbe) => info.vocoder.name(),
-            Some(Codec::Ambe) => mbe::Profile::Enhanced.name(),
-            Some(Codec::Acelp) | None => "",
-        }
-        .into(),
+        vocoder: info.errors.codec().and_then(|c| info.sound.of(c)).map_or("", mbe::Profile::name).into(),
         short_name: info.short_name.to_string(),
         system_id: info.system_id.0,
         site: info.site.to_string(),
@@ -511,7 +505,7 @@ mod tests {
             units: None,
             unit_tags: None,
             signals: &[],
-            vocoder: mbe::Profile::Fixed,
+            sound: mbe::Sound::default(),
             first_s: None,
             call_num: None,
             first_talker: None,
@@ -616,7 +610,7 @@ mod tests {
             epoch_ms_at_zero: 1_700_000_000_000.0,
             audio_seconds: 12.0,
             errors: &errors,
-            vocoder: mbe::Profile::Fixed,
+            sound: mbe::Sound::default(),
             tones: &[],
             patterns: &[],
             signals: &[],
@@ -660,7 +654,7 @@ mod tests {
             epoch_ms_at_zero: 0.0,
             audio_seconds: 1.0,
             errors: &errors,
-            vocoder: mbe::Profile::Fixed,
+            sound: mbe::Sound::default(),
             tones: &[],
             patterns: &[],
             signals: &[],
@@ -682,9 +676,10 @@ mod tests {
         call.nac = Some(0x293);
         let r = call_record(&call, &info).0;
         assert_eq!((r.system_type.as_str(), r.voice_mode.as_str(), r.nac.as_str()), ("p25", "p25", "293"));
-        // What made its audio: the setting's for IMBE, the one there is for AMBE+2.
+        // What made its audio: the setting's for its codec, for those that have a choice.
         assert_eq!(r.vocoder, "", "no voice frames");
-        for (codec, name) in [(Codec::Imbe, "fixed"), (Codec::Ambe, "enhanced"), (Codec::Acelp, "")] {
+        use trunk_recorder_plugin::Codec;
+        for (codec, name) in [(Codec::Imbe, "radio"), (Codec::Ambe, "enhanced"), (Codec::Acelp, "")] {
             let mut errors = FrameErrors::default();
             errors.add(&super::super::frames::VoiceFrame { codec, kind: trunk_recorder_plugin::FrameKind::Voice, errs: 0, e0: 0, erased: false, bits: vec![], tone: None, lost: None, air: None });
             assert_eq!(call_record(&call, &ConcludeInfo { errors: &errors, ..info }).0.vocoder, name);
@@ -794,8 +789,8 @@ pub struct SaveContext<'a> {
     pub unit_tags: Option<&'a UnitTags>,
     /// The system's signals: its calls' tone patterns are named by them.
     pub signals: &'a [Signal],
-    /// What synthesizes IMBE ([`ConcludeInfo::vocoder`]).
-    pub vocoder: mbe::Profile,
+    /// How its voice was played ([`ConcludeInfo::sound`]).
+    pub sound: mbe::Sound,
     /// When the first of its copies began (multi-site; None: its own start).
     pub first_s: Option<f64>,
     /// Its call's id, as the world knows it ([`ConcludeInfo::call_num`]).
@@ -849,7 +844,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
                 epoch_ms_at_zero: cx.epoch_ms_at_zero,
                 audio_seconds,
                 errors: &frames.errors,
-                vocoder: cx.vocoder,
+                sound: cx.sound,
                 tones: inband.segs(),
                 patterns: inband.patterns(),
                 signals: cx.signals,

@@ -482,7 +482,9 @@ pub struct VoiceSpec {
     pub t0: f64,
     /// Seeds the vocoders' noise (the frequency, as Trunk Recorder does).
     pub seed: u32,
-    pub vocoder: mbe::Profile,
+    /// How its decoded voice sounds.
+    #[serde(flatten)]
+    pub sound: mbe::Sound,
     /// The P25 receivers to run.
     pub bank: BankConfig,
     /// Analog: the squelch (carrier power that opens it); see
@@ -519,7 +521,8 @@ pub struct VoiceSpec {
 /// What a system's voice channels are decoded with, whichever channel it is: trunked or conventional.
 #[derive(Clone, Debug, Default)]
 pub struct Decoding {
-    pub vocoder: mbe::Profile,
+    /// How its voice sounds: its system's ([`super::engine::SystemConfig::sound`]).
+    pub sound: mbe::Sound,
     /// The P25 receivers to run.
     pub bank: BankConfig,
     /// Analog: bandwidth, de-emphasis, AM level, squelch timing.
@@ -583,7 +586,7 @@ impl VoiceSpec {
             t0,
             // (As Trunk Recorder does.)
             seed: freq_hz as u32,
-            vocoder: d.vocoder,
+            sound: d.sound,
             bank: d.bank,
             squelch,
             subaudible: false,
@@ -670,7 +673,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
     match spec.kind {
         VoiceKind::Fdma => Box::new(P25Fdma {
             bank: Bank::new(spec.rate, spec.bank),
-            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.vocoder, spec.keys.clone()).tapped(spec.taps).conventional(spec.conventional),
+            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.sound, spec.keys.clone()).tapped(spec.taps).conventional(spec.conventional),
             groups: Vec::new(),
             t0: spec.t0,
             rate: spec.rate,
@@ -679,13 +682,13 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             site_nac: None,
         }),
         VoiceKind::Tdma => {
-            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone());
+            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone()).sounding(spec.sound);
             tracker.soft = spec.bank.soft;
             tracker.taps = spec.taps;
             Box::new(P25Tdma { bank: Bank::phase2(spec.rate, spec.bank), tracker, groups: Vec::new(), tout: Vec::new(), t0: spec.t0, rate: spec.rate })
         }
-        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
-        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
+        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
+        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
         VoiceKind::Analog | VoiceKind::Am if spec.audio => Box::new(Analog {
             kind: spec.kind,
             demod: Demod::Audio(AudioGate::new(spec.analog.squelch)),
@@ -702,7 +705,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             carrier: false,
             ending: Ending::new(spec.rate),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
         VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
         VoiceKind::Tetra => Box::new(Tetra { voice: crate::tetra::voice::Voice::new(spec.rate, spec.t0, spec.acelp.clone()) }),
         VoiceKind::Auto => Auto::new(spec),
@@ -1446,7 +1449,7 @@ mod decoding_tests {
     fn a_calls_inband_spec_is_its_channels_decoding() {
         let sys = SystemConfig { tone_steady_db: 7.0, ..SystemConfig::conventional("feed") };
         let analog = AnalogTuning { deemph_tau_s: 530e-6, ..Default::default() };
-        let d = sys.decoding(mbe::Profile::Enhanced, BankConfig::default(), analog, CodecTables::default());
+        let d = sys.decoding(BankConfig::default(), analog, CodecTables::default());
         assert_eq!(d.inband(true, true), InBandSpec { units: Some(530e-6), subaudible: true, steady_db: 7.0 });
         assert_eq!(d.inband(false, false), InBandSpec { units: None, subaudible: false, steady_db: 7.0 });
     }

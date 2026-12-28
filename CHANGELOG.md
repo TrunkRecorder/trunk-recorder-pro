@@ -7,6 +7,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **A choice of how digital voice sounds, for each system** (#504): Setup → Recording → **Advanced** → **Digital voice**, and in a
+  system's own card. Before, there was one choice, for P25 Phase 1 and ProVoice, and none for a system of its own.
+  - **P25 Phase 1 and ProVoice** have one decoder (`vocoder`, Radio-like by default), **P25 Phase 2, DMR and NXDN** another
+    (`ambeVocoder`, Enhanced by default, which always played them).
+  - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
+  - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
 - **Listen: pick which sites to hear** (#524), for a system of several: **Sites** on the **Talkgroups** tab. With one
   picked, the feed plays only the calls that site heard, in their best copy, so sites can stay together under one system
   (each call saved once) and you still follow the one nearest you. The Calls tab's **Selected talkgroups only** is now
@@ -34,12 +40,29 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   gone from the Events page, **Lately** and the Radio system pages. **Clear** leaves out the events so far, except what's
   still going on; **Show cleared** brings them back. Both are kept in your browser and change nothing for anyone else.
 
+### Changed
+
+- **P25 Phase 1 and ProVoice calls sound different: Radio-like plays them now** (#504), what listeners picked over the Fixed-point
+  decoder, the default before. Every config saved until now says `"fixed"`, chosen or not, so those change to Radio-like too, once,
+  and the log says so. Enhanced or mbelib, if you chose it, stays.
+- The **Fixed-point** voice decoder is gone. **Standard** (`"vocoder": "standard"`) is the same method, repaired: choose it to stay
+  nearest to how calls sounded. A call's JSON says which decoder played it, so `fixed` isn't in new ones.
+- With the **Enhanced** decoder, a P25 Phase 1 frame right at the limit of too many bit errors is now refused, as it always was with the
+  default decoder, and voice lost to a fade is repeated for 3 frames, not 4, before it goes quiet. A call's `bad_frames` can be a few higher.
+- `tool voice` and `tool revoice` play P25 Phase 1 and ProVoice as the recorder does unless told otherwise: Radio-like, not Enhanced.
+
 ### Fixed
 
 - **P25: one corrupted band plan message no longer puts calls on wrong frequencies.** One that passed its checksum by
   chance was used until the site next sent its own, so grants named channels it doesn't have, and a shared system could
   take them to the directory (#515). A band plan unlike the one known is now used once the site sends it twice in a row.
   One corrupted grant can still name a wrong channel.
+- **The quiet between words is no longer turned into clicks** (#504), which made P25 dispatch consoles sound "pixelated": the Fixed-point
+  voice decoder's whole-number arithmetic left a few clicks among silence, there and under a quiet voice, where there should be a soft
+  hiss. Every decoder works in full precision now.
+- **P25 Phase 2, DMR and NXDN: the bits that shape the low part of the voice are read in the order radios send them.** They were read in
+  the order the standard prints, which real NXDN and Phase 2 transmissions don't follow.
+- **P25 Phase 1 voices follow the radios' own rule for the deepest part of the voice**, where it isn't the one the standard prints.
 - **"Gain may be low" no longer said of a radio that's working** (#509). It was left unsaid for a day after a call, but only
   a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
   calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it

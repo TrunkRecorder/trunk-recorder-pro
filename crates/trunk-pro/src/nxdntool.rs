@@ -157,7 +157,7 @@ pub fn run(a: &Args) {
     }
     let mut rx = C4fm::with_options(rate, opts);
     let mut framer = Framer::new();
-    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced);
+    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), a.sound());
     let mut audio_out = AudioOut::open(a, "audio");
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());

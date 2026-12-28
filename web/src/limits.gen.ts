@@ -10,6 +10,7 @@ export const LIMITS = {
   "Recording.digitalLevelDb": [-20, 20],
   "Recording.analogLevelDb": [-20, 20],
   "Recording.toneSteadyDb": [6, 20],
+  "Recording.quietDb": [0, 40],
   "Recording.prerollS": [0, 3],
   "Recording.maxRecorders": [1, 256],
   "Recording.m4a.bitrateKbps": [8, 320],

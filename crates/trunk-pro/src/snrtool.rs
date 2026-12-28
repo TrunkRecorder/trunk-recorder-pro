@@ -506,7 +506,8 @@ pub fn separation(a: &Args) {
 /// soft- and hard-decision error counts. Bits: per codeword the clean run
 /// decoded with ET = 0, frames repeated, wrong frames played (any of u0..u6 /
 /// u0 itself) and right frames repeated. Audio: the frames through the
-/// fixed-point vocoder under each rule, the mean log-spectral distance
+/// radio-like synthesis under each rule (its noise is a sample's own, whatever the frames say, so two runs
+/// differ only where their frames do), the mean log-spectral distance
 /// (125–3800 Hz) of each 20 ms frame to the clean run's audio of it, over
 /// voiced frames, and over the frames where some rule repeats and another
 /// doesn't. ER follows TIA eq. 96; a 0.5 s gap starts a new call.
@@ -515,11 +516,11 @@ fn repeat_rules(clean: &Count, snrs: &[f64], seeds: &[u64], run: impl Fn(&[Compl
     type Cw = (f64, [u32; 8], u32, u32);
     let r = |e0, et, both| Repeat { e0, et, both };
     // The rule in use first, then the alternatives it was chosen over.
-    let soft_rules = [("E0>=4 & ET>=16+40ER", r(4, 16.0, true)), ("E0>=4 | ET>=16+40ER", r(4, 16.0, false)), ("E0>=2 & ET>=10+40ER (TIA)", r(2, 10.0, true)), ("never", r(99, 999.0, true))];
+    let soft_rules = [("E0>=4 & ET>=16+40ER", r(4, 16.0, true)), ("E0>=3 & ET>=16+40ER", r(3, 16.0, true)), ("E0>=4 | ET>=16+40ER", r(4, 16.0, false)), ("E0>=2 & ET>=10+40ER (TIA)", r(2, 10.0, true)), ("never", r(99, 999.0, true))];
     let hard_rules = [("E0>=2 & ET>=10+40ER (TIA)", r(2, 10.0, true)), ("E0>=3 | ET>=10+40ER", r(3, 10.0, false)), ("E0>=2 | ET>=10+40ER (op25)", r(2, 10.0, false)), ("never", r(99, 999.0, true))];
-    // A stream through the fixed-point vocoder: audio and whether each frame was repeated.
+    // A stream through the vocoder: audio and whether each frame was repeated.
     let vocode = |cws: &[Cw], rule: Repeat| -> Vec<([f32; 160], bool)> {
-        let mut d = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Fixed);
+        let mut d = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Radio);
         d.set_repeat(rule);
         let mut last = f64::NEG_INFINITY;
         cws.iter()

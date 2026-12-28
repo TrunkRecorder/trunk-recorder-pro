@@ -103,7 +103,7 @@ import { IconWindow, InterfaceSetupPanel } from "./Interfaces.tsx";
 import { SignalTaps } from "./Taps.tsx";
 import { SystemSignals } from "./Signals.tsx";
 import { IconDongle, IconDatabase, IconFolder, IconLock, IconPuzzle, IconTower } from "./Onboarding.tsx";
-import type { AirspyGainMode, Channel, Config, Conventional, Demod, FccLicenses, FoundRadio, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, SampleFormat, Site, SiteIdentity, SoapyServer, SoapyState, Source, Stereo, StorageSettings, StoreSetting, System, WireFormat } from "./protocol.ts";
+import type { AirspyGainMode, Channel, CodecName, Config, Conventional, Demod, FccLicenses, FoundRadio, HeardCode, LockableKeys, LogSettings, Recording, RecordingOverride, RecordingRules, SampleFormat, Site, SiteIdentity, SoapyServer, SoapyState, Source, Stereo, StorageSettings, StoreSetting, System, VocoderName, WireFormat } from "./protocol.ts";
 import { DEFAULT_FORMAT, FilenameEditor } from "./FilenameEditor.tsx";
 import { GuardBand } from "./Rolloff.tsx";
 import { FoundPanel } from "./Found.tsx";
@@ -3471,6 +3471,7 @@ export function SystemCard(props: { c: Config; i: number }) {
           foldKey={`rec:${sysKey(sys, i, c.systems)}`}
           name={sys.shortName}
           sites={sys.sites.length}
+          codecs={SYSTEM_KINDS[sys.type].codecs}
           value={sys.recording}
           onChange={(fn) =>
             edit((x) => {
@@ -3583,8 +3584,19 @@ type Rule =
       /** A change suggested for a system of `sites` sites with these settings, if any. */
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
-  | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string; service?: boolean }
+  | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string; service?: boolean; codecs?: readonly CodecName[] }
+  | { key: "vocoder" | "ambeVocoder"; kind: "choice"; label: string; options: typeof VOCODERS; codecs: readonly CodecName[] }
   | { key: "filenameFormat"; kind: "text"; label: string };
+
+/** The group shown under Advanced on the Recording tab, and on its own in a system's card. */
+const DIGITAL_VOICE = "Digital voice";
+
+const VOCODERS: { value: VocoderName; label: string; hint: string }[] = [
+  { value: "standard", label: "Standard", hint: "As the P25 standard plays it" },
+  { value: "radio", label: "Radio-like", hint: "Shaped after the radios' own" },
+  { value: "enhanced", label: "Enhanced", hint: "Trunk Recorder's; brighter" },
+  { value: "mbelib", label: "mbelib", hint: "As DSD plays it" },
+];
 
 const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
   {
@@ -3630,6 +3642,16 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
     ],
   },
   {
+    // Matters of taste, and of the radios on a system: which is why each system can have its own.
+    title: DIGITAL_VOICE,
+    hint: "The decoder that plays it",
+    rules: [
+      { key: "vocoder", kind: "choice", label: "P25 Phase 1, ProVoice", options: VOCODERS, codecs: ["imbe"] },
+      { key: "ambeVocoder", kind: "choice", label: "P25 Phase 2, DMR, NXDN", options: VOCODERS, codecs: ["ambe"] },
+      { key: "quietDb", kind: "num", label: "Quieter pauses, dB", hint: "Background between words; radios do 12", zero: "as sent", codecs: ["imbe", "ambe"] },
+    ],
+  },
+  {
     title: "Files",
     rules: [{ key: "filenameFormat", kind: "text", label: "Folders and file names" }],
   },
@@ -3663,22 +3685,29 @@ const RULE_GROUPS: { title: string; hint?: string; rules: Rule[] }[] = [
   },
 ];
 
-const ruleShown = (r: Rule) => !(r.kind !== "text" && r.service && !can("service"));
+/** Whether `r` does anything for voice in `codecs` (none given: any). */
+const speaks = (r: Rule, codecs?: readonly CodecName[]) => !codecs || !("codecs" in r) || !!r.codecs?.some((x) => codecs.includes(x));
+
+const ruleShown = (r: Rule) => !((r.kind === "bool" || r.kind === "num") && r.service && !can("service"));
+
+/** The option `v` is; the first for one that isn't listed. */
+const choiceOf = (r: Rule & { kind: "choice" }, v: unknown) => r.options.find((o) => o.value === v) ?? r.options[0];
 
 function ruleValue(r: Rule, v: Recording[keyof Recording] | undefined): string {
   if (r.kind === "bool") return v ? "on" : "off";
   if (r.kind === "text") return (v as string) || "the usual layout";
+  if (r.kind === "choice") return choiceOf(r, v).label;
   return v === 0 && r.zero ? r.zero : String(v);
 }
 
-/** The call rules for the whole recorder (the Recording tab). */
-function CallRules(props: { c: Config }) {
+/** Call rules for the whole recorder (the Recording tab): those of `groups`. */
+function CallRules(props: { c: Config; groups: typeof RULE_GROUPS }) {
   const r = props.c.recording;
   const m4a = useM4aPlugins().map((p) => p.manifest!.name);
   const set = <K extends keyof RecordingRules>(k: K, v: RecordingRules[K]) => updateConfig((x) => void ((x.recording as RecordingRules)[k] = v));
   return (
     <section className="set-card">
-      {RULE_GROUPS.filter((g) => g.rules.some(ruleShown)).map((g) => (
+      {props.groups.filter((g) => g.rules.some(ruleShown)).map((g) => (
         <Group key={g.title} title={g.title} hint={g.hint}>
           {g.rules.filter(ruleShown).map((rule) =>
             rule.kind === "bool" ? (
@@ -3699,6 +3728,16 @@ function CallRules(props: { c: Config }) {
                   placeholder={rule.zero ? `0 = ${rule.zero}` : undefined}
                   onChange={(v) => set(rule.key, within(`Recording.${rule.key}`, v ?? 0))}
                 />
+              </Field>
+            ) : rule.kind === "choice" ? (
+              <Field key={rule.key} label={rule.label} hint={choiceOf(rule, r[rule.key]).hint}>
+                <select value={choiceOf(rule, r[rule.key]).value} onChange={(e) => set(rule.key, e.target.value as VocoderName)}>
+                  {rule.options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
               </Field>
             ) : (
               <FilenameEditor
@@ -3723,22 +3762,28 @@ function CallRules(props: { c: Config }) {
   );
 }
 
-/** The Recording tab's groups a system's own rules are in, by its card's two overrides. */
+/** The Recording tab's groups a system's own rules are in, by its card's overrides: those named, and the rest. */
 const ARCHIVE_GROUPS = ["Files", "Archive"];
-
-/** `sites`: a trunked system's (its rules' suggestions); none for the conventional channels. */
-type OverrideProps = { c: Config; value: RecordingOverride | undefined; onChange: (fn: (o: RecordingOverride) => void) => void; sites?: number; foldKey: string; name: string };
+const groupsIn = (titles: string[]) => RULE_GROUPS.filter((g) => titles.includes(g.title));
+const CALL_GROUPS = RULE_GROUPS.filter((g) => ![DIGITAL_VOICE, ...ARCHIVE_GROUPS].includes(g.title));
 
 /**
- * A system's own call rules (or the conventional channels'), in two: what's
- * recorded and kept (Recording), and where its files go and which stay
- * (Archive). Each setting left at Default follows the Recording tab.
+ * `sites`: a trunked system's (its rules' suggestions); none for the conventional channels. `codecs`: those its
+ * digital voice comes in, whose rules are shown; none given (conventional channels are of any kind): every one's.
+ */
+type OverrideProps = { c: Config; value: RecordingOverride | undefined; onChange: (fn: (o: RecordingOverride) => void) => void; sites?: number; codecs?: readonly CodecName[]; foldKey: string; name: string };
+
+/**
+ * A system's own call rules (or the conventional channels'), in three: what's
+ * recorded and kept (Recording), how its decoded voice sounds (Digital voice),
+ * and where its files go and which stay (Archive). Each setting left at Default follows the Recording tab.
  */
 function RecordingOverrides(props: OverrideProps) {
   return (
     <>
-      <RecordingOverridePanel {...props} title="Recording" anchor={`need-callrules-${props.name}`} groups={RULE_GROUPS.filter((g) => !ARCHIVE_GROUPS.includes(g.title))} />
-      <RecordingOverridePanel {...props} title="Archive" groups={RULE_GROUPS.filter((g) => ARCHIVE_GROUPS.includes(g.title))} />
+      <RecordingOverridePanel {...props} title="Recording" anchor={`need-callrules-${props.name}`} groups={CALL_GROUPS} />
+      <RecordingOverridePanel {...props} title={DIGITAL_VOICE} groups={groupsIn([DIGITAL_VOICE])} />
+      <RecordingOverridePanel {...props} title="Archive" groups={groupsIn(ARCHIVE_GROUPS)} />
     </>
   );
 }
@@ -3752,7 +3797,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
       if (v === undefined) delete o[k];
       else (o as Record<string, unknown>)[k] = v;
     });
-  const rules = props.groups.flatMap((g) => g.rules).filter(ruleShown);
+  const rules = props.groups.flatMap((g) => g.rules).filter((r) => ruleShown(r) && speaks(r, props.codecs));
   const m4a = useM4aPlugins().map((p) => p.manifest!.name);
   const mine = rules.filter((r) => own[r.key] !== undefined);
   // The settings this system ends up with (its own, else the Recording tab's).
@@ -3761,6 +3806,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
   const suggestions = rules.filter(suggested).length;
   // Where a rule left alone is from, and the way there.
   const fromRecording = { from: "Recording", onShow: () => setSetupTab("recording") };
+  if (!rules.length) return null;
   return (
     <Fold
       kind="quiet"
@@ -3799,7 +3845,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
               />
             );
           return (
-            <Field key={rule.key} label={rule.label} origin={origin} hint={suggested(rule) || (rule.kind === "bool" && rule.inactive?.(effective)) || (rule.kind === "bool" && rule.note?.(m4a)) || undefined}>
+            <Field key={rule.key} label={rule.label} origin={origin} hint={suggested(rule) || (rule.kind === "bool" && rule.inactive?.(effective)) || (rule.kind === "bool" && rule.note?.(m4a)) || (rule.kind === "choice" && choiceOf(rule, effective[rule.key]).hint) || undefined}>
               {rule.kind === "bool" ? (
                 <select
                   disabled={!!rule.inactive?.(effective)}
@@ -3809,6 +3855,15 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
                   <option value="">As Recording ({ruleValue(rule, base[rule.key])})</option>
                   <option value="on">On</option>
                   <option value="off">Off</option>
+                </select>
+              ) : rule.kind === "choice" ? (
+                <select value={own[rule.key] ?? ""} onChange={(e) => set(rule.key, e.target.value || undefined)}>
+                  <option value="">As Recording ({ruleValue(rule, base[rule.key])})</option>
+                  {rule.options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
                 </select>
               ) : (
                 <LimitSlider
@@ -4286,13 +4341,6 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
               <Field label="Pre-roll, s" hint="Audio before each grant">
                 <LimitSlider at="Recording.prerollS" label="Pre-roll, s" value={c.recording.prerollS} onChange={(v) => updateConfig((x) => void (x.recording.prerollS = within("Recording.prerollS", v || 0)))} />
               </Field>
-              <Field label="P25 voice decoder">
-                <select value={c.recording.vocoder ?? "fixed"} onChange={(e) => updateConfig((x) => void (x.recording.vocoder = e.target.value as "fixed" | "enhanced" | "mbelib"))}>
-                  <option value="fixed">Fixed-point (most natural)</option>
-                  <option value="enhanced">Enhanced</option>
-                  <option value="mbelib">mbelib</option>
-                </select>
-              </Field>
               <Toggle
                 label="One copy per multi-site call"
                 hint="The cleanest, or the Preferred Site's"
@@ -4338,14 +4386,19 @@ function TabPage(props: { c: Config; tab: SetupTab; quiet?: boolean }) {
       )}
       {tab === "recording" && (
         <Section title="Call rules" hint="Defaults; each system can override">
-          <CallRules c={c} />
+          <CallRules c={c} groups={[...CALL_GROUPS, ...groupsIn(ARCHIVE_GROUPS)]} />
         </Section>
       )}
-      {tab === "recording" && can("service") && (
+      {tab === "recording" && (
         <Section title="Advanced">
-          <M4aSettings />
-          <SignalTaps />
-          <LogPanel c={c} />
+          <CallRules c={c} groups={groupsIn([DIGITAL_VOICE])} />
+          {can("service") && (
+            <>
+              <M4aSettings />
+              <SignalTaps />
+              <LogPanel c={c} />
+            </>
+          )}
         </Section>
       )}
 
