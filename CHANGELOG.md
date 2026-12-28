@@ -28,6 +28,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
+  correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
+  **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once
+  what it needed was filled in, and a copy's when it was turned off; and renaming a conventional system could fold its
+  **FCC licenses**. Nothing entered was lost.
 - **Setup shows Conversations on conventional systems** (#519), under **Call rules** → **Recording**. They always followed
   it, analog channels too, but Setup hid it there: turned off on the Recording tab, it split their calls at each drop of
   the carrier with nothing to say why. With it on, a page's tones and the voice after them stay in one call when the gap

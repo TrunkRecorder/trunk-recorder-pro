@@ -3,7 +3,7 @@
 // related settings, each named on the left with what it is for.
 // The rules for using them: docs/developer/ui-style.md.
 
-import { useId, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useId, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 
 /** A part of a setup tab: a heading, what it is for, its actions, then its cards. */
 export function Section(props: { title: string; hint?: ReactNode; actions?: ReactNode; children: ReactNode; id?: string }) {
@@ -41,9 +41,8 @@ export function Group(props: {
   full?: boolean;
   fold?: { key: string; open: boolean; summary?: ReactNode };
 }) {
-  const o = useOpened();
   const body = useId();
-  const open = props.fold ? (o[props.fold.key] ?? props.fold.open) : true;
+  const open = useOpen(props.fold?.key ?? "", props.fold?.open ?? true);
   return (
     <div className={`set-group${props.full ? " full" : ""}${open ? "" : " folded"}`} data-card={props.fold?.key} data-collapsed={props.fold && !open ? "true" : undefined}>
       <div className="set-group-head">
@@ -118,6 +117,19 @@ function useOpened(): Record<string, boolean> {
   );
 }
 
+/**
+ * Whether the card, group or fold `key` is open: as it was last put, else `byDefault`. The default may turn on what's
+ * in it (a value set, something still needed), so it opens one but never closes it: clearing a field doesn't fold
+ * away what's being edited (#510).
+ */
+function useOpen(key: string, byDefault: boolean): boolean {
+  const o = useOpened();
+  const was = useRef({ key, open: false });
+  const open = o[key] ?? (byDefault || (was.current.key === key && was.current.open));
+  was.current = { key, open };
+  return open;
+}
+
 /** Open or close one card. */
 export function setCardOpen(key: string, open: boolean): void {
   saveOpened({ ...opened, [key]: open });
@@ -174,8 +186,7 @@ export function Card(props: {
   /** Above the groups, open or not (what an import left to do here). */
   note?: ReactNode;
 }) {
-  const o = useOpened();
-  const open = o[props.cardKey] ?? openByDefault(props.n);
+  const open = useOpen(props.cardKey, openByDefault(props.n));
   const body = useId();
   return (
     <section
@@ -208,12 +219,11 @@ export function Card(props: {
  * ("row": rows under one another, a rule between), or what few change
  * ("quiet": an inset, folded at first). `head`: what it is and how it stands,
  * the toggle; `actions`: its switch and buttons, beside it. Open state is
- * remembered by `foldKey`, as a card's is; `open` is how it starts. Its body
+ * remembered by `foldKey`, as a card's is; `open` opens it by itself (useOpen). Its body
  * stays rendered while folded, so `showTodo()` finds a field in it.
  */
 export function Fold(props: { foldKey: string; kind: "panel" | "row" | "quiet"; open?: boolean; head: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; id?: string }) {
-  const o = useOpened();
-  const open = o[props.foldKey] ?? !!props.open;
+  const open = useOpen(props.foldKey, !!props.open);
   const body = useId();
   return (
     <div className={`fold fold-${props.kind}${open ? "" : " collapsed"}${props.className ? ` ${props.className}` : ""}`} id={props.id} data-card={props.foldKey} data-collapsed={open ? undefined : "true"}>

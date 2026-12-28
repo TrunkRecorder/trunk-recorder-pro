@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
-import { cardOf, takeOut, signalKey } from "./cards.ts";
+import { putFor, signalKey, takeOut } from "./cards.ts";
 import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
@@ -287,7 +287,7 @@ export function SystemSignals(props: { system: SystemRef }) {
                     ? [
                         <tr key={`${key}+`} className="rule-edit">
                           <td colSpan={5}>
-                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => all.map((o) => (cardOf(o) === key ? x : o)))} />
+                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => (putFor(all, key, x), all))} />
                           </td>
                         </tr>,
                       ]
