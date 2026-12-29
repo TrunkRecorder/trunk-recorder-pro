@@ -8,6 +8,25 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - Dashboard: **Channels now**, **Channels on this source**, **Active calls** and **Lost calls** scroll
   in fixed spaces so the graphs below stay put as calls start and end, including during live listening.
 
+## [0.9.1] — 2026-12-28
+
+**If 0.9.0 didn't start because of a system's own `"vocoder": "fixed"`, this version reads that config again.** It also
+fixes work that overlapped: plugins restarted twice in a row, and the recordings folder changed while the old one was
+still being checked.
+
+### Fixed
+
+- **A config where a system's own voice decoder is `fixed` is read again** (#530): 0.9.0 refused it and didn't start. It
+  takes a config edited by hand, as 0.8.6 and before had no such setting for a system. The system now follows Setup → Recording's
+  decoder, and the log says so.
+- **macOS: changing the recordings folder during the Spotlight check** (#531) no longer leaves
+  `trunk-pro-spotlight-check-….txt` in the old folder, or has the Platform page say the wrong thing about the new one.
+- **Plugins restarted twice in a row** (two edits in Setup, or one turned off and on again) no longer run beside the ones
+  still stopping, which use the same data folder, and calls that came in between still reach them.
+- **Changing the recordings folder while the old one is still being checked**, as when a network share hangs, now checks the
+  new one too. Before, a folder that can't take calls wasn't reported until a call failed to save.
+- **Two saves of one file at the same moment** no longer make one of them fail.
+
 ## [0.9.0] — 2026-12-28
 
 **P25 Phase 1 and ProVoice calls sound different after updating:** a new decoder, Radio-like, plays them, unless you had

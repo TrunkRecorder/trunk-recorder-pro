@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-app"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -3864,7 +3864,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "aes",
  "des",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-pro"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3941,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-pro-launcher"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "windows-sys 0.61.2",
  "winresource",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "trunk-web"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "js-sys",
  "rtlsdr-nusb",

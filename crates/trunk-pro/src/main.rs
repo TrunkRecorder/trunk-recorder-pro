@@ -128,6 +128,7 @@ mod radioreference;
 mod logging;
 mod mdns;
 mod monitor;
+mod newest;
 mod nxdntool;
 mod opus_live;
 mod p25synth;
@@ -1251,6 +1252,7 @@ fn serve(a: &Args) {
         tls: tls.map(std::sync::OnceLock::from).unwrap_or_default(),
         advertiser: Default::default(),
         radioreference,
+        radios_asked: Default::default(),
         tetra_codec: paths::tetra_codec(a),
     });
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());

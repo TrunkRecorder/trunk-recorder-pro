@@ -249,6 +249,8 @@ pub struct Ctx {
     pub products: crate::products::Products,
     /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
     pub radioreference: crate::radioreference::Updates,
+    /// The lists of radios asked for as the config's radios on the network change ([`crate::server::apply_config`]).
+    pub radios_asked: crate::newest::Newest,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }
@@ -2809,6 +2811,53 @@ mod audio_tests {
             assert!(files[1].get("frames").is_none() && !dir.join("ohmarcs/2026/12/25/2-1.frames.jsonl").exists(), "analog");
             ctx.plugins.stop(Duration::from_secs(1));
         }
+    }
+
+    /// Plugins restarted again before the restart under way is done (two edits in Setup, or one turned
+    /// off and on): never two processes of one at once, as they share its data folder, and what was
+    /// queued for one that hadn't started yet still reaches it.
+    #[cfg(unix)]
+    #[test]
+    fn plugins_restarted_twice_never_overlap_nor_lose_events() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::db::TestDir::new("restarted-twice");
+        let ctx = test_ctx(&dir);
+        let (exe, did) = (dir.join("slow"), dir.join("did"));
+        let manifest = r#"{"id":"slow","name":"Slow","version":"1.0.0","api":2,"subscribe":["log"]}"#;
+        // (It takes a while to stop, as one finishing an upload does.)
+        fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\necho start >> '{0}'\necho '{{\"type\":\"ready\"}}'\ngrep --line-buffered -o 'restart-test: [a-z]*' >> '{0}'\nsleep 1\necho end >> '{0}'\n", did.display())).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut on = ctx.config.lock().unwrap().clone();
+        on.plugins = serde_json::from_value(serde_json::json!({ "slow": { "path": exe, "copies": [{ "id": 1, "enabled": true }] } })).unwrap();
+        let mut off = on.clone();
+        off.plugins.get_mut("slow").unwrap().copies[0].enabled = false;
+        let lines = || fs::read_to_string(&did).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>();
+        let until = |what: &str, n: usize| {
+            let t0 = Instant::now();
+            while lines().iter().filter(|l| *l == what).count() < n && t0.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let say = |what: &str| crate::logging::text(trunk_app::log::Level::Warning, "info", &format!("restart-test: {what}"));
+        ctx.plugins.start(&on, plugin_calls(&ctx), plugin_saves(&ctx), plugin_products(&ctx));
+        until("start", 1);
+        ctx.plugins.reload(&on);
+        say("between");
+        ctx.plugins.reload(&on);
+        say("after");
+        until("restart-test: after", 1);
+        // Off, and on again while it's still stopping.
+        ctx.plugins.reload(&off);
+        ctx.plugins.reload(&on);
+        say("again");
+        until("restart-test: again", 1);
+        ctx.plugins.stop(Duration::from_secs(5));
+        let did = lines();
+        let runs: Vec<&str> = did.iter().map(String::as_str).filter(|l| ["start", "end"].contains(l)).collect();
+        assert!(runs.chunks(2).all(|r| r == ["start", "end"]), "one at a time: {did:?}");
+        let said: Vec<&str> = did.iter().filter_map(|l| l.strip_prefix("restart-test: ")).collect();
+        // (One said as they're swapped may reach both.)
+        assert!(["between", "after", "again"].iter().all(|w| said.contains(w)), "{did:?}");
     }
 
     /// An .m4a is made from the call's cleaned audio, if it has some, else from its WAV; the WAV is as

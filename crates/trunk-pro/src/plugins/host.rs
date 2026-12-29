@@ -180,6 +180,8 @@ struct Plugin {
     /// What it starts with (changed by new settings it took live).
     hello: Mutex<Hello>,
     tx: Mutex<Option<SyncSender<Arc<str>>>>,
+    /// Something was queued for it.
+    given: AtomicBool,
     child: Mutex<Option<Child>>,
     /// Given to it once its queue has emptied.
     owed: Arc<Mutex<Owed>>,
@@ -423,6 +425,7 @@ impl PluginHost {
                 scope: RwLock::new(Scope::default()),
                 renew: Default::default(),
                 renewing: Default::default(),
+                given: AtomicBool::new(false),
                 withheld_said: AtomicBool::new(false),
                 audio_held_said: AtomicBool::new(false),
             };
@@ -696,7 +699,8 @@ impl PluginHost {
 
     /// Tell every plugin to stop, and give each `grace` to
     /// exit from when it has read `shutdown` (behind what was queued, for up
-    /// to `DRAIN_MAX`).
+    /// to `DRAIN_MAX`). One still waiting to start (for those it replaces to exit) is
+    /// started for what was queued for it, if anything was; so this waits for those too.
     pub fn shutdown(&mut self, grace: Duration) {
         if std::mem::replace(&mut self.done, true) {
             return;
@@ -713,6 +717,9 @@ impl PluginHost {
             if let Some(tx) = p.tx.lock().unwrap().take() {
                 let _ = tx.try_send(bye.clone());
             }
+        }
+        while !sh.go.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
         }
         let asked = Instant::now();
         let mut killed = vec![false; sh.plugins.len()];
@@ -1050,6 +1057,7 @@ impl Shared {
         let Some(tx) = p.tx.lock().unwrap().clone() else {
             return Offer::Gone;
         };
+        p.given.store(true, Ordering::Relaxed);
         match tx.try_send(l.clone()) {
             Ok(()) => Offer::Sent,
             Err(TrySendError::Full(_)) => Offer::Full,
@@ -1080,12 +1088,12 @@ impl Outlet for Shared {
 /// Keep plugin `i` running until the host stops, feeding it from `rx`.
 fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
     let p = &sh.plugins[i];
-    while !sh.go.load(Ordering::Relaxed) {
-        if sh.stopping.load(Ordering::Relaxed) {
-            // Replaced again before it started.
-            return;
-        }
+    while !sh.go.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    // Replaced again before it started: only what was queued for it meanwhile is left to give it.
+    if sh.stopping.load(Ordering::Relaxed) && p.tx.lock().unwrap().is_none() && !p.given.load(Ordering::Relaxed) && p.owed.lock().unwrap().0.is_empty() {
+        return;
     }
     let mut retry = Backoff::doubling(Duration::from_secs(1), Duration::from_secs(60));
     loop {
@@ -1355,6 +1363,7 @@ mod tests {
             scope: RwLock::new(Scope { share_decrypted, ..Default::default() }),
             renew: Default::default(),
             renewing: Default::default(),
+            given: AtomicBool::new(false),
             withheld_said: AtomicBool::new(false),
             audio_held_said: AtomicBool::new(false),
         };
