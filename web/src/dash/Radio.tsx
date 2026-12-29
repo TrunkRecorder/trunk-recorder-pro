@@ -22,7 +22,7 @@ import { CallQuality } from "./CallQuality.tsx";
 import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
-import { TableWrap } from "../scrollRow.tsx";
+import { LiveTable, TableWrap } from "../scrollRow.tsx";
 import { sortRows, useSortedRows, type SortColumns } from "../sortTable.tsx";
 
 type Hours = "24" | "168";
@@ -196,10 +196,13 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
 /** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
 function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
   const rows = s.dropped.filter((d) => d.system === sys.name);
-  if (rows.length === 0) return null;
   return (
     <Card title={<>Lost calls <span className="count">{rows.length}</span></>}>
-      <TableWrap className="tall">
+      <LiveTable
+        compact
+        empty={rows.length ? undefined : "No lost calls."}
+        note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
+      >
         <table className="calls">
           <thead>
             <tr>
@@ -223,8 +226,7 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
             ))}
           </tbody>
         </table>
-      </TableWrap>
-      {rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
+      </LiveTable>
     </Card>
   );
 }

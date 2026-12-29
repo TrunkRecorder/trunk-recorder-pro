@@ -7,7 +7,7 @@ import { Clip, levelOf } from "../charts.tsx";
 import { num, signed } from "../fmt.ts";
 import { modeInfo } from "../modes.ts";
 import type { ChannelSnapshot } from "../protocol.ts";
-import { TableWrap } from "../scrollRow.tsx";
+import { LiveTable } from "../scrollRow.tsx";
 import { dashSystems, ZONES } from "./data.ts";
 
 /** What a channel is: its kind; a conventional one, its mode and names. */
@@ -28,14 +28,14 @@ export function SitesCell({ sites }: { sites: string[] }) {
 
 /** `channels`, those `of` a source (each with its system, power and floor) or of a system (its calls and squelch);
  *  each one's site where a system among them has several. */
-export function ChannelTable({ s, channels, of }: { s: AppState; channels: ChannelSnapshot[]; of: "source" | "system" }) {
+export function ChannelTable({ s, channels, of, children }: { s: AppState; channels: ChannelSnapshot[]; of: "source" | "system"; children?: React.ReactNode }) {
   const several = new Set(dashSystems(s).filter((x) => x.sites.length > 1).map((x) => x.name));
   const sited = channels.some((c) => several.has(c.system));
   const source = of === "source";
   // (Conventional channels: the open threshold each uses now, learned or set.)
   const squelch = !source && channels.some((c) => c.squelchDb !== undefined);
   return (
-    <TableWrap>
+    <LiveTable empty={channels.length ? undefined : "No channels right now."} note={children}>
       <table className="calls">
         <thead>
           <tr>
@@ -82,6 +82,6 @@ export function ChannelTable({ s, channels, of }: { s: AppState; channels: Chann
           ))}
         </tbody>
       </table>
-    </TableWrap>
+    </LiveTable>
   );
 }

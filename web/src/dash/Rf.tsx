@@ -516,16 +516,15 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
         {d ? <ChannelPlot profile={d.profile} channels={d.channels} src={src} color={color} /> : <div className="chart-empty">Measuring…</div>}
         <Hint>Bars: noise floor · Stems: channels (10+ dB above: clean)</Hint>
       </Card>
-      {d && d.channels.length > 0 && (
-        <Card title="Channels on this source">
-          <ChannelTable s={s} channels={d.channels} of="source" />
+      <Card title="Channels on this source">
+        <ChannelTable s={s} channels={d?.channels ?? []} of="source">
           {meanOffset !== null && Math.abs(meanOffset * 1e6) > THRESHOLDS.ppmOff && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune
             </p>
           )}
-        </Card>
-      )}
+        </ChannelTable>
+      </Card>
       <div className="row">
         <h2 className="section-title">Over time</h2>
         <span className="spacer" />

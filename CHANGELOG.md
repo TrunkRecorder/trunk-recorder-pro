@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- Dashboard: **Channels now**, **Channels on this source**, **Active calls** and **Lost calls** scroll
+  in fixed spaces so the graphs below stay put as calls start and end, including during live listening.
+
 ## [0.9.0] — 2026-12-28
 
 **P25 Phase 1 and ProVoice calls sound different after updating:** a new decoder, Radio-like, plays them, unless you had

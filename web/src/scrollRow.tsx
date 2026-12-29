@@ -85,3 +85,13 @@ export function TableWrap(props: { className?: string; outerClassName?: string; 
     </div>
   );
 }
+
+/** Keep the next chart in place even when the last row goes away or a note appears. */
+export function LiveTable({ children, empty, note, compact }: { children: ReactNode; empty?: string; note?: ReactNode; compact?: boolean }) {
+  return (
+    <div className={compact ? "live-table compact" : "live-table"}>
+      <TableWrap>{empty ? <p className="empty">{empty}</p> : children}</TableWrap>
+      {note}
+    </div>
+  );
+}
