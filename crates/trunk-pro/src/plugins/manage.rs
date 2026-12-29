@@ -471,6 +471,9 @@ pub struct Plugins {
     pub hold: Arc<Hold>,
     /// What the running recording's plugins were started with, to restart them.
     env: Mutex<Option<StartEnv>>,
+    /// Set once the plugins last started may run: those before them have exited. Locked while they're
+    /// swapped, so each waits for the ones just before it.
+    go: Mutex<Arc<AtomicBool>>,
     runtime: Arc<Mutex<Runtimes>>,
     /// Manifests by executable (and its modification time): `--describe` runs once per build.
     manifests: Mutex<HashMap<PathBuf, Described>>,
@@ -490,6 +493,7 @@ impl Plugins {
             hold: Hold::new(archive.clone()),
             archive,
             env: Mutex::new(None),
+            go: Mutex::new(Arc::new(AtomicBool::new(true))),
             runtime: Arc::default(),
             manifests: Mutex::new(HashMap::new()),
             shelf: Shelf::new(&store::REGISTRY),
@@ -660,12 +664,34 @@ impl Plugins {
     /// `calls`: answers the plugins' `calls.query`; `saves`: saves their `settings.save`;
     /// `products`: takes their `call.product`.
     pub fn start(&self, cfg: &Config, calls: super::Calls, saves: super::Saves, products: super::Products) {
+        let mut last = self.go.lock().unwrap();
         *self.env.lock().unwrap() = Some((super::systems_of(cfg), super::sources_of(cfg), PathBuf::from(&cfg.recording.capture_dir), calls, saves, products));
         self.set_delays(cfg);
         self.archive.resume();
-        let host = self.new_host(cfg, true, Arc::new(AtomicBool::new(true)));
-        self.hold.attach(host.as_ref().map(PluginHost::outlet));
-        *self.host.lock().unwrap() = host.map(Arc::new);
+        let go = Arc::new(AtomicBool::new(false));
+        let host = self.new_host(cfg, true, go.clone());
+        self.swap(&mut last, host, go);
+    }
+
+    /// The plugins are `new` from now on: they start (`go`) once the ones they replace have finished,
+    /// and any before those that are still at it (`last`).
+    fn swap(&self, last: &mut Arc<AtomicBool>, new: Option<PluginHost>, go: Arc<AtomicBool>) {
+        // What's held goes to the new plugins (queued until they start).
+        self.hold.attach(new.as_ref().map(PluginHost::outlet));
+        let old = std::mem::replace(&mut *self.host.lock().unwrap(), new.map(Arc::new));
+        let before = std::mem::replace(last, go.clone());
+        if old.is_none() && before.load(Ordering::Acquire) {
+            return go.store(true, Ordering::Release);
+        }
+        std::thread::spawn(move || {
+            if let Some(h) = old {
+                alone(h).shutdown(Duration::from_secs(10));
+            }
+            while !before.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            go.store(true, Ordering::Release);
+        });
     }
 
     /// The plugins running now, if recording: held only as long as used, so
@@ -676,10 +702,14 @@ impl Plugins {
 
     /// Stop the plugins (recording ended): they get `grace` to finish.
     pub fn stop(&self, grace: Duration) {
-        *self.env.lock().unwrap() = None;
-        // (Before it stops: what's due meanwhile waits for the next recording.)
-        self.hold.detach();
-        let old = self.host.lock().unwrap().take();
+        let old = {
+            // (Not in the middle of a reload, whose plugins would run on.)
+            let _last = self.go.lock().unwrap();
+            *self.env.lock().unwrap() = None;
+            // (Before it stops: what's due meanwhile waits for the next recording.)
+            self.hold.detach();
+            self.host.lock().unwrap().take()
+        };
         // (Before their grace: the recorder may be ended during it.)
         self.archive.closing();
         if let Some(h) = old {
@@ -725,24 +755,14 @@ impl Plugins {
     /// exited (each plugin's data folder, its saved queue, is theirs until
     /// then), and events wait for them meanwhile.
     pub fn reload(&self, cfg: &Config) {
+        let mut last = self.go.lock().unwrap();
         if self.env.lock().unwrap().is_none() {
             return;
         }
         let go = Arc::new(AtomicBool::new(false));
         self.set_delays(cfg);
         let new = self.new_host(cfg, false, go.clone());
-        // What's held goes to the new plugins (queued until they start).
-        self.hold.attach(new.as_ref().map(PluginHost::outlet));
-        let old = std::mem::replace(&mut *self.host.lock().unwrap(), new.map(Arc::new));
-        match old {
-            Some(h) => {
-                std::thread::spawn(move || {
-                    alone(h).shutdown(Duration::from_secs(10));
-                    go.store(true, Ordering::Relaxed);
-                });
-            }
-            None => go.store(true, Ordering::Relaxed),
-        }
+        self.swap(&mut last, new, go);
     }
 
     /// Each plugin's runtime as the host starts: each copy starting (or off), with nothing it said

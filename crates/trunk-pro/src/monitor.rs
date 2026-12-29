@@ -118,8 +118,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         }
         if spotlight_for.as_ref().is_none_or(|(d, at)| *d != capture || at.elapsed() >= SPOTLIGHT_EVERY) {
             spotlight_for = Some((capture.clone(), Instant::now()));
-            let out = spotlight.clone();
-            let _ = std::thread::Builder::new().name("spotlight".into()).spawn(move || *out.lock().unwrap() = crate::spotlight::check(Path::new(&capture)));
+            crate::spotlight::start(capture.into(), spotlight.clone());
         }
         if ctx.config.lock().unwrap().monitor.check_updates {
             if update.lock().unwrap().due(Instant::now()) {

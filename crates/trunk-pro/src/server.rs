@@ -1836,8 +1836,14 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
     let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
     if network(old) != network(new) {
-        let (hub, sources) = (ctx.hub.clone(), new.sources.clone());
-        std::thread::spawn(move || crate::runtime::publish(&hub, crate::radio::radios(false, &sources, true)));
+        // (Named anew again meanwhile: that list is the one sent.)
+        let (hub, sources, me) = (ctx.hub.clone(), new.sources.clone(), ctx.radios_asked.begin());
+        std::thread::spawn(move || {
+            let radios = crate::radio::radios(false, &sources, true);
+            if me.is_newest() {
+                crate::runtime::publish(&hub, radios);
+            }
+        });
     }
     // What a system deleted had taken from RadioReference goes with it.
     ctx.radioreference.forget_removed(&ctx.db, new);

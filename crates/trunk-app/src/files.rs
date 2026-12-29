@@ -8,6 +8,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why a file or folder couldn't be written: `why`, in a few words;
 /// `detail`, what was being done and what the system said; `fix`, what to
@@ -175,33 +176,30 @@ pub fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Problem> {
     fs::write(path, data).map_err(|e| Problem::of(Doing::Write, path, &e))
 }
 
+/// A name part no other file being made (by this process or another) has: two making one thing at once
+/// mustn't share a temporary file or folder.
+pub fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Write `data` to `path` so that a crash or power cut leaves the old file
-/// or the new one, never part of either: into a temporary file beside it,
-/// flushed to disk, then renamed over it.
+/// or the new one, never part of either: into a temporary file beside it
+/// (its own: another may be writing `path` too), flushed to disk, then renamed over it.
 pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Problem> {
-    let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let written = File::create(&tmp).and_then(|mut f| {
-        f.write_all(data.as_ref())?;
-        f.sync_all()
-    });
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(Problem::of(Doing::Write, &tmp, &e));
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        Problem::of(Doing::Move, path, &e)
-    })
+    replace(path, data.as_ref(), |tmp| File::create(tmp))
 }
 
 /// [`write_atomic`], readable by this user only (a secret: a key, sessions).
 pub fn write_private(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Problem> {
+    replace(path, data.as_ref(), private)
+}
+
+fn replace(path: &Path, data: &[u8], create: impl Fn(&Path) -> std::io::Result<File>) -> Result<(), Problem> {
     let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let written = private(&tmp).and_then(|mut f| {
-        f.write_all(data.as_ref())?;
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", unique()));
+    let written = create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
         f.sync_all()
     });
     if let Err(e) = written {
@@ -308,6 +306,30 @@ mod tests {
         }
         remove_file(&d.join("not-there")).unwrap();
         remove_dir_all(&d).unwrap();
+        remove_dir_all(&d).unwrap();
+    }
+
+    /// Two writing one file at once: each write works, and the file is always one of them, whole.
+    #[test]
+    fn atomic_writes_of_one_file_at_once_keep_apart() {
+        let d = dir("at-once");
+        make_dir(&d).unwrap();
+        for write in [|p: &Path, b: Vec<u8>| write_atomic(p, b), |p: &Path, b: Vec<u8>| write_private(p, b)] {
+            let file = d.join("state.json");
+            std::thread::scope(|s| {
+                for by in [b'a', b'b', b'c'] {
+                    let file = &file;
+                    s.spawn(move || {
+                        for _ in 0..20 {
+                            write(file, vec![by; 50_000]).unwrap();
+                            let got = fs::read(file).unwrap();
+                            assert!(got.len() == 50_000 && got.iter().all(|x| *x == got[0]), "part of one");
+                        }
+                    });
+                }
+            });
+        }
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary file left");
         remove_dir_all(&d).unwrap();
     }
 

@@ -9,25 +9,64 @@
 //! process), so that's "unknown".
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-/// The file written for the purpose: this, the process's number, `.txt`.
+use crate::newest::{Newest, Turn};
+
+/// The file written for the purpose: this, [`trunk_app::files::unique`], `.txt` (up to v0.9.0, the
+/// process's number alone).
 const PROBE: &str = "trunk-pro-spotlight-check-";
 /// Spotlight is asked for it this many times, this far apart.
 const ASKS: u32 = 24;
 const ASK_EVERY: Duration = Duration::from_secs(5);
 
-/// The one there now, for [`quit`].
-static WRITTEN: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The checks. One before the newest is for a folder calls no longer go to (or a day old): it stops,
+/// and its answer isn't taken.
+static CHECKS: LazyLock<Newest> = LazyLock::new(Newest::default);
 
-/// The check's file goes: it's done, or the recorder is quitting in the middle of it.
+/// The files there now, for [`quit`].
+static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A check's own file, gone when it's done with.
+struct Probe(PathBuf);
+
+impl Probe {
+    fn write(dir: &Path) -> Result<Probe, String> {
+        let probe = Probe(dir.join(format!("{PROBE}{}.txt", trunk_app::files::unique())));
+        WRITTEN.lock().unwrap().push(probe.0.clone());
+        trunk_app::files::write(&probe.0, "Trunk Recorder checks whether Spotlight indexes this folder. Safe to delete.\n").map_err(|p| p.to_string())?;
+        Ok(probe)
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = trunk_app::files::remove_file(&self.0);
+        WRITTEN.lock().unwrap().retain(|p| *p != self.0);
+    }
+}
+
+/// The recorder is quitting, maybe in the middle of a check: its file goes.
 pub fn quit() {
-    if let Some(p) = WRITTEN.lock().unwrap().take() {
+    for p in std::mem::take(&mut *WRITTEN.lock().unwrap()) {
         let _ = trunk_app::files::remove_file(&p);
     }
+}
+
+/// Check `dir` on a thread of its own, the answer ([`check`]'s) put in `out`. One still going on is
+/// given up.
+pub fn start(dir: PathBuf, out: Arc<Mutex<Option<Value>>>) {
+    let me = CHECKS.begin();
+    let _ = std::thread::Builder::new().name("spotlight".into()).spawn(move || {
+        let answer = check(&dir, &me);
+        let mut out = out.lock().unwrap();
+        if me.is_newest() {
+            *out = answer;
+        }
+    });
 }
 
 /// Files that checks cut short left in `dir` (a crash, a kill, versions that didn't take theirs away when
@@ -35,7 +74,7 @@ pub fn quit() {
 fn clear_leftovers(dir: &Path, age: Duration) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name();
-        let ours = name.to_str().and_then(|n| n.strip_prefix(PROBE)?.strip_suffix(".txt")).is_some_and(|id| id.parse::<u32>().is_ok());
+        let ours = name.to_str().and_then(|n| n.strip_prefix(PROBE)?.strip_suffix(".txt")).is_some_and(|id| id.split('-').all(|n| n.parse::<u32>().is_ok()));
         let old = || f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= age));
         if ours && old() {
             let _ = trunk_app::files::remove_file(&f.path());
@@ -44,52 +83,50 @@ fn clear_leftovers(dir: &Path, age: Duration) {
 }
 
 /// `{path, state: "indexed" | "excluded" | "unknown", why}`; None off macOS
-/// or when the folder isn't there.
-pub fn check(dir: &Path) -> Option<Value> {
+/// or when the folder isn't there, or when the check (`me`) is no longer the newest.
+fn check(dir: &Path, me: &Turn) -> Option<Value> {
     if !cfg!(target_os = "macos") || !dir.is_dir() {
         return None;
     }
     clear_leftovers(dir, ASKS * ASK_EVERY * 2);
-    let (state, why) = state(dir);
+    let (state, why) = state(dir, me)?;
     Some(json!({ "path": dir.display().to_string(), "state": state, "why": why }))
 }
 
-fn state(dir: &Path) -> (&'static str, String) {
+fn state(dir: &Path, me: &Turn) -> Option<(&'static str, String)> {
     if dir.components().any(|c| c.as_os_str().to_string_lossy().ends_with(".noindex")) {
-        return ("excluded", "its name ends in .noindex".into());
+        return Some(("excluded", "its name ends in .noindex".into()));
     }
     let s = run("/usr/bin/mdutil", &["-s", &dir.to_string_lossy()]).unwrap_or_default();
     if s.contains("Indexing disabled") {
-        return ("excluded", "Spotlight is off for its disk".into());
+        return Some(("excluded", "Spotlight is off for its disk".into()));
     }
     let query = "kMDItemFSName == \"*.json\" || kMDItemFSName == \"*.wav\" || kMDItemFSName == \"*.m4a\"";
     let n: u64 = run("/usr/bin/mdfind", &["-onlyin", &dir.to_string_lossy(), "-count", query]).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     if n > 0 {
-        return ("indexed", format!("Spotlight finds {n} of its calls"));
+        return Some(("indexed", format!("Spotlight finds {n} of its calls")));
     }
     // Nothing found (an empty folder, or one excluded): a file of our own.
-    let name = format!("{PROBE}{}.txt", std::process::id());
-    let probe = dir.join(&name);
-    *WRITTEN.lock().unwrap() = Some(probe.clone());
-    if let Err(p) = trunk_app::files::write(&probe, "Trunk Recorder checks whether Spotlight indexes this folder. Safe to delete.\n") {
-        quit();
-        return ("unknown", format!("couldn't write to it. {p}"));
-    }
-    let query = format!("kMDItemFSName == \"{name}\"");
-    let mut found = false;
+    ask(dir, me)
+}
+
+/// Whether Spotlight finds a file written to `dir` for the purpose.
+fn ask(dir: &Path, me: &Turn) -> Option<(&'static str, String)> {
+    let probe = match Probe::write(dir) {
+        Ok(p) => p,
+        Err(p) => return Some(("unknown", format!("couldn't write to it. {p}"))),
+    };
+    let query = format!("kMDItemFSName == \"{}\"", probe.0.file_name()?.to_string_lossy());
     for _ in 0..ASKS {
+        if !me.is_newest() {
+            return None;
+        }
         std::thread::sleep(ASK_EVERY);
         if run("/usr/bin/mdfind", &["-onlyin", &dir.to_string_lossy(), &query]).is_some_and(|s| !s.trim().is_empty()) {
-            found = true;
-            break;
+            return Some(("indexed", "Spotlight indexed a file written to it".into()));
         }
     }
-    quit();
-    if found {
-        ("indexed", "Spotlight indexed a file written to it".into())
-    } else {
-        ("unknown", "Spotlight didn't find a file written to it within two minutes: it's probably excluded, but macOS doesn't let apps read the list".into())
-    }
+    Some(("unknown", "Spotlight didn't find a file written to it within two minutes: it's probably excluded, but macOS doesn't let apps read the list".into()))
 }
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
@@ -106,20 +143,37 @@ mod tests {
     fn files_of_checks_cut_short_are_cleared() {
         let dir = crate::db::TestDir::new("spotlight");
         let there = |n: &str| dir.join(n).exists();
-        let kept = ["trunk-pro-spotlight-check-notes.txt", "trunk-pro-spotlight-check-12.json", "call.wav"];
-        for n in ["trunk-pro-spotlight-check-1201.txt", "trunk-pro-spotlight-check-3309.txt"].iter().chain(&kept) {
+        let kept = ["trunk-pro-spotlight-check-notes.txt", "trunk-pro-spotlight-check-12.json", "trunk-pro-spotlight-check-12-old.txt", "call.wav"];
+        for n in ["trunk-pro-spotlight-check-1201.txt", "trunk-pro-spotlight-check-3309-2.txt"].iter().chain(&kept) {
             std::fs::write(dir.join(n), "x").unwrap();
         }
         clear_leftovers(&dir, Duration::from_secs(60));
         assert!(there("trunk-pro-spotlight-check-1201.txt"), "new: a check may be at it");
         clear_leftovers(&dir, Duration::ZERO);
-        assert!(!there("trunk-pro-spotlight-check-1201.txt") && !there("trunk-pro-spotlight-check-3309.txt"));
+        assert!(!there("trunk-pro-spotlight-check-1201.txt") && !there("trunk-pro-spotlight-check-3309-2.txt"));
         assert!(kept.iter().all(|n| there(n)));
-        // Quitting in the middle of a check.
-        let mine = dir.join("trunk-pro-spotlight-check-7.txt");
-        std::fs::write(&mine, "x").unwrap();
-        *WRITTEN.lock().unwrap() = Some(mine.clone());
+    }
+
+    /// Checks that overlap (#531: the folder changed during one, and maybe back) each take away their own
+    /// file and no other's; one no longer wanted stops with no answer; quitting takes what's left.
+    #[test]
+    fn each_check_takes_away_its_own_file() {
+        let (a, b) = (crate::db::TestDir::new("spotlight-a"), crate::db::TestDir::new("spotlight-b"));
+        let first = Probe::write(&a).unwrap();
+        let second = Probe::write(&b).unwrap();
+        let third = Probe::write(&a).unwrap();
+        let there = [first.0.clone(), second.0.clone(), third.0.clone()];
+        let now = || there.each_ref().map(|p| p.exists());
+        assert_eq!(now(), [true, true, true]);
+        drop(first);
+        assert_eq!(now(), [false, true, true]);
+        let (checks, old) = { let c = Newest::default(); let old = c.begin(); (c, old) };
+        checks.begin();
+        assert!(ask(&a, &old).is_none());
+        assert_eq!(std::fs::read_dir(&*a).unwrap().count(), 1, "only the third's");
+        drop(second);
+        assert_eq!(now(), [false, false, true]);
         quit();
-        assert!(!mine.exists());
+        assert_eq!(now(), [false, false, false]);
     }
 }
