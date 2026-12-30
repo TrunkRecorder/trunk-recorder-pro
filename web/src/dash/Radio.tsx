@@ -15,7 +15,7 @@ import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
-import { ActiveCalls, aliasOf, Log, Unit, unitIdOf } from "./Calls.tsx";
+import { ActiveCalls, aliasOf, Log, OnAirChips, Unit, unitIdOf } from "./Calls.tsx";
 import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -196,13 +196,10 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
 /** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
 function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
   const rows = s.dropped.filter((d) => d.system === sys.name);
+  if (rows.length === 0) return null;
   return (
     <Card title={<>Lost calls <span className="count">{rows.length}</span></>}>
-      <LiveTable
-        compact
-        empty={rows.length ? undefined : "No lost calls."}
-        note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
-      >
+      <LiveTable note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
         <table className="calls">
           <thead>
             <tr>
@@ -557,7 +554,6 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
       <ActiveCalls s={s} sys={sys} />
-      <LostCalls s={s} sys={sys} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />
         <Lengths h={lenR?.histogram} />
@@ -574,6 +570,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         </Card>
       )}
       <Network s={s} sys={sys} tgs={tgs} units={units} />
+      <LostCalls s={s} sys={sys} />
       <Talkgroups sys={sys} rows={tgs} hours={h} />
       <Units system={sys.name} rows={units} total={unitsR?.total ?? units.length} />
       <SystemEvents events={s.events} system={sys.name} />
@@ -988,7 +985,6 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
       {systems.map((x, i) => {
         const sm = sum?.systems?.[x.name];
         const top = (tops?.[i]?.rows ?? []) as TgRow[];
-        const onAir = s.calls.filter((c) => c.systemName === x.name);
         const h = systemRadioHealth(s, x);
         return (
           <Card
@@ -1034,16 +1030,7 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
             ) : (
               <p className="empty">Nothing heard in the last day.</p>
             )}
-            {onAir.length > 0 && (
-              <div className="row tg-chips">
-                {[...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 6).map((c) => (
-                  <button key={c.talkgroup} className="chip" onClick={() => setView("radio", x.name, "tg", c.talkgroup)}>
-                    <span className={`dot dot-${c.state}`} />
-                    {c.alphaTag || c.talkgroup}
-                  </button>
-                ))}
-              </div>
-            )}
+            {live && <OnAirChips s={s} system={x.name} />}
             {sm && sm.newTgs.length > 0 && (
               <div className="row tg-chips" aria-label="New talkgroups">
                 <span className="badge new">NEW</span>

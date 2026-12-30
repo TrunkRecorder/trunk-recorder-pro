@@ -101,6 +101,23 @@ export function systemChoices(s: AppState): string[] {
   return out;
 }
 
+/** The talkgroups `system` has on the air now, on a card about it: one line, there while nothing's on too,
+ *  so calls coming and going don't move what's under it. */
+export function OnAirChips({ s, system }: { s: AppState; system: string }) {
+  const calls = [...new Map(s.calls.filter((c) => c.systemName === system).map((c) => [c.talkgroup, c])).values()];
+  return (
+    <div className="row tg-chips on-air" aria-label="Talkgroups on the air">
+      {calls.length === 0 && <span className="muted small">Nothing on the air</span>}
+      {/* (No card is wide enough for more.) */}
+      {calls.slice(0, 12).map((c) => (
+        <button key={c.talkgroup} className="chip" onClick={() => setView("radio", system, "tg", c.talkgroup)} title={`TG ${c.talkgroup}`}>
+          <span className={`dot dot-${c.state}`} /> {c.alphaTag || c.talkgroup}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A system's calls on the air now (with live audio): on its Radio system page. Newest first, each
  *  keeping its place while it's on the air; `Recording only` leaves out those not recorded. */
 export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
@@ -150,7 +167,7 @@ export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
           )}
         </div>
       )}
-      <LiveTable empty={calls.length ? undefined : all.length ? "None recording right now." : "No calls right now."}>
+      <LiveTable tall empty={calls.length ? undefined : all.length ? "None recording right now." : "No calls right now."}>
         <table className="calls">
           <thead>
             <tr>

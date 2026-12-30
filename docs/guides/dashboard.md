@@ -65,7 +65,7 @@ Below that is a card for each system. Click its name to go to its Decode page.
 - **calls/min**, **on the air** now, **voice lost** (the share of voice frames that couldn't be
   decoded over the last 10 minutes; under 2% is clean), and **new TGs** (first heard in the last
   24 hours).
-- Chips for the talkgroups on the air; click one for its page.
+- Chips for the talkgroups on the air, as many as fit on one line; click one for its page.
 - A conventional system's card shows **Calls since start**, with the last 24 hours, the number of
   channels and how many are **Open** (a signal on them now).
 - **Voice lost per frequency · 24 h**: one cell per voice channel, darker where more voice was
@@ -321,10 +321,9 @@ The reasons a call isn't recorded:
 
 ### Lost calls
 
-A shorter scrolling list under **Active calls** keeps its space even when empty. It shows up to 20
-of the system's calls lost in the last 30 minutes of this run, newest first, each with its talkgroup,
-**Why** (a call that was never recorded: **No
-recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
+Under the system's graphs, when there are some: a scrolling list of up to 20 of the system's calls
+lost in the last 30 minutes of this run, newest first, each with its talkgroup, **Why** (a call that
+was never recorded: **No recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
 talkgroup not on the list) aren't lost.

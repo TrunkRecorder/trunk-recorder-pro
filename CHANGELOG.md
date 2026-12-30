@@ -5,8 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- Dashboard: **Channels now**, **Channels on this source**, **Active calls** and **Lost calls** scroll
-  in fixed spaces so the graphs below stay put as calls start and end, including during live listening.
+- Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
+  source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
+  **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.
 
 ## [0.9.1] — 2026-12-28
 

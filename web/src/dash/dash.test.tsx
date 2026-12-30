@@ -386,13 +386,40 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Control channel log Unit activity ▶ Play ▶ Play shows each control message/);
 });
 
-test("Radio: both live tables keep their space with no calls", () => {
+test("Radio: Active calls keeps its space with no calls; Lost calls is under the graphs, when there are some", () => {
   twoSites();
   transport.onMessage({ type: "history", entries: [], dropped: [] });
   setView("radio", "dcfd");
   const html = renderToString(<RadioPage />);
-  assert.match(html, /Active calls.*?class="live-table".*?No calls right now/s);
-  assert.match(html, /Lost calls.*?class="live-table compact".*?No lost calls/s);
+  assert.match(html, /Active calls.*?class="live-table tall".*?No calls right now/s);
+  assert.doesNotMatch(html, /Lost calls/);
+  transport.onMessage({ type: "callDropped", callNum: 1, system: "dcfd", talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, startTime: Date.now() / 1000 - 90, lengthS: 12, stage: "notRecorded", why: "noRecorder" } as DroppedCall & { type: "callDropped" });
+  assert.match(renderToString(<RadioPage />), /Active calls.*?Call outcomes.*?Lost calls.*?class="live-table"/s);
+});
+
+test("Overview and Radio: a system's talkgroups on the air have a line, there with none on it too", () => {
+  const line = /class="row tg-chips on-air"/g;
+  for (const [calls, says] of [[[], /Nothing on the air/], [[{ id: 7, system: 0, systemName: "dcfd", site: "dcfd", talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, slot: null, state: "recording", reason: null, sources: [], startS: 1 }], /title="TG 100".*?Fire/s]] as [Partial<CallView>[], RegExp][]) {
+    twoSites(calls);
+    for (const [view, page] of [["overview", <Overview />], ["radio", <RadioPage />]] as const) {
+      setView(view);
+      const html = renderToString(page);
+      assert.equal(html.match(line)?.length, 2, `${view}: each system's card`);
+      assert.match(html, says);
+    }
+  }
+});
+
+test("Decode: Channels now says it's measuring until the recorder answers, and not recording once stopped", () => {
+  twoSites();
+  transport.onMessage({ type: "state", phase: "starting", error: null, ended: false, restartNeeded: false });
+  twoSites();
+  setView("decode", "dcfd");
+  assert.match(text(renderToString(<DecodePage />)), /Channels now Measuring…/);
+  transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: [heard("dcfd", "dcfd", 851_250_000)], sites: [], patches: [] });
+  assert.equal(tableUnder(renderToString(<DecodePage />), "Channels now").length, 1);
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+  assert.match(text(renderToString(<DecodePage />)), /Channels now Not recording\./, "not the last run's channels");
 });
 
 test("Radio: active calls keep their places, newest first, whether recording or not; the count says how many", () => {
@@ -402,7 +429,7 @@ test("Radio: active calls keep their places, newest first, whether recording or 
   const html = renderToString(<RadioPage />);
   assert.match(text(html), /Active calls 3 Recording only/);
   assert.match(text(html), /TG2 .* TG3 .* TG1/, "by start, not by state: a call changing state doesn't jump");
-  assert.match(html, /class="live-table"><div class="scroll-fades"><div class="table-wrap"><table class="calls"><thead><tr><th>Talkgroup/, "active calls scroll inside the reserved space");
+  assert.match(html, /class="live-table tall"><div class="scroll-fades"><div class="table-wrap"><table class="calls"><thead><tr><th>Talkgroup/, "active calls scroll inside the reserved space");
 });
 
 test("Radio: Listen live asks for the system by its id, and another system's page says whose is playing by name", (t) => {

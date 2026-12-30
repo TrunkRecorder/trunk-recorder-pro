@@ -86,10 +86,12 @@ export function TableWrap(props: { className?: string; outerClassName?: string; 
   );
 }
 
-/** Keep the next chart in place even when the last row goes away or a note appears. */
-export function LiveTable({ children, empty, note, compact }: { children: ReactNode; empty?: string; note?: ReactNode; compact?: boolean }) {
+/** A live list's table, in a box of one height however many rows it has: rows coming and going don't move
+ * the page under it. `empty`: what it says instead of the table. `note`: under the table, inside the same
+ * height. `tall`: for a list that's read by itself (a busy system's calls). */
+export function LiveTable({ children, empty, note, tall }: { children: ReactNode; empty?: string; note?: ReactNode; tall?: boolean }) {
   return (
-    <div className={compact ? "live-table compact" : "live-table"}>
+    <div className={tall ? "live-table tall" : "live-table"}>
       <TableWrap>{empty ? <p className="empty">{empty}</p> : children}</TableWrap>
       {note}
     </div>

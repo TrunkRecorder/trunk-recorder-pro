@@ -301,7 +301,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         <SiteIdentityLine kind={x.kind} st={st ?? null} sysCode={here.find((y) => y.watched?.sysCode)?.watched?.sysCode ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
       <Card title="Channels now">
-        <ChannelTable s={s} channels={live?.channels ?? []} of="system" />
+        <ChannelTable s={s} channels={live?.channels} of="system" />
       </Card>
       <div className="row">
         <h2 className="section-title">Over time</h2>

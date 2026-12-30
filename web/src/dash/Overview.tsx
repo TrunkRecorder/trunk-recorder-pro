@@ -13,6 +13,7 @@ import { EventFeed } from "./Events.tsx";
 import { SiteRows } from "./Systems.tsx";
 import { BAD_MAX, voiceBadPct } from "./Decode.tsx";
 import { callsCounted, pluginCounted, sinceLabel } from "./counts.ts";
+import { OnAirChips } from "./Calls.tsx";
 
 // ── today ────────────────────────────────────────────────────────────────────
 
@@ -117,7 +118,6 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const decoded = good + bad > 0 ? (100 * good) / (good + bad) : null;
   const callsMin = (recentAvg(K.sys(x, "calls"), 600) ?? 0) * 60;
   const onAir = s.calls.filter((c) => c.systemName === x.name);
-  const tgs = [...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 4);
   const lost = voiceBadPct(x.scopes);
   const lostLevel = levelOf(lost, ZONES.voiceLost);
   const snr = val(s, cc("snr"));
@@ -219,16 +219,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <span>new TGs</span>
         </div>
       </div>}
-      {tgs.length > 0 && (
-        <div className="row tg-chips">
-          {tgs.map((c) => (
-            <button key={c.talkgroup} className="chip" onClick={() => setView("radio", x.name, "tg", c.talkgroup)} title={`TG ${c.talkgroup}`}>
-              <span className={`dot dot-${c.state}`} />
-              {c.alphaTag || c.talkgroup}
-            </button>
-          ))}
-        </div>
-      )}
+      {live && <OnAirChips s={s} system={x.name} />}
       {freqs && freqs.length > 0 && (
         <div className="freq-strip">
           <HeatStrip
