@@ -19,7 +19,7 @@
 
 use trunk_app::protocol::{StoreKind, ToClient};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -513,6 +513,11 @@ pub fn put_in_place(new: &Path, dest: &Path) -> Result<(), String> {
 /// and nothing that would land outside it.
 pub fn unpack(data: &[u8], zip: bool, into: &Path) -> Result<(), String> {
     let bad = |e: &dyn std::fmt::Display| format!("The download isn't a readable archive ({e})");
+    // (Read, and not written: a full disk, say.)
+    let cant = |e: std::io::Error| match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Problem::of(Doing::Write, into, &e).to_string(),
+        _ => bad(&e),
+    };
     let mut total = 0u64;
     if zip {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| bad(&e))?;
@@ -533,7 +538,7 @@ pub fn unpack(data: &[u8], zip: bool, into: &Path) -> Result<(), String> {
             }
             files::make_parent(&path)?;
             let mut out = files::create(&path)?;
-            std::io::copy(&mut f.by_ref().take(MAX_UNPACKED), &mut out).map_err(|e| bad(&e))?;
+            std::io::copy(&mut f.by_ref().take(MAX_UNPACKED), &mut out).map_err(cant)?;
         }
         return Ok(());
     }
@@ -553,7 +558,7 @@ pub fn unpack(data: &[u8], zip: bool, into: &Path) -> Result<(), String> {
             return Err("The download unpacks to more than 1 GB".into());
         }
         // unpack_in refuses paths that leave `into` (false).
-        if !e.unpack_in(into).map_err(|e| bad(&e))? {
+        if !e.unpack_in(into).map_err(cant)? {
             return Err(format!("The download has an unsafe path ({name})"));
         }
     }
@@ -668,6 +673,22 @@ pub(crate) mod tests {
             assert!(unpack(&data, false, &d).is_err(), "{what}");
             assert!(!d.parent().unwrap().join("escaped").exists());
         }
+    }
+
+    /// A folder that can't be written is that, not a download that's broken.
+    #[cfg(unix)]
+    #[test]
+    fn what_can_t_be_unpacked_there_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        // (Root writes anywhere.)
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = temp("there");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let e = unpack(&tar_gz(&[("pager", b"bin")], None), false, &d).unwrap_err();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!e.contains("archive") && e.contains(&*d.to_string_lossy()), "{e}");
     }
 
     #[test]
