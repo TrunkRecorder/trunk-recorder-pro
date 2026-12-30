@@ -2569,8 +2569,8 @@ else: the recorder looks for a newer release once a day (`monitor.checkUpdates`)
 version or an address. What's installed is the latest release of the repository whose workflow made the build that's running,
 which `build.yml` builds in for a version's tag alone (`TRP_UPDATES_FROM`); a build made any other way installs nothing.
 
-**No platform installs an update yet.** `linux.rs`, `macos.rs` and `windows.rs` each say they can't (`Platform::cannot`), so
-no build has the capability `update` and `trunk-pro update` says what to do instead. What's below runs in the tests.
+**Linux installs updates; macOS and Windows not yet.** `macos.rs` and `windows.rs` each say they can't (`Platform::cannot`), so
+their builds don't have the capability `update`, and `trunk-pro update` says what to do instead.
 
 | Part | File | What it does |
 |---|---|---|
@@ -2580,6 +2580,7 @@ no build has the capability `update` and `trunk-pro update` says what to do inst
 | The swap | `swap.rs`, `note.rs` | The note, the store's copy, the program |
 | The restart | `restart.rs` | In the same process, or handed over to another |
 | The first run, going back | `back.rs`, `crash.rs` | The new version watched until it's well; the old one put back if it isn't |
+| A program that's root's (Linux) | `by_root.rs`, `by_root/root.rs`, `by_root/recorder.rs` | `sudo trunk-pro update` and the recorders that go over with it (16.6) |
 | Command line | `cli.rs` | `trunk-pro update`, `--check`, `trial` |
 
 ### 16.1 From the button to the new version
@@ -2672,4 +2673,33 @@ releases are, its platform, how long things take) has `stand_in.rs` in its place
 nothing in a build can be turned by an environment variable; `tests/update_e2e.rs` checks that of the program itself.
 
 A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
-temp folder, `check` on what a release holds.
+temp folder, `check` on what a release holds. On Linux the end-to-end tests go through Linux's own as well.
+
+### 16.6 A program that's root's
+
+`install.sh` puts the program in `/usr/local/bin`, where the recorder's user can't replace it. `Updater::how` then says
+`folder`, with the command that can (`Platform::by_hand`): `sudo <its path> update`. That's `by_root/root.rs`; the recorder's side
+is `by_root/recorder.rs`, and `by_root.rs` has what they say to each other. Each does what's its own:
+
+- **Root's command** gets the release and unpacks it beside the install, asks the person, replaces the program and puts it back.
+  It reads and writes nothing of a recorder's, nor any config, note or store of root's.
+- **Each recorder** does all the rest as for its own update: the trial, as its user with its config, so what's found is what will be so;
+  the note (`byRoot`), stopping, the store's copy, the restart, the trial run (16.3).
+
+Root finds the recorders in `/proc` by the program they run, and calls them with `SIGURG`; each then comes to its socket,
+`/run/trunk-pro-update.sock`, and they talk in lines of JSON. All have to be able to take the new version before any stops, all
+have to have stopped before the program is replaced, and all have to be well before the old one goes: one that isn't takes the
+others back with it, as there's one program.
+
+| What could go wrong | |
+|---|---|
+| A recorder from before this gets the signal | It isn't sent one (`SigCgt` in its `/proc/…/status`), and `SIGURG` is ignored by a program that doesn't handle it, not its end |
+| Someone else has a recorder run something | Only root and its own user can signal it. It comes to a socket in a folder only root can write, and leaves if it isn't root who listens (`SO_PEERCRED`). What it starts is the program at its own path |
+| Someone else answers for a recorder | Root listens to the process it called, and after its restart to one of the same user with the same note |
+| Root's command dies | Each recorder goes by whether its program was replaced: it records on, or is on trial. A new version that isn't well can't be put back by the recorder's user, so the old one is run from where it's kept |
+| Several update at once | The socket is there once |
+
+The new version speaks to the old one's command, so messages only gain fields. `Linux::replace` runs the new package's `install.sh`
+with the same `PREFIX` when it's root who replaces it (the udev rule and the menu entry are then the new version's), and only renames the
+program elsewhere. Capabilities and SELinux's label go from the old file to the new. `/usr` but for `/usr/local`, and other
+places a package manager fills, are left alone (`Linux::cannot`).

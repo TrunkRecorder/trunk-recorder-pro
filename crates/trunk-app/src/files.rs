@@ -145,8 +145,9 @@ fn owner_of(path: &Path) -> (String, Option<String>) {
     (String::new(), Some(fix.into()))
 }
 
+/// User `uid`'s name.
 #[cfg(unix)]
-fn user_name(uid: u32) -> String {
+pub fn user_name(uid: u32) -> String {
     let mut buf = vec![0u8; 1024];
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
     let mut out = std::ptr::null_mut();

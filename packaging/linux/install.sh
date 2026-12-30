@@ -4,6 +4,7 @@
 #                                access, desktop menu entry
 #   sudo ./install.sh --uninstall
 # Headless (a Raspberry Pi, a server): see trunk-pro.service.
+# `sudo trunk-pro update` runs the new version's own (with the same PREFIX).
 set -eu
 cd "$(dirname "$0")"
 PREFIX=${PREFIX:-/usr/local}

@@ -20,6 +20,7 @@ pub fn note(now: &Now, ready: &Ready, recording: Option<bool>, file: &Path) -> R
         recording,
         wait_s: ready.wait_s(),
         by: Some(std::process::id()),
+        by_root: ready.staging.is_none(),
         ..Default::default()
     };
     note.write(file)?;

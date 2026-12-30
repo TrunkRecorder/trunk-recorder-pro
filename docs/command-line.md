@@ -674,13 +674,14 @@ trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 
 ```bash
 trunk-pro update [--check] [--yes] [--config file.json]
+sudo trunk-pro update [--yes]
 ```
 
 `trunk-pro update --check` says which version this is, which the latest release is, and how this copy is updated. It
 changes nothing.
 
-`trunk-pro update` installs the latest release in place of this program, where this copy can do that. **No platform can yet**:
-for now it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
+`trunk-pro update` installs the latest release in place of this program, where this copy can do that: **on Linux** for now.
+On macOS and Windows it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
 container, or that wasn't made as a release (built from source, a development build), never replaces itself, and says what to
 do instead.
 
@@ -689,6 +690,12 @@ and tried with your config, then saves the calls in progress, starts again on th
 new version doesn't work, the one before is put back, with the store as it was. The command follows it, and ends when the
 new version is known to work (about 10 seconds after it has started) or the one before is back. With no recorder running, the program is
 replaced and the next start is the new version's first.
+
+**`sudo trunk-pro update`** is for a program that's root's, as `install.sh` puts it in `/usr/local/bin`. It replaces the program
+and has every recorder that runs from it go over to the new version, or all of them back to the version before if one doesn't
+work with it. It goes by the recorders that are running, whoever's they are, so it takes no `--config`, and it touches none of
+their files, or root's. It doesn't update a program in a folder of a user's: that's for `trunk-pro update` as that user. What
+it doesn't cover is in [Linux: updating](install/linux.md#updating).
 
 | Option | What it does |
 |---|---|

@@ -138,7 +138,9 @@ pub fn begin(a: &Args) -> Began {
         began.resume = note.recording;
         #[cfg(unix)]
         if first && given::platform().restart() == super::Restart::InPlace {
-            if let Some(put_back) = given::platform().put_back_crashed(install, &note.old) {
+            // (Root's to put back: it's only started again, and goes back as a second start does.)
+            let put_back = if note.by_root { Some(Box::new(|| {}) as _) } else { given::platform().put_back_crashed(install, &note.old) };
+            if let Some(put_back) = put_back {
                 super::crash::arm(put_back, &note.program, &install.args);
             }
         }
@@ -227,7 +229,7 @@ fn restore(s: &StoreCopy) -> Result<(), String> {
 /// Remove what an update kept, then its note. False: something is still there (and the note, for the next start to try).
 fn clear(note: &Note, file: &std::path::Path) -> bool {
     let copy = note.store.iter().try_for_each(|s| [s.copy.clone(), beside(&s.copy, ".tmp")].iter().try_for_each(|p| files::remove_file(p)));
-    if let Err(p) = copy.and_then(|()| files::remove_dir_all(&note.folder)) {
+    if let Err(p) = copy.and_then(|()| if note.by_root { Ok(()) } else { files::remove_dir_all(&note.folder) }) {
         log::debug!("What an update kept isn't removed yet. {p}");
         return false;
     }

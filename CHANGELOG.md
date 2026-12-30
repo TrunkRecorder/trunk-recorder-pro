@@ -7,9 +7,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
-- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
-  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
-  to do instead. See [update](docs/command-line.md#update).
+- **Linux: the recorder updates itself.** `sudo trunk-pro update` where you installed it with `install.sh`, `trunk-pro update`
+  where it's in a folder of your own. It gets the latest release, tries it with your settings while recording goes on, then
+  saves the calls in progress and records again on the new version a second or so later, as a service or not, with nothing to
+  restart. If the new version doesn't work, the one before comes back by itself. (This works from this version on: install this one as
+  before.) See [Updating](docs/install/linux.md#updating).
+- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated. On
+  macOS and Windows `trunk-pro update` can't install it yet, and says what to do instead. See
+  [update](docs/command-line.md#update).
 
 ### Changed
 

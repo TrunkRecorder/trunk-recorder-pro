@@ -15,14 +15,15 @@
 //! that (`stand_in.rs`), which isn't in a build.
 
 mod back;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub mod by_root;
 pub mod cli;
 #[cfg(unix)]
 mod crash;
 #[cfg(not(test))]
 mod given;
 pub mod install;
-#[cfg_attr(test, allow(dead_code))]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux;
 #[cfg_attr(test, allow(dead_code))]
 #[cfg(target_os = "macos")]

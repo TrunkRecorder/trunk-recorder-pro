@@ -181,7 +181,7 @@ pub fn raise_self() {
     if let Err(e) = os::raise_self() {
         TOLD.call_once(|| {
             let fix = if cfg!(target_os = "linux") {
-                " Allow it with `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update), or AmbientCapabilities=CAP_SYS_NICE in a system service's unit (a user service can't grant it)."
+                " Allow it with `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after an update, but for sudo trunk-pro update), or AmbientCapabilities=CAP_SYS_NICE in a system service's unit (a user service can't grant it)."
             } else {
                 ""
             };

@@ -186,5 +186,11 @@ See [Linux: where things are kept](linux.md#where-things-are-kept).
 
 ## Updating
 
-Download the new `linux-aarch64` tarball as above, run its `sudo ./install.sh`, then
+```bash
+sudo trunk-pro update
+```
+
+It installs the latest version and the service goes over to it, recording again a second or so after it stopped. If the
+new version doesn't work, the one before is put back. See [Linux: updating](linux.md#updating), which also has what to do for
+an older version that has no `trunk-pro update`: download the new `linux-aarch64` tarball as above, run its `sudo ./install.sh`, then
 `systemctl --user restart trunk-pro`.

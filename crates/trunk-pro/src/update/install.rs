@@ -124,6 +124,7 @@ pub struct Cannot {
 
 impl Cannot {
     /// `system` has no updating yet.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn not_yet(system: &str) -> Cannot {
         Cannot { kind: Kind::Unsupported, why: format!("This version can't update itself on {system} yet: install the new one as you did this one.") }
     }
@@ -157,7 +158,7 @@ pub fn how(install: Option<&Install>) -> How {
 
 /// Whether files can be made, moved and deleted in `dir`.
 #[cfg(unix)]
-fn writable(dir: &Path) -> bool {
+pub fn writable(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: a 0-ended string that outlives the call.
     std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
@@ -165,7 +166,7 @@ fn writable(dir: &Path) -> bool {
 
 /// (Windows says so only by letting one be made.)
 #[cfg(not(unix))]
-fn writable(dir: &Path) -> bool {
+pub fn writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".trunk-pro-{}.tmp", trunk_app::files::unique()));
     let made = std::fs::File::create(&probe).is_ok();
     let _ = std::fs::remove_file(&probe);

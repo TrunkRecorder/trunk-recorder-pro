@@ -361,7 +361,8 @@ Causes, most likely first:
   site hunt for another control channel), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
-  `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit
+  `sudo setcap cap_sys_nice+ep $(which trunk-pro)` and a restart. `sudo trunk-pro update` keeps it; after any other
+  update, do it again. A user systemd unit
   can't grant it. File capabilities make the dynamic loader ignore `LD_LIBRARY_PATH`, so if UHD or
   SoapySDR are found only through it (radioconda, `/opt` installs), name the library with
   `TRUNK_PRO_UHD` / `TRUNK_PRO_SOAPY` (the path of the library file), or skip `setcap`.

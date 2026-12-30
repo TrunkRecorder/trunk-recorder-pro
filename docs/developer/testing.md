@@ -50,7 +50,11 @@ The recorder updating itself is tested from end to end by `cargo test --release 
 new versions that work, die, crash or never answer ([Architecture §16.5](architecture.md#165-the-tests)). They're programs
 running for real: if a test is killed in the middle, one may be left (`as_trunk_pro` in its command line).
 
-No build can update itself until its platform can, so there's one to look at while working on the page. It says its address,
+`sudo trunk-pro update` is tested the same way (`e2e/by_root.rs`), whoever runs the tests taken for root: what root's
+command does to `/usr/local`, the call and going over run on a Mac too. What needs root itself (the package's own `install.sh`,
+systemd, capabilities, recorders of several users) isn't in these tests: try it on a machine that can be spoiled.
+
+A build that isn't a release's can't update itself, so there's one to look at while working on the page. It says its address,
 and quitting it in the page ends it. `TRP_LOOK_AT` is how the update goes: nothing for well, `findings` (it waits for a yes),
 `fatal`, `crash`, `deaf` or `keys` (it goes back, for different reasons), `store` (with the store), or `folder` and
 `unofficial` (it can't, and says why). With `TRP_LOOK_PORT=8080`, `npm run dev` in `web/` shows the page as you change it.

@@ -51,9 +51,48 @@ To install somewhere other than `/usr/local`, set `PREFIX`: `sudo PREFIX=/opt/tr
 
 ### Updating
 
-Download the new tarball and run its `install.sh` the same way; it replaces the binary. Your
-settings and recordings aren't touched. If it runs as a service, restart it afterwards
-(`systemctl --user restart trunk-pro`).
+Your settings and recordings are kept by any of these. `trunk-pro update --check` says whether there's a newer version, and
+which of them this copy takes.
+
+**Installed with `install.sh`:**
+
+```bash
+sudo trunk-pro update
+```
+
+It downloads the latest release, checks it against the release's checksums, runs the new package's own `install.sh` (with the
+`PREFIX` you gave), and moves each recorder that runs from that program over to the new version, whoever runs it and
+however: from a terminal, a user service or a system service. The recorder goes on recording while the new version is tried with its
+settings, then saves the calls in progress and is recording again a second or so later. There's nothing to restart.
+
+If the new version doesn't work for one of them (it doesn't start, doesn't record, or its web interface doesn't answer within
+3 minutes), the version before is put back for all of them, and the command says why. Wait for the command to end: once it has
+said `stopping`, Ctrl-C and a lost connection no longer stop it.
+
+**Unpacked in a folder of your own**, without `install.sh`: `trunk-pro update`, without `sudo`. It does the same, for the
+recorder on your settings. Only the program is replaced: the README, `install.sh` and the udev rule beside it stay as they
+were. If the new version has radios the old one hadn't, take its udev rule from the package.
+
+**By hand**, as for an older version that has no `trunk-pro update`: download the new tarball, run its
+`install.sh` the same way, and restart the recorder (`systemctl --user restart trunk-pro` for the service).
+
+What `trunk-pro update` doesn't do:
+
+- **A recorder that isn't running** isn't tried with the new version, and has nothing to go back to by itself if it then
+  doesn't start: install the version before by hand.
+- **A recorder started by an older version**, or by a program that was replaced by hand since, goes on as it is. The command
+  names it: restart it yourself. So does one whose service you shut off from the rest of the system
+  (`RestrictAddressFamilies=` without `AF_UNIX`, say).
+- **Going back leaves the udev rule and the menu entry** of the new version. The older one works with them.
+- **If the command itself is killed** (not by Ctrl-C) or the power goes in the middle, recorders look after themselves:
+  a new version that works stays, and one that doesn't runs the version before from where it was kept, at every start, until
+  you install another version. What was kept (a `.trunk-pro-update-…` folder beside the program) is removed by a later
+  `sudo trunk-pro update`.
+- **A program installed by a package manager** (in `/usr/bin`, say) is left to that. So is one in a container: see
+  [Docker](docker.md). An LXC container is like any other Linux machine.
+- **`setcap`**: with `sudo trunk-pro update` the program keeps what you gave it
+  ([Dropped samples](../troubleshooting.md#dropped-samples)). `trunk-pro update` without `sudo` can't give that to the new
+  program, and says so before it goes on.
 
 ### Uninstalling
 
@@ -145,7 +184,7 @@ exits with an error. Useful commands:
 ```bash
 systemctl --user status trunk-pro         # running? since when?
 journalctl --user -u trunk-pro -f         # follow the log
-systemctl --user restart trunk-pro        # after an update or a hand edit of config.json
+systemctl --user restart trunk-pro        # after a hand edit of config.json, or installing a version by hand
 systemctl --user stop trunk-pro
 ```
 

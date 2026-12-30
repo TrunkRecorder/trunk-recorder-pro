@@ -6,8 +6,10 @@ use std::process::{Child, Command};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+#[cfg(unix)]
+use super::by_root::Running;
 use super::install::Cannot;
-use super::{Platform, Restart};
+use super::{Install, Platform, Restart};
 
 /// (Short, where a test waits it out.)
 pub fn wait() -> Duration {
@@ -52,33 +54,69 @@ pub fn platform() -> &'static dyn Platform {
     &StandIn
 }
 
-/// Everything as [`Platform`] has it. `TRP_TEST_RESTART=handOver`: restarted in a process of its own, a child of the one
-/// before; `handOverAndStay`: and watched and waited for from that ([`Platform::watches`], [`Platform::stays`]); `apart`: in one
-/// that's nobody's child (as macOS opens an app). `TRP_TEST_PLATFORM`: what goes wrong with it (`check`, `replace`).
+/// This system's own platform on Linux, and everything as [`Platform`] has it elsewhere (`TRP_TEST_PLATFORM=linux`: Linux's
+/// there too, as far as it goes), but for the release's file. `TRP_TEST_RESTART=handOver`: restarted in a process of its own, a
+/// child of the one before; `handOverAndStay`: and watched and waited for from that ([`Platform::watches`],
+/// [`Platform::stays`]); `apart`: in one that's nobody's child (as macOS opens an app). `TRP_TEST_PLATFORM`: what goes wrong
+/// with it (`check`, `replace`).
 struct StandIn;
 
 impl StandIn {
     fn goes_wrong(what: &str) -> Result<(), String> {
         if set("TRP_TEST_PLATFORM").as_deref() == Some(what) { Err(format!("the test's platform fails to {what}")) } else { Ok(()) }
     }
+
+    fn is(&self) -> &'static dyn Platform {
+        #[cfg(unix)]
+        if cfg!(target_os = "linux") || set("TRP_TEST_PLATFORM").as_deref() == Some("linux") {
+            return &super::linux::Linux;
+        }
+        &AsItIs
+    }
 }
 
 impl Platform for StandIn {
-    fn cannot(&self, _program: &Path) -> Option<Cannot> {
-        None
+    fn cannot(&self, program: &Path) -> Option<Cannot> {
+        self.is().cannot(program)
+    }
+
+    fn by_hand(&self, install: &Install) -> Option<String> {
+        self.is().by_hand(install)
     }
 
     fn asset(&self, version: &str) -> String {
         asset(version)
     }
 
-    fn check(&self, _new: &Path, _version: &str, _install: &super::Install) -> Result<(), String> {
-        StandIn::goes_wrong("check")
+    fn loses(&self, install: &Install) -> Option<String> {
+        self.is().loses(install)
     }
 
-    fn replace(&self, install: &super::Install, new: &Path, old: &Path) -> Result<(), String> {
+    fn check(&self, new: &Path, version: &str, install: &Install) -> Result<(), String> {
+        StandIn::goes_wrong("check")?;
+        self.is().check(new, version, install)
+    }
+
+    fn replace(&self, install: &Install, new: &Path, old: &Path) -> Result<(), String> {
         StandIn::goes_wrong("replace")?;
-        AsItIs.replace(install, new, old)
+        self.is().replace(install, new, old)
+    }
+
+    fn put_back(&self, install: &Install, old: &Path) -> Result<(), String> {
+        self.is().put_back(install, old)
+    }
+
+    #[cfg(unix)]
+    fn put_back_crashed(&self, install: &Install, old: &Path) -> Option<Box<dyn Fn() + Send + Sync>> {
+        self.is().put_back_crashed(install, old)
+    }
+
+    fn settled(&self) -> Result<(), String> {
+        self.is().settled()
+    }
+
+    fn stopped(&self) {
+        self.is().stopped()
     }
 
     fn restart(&self) -> Restart {
@@ -96,7 +134,7 @@ impl Platform for StandIn {
         self.stays()
     }
 
-    fn launch(&self, install: &super::Install, args: &[String]) -> Result<Option<Child>, String> {
+    fn launch(&self, install: &Install, args: &[String]) -> Result<Option<Child>, String> {
         if set("TRP_TEST_RESTART").as_deref() != Some("apart") {
             return AsItIs.launch(install, args);
         }
@@ -119,6 +157,34 @@ impl Platform for AsItIs {
     fn restart(&self) -> Restart {
         Restart::InPlace
     }
+}
+
+/// Whether the command is run as root's (`TRP_TEST_ROOT`): by whoever runs the tests.
+#[cfg(unix)]
+pub fn root() -> bool {
+    set("TRP_TEST_ROOT").is_some()
+}
+
+/// (Who runs the tests is root to them.)
+#[cfg(unix)]
+pub fn is_root(uid: u32) -> bool {
+    // SAFETY: asks for a number of this process.
+    uid == unsafe { libc::geteuid() }
+}
+
+#[cfg(unix)]
+pub fn door() -> PathBuf {
+    set("TRP_TEST_DOOR").unwrap_or_default().into()
+}
+
+/// The recorders a test started, those that still run ([`super::e2e`]'s `starts`); its programs are scripts, so the system names
+/// another. `TRP_TEST_OLD`: one that doesn't listen for a call.
+#[cfg(unix)]
+pub fn running(_program: &Path) -> Vec<Running> {
+    let starts = std::fs::read_to_string(set("TRP_TEST_STARTS").unwrap()).unwrap_or_default();
+    let pids: std::collections::BTreeSet<u32> = starts.lines().filter_map(|l| l.split_once(' ')?.1.parse().ok()).collect();
+    let uid = unsafe { libc::geteuid() };
+    pids.into_iter().filter(|p| crate::platform::process_runs(*p)).map(|pid| Running { pid, uid, knows: set("TRP_TEST_OLD") != Some(pid.to_string()) }).collect()
 }
 
 /// The release's file for the platform made for the tests.

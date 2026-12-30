@@ -2,7 +2,7 @@
 //! asked to update itself (`installUpdate`, as a browser would) and followed; with none, the program is replaced here, and
 //! its next start is the new version's first ([`super::back`]). `--check` only says what there is.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -23,6 +23,10 @@ trunk-pro update [--config file.json] [--yes]
     starts again on the new version and goes on recording; if that doesn't
     work, the version before is put back. --yes: don't ask first when there's
     something to know (a plugin that won't work with it).
+sudo trunk-pro update [--yes]
+    The same on Linux where the program is root's, as install.sh puts it: root
+    replaces it, and every recorder that runs from it, whoever's it is, starts
+    again on the new version (or on the version before, if one doesn't work).
 trunk-pro update --check
     The version this is, the latest release, and how this copy is updated.
 ";
@@ -56,10 +60,19 @@ fn check() -> Result<(), String> {
         Err(e) => eprintln!("The latest release couldn't be looked up. {e}"),
     }
     match how.kind {
+        Kind::Here if as_root() => println!("trunk-pro update, as root, installs a newer one, and has each recorder that runs from this program go over to it."),
         Kind::Here => println!("trunk-pro update installs a newer one, and so does the interface."),
         _ => println!("{}", instead(&how)),
     }
     latest.map(|_| ()).map_err(|_| "Try again later.".into())
+}
+
+/// Whether it's root's command to have recorders go over to a new version ([`super::by_root`]).
+fn as_root() -> bool {
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    return given::root();
+    #[cfg(not(any(target_os = "linux", all(test, unix))))]
+    false
 }
 
 /// What to do where this copy doesn't install one itself.
@@ -70,6 +83,15 @@ fn instead(how: &install::How) -> String {
 
 fn update(a: &Args) -> Result<(), String> {
     let how = install::how(install::this());
+    // (Root has every recorder that runs from this program go over, and none of its own to go by. Where not even root can
+    // write, it's told what the system says.)
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    if as_root() && matches!(how.kind, Kind::Here | Kind::Folder) {
+        if let Some(given) = ["config", "port", "bind"].iter().find(|k| a.get(k).is_some()) {
+            return Err(format!("As root this updates every recorder that runs from {}: leave --{given} out.", install::this().map(|i| i.program.display().to_string()).unwrap_or_default()));
+        }
+        return super::by_root::root::update(a);
+    }
     if how.kind != Kind::Here {
         return Err(instead(&how));
     }
@@ -183,12 +205,17 @@ fn here(a: &Args, path: &Path, cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn progress(stage: UpdateStage, version: &str) {
-    println!("{}", format!("{} {version}", stage_said(stage)).trim_end());
+pub fn progress(stage: UpdateStage, version: &str) {
+    out(format!("{} {version}", stage_said(stage)).trim_end());
+}
+
+/// Say `text`. (The terminal may have gone, which println! ends the program for: not in the middle of this.)
+pub fn out(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 /// Say what there is to know about `version`, and ask whether to go on (`--yes`: it was).
-fn agreed(a: &Args, version: &str, findings: &[String]) -> Result<(), String> {
+pub fn agreed(a: &Args, version: &str, findings: &[String]) -> Result<(), String> {
     println!("Before {version} is installed:");
     findings.iter().for_each(|f| println!("  - {f}"));
     if a.flag("yes") {

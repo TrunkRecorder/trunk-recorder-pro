@@ -28,6 +28,8 @@ use crate::db::{sqlite, TestDir};
 use crate::store::tests::tar_gz;
 use crate::toolkit::sha256_hex;
 
+mod by_root;
+
 /// How long anything here may take: far more than it does, on a computer busy with every other test.
 const LONG: Duration = Duration::from_secs(120);
 
@@ -38,7 +40,7 @@ const LONG: Duration = Duration::from_secs(120);
 fn as_trunk_pro() {
     let Ok(args) = std::env::var("TRP_TEST_ARGV") else { return };
     let args: Vec<String> = args.lines().map(String::from).collect();
-    let recorder = args.first().is_none_or(|a| a.starts_with("--"));
+    let recorder = args.first().is_none_or(|a| a.starts_with("--") && a != "--version");
     let mut held = Vec::new();
     if recorder {
         let starts = std::env::var("TRP_TEST_STARTS").unwrap();
@@ -56,7 +58,11 @@ fn as_trunk_pro() {
                 f()
             });
         };
-        match std::env::var("TRP_TEST_FAULT").unwrap_or_default().as_str() {
+        // (`fatal at two`: only in the recorder whose config is in a folder called that.)
+        let fault = std::env::var("TRP_TEST_FAULT").unwrap_or_default();
+        let (fault, only) = fault.split_once(" at ").unwrap_or((&fault, ""));
+        match fault {
+            _ if !config.to_string_lossy().contains(only) => {}
             "" => {}
             "fatal" => later(|| crate::fatal("made to fail")),
             "exit" => later(|| std::process::exit(9)),
@@ -160,6 +166,7 @@ fn newer_store(data: &Path) {
 const LATEST: &str = "/releases/latest";
 
 /// GitHub, as far as an update asks it: the latest release and its files.
+#[derive(Clone)]
 struct Releases {
     at: String,
     files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
@@ -237,6 +244,11 @@ fn free_port() -> u16 {
 struct Bench {
     dir: TestDir,
     port: u16,
+    /// The program that's installed, and where each of its starts is written down.
+    program: PathBuf,
+    starts: PathBuf,
+    /// Where root's command listens ([`super::by_root`]): a socket's path can't be long.
+    door: PathBuf,
     releases: Releases,
     /// How it's restarted (`stand_in.rs`): `inPlace`, or in a process of its own ([`super::Restart::HandOver`]), `handOver`,
     /// `handOverAndStay` (the one that hands over stays as long as the other runs: [`super::Platform::stays`]) or `apart`.
@@ -254,20 +266,30 @@ struct Made<'a> {
     first: &'a str,
     /// What it answers at its trial (empty: what a recorder does).
     trial: &'a str,
+    /// The `install.sh` in its package (empty: none).
+    install: &'a str,
 }
 
 impl Bench {
     /// 1.0.0, installed and set up to record. Nothing runs yet.
     fn new(name: &str) -> Bench {
-        let b = Bench { dir: TestDir::new(&format!("update-e2e-{name}")), port: free_port(), releases: Releases::new(), restart: "inPlace", wait: 180 };
-        std::fs::create_dir_all(b.dir.join("install")).unwrap();
+        let (dir, port) = (TestDir::new(&format!("update-e2e-{name}")), free_port());
+        let program = dir.join("install/bin/trunk-pro");
+        let b = Bench { program, starts: dir.join("starts"), door: format!("/tmp/trp-{}-{port}.sock", std::process::id()).into(), dir, port, releases: Releases::new(), restart: "inPlace", wait: 180 };
+        std::fs::create_dir_all(b.program.parent().unwrap()).unwrap();
+        b.set_up();
+        b.install(&b.script("1.0.0", Made { first: r#"for a; do case "$a" in *config.json) d=$(dirname "$a"); if [ -f "$d/keys.json.gone" ]; then mv "$d/keys.json.gone" "$d/keys.json"; fi;; esac; done"#, ..Default::default() }));
+        b
+    }
+
+    /// Its config and what that names.
+    fn set_up(&self) {
+        let b = self;
         std::fs::create_dir_all(b.data()).unwrap();
         // (20 minutes of nothing, played as a radio would give it: no room on the disk.)
         std::fs::File::create(b.data().join("air.cu8")).unwrap().set_len(20 * 60 * 2 * 240_000).unwrap();
         std::fs::write(b.data().join("keys.json"), r#"{ "keys": [{ "algId": "0xAA", "keyId": 1, "key": "1234567890" }] }"#).unwrap();
         b.configure(json!({}));
-        b.install(&b.script("1.0.0", Made { first: r#"for a; do case "$a" in *config.json) d=$(dirname "$a"); if [ -f "$d/keys.json.gone" ]; then mv "$d/keys.json.gone" "$d/keys.json"; fi;; esac; done"#, ..Default::default() }));
-        b
     }
 
     /// The config, with `more` in it.
@@ -294,7 +316,7 @@ impl Bench {
     }
 
     fn program(&self) -> PathBuf {
-        self.dir.join("install/trunk-pro")
+        self.program.clone()
     }
 
     /// A program that is `version`, made as `m` says.
@@ -320,7 +342,10 @@ impl Bench {
     /// Release `version`, made as `m` says. Its script.
     fn release(&self, version: &str, m: Made) -> String {
         let script = self.script(version, m);
-        let data = tar_gz(&[(&format!("trunk-pro-{version}/trunk-pro"), script.as_bytes()), (&format!("trunk-pro-{version}/README.md"), b"hi")], None);
+        let (program, readme, install) = (format!("trunk-pro-{version}/trunk-pro"), format!("trunk-pro-{version}/README.md"), format!("trunk-pro-{version}/install.sh"));
+        let mut files: Vec<(&str, &[u8])> = vec![(&program, script.as_bytes()), (&readme, b"hi")];
+        files.extend((!m.install.is_empty()).then_some((install.as_str(), m.install.as_bytes())));
+        let data = tar_gz(&files, None);
         let sum = sha256_hex(&data);
         self.releases.latest(version, data, &sum);
         script
@@ -328,7 +353,7 @@ impl Bench {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(self.program());
-        c.args(args).env("TRP_TEST_FROM", "someone/trunk-pro").env("TRP_TEST_GITHUB", &self.releases.at).env("TRP_TEST_STARTS", self.dir.join("starts")).stdin(Stdio::null());
+        c.args(args).env("TRP_TEST_FROM", "someone/trunk-pro").env("TRP_TEST_GITHUB", &self.releases.at).env("TRP_TEST_STARTS", &self.starts).env("TRP_TEST_DOOR", &self.door).stdin(Stdio::null());
         c.env("TRP_TEST_RESTART", self.restart).env("TRP_TEST_WAIT", self.wait.to_string());
         c
     }
@@ -393,7 +418,7 @@ impl Bench {
 
     /// Each start of the recorder so far: its version and its process.
     fn starts(&self) -> Vec<(String, u32)> {
-        let text = std::fs::read_to_string(self.dir.join("starts")).unwrap_or_default();
+        let text = std::fs::read_to_string(&self.starts).unwrap_or_default();
         text.lines().filter_map(|l| l.split_once(' ')).filter_map(|(v, p)| Some((v.to_string(), p.parse().ok()?))).collect()
     }
 
@@ -416,7 +441,7 @@ impl Bench {
     /// What there is beside the program, and of copies beside the store.
     fn left(&self) -> Vec<String> {
         let names = |d: PathBuf| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
-        names(self.dir.join("install")).into_iter().filter(|n| n != "trunk-pro").chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
+        names(self.program.parent().unwrap().into()).into_iter().filter(|n| n != "trunk-pro").chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
     }
 
     fn installed(&self) -> String {
@@ -1027,7 +1052,7 @@ fn a_recorder_opened_again_meanwhile_leaves_the_update_alone() {
 #[test]
 fn an_update_cut_short_is_cleared_up() {
     let b = Bench::new("cut");
-    let folder = b.dir.canonicalize().unwrap().join("install/.trunk-pro-update-1-1");
+    let folder = b.dir.canonicalize().unwrap().join("install/bin/.trunk-pro-update-1-1");
     std::fs::create_dir_all(folder.join("new")).unwrap();
     let (store, copy) = (b.data().join("trunk-pro.sqlite"), b.data().join("trunk-pro.sqlite.before-2.0.0"));
     std::fs::write(&copy, "part of on").unwrap();
@@ -1080,7 +1105,7 @@ fn the_newer_version_says_how_it_is_installed() {
     let update = b.until("the newer version is told of", || Some(p.wait("host")["platform"]["update"].clone()).filter(Value::is_object));
     assert_eq!((&update["version"], &update["install"]), (&json!("2.0.0"), &json!({ "kind": "here" })));
     // Its folder isn't the recorder's to write: it says so, and there's nothing to press.
-    let install = b.dir.join("install");
+    let install = b.program.parent().unwrap().to_path_buf();
     std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o555)).unwrap();
     let out = b.command(&["update", "--config", &b.config().display().to_string()]).output().unwrap();
     std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1108,8 +1133,8 @@ fn to_look_at() {
         _ => String::new(),
     };
     let fault = if ["findings", "folder", "unofficial"].contains(&what.as_str()) { "" } else { &what };
-    b.release("2.0.0", Made { fault, trial: &trial, first: r#"if [ "$2" = trial ]; then sleep 3; fi"# });
-    let write = |mode| std::fs::set_permissions(b.dir.join("install"), std::fs::Permissions::from_mode(mode)).unwrap();
+    b.release("2.0.0", Made { fault, trial: &trial, first: r#"if [ "$2" = trial ]; then sleep 3; fi"#, ..Default::default() });
+    let write = |mode| std::fs::set_permissions(b.program.parent().unwrap(), std::fs::Permissions::from_mode(mode)).unwrap();
     write(if what == "folder" { 0o555 } else { 0o755 });
     let mut c = b.recorder(&["--start"]);
     if what == "unofficial" {

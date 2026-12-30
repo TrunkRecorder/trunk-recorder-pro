@@ -121,6 +121,8 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
     });
     #[cfg(unix)]
     tokio::spawn(reopen_log_on_hangup());
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    tokio::spawn(crate::update::by_root::called(ctx.clone()));
     let ctx2 = ctx.clone();
     let updating = Arc::new(tokio::sync::Notify::new());
     let asked = updating.clone();

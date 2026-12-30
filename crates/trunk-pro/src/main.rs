@@ -104,6 +104,7 @@
 //!
 //! trunk-pro update [--check] [--yes]
 //!     The latest release in place of this program, where it can be (update/); --check: what there is.
+//!     As root (Linux): of a program that's root's, and every recorder that runs from it.
 //!
 //! trunk-pro access list | add <name> [--access listen|control] | remove <name> | signout <name> | on | off
 //!     Signing in (the config's `server.auth`): its users and their access tokens, and on or off.
@@ -367,6 +368,7 @@ usage:
   trunk-pro update [--config file.json] [--yes]
       Install the latest release in place of this program, where it can be;
       a recorder that's running does it itself, and starts again on it.
+      Where install.sh put it (Linux): sudo trunk-pro update.
       --check: only say what's running, the latest release, and how this
       copy is updated.
   trunk-pro access list | add <name> [--access listen|control] | remove <name> | signout <name> | on | off

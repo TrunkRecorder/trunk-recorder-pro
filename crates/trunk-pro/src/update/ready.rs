@@ -37,7 +37,7 @@ pub struct Unpacked {
 /// A new version, checked and tried, to be put in place.
 pub struct Ready {
     pub version: String,
-    /// Its folder beside the install, and what removes that when this goes (none: another's to).
+    /// Its folder beside the install, and what removes that when this goes (none: it's root's to, [`super::by_root`]).
     pub folder: PathBuf,
     pub staging: Option<Staging>,
     /// What [`Platform::unpack`] made in it.
@@ -180,6 +180,10 @@ pub fn room(files: &[PathBuf]) -> Result<(), String> {
 
 /// Remove what an update that was cut short left in `dir` (the machine lost power in the middle, say).
 pub fn sweep(dir: &Path) {
+    // (Root's, where the recorder's user can't: root's next update does it.)
+    if !super::install::writable(dir) {
+        return;
+    }
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(FOLDER)) {
         let old = e.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age > LEFT)));
         if old {

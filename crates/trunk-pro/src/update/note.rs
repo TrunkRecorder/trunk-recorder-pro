@@ -45,6 +45,9 @@ pub struct Note {
     /// The new version is well: what's left is to clear away what was kept.
     #[serde(default)]
     pub well: bool,
+    /// Root's `trunk-pro update` replaces the program, puts it back and removes `folder` ([`super::by_root`]).
+    #[serde(default)]
+    pub by_root: bool,
     /// What another version put here.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -120,7 +123,7 @@ mod tests {
         let n = crate::saved::read_whole::<Note>(
             r#"{ "from": "0.9.2", "to": "0.10.0", "program": "/opt/trunk-pro", "folder": "/opt/.trunk-pro-update-1", "old": "/opt/.trunk-pro-update-1/old",
                  "store": { "store": "/c/trunk-pro.sqlite", "copy": "/c/trunk-pro.sqlite.before-0.10.0" }, "recording": true, "waitS": 180, "starts": 1, "pid": 12, "by": 11,
-                 "failed": "why", "well": true, "later": { "of": "a version to come" } }"#,
+                 "failed": "why", "well": true, "byRoot": true, "later": { "of": "a version to come" } }"#,
             &[],
         );
         assert_eq!((n.from.as_str(), n.recording, n.wait_s, n.other.len()), ("0.9.2", Some(true), 180, 1));

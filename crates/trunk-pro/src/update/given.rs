@@ -48,6 +48,31 @@ pub fn program() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
+/// Whether this is run as root (`sudo trunk-pro update`).
+#[cfg(target_os = "linux")]
+pub fn root() -> bool {
+    // SAFETY: asks for a number of this process.
+    is_root(unsafe { libc::geteuid() })
+}
+
+/// Whether user `uid` is root.
+#[cfg(target_os = "linux")]
+pub fn is_root(uid: u32) -> bool {
+    uid == 0
+}
+
+/// Where recorders come to root's command ([`super::by_root`]): in a folder that's root's alone, emptied as the computer starts.
+#[cfg(target_os = "linux")]
+pub fn door() -> PathBuf {
+    "/run/trunk-pro-update.sock".into()
+}
+
+/// The recorders running from `program`.
+#[cfg(target_os = "linux")]
+pub fn running(program: &std::path::Path) -> Vec<super::by_root::Running> {
+    super::by_root::running(program)
+}
+
 pub fn platform() -> &'static dyn Platform {
     #[cfg(target_os = "linux")]
     return &super::linux::Linux;
