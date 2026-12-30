@@ -83,6 +83,32 @@ at once, and `--bind 0.0.0.0` makes the interface reachable from other machines 
 trust, with [signing in](../guides/remote-access.md#signing-in) on). [Command line](../command-line.md) lists every
 option.
 
+## Updating
+
+The app can replace itself with the latest release. From Terminal, while it runs:
+
+```bash
+"/Applications/Trunk Recorder Pro.app/Contents/MacOS/trunk-pro" update
+```
+
+It goes on recording while it downloads the new version, checks it and tries it with your settings. Then it saves the calls
+in progress, starts again on the new version and goes on recording. If the new version doesn't work here, the one before is
+put back. [`update --check`](../command-line.md#update) only says what there is.
+
+- **It takes only an app from the same makers**: signed with the same Developer ID as the one you have, and notarized by
+  Apple. The Mac has to be able to reach Apple for that. A copy that isn't signed with a Developer ID can't tell, so it
+  doesn't replace itself.
+- **Run by launchd or in Terminal**, the app's program goes on in the same process, so what started it still has it.
+- **It has to be the app, in a folder you can write to.** One you opened from Downloads may be run by macOS from a temporary
+  copy: drag it to Applications first. If another user of the Mac installed it, that user has to update it.
+- **The command-line version** (the `.tar.gz`) is replaced by hand: download the new one and copy it over the old one as above,
+  then start it again.
+- **"macOS didn't let the recorder replace…"**: macOS 13 and newer can stop programs from changing apps. Nothing was
+  changed. Allow **Trunk Recorder Pro** (or Terminal, if you started it there) in **System Settings → Privacy & Security →
+  App Management** and try again, or install the new version by hand.
+
+To update by hand, quit the app, then drag the new one to Applications and choose **Replace**. Settings and recordings stay.
+
 ## Where things are kept
 
 | What | Where |

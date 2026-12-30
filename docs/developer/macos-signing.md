@@ -28,6 +28,11 @@ Without them the app is signed ad hoc, as it is for pull requests from forks.
   of the Mac that made the request, and in the `MACOS_CERT_P12` secret. Nothing
   on the new Mac is needed for CI; only for signing locally.
 
+- **Another team signs the releases.** The app only replaces itself with one signed by the team that signed it
+  ([Architecture §16.5](architecture.md#165-a-macs-app)), so everyone has to install that release by hand, once. A new
+  certificate of the same team changes nothing. A release signed ad hoc, without the secrets, isn't installed by the app
+  either, and doesn't update itself.
+
 ## 1. Make the certificate
 
 Only the team's **Account Holder** can make a Developer ID certificate. Xcode

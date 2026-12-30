@@ -2715,7 +2715,7 @@ export interface Reach {
  * How the copy of the recorder that's running gets a newer release (`host.platform.update.install`; not sent to listen-only connections). `kind`:
  * - `here`: `installUpdate` installs it and starts again on it
  * - `container`: its image is updated instead
- * - `unofficial`: this copy wasn't made by the project's release workflow (built from source, say), so it isn't replaced
+ * - `unofficial`: this copy wasn't made by the project's release workflow (built from source, say), or a Mac's app isn't signed with a Developer ID, so it isn't replaced
  * - `folder`: the recorder's user can't write to the folder it's in
  * - `outsideApp`, `translocated`: a Mac's program run by itself, outside its app; the app opened from where macOS put a copy aside, not from Applications
  * - `unsupported`: this version can't replace itself on this kind of computer

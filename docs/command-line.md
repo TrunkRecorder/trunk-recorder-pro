@@ -679,10 +679,10 @@ trunk-pro update [--check] [--yes] [--config file.json]
 `trunk-pro update --check` says which version this is, which the latest release is, and how this copy is updated. It
 changes nothing.
 
-`trunk-pro update` installs the latest release in place of this program, where this copy can do that. **No platform can yet**:
-for now it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
-container, or that wasn't made as a release (built from source, a development build), never replaces itself, and says what to
-do instead.
+`trunk-pro update` installs the latest release in place of this program, where this copy can do that. **Only the Mac app can so
+far** ([Updating](install/macos.md#updating)): elsewhere it says so, and you install the new version as you did this one
+([Install](install/README.md)). A copy that runs in a container, or that wasn't made as a release (built from source, a
+development build), never replaces itself, and says what to do instead.
 
 Where it can, a recorder that's running does it itself: it goes on recording while the new version is downloaded, checked
 and tried with your config, then saves the calls in progress, starts again on the new version and goes on recording. If the

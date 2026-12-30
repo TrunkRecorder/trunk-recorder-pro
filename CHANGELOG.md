@@ -8,8 +8,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ### Added
 
 - **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
-  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
-  to do instead. See [update](docs/command-line.md#update).
+  `trunk-pro update` installs it, where this copy can replace itself (the Mac app so far), and says what to do instead where it
+  can't. See [update](docs/command-line.md#update).
+- **The Mac app can update itself**, opened as an app, run by launchd or from Terminal: `trunk-pro update`. It goes on recording
+  while the new version is downloaded, checked (signed by the same makers and notarized) and tried, then starts again on it
+  and records on. If the new version doesn't work, the one before is put back. See
+  [Updating](docs/install/macos.md#updating).
 
 ### Fixed
 
