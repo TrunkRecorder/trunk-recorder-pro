@@ -102,15 +102,13 @@ pub enum Kind {
     /// It can: `installUpdate`.
     Here,
     Container,
-    /// Not made by a release's workflow.
+    /// Not made by a release's workflow, or (a Mac's app) not signed by whoever made it.
     Unofficial,
     /// The folder it's in isn't the recorder's user's to write.
     Folder,
     /// A Mac's program by itself, not in its app.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     OutsideApp,
     /// A Mac app macOS runs from a copy put aside, as it was opened from where it was downloaded to.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Translocated,
     Unsupported,
 }
@@ -124,6 +122,7 @@ pub struct Cannot {
 
 impl Cannot {
     /// `system` has no updating yet.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn not_yet(system: &str) -> Cannot {
         Cannot { kind: Kind::Unsupported, why: format!("This version can't update itself on {system} yet: install the new one as you did this one.") }
     }
@@ -157,7 +156,7 @@ pub fn how(install: Option<&Install>) -> How {
 
 /// Whether files can be made, moved and deleted in `dir`.
 #[cfg(unix)]
-fn writable(dir: &Path) -> bool {
+pub fn writable(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: a 0-ended string that outlives the call.
     std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)

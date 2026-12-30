@@ -52,7 +52,7 @@ pub fn platform() -> &'static dyn Platform {
     #[cfg(target_os = "linux")]
     return &super::linux::Linux;
     #[cfg(target_os = "macos")]
-    return &super::macos::MacOs;
+    return &super::macos::MacOs(super::macos::Signed::SameTeam);
     #[cfg(windows)]
     return &super::windows::Windows;
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

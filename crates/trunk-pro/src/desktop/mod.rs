@@ -37,7 +37,7 @@ const NAME: &str = "Trunk Recorder Pro";
 
 /// Info.plist's `CFBundleIdentifier`.
 #[cfg(target_os = "macos")]
-const BUNDLE_ID: &str = "org.trunkrecorder.pro";
+pub const BUNDLE_ID: &str = "org.trunkrecorder.pro";
 
 /// Opened as the Mac app (Finder, the Dock, Login Items, `open`), so there's a screen to be on. The same
 /// binary run from a terminal, ssh or launchd isn't, even the one inside the app: macOS names the app

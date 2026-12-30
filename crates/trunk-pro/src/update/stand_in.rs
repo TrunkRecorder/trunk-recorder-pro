@@ -48,7 +48,12 @@ pub fn program() -> std::io::Result<PathBuf> {
     set("TRP_TEST_PROGRAM").map(PathBuf::from).map_or_else(std::env::current_exe, Ok)
 }
 
+/// (`TRP_TEST_PLATFORM=mac`: the Mac's own, for apps signed by nobody.)
 pub fn platform() -> &'static dyn Platform {
+    #[cfg(target_os = "macos")]
+    if set("TRP_TEST_PLATFORM").as_deref() == Some("mac") {
+        return &super::macos::MacOs(super::macos::Signed::Anyhow);
+    }
     &StandIn
 }
 
