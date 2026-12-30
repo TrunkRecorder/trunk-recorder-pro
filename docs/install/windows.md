@@ -23,9 +23,10 @@ isn't found.
 
 1. Download `trunk-pro-<version>-windows-x86_64.zip` from the
    [releases page](https://github.com/TrunkRecorder/trunk-recorder-pro/releases).
-2. Unzip it somewhere permanent, such as `C:\Program Files\Trunk Recorder Pro\` or a folder in
-   your Documents. There is no installer. Keep the files together: the launcher starts the
-   `trunk-pro.exe` beside it.
+2. Unzip it somewhere permanent that's yours, such as `C:\Users\<you>\Trunk Recorder Pro\`. There is no
+   installer. Keep the files together: the launcher starts the `trunk-pro.exe` beside it. (In
+   `C:\Program Files` it runs too, but can't [update itself](#updating): only an administrator can change
+   files there.)
 3. Double-click `trunk-pro-launcher.exe`.
 
 | File | What it's for |
@@ -81,6 +82,28 @@ Turn on **Record when the app starts** in **Setup → Recording**, so that recor
 whenever Trunk Recorder Pro is started. It doesn't install a Windows service or a
 startup entry; to start it at logon, put a shortcut to `trunk-pro-launcher.exe` in your Startup folder
 (press Win+R and type `shell:startup`). Set Windows not to sleep while it records.
+
+## Updating
+
+`trunk-pro.exe update`, from a command prompt in the folder you unzipped, installs the latest release: both
+programs are replaced, together. A recorder that's running goes on recording until the new version is ready, and
+again once it has started, with its icon back by the clock. If the new version doesn't work, the one before is put
+back and records again. Settings, recordings and any files of your own in the folder stay as they are.
+[Command line](../command-line.md#update) has its options.
+
+- **In a folder you can't write to**, such as one in `C:\Program Files`, it changes nothing and says so. Quit the
+  recorder, move its folder to one of your own, and start it from there.
+- **Started without the launcher** (from a command prompt, a script, Task Scheduler or a service wrapper such as NSSM or
+  WinSW), the first `trunk-pro.exe` stays, idle, until the new version ends, and ends with the same exit code. So a prompt
+  doesn't come back in the middle of the log, Ctrl-C still stops the recorder, and nothing starts a second one. Task Manager
+  shows two `trunk-pro.exe` until then.
+- **A folder `.trunk-pro-update-…`** beside the programs has the version before. It goes once the new one is known to
+  work; what Windows still had in use then goes at a later start.
+- **If the power goes while the programs are being replaced**, start `trunk-pro-launcher.exe`: it finds the version before if
+  there's no `trunk-pro.exe`. A script or a service that starts `trunk-pro.exe` itself can't, until the launcher was
+  opened once. This is only so if it went between two renames that follow each other at once.
+
+To update by hand, quit the recorder and put the new release's files in place of the old ones.
 
 ## Where things are kept
 

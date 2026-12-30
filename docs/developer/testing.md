@@ -45,12 +45,13 @@ cargo test --release -p trunk-core multisite   # tests whose path contains "mult
 interface first ([Building](README.md#building)). For a build that only replays captures, CI
 makes an empty one instead (`mkdir -p web/dist && touch web/dist/index.html`).
 
-The recorder updating itself is tested from end to end by `cargo test --release -p trunk-pro update` (macOS and Linux):
+The recorder updating itself is tested from end to end by `cargo test --release -p trunk-pro update` (on Windows, where
+CI runs no tests: `cargo build --release -p trunk-pro-launcher` first, and `-- --test-threads=1` after `update`):
 `crates/trunk-pro/src/update/e2e.rs` installs a recorder in a temp folder, updates it from a web server of its own, and has
 new versions that work, die, crash or never answer ([Architecture §16.5](architecture.md#165-the-tests)). They're programs
 running for real: if a test is killed in the middle, one may be left (`as_trunk_pro` in its command line).
 
-No build can update itself until its platform can, so there's one to look at while working on the page. It says its address,
+Only a release's build can update itself, so there's one to look at while working on the page (macOS and Linux). It says its address,
 and quitting it in the page ends it. `TRP_LOOK_AT` is how the update goes: nothing for well, `findings` (it waits for a yes),
 `fatal`, `crash`, `deaf` or `keys` (it goes back, for different reasons), `store` (with the store), or `folder` and
 `unofficial` (it can't, and says why). With `TRP_LOOK_PORT=8080`, `npm run dev` in `web/` shows the page as you change it.

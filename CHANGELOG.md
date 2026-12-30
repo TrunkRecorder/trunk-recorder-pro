@@ -8,8 +8,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 ### Added
 
 - **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
-  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
-  to do instead. See [update](docs/command-line.md#update).
+  `trunk-pro update` installs it on Windows; elsewhere no copy can replace itself yet, and it says what to do instead. See
+  [update](docs/command-line.md#update).
+- **Windows: the recorder updates itself.** `trunk-pro.exe update` replaces both programs while the recorder goes on recording,
+  starts the new version as the old one was started, and puts the old one back if the new one doesn't work. It needs a folder
+  you can write to, so not one in Program Files. See [Updating](docs/install/windows.md#updating).
 
 ### Fixed
 

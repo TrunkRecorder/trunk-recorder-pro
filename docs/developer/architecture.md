@@ -2569,8 +2569,8 @@ else: the recorder looks for a newer release once a day (`monitor.checkUpdates`)
 version or an address. What's installed is the latest release of the repository whose workflow made the build that's running,
 which `build.yml` builds in for a version's tag alone (`TRP_UPDATES_FROM`); a build made any other way installs nothing.
 
-**No platform installs an update yet.** `linux.rs`, `macos.rs` and `windows.rs` each say they can't (`Platform::cannot`), so
-no build has the capability `update` and `trunk-pro update` says what to do instead. What's below runs in the tests.
+**Only Windows installs an update yet** ([16.6](#166-windows)). `linux.rs` and `macos.rs` each say they can't
+(`Platform::cannot`), so those builds don't have the capability `update` and `trunk-pro update` says what to do instead.
 
 | Part | File | What it does |
 |---|---|---|
@@ -2672,4 +2672,23 @@ releases are, its platform, how long things take) has `stand_in.rs` in its place
 nothing in a build can be turned by an environment variable; `tests/update_e2e.rs` checks that of the program itself.
 
 A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
-temp folder, `check` on what a release holds.
+temp folder, `check` on what a release holds. Windows has no stand-in: `update/e2e/windows.rs` runs its own `Platform`, with
+the real launcher.
+
+### 16.6 Windows
+
+`update/windows.rs`. The install is the folder with `trunk-pro.exe` and `trunk-pro-launcher.exe`.
+
+- **Replacing.** A program that runs can be renamed, but not written over or deleted, until it ends. `exchange.rs` exchanges
+  both programs or neither: each old one goes to the update's folder and the new one takes its name, undone if a step fails.
+  A file somebody holds (an antivirus, mostly: errors 5, 32 and 33) is tried again for 20 s. The launcher isn't running, so it's
+  replaced in one step; `trunk-pro.exe` is, so there's a moment without one. If the power goes right then, the launcher
+  finds the old one and puts it back.
+- **Handing over.** Every handle is made private to the process first, so the new version doesn't inherit the port or the
+  store. It gets the console of the old one, hidden or not. The hidden window goes with its icon before the new version starts, so
+  there's one icon.
+- **Who waits.** If the process that started this one still runs (a prompt, Task Scheduler, a service's wrapper), the old
+  process stays until the new version ends and ends with its exit code (`Platform::stays`); it ignores Ctrl-C, which is for
+  the new one. The launcher ends at once, so from there nothing stays.
+- **Watching.** Nothing in the process catches every crash, so a new version always has another watching it (`Platform::watches`).
+  While it's on trial, Windows Error Reporting is off for it (`Platform::on_trial`): it would hold a crashed one for 20 s or more.
