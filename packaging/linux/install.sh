@@ -18,7 +18,10 @@ if [ "${1:-}" = "--uninstall" ]; then
   echo "Removed. Your settings (~/.config/trunk-pro) and recordings are kept."
   exit 0
 fi
-install -Dm755 trunk-pro "$PREFIX/bin/trunk-pro"
+# Beside it first, then renamed over it: there's a whole program there at every
+# moment, and a recorder that's running from the old one goes on.
+install -Dm755 trunk-pro "$PREFIX/bin/.trunk-pro.new" || { rm -f "$PREFIX/bin/.trunk-pro.new"; exit 1; }
+mv -f "$PREFIX/bin/.trunk-pro.new" "$PREFIX/bin/trunk-pro"
 # The udev rule gives the plugdev group the dongles (and the desktop's user,
 # via uaccess). Fedora and Arch have no plugdev: make it, so a service with
 # no desktop session can open them too, and put the installing user in it.

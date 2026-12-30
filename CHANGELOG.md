@@ -11,6 +11,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
   to do instead. See [update](docs/command-line.md#update).
 
+### Changed
+
+- **Linux: `install.sh` puts the program in place whole**, by a rename: there's no moment without one, or with part of one.
+
 ### Fixed
 
 - **Going back to an older version no longer costs the call store.** A recorder that found a store made by a newer version
