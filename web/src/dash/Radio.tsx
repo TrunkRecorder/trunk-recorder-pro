@@ -15,7 +15,7 @@ import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
-import { ActiveCalls, aliasOf, Log, OnAirChips, Unit, unitIdOf } from "./Calls.tsx";
+import { ActiveCalls, aliasOf, Log, OnAirChips, Unit, unitIdOf, usePickedSites } from "./Calls.tsx";
 import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -515,6 +515,7 @@ const NO_ROWS: never[] = [];
 
 function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: string }) {
   const [hours, setHours] = useState<Hours>("24");
+  const sites = usePickedSites(sys);
   const h = Number(hours);
   const live = running(s);
   const every = live ? 30_000 : 0;
@@ -553,7 +554,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         />
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
-      <ActiveCalls s={s} sys={sys} />
+      <ActiveCalls s={s} sys={sys} sites={sites} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />
         <Lengths h={lenR?.histogram} />
@@ -574,7 +575,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
       <Talkgroups sys={sys} rows={tgs} hours={h} />
       <Units system={sys.name} rows={units} total={unitsR?.total ?? units.length} />
       <SystemEvents events={s.events} system={sys.name} />
-      <Log s={s} system={sys.name} />
+      <Log s={s} sys={sys} sites={sites} />
       <Tones s={s} sys={sys} hours={h} />
     </div>
   );

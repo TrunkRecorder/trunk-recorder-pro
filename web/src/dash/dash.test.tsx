@@ -383,7 +383,7 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Active calls 1 Recording only Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   // The log is there to see, not folded away: Play starts it (each line costs the recorder).
-  assert.match(page, /Control channel log Unit activity ▶ Play ▶ Play shows each control message/);
+  assert.match(page, /Control channel log Unit activity ▶ Play Sites All dcfd south .*▶ Play shows each control message/);
 });
 
 test("Radio: Active calls keeps its space with no calls; Lost calls is under the graphs, when there are some", () => {

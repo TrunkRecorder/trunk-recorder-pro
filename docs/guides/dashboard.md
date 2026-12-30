@@ -296,7 +296,9 @@ Near the top of a system's page: every call of that system on the air now, newes
 keeps its place while it's on the air. The list scrolls in a fixed space, even when it empties.
 With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
-ignored…). It replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
+ignored…). For a system with several sites, **Sites** picks whose calls to show: **All**, or one or more sites.
+The [Control channel log](#control-channel-log) follows the same pick. It doesn't change what **Listen live** plays.
+The card replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 
 | Column | What it shows |
@@ -370,6 +372,11 @@ system's last 150 control channel messages as they arrive, newest first (a site'
 for a system with several sites): grants, updates, calls ending and why (TETRA), patches,
 the system's identity, neighbouring sites, talker aliases, protocol notes (such as a DMR site's
 colour code and kind), plugin notes and errors. Tick **Unit activity** to also see affiliations, registrations and the like.
+
+For a system with several sites, **Sites** picks whose lines to show: **All**, or one or more sites. It's the same pick as
+[Active calls](#active-calls)' **Sites**: changed on one, it changes on both. It works on the lines
+already there too, so you can stop the log and then go through it a site at a time. Lines about the
+whole system, such as a radio's alias, have no site and show only with **All**.
 
 The log is only made while it's open, because turning every control message into a line costs
 the recorder some work. This is not the same as the app's log file: see
