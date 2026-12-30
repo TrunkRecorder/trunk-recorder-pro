@@ -209,7 +209,12 @@ The tables behind them may change from version to version; the views are what to
 
 ## A store from another version
 
-While in beta, a store made by another version is set aside and a new one started (nothing is
-migrated): SQLite's file is renamed `trunk-pro.sqlite.v<n>-<time>`, PostgreSQL's tables are made
-afresh. Views of your own built on PostgreSQL's tables go with them. The call index is then
-rebuilt from the recordings' `.json` files.
+While in beta, a store made by an older version is upgraded if the new version only adds to it.
+Otherwise it's set aside and a new one started: SQLite's file is renamed
+`trunk-pro.sqlite.v<n>-<time>`, PostgreSQL's tables are made afresh. Views of your own built on
+PostgreSQL's tables go with them. The call index is then rebuilt from the recordings' `.json` files.
+
+A store made by a **newer** version is left as it is, SQLite or PostgreSQL: after going back a
+version, the recorder records with its store off and says why. Update again to use it, or, to stay on
+the older version, move `trunk-pro.sqlite` away (its `-wal` file with it) or give the recorder
+another PostgreSQL database.
