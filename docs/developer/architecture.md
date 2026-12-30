@@ -2673,3 +2673,24 @@ nothing in a build can be turned by an environment variable; `tests/update_e2e.r
 
 A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
 temp folder, `check` on what a release holds.
+
+### 16.6 The page
+
+`web/src/update.ts` has the rules (what a greeting means, how long is too long), `controller.ts` the state, `UpdatePanel.tsx`
+what's shown, `reload.ts` the page loading itself again.
+
+- **The stage** is the recorder's (`update`), never the page's own idea of it: so it's right in every browser, and in one that
+  connects halfway.
+- **Closed with 4005**, the page waits (`updating`) instead of saying the recorder has quit, and connects again until it's
+  greeted. `hello.version` decides: another version than the page came from, and it loads itself again, since its code is the old
+  version's; the same one with `restarting`, and that one is still on its way out; the same one otherwise, and the old
+  version is back.
+- **Another version's greeting has the page load itself again however it comes**: a tab asleep through the update never got
+  the 4005. The new version has to stay connected for 3 s first, and at most 4 reloads in a minute stop two recorders at one
+  address from making it a loop.
+- **What's kept over that** is what each part gives `keep()`: live audio, the scanner's feed, plugin changes not applied yet.
+  It goes through this tab's `sessionStorage`, once. **No secret does**, since it would stay there if the new page never came:
+  a plugin change with a value in an `x-secret` field, at any depth, isn't kept (`mayHaveSecret`), nor one the plugin's
+  manifest doesn't describe or whose manifest isn't known. All of that change goes, not the secret alone, which applied later
+  would be another change than the one made; the page that comes names the plugin. Edits of the config are saved before the recorder goes: the field being
+  typed in is left, and nothing waits its 300 ms any more.

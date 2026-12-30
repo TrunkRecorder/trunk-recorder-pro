@@ -29,7 +29,7 @@ On the left is the list of pages:
 | **Setup** | Sources, systems, recording, the log, plugins |
 
 A plugin that has a page of its own is listed under **Plugins**. Under the name is the version,
-with a `v<x> available` badge when a newer release is out: click it for the release notes and how to update. Someone signed in as a View user
+with a `v<x> available` badge when a newer release is out: click it for the release notes and to [update](#updating). Someone signed in as a View user
 sees no **Plugins**, **Interfaces** or **Setup**, and **Platform** needs the app's host access.
 
 Next to a page's name is a light, and hovering over it says why it is that colour:
@@ -235,6 +235,33 @@ interface.
 [icon by the clock](../install/windows.md#running-it) (or, run in a console, closing the console window).
 
 To start recording again after a restart without touching anything, turn on **Record when the app starts** in Setup → Recording (or start with `--start`).
+
+## Updating
+
+When a newer release is out, `v<x> available` shows beside the version. It opens what there is to do:
+
+- **Update now**, where this copy can install it itself. **No platform can yet.**
+- Otherwise why not, and the command that updates it when there is one (in Docker, say), with the release's downloads.
+
+**Update now** downloads the new version, checks it and tries it with your config, while recording goes on. Then the calls in
+progress are saved, and the recorder restarts on it and goes on recording. Every browser that's open shows how far it is;
+closing the window, or the browser, doesn't stop it.
+
+| It says | What it means |
+|---|---|
+| `v<x> ready` | There's something to know first: a plugin that won't work with the new version, say, or a list of calls that starts empty. **Update anyway** goes on; **Not now** leaves it as it is, recording |
+| `Updating to v<x>`, in place of the app | The recorder is restarting. The page loads again by itself once the new version runs, usually within seconds |
+| `This can take a few minutes` | The new version hasn't answered yet. If it isn't working after 3 minutes (longer when it changes the call store), the version before is put back |
+| `The update to v<x> failed` | Why, and that the version you had is running. **Try again** starts over |
+| `It hasn't come back yet` | Look at the recorder's computer: start the app if it isn't running, and see its [log](../configuration/server-and-log.md#log) |
+
+A change you've made in Setup is saved before the restart. Plugin changes you haven't applied yet are still there afterwards,
+except those to settings with a password or a key in them: the page says which plugin's to make again. A window you're
+filling in (an import from RadioReference, say) isn't kept.
+What's played live goes on once the page has loaded again; if the browser doesn't allow that before you click in the page, it
+says so. A View user sees that a release is out, and nothing to install it with.
+
+`trunk-pro update` does the same [from the command line](../command-line.md#update).
 
 ## Remote access
 

@@ -19,8 +19,9 @@ and `closed`'s `why` can be `"update"`. No released version sends it yet: that c
 
 New beside it, for control access: the `installUpdate` command, the `update` message (the stage it's at), the `update`
 capability, and `install` in `host.platform.update` (how this copy gets the newer release)
-([API](../api/README.md)). Offer the update only with the capability: without it, `install.why` says what's in the way,
-and `install.command`, when there is one, does it.
+([API](../api/README.md)). Offer the update only to a connection with the capability **and** control access (`hello.access`): a listen-only one is told
+of the capability too, and is refused. Without the capability, `install.why` says what's in the way, and `install.command`,
+when there is one, does it.
 
 **`hello.startedAt` is when this version started**: an update's restart changes it, though the process can be the same.
 
