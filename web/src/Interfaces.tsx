@@ -425,7 +425,7 @@ function StoreListingCard(props: { l: InterfaceListing; installed?: InterfaceInf
     installFromStore("interface", l.id);
   };
   let action: React.ReactNode;
-  if (going) action = <InstallStage install={going} />;
+  if (going) action = <InstallStage stage={going.stage} />;
   else if (installed && !installed.installed) action = <span className="small muted">Your folder is {l.id}</span>;
   else if (l.unavailable) action = <span className="small muted">{l.unavailable}</span>;
   else if (installed && have && installed.reviewed && !updateOf(l, have, true)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;

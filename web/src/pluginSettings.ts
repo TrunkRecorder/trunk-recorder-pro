@@ -14,6 +14,14 @@ export function fieldsOf(schema: PluginSchema | undefined): [string, PluginSchem
   return order.filter((k) => props[k]).map((k) => [k, props[k]]);
 }
 
+/** Whether `v`, a value `schema` describes, can have a secret in it: one is set in an `x-secret` field, at any depth, or something is that the schema says nothing of. */
+export function mayHaveSecret(schema: PluginSchema | undefined, v: unknown): boolean {
+  if (v === undefined || v === null || v === "" || typeof v === "boolean") return false;
+  if (!schema || schema["x-secret"]) return true;
+  if (Array.isArray(v)) return v.some((x) => mayHaveSecret(schema.items, x));
+  return typeof v === "object" && Object.entries(v).some(([k, x]) => mayHaveSecret(schema.properties?.[k], x));
+}
+
 /** The fields of `schema` that `names` names, in its order. */
 function offered(schema: PluginSchema | undefined, names: string[] | undefined): [string, PluginSchema][] {
   const named = new Set(names ?? []);

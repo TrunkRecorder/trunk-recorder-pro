@@ -22,7 +22,7 @@ import { RadioPage } from "./dash/Radio.tsx";
 import { EventsPage } from "./dash/Events.tsx";
 import { PluginHealthPage } from "./dash/PluginHealth.tsx";
 import { PlatformPage } from "./dash/Platform.tsx";
-import { UpdatePanel } from "./UpdatePanel.tsx";
+import { UpdateBadge, UpdateBanner, UpdatePanel, UpdatingScreen } from "./UpdatePanel.tsx";
 import { useWakeLock } from "./web/wakeLock.ts";
 
 const ICON: Record<View, ReactNode> = {
@@ -110,6 +110,7 @@ export function App() {
   const s0 = useSelect((x) => ({
     connected: x.connected,
     quit: x.quit,
+    updating: x.updating,
     restartNeeded: x.restartNeeded,
     phase: x.phase,
     config: x.config,
@@ -132,10 +133,9 @@ export function App() {
   const own = usePluginPages();
   // The lights: recomputed with what they depend on, a few times a second at most.
   const health = useSelect((x) => pageHealth(x), (a, b) => Object.keys(a).every((k) => a[k].level === b[k].level && a[k].why === b[k].why));
-  // Only re-renders when a release actually shows up (or goes away), not every `host` tick.
-  const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version);
-  const docker = useSelect((x) => x.host?.platform.container === "docker");
-  const [updating, setUpdating] = useState(false);
+  // The panel about the recorder's update, open.
+  const [update, setUpdate] = useState(false);
+  const openUpdate = () => setUpdate(true);
   const running = isRecording(s.phase);
   // The browser build records in this tab: keep the screen (and so the tab) awake.
   useWakeLock(!!web && running);
@@ -166,11 +166,13 @@ export function App() {
     );
   }
 
+  if (s.updating) return <UpdatingScreen u={s.updating} />;
+
   return (
     <div className="shell">
       {edit && s.guide && <SetupGuide key={s.guide} mode={s.guide} onClose={closeGuide} />}
       {edit && <DirectoryImport />}
-      {updating && update && <UpdatePanel running={s.version} update={update} docker={docker} onClose={() => setUpdating(false)} />}
+      {update && <UpdatePanel onClose={() => setUpdate(false)} />}
       <ScrollRow as="aside" className="rail">
         <div className="brand">
           <span className="logo" aria-hidden="true" />
@@ -181,13 +183,9 @@ export function App() {
                 {s.name}
               </span>
             )}
-            <span className="muted small">
-              {s.version ? `v${s.version}` : ""}
-              {update && (
-                <button className="badge update" onClick={() => setUpdating(true)} title="A newer release: how to update">
-                  v{update.version} available
-                </button>
-              )}
+            <span className="muted small brand-version">
+              <span>{s.version ? `v${s.version}` : ""}</span>
+              <UpdateBadge onOpen={openUpdate} />
             </span>
           </div>
         </div>
@@ -247,6 +245,7 @@ export function App() {
         </header>
         <div className="banners">
           {!s.connected && <div className="banner bad">Not connected to trunk-pro — retrying…</div>}
+          {!update && <UpdateBanner onOpen={openUpdate} />}
           {(s.error ?? s.runError) && (
             <div className="banner bad" role="alert">
               <span>{s.error ?? s.runError}</span>

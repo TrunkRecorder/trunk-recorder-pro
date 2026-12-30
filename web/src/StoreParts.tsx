@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchStore, installFromGitHub, useApp } from "./controller.ts";
-import type { InstallProgress, InterfaceListing, PluginListing, StoreKind, StoreListing } from "./protocol.ts";
+import type { InstallProgress, InterfaceListing, PluginListing, StoreKind, StoreListing, UpdateState } from "./protocol.ts";
 import { newer } from "./rules.ts";
 import { ago, dateAt } from "./fmt.ts";
 
@@ -99,11 +99,18 @@ export function updateOf<L extends StoreListing>(listing: L | undefined, have: s
   return listing && have && listed && !listing.unavailable && newer(listing.version, have) ? listing : null;
 }
 
-export const STAGES: Record<InstallProgress["stage"], string> = {
+/** The stages of an install, a store's or the recorder's own update. */
+export type Stage = InstallProgress["stage"] | UpdateState["stage"];
+export const STAGES: Record<Stage, string> = {
   finding: "Finding it…",
   downloading: "Downloading…",
   checking: "Checking it…",
+  trying: "Trying it…",
+  ready: "Ready",
+  stopping: "Saving calls…",
+  copying: "Copying the call store…",
   installing: "Installing…",
+  restarting: "Restarting…",
   done: "Installed",
   failed: "Didn't install",
 };
@@ -185,11 +192,11 @@ export function StoreCard(props: { l: StoreListing; icon: React.ReactNode; actio
   );
 }
 
-/** How an install under way is going, for a listing's button. */
-export function InstallStage(props: { install: InstallProgress }) {
+/** How an install under way is going, in place of the button that began it. (`stage` null: none is; there all the same, so a screen reader says the first stage too.) */
+export function InstallStage(props: { stage: Stage | null }) {
   return (
     <span className="small muted install-stage" role="status">
-      {STAGES[props.install.stage]}
+      {props.stage && STAGES[props.stage]}
     </span>
   );
 }

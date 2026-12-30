@@ -1698,7 +1698,7 @@ function StoreListingCard(props: { l: PluginListing; installed?: PluginInfo; ins
   const { l, installed, install } = props;
   const have = installed?.manifest?.version;
   let action: React.ReactNode;
-  if (install) action = <InstallStage install={install} />;
+  if (install) action = <InstallStage stage={install.stage} />;
   else if (installed?.custom) action = <span className="small muted">Your build is installed</span>;
   else if (l.unavailable) action = <span className="small muted">{l.unavailable}</span>;
   else if (installed && have && !installed.unlistedFrom && !updateOf(l, have, true)) action = <span className="chip ok">Installed{have !== l.version ? ` v${have}` : ""}</span>;

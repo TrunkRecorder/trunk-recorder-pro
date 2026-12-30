@@ -14,6 +14,7 @@ import { withProduct } from "./products.ts";
 import { tell } from "./frame.ts";
 import { systemOf, type CallEntry, type Config } from "./protocol.ts";
 import { radioKey, type RadioRef } from "./units.ts";
+import { keep } from "./reload.ts";
 
 /** What to hear, kept in this browser. Talkgroups are `<system>:<talkgroup>`. */
 export interface Selection {
@@ -462,3 +463,6 @@ onRecorderMessage((m) => {
 subscribe(() => {
   if (snapshot().listen && state.feed) setFeed(false);
 });
+
+// The feed goes on in a page that loaded itself again. (Paused at its first call, if the browser wants a click first.)
+keep("feed", () => state.feed && !state.paused, (was) => void (was === true && setFeed(true)));

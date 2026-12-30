@@ -7,7 +7,7 @@ import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
-import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
+import { copiesOf, mayHaveSecret, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
 import { CARD, conventionalHeld, convKey, heldIn, placeOf, sysKey } from "./cards.ts";
 import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetFixedPlan, startProblem, systemLacks, type ChannelsTo } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
@@ -87,6 +87,7 @@ import type {
   SurveyCandidate,
   SurveyKind,
   ListenFilter,
+  UpdateState,
 } from "./protocol.ts";
 import {
   type ImportTodo,
@@ -124,11 +125,19 @@ import type { WorkerTransport } from "./web/workerTransport.ts";
 import { lookedFreqs, lookForMessage, type LookingFor } from "./lookFor.ts";
 import { confirmed } from "./asking.ts";
 import { withProduct } from "./products.ts";
+import { going, greeted, lateAfter, leaving, wordKey, type Updating } from "./update.ts";
+import { keep, loadAgain } from "./reload.ts";
 
 export interface AppState {
   connected: boolean;
   /** The recorder was told to quit (desktop app). */
   quit: boolean;
+  /** The recorder's update of itself, as it last said on this connection (control access); null: nothing. */
+  update: UpdateState | null;
+  /** The recorder is starting again on another version: waited for (null: it isn't). */
+  updating: Updating | null;
+  /** The word of an update (wordKey) put away in this browser: its banner doesn't come back. */
+  updateSeen: string | null;
   version: string;
   platform: string;
   /** This computer's name (hello): see [`recorderName`]. */
@@ -308,12 +317,16 @@ const COUNTS_KEY = "trp.countsReset";
 const UNIT_IDS_KEY = "trp.unitIds";
 const EVENTS_OFF_KEY = "trp.eventsOff";
 const EVENTS_CLEARED_KEY = "trp.eventsCleared";
+const UPDATE_SEEN_KEY = "trp.updateSeen";
 /** Events not listed until asked for: a gain maybe low is a suggestion for the source's card, often a quiet band's (#509). */
 const EVENTS_OFF = ["gainLow"];
 
 let state: AppState = {
   connected: false,
   quit: false,
+  update: null,
+  updating: null,
+  updateSeen: loadUpdateSeen(),
   version: "",
   platform: "",
   computer: "",
@@ -508,19 +521,22 @@ export function onRecorderMessage(f: (m: FromRecorder) => void): void {
 
 transport.onConnection = (connected, why) => {
   set({ connected, ...(connected ? {} : { phase: "idle" as Phase }) });
+  if (!connected) dropArrival();
   // The recorder quit: the close said so, after its last messages. Nothing to reconnect to.
   if (why === "quit") {
     player.stop();
     transport.close?.();
-    return void set({ quit: true });
+    return void set({ quit: true, updating: null });
   }
+  // It's starting again on another version of itself (so may one on its way out say again to a page that's back too soon).
+  if (why === "update") return waitForUpdate(null);
   if (!connected) return void signedOut();
   // A new connection's greeting says how things are, from nothing: what
   // collects (events, files by system) starts over, an edit awaiting an
   // answer won't get one (a talkgroup edit's is sent again: "hello").
   saving = queued = false;
   wholeSent.clear();
-  set({ events: [], talkgroups: {}, unitNames: {}, units: {}, mdcUnits: {} });
+  set({ events: [], talkgroups: {}, unitNames: {}, units: {}, mdcUnits: {}, update: null });
 };
 transport.onAudio = onAudio;
 transport.onMessage = (m: FromRecorder) =>
@@ -580,7 +596,19 @@ function take(m: FromRecorder): void {
       for (const u of unanswered) sendNameEdit(u);
       // Lists that waited for an edit of the config the drop left unanswered: after the one still to send, else now (the greeting's config says which systems it has).
       if (!pendingConfig) sendListsAfterSave(server.config);
+      greetedBy(m.version);
       break;
+    case "update": {
+      const { type: _, ...update } = m;
+      // (A field being typed in is saved as it's left. Saved while there's a recorder to save it, and in time for the version that comes.)
+      if (leaving(update) && !leaving(state.update)) leaveField();
+      set({ update });
+      if (going(update.stage)) seen(null);
+      if (update.stage === "finding" || update.stage === "copying") storeChanges = update.stage === "copying";
+      if (update.stage === "failed") askedUpdate = false;
+      if (leaving(update)) flushConfig();
+      break;
+    }
     case "state":
       set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, appRestart: m.appRestart ?? [], ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
@@ -1321,10 +1349,12 @@ export function nameUnit(system: string, unit: number, name: string): void {
   editName({ list: "unitNames", system, key: unit, name });
 }
 
+/** Whether an edit of this browser's still waits to be saved. */
+const unsaved = (): boolean => !!pendingConfig || saving || queued || unanswered.length > 0 || [...wholeSent.values()].some((n) => n > 0);
+
 /** Nothing of this browser's waiting to be saved any more: say it's saved (unless the last one failed). */
 function saveSettled(): void {
-  const waiting = !!pendingConfig || saving || queued || unanswered.length > 0 || [...wholeSent.values()].some((n) => n > 0);
-  if (!waiting && state.saveStatus === "saving") set({ saveStatus: "saved" });
+  if (!unsaved() && state.saveStatus === "saving") set({ saveStatus: "saved" });
 }
 
 /**
@@ -1476,10 +1506,13 @@ export function updateConfig(fn: (c: Config) => void): void {
   forgetGone(c);
   set({ config: c, saveStatus: "saving", saveError: null });
   if (pendingConfig) clearTimeout(pendingConfig);
-  pendingConfig = setTimeout(() => {
-    pendingConfig = null;
-    sendConfig();
-  }, 300);
+  pendingConfig = setTimeout(
+    () => {
+      pendingConfig = null;
+      sendConfig();
+    },
+    leaving(state.update) ? 0 : 300,
+  );
 }
 
 /** Put back what waits for the next Start as the recording started with it (so no restart is needed), keeping every other edit: the recorder does it (Config::undo_restart), after this browser's edit not sent yet. */
@@ -2684,6 +2717,94 @@ export function releaseRadio(source: number, release: boolean): void {
   transport.send({ type: release ? "releaseRadio" : "resumeRadio", source });
 }
 
+// ── the recorder's update of itself ──────────────────────────────────────────
+// Asked for here, done by the recorder, which says each stage (`update`) and closes the connection to start again on the new
+// version. That one's greeting has this page load itself again; the old one's, that it's back (update.ts has the rules).
+
+/** The recorder's version this page came from: the first that greeted it, or the one it loaded itself again for. */
+let pageVersion: string | null = null;
+/** This browser asked for the update under way: once it's done, it says so. */
+let askedUpdate = false;
+/** The update under way changes the call store, so coming back can take longer. */
+let storeChanges = false;
+/** Looking whether the version that's here is here to stay. */
+let arrival: ReturnType<typeof setTimeout> | null = null;
+/** A new version has to hold this long before the page loads from it (one that fails at once would leave a page that didn't load); while it's still getting its recording started, or an edit saved, up to the second. */
+const HOLDS_MS = 3000;
+const HOLDS_AT_MOST_MS = 15_000;
+
+/** Install the latest release of the recorder and start again on it; asked again at `ready`, go on. After this browser's edit not sent yet. */
+export function installUpdate(): void {
+  flushConfig();
+  set({ error: null });
+  askedUpdate = true;
+  transport.send({ type: "installUpdate" });
+}
+
+/** Put away what the recorder last said of an update (its banner), in this browser. */
+export function putUpdateAway(): void {
+  if (state.update && !going(state.update.stage)) seen(wordKey(state.startedAt, state.update));
+}
+
+function loadUpdateSeen(): string | null {
+  try {
+    return localStorage.getItem(UPDATE_SEEN_KEY);
+  } catch {
+    return null;
+  }
+}
+function seen(updateSeen: string | null): void {
+  if (updateSeen === state.updateSeen) return;
+  set({ updateSeen });
+  try {
+    if (updateSeen !== null) localStorage.setItem(UPDATE_SEEN_KEY, updateSeen);
+    else localStorage.removeItem(UPDATE_SEEN_KEY);
+  } catch {
+    // Kept for this session only.
+  }
+}
+
+/** The recorder is starting again on another version (`here`: that has greeted this page): waited for, from the first word of it on. */
+function waitForUpdate(here: string | null): void {
+  const was = state.updating;
+  const files = state.host?.platform.store?.sizes;
+  const lateMs = lateAfter(storeChanges ? (files ? files.fileBytes + files.walBytes : 0) : null);
+  set({ updating: { from: was?.from ?? pageVersion ?? "", to: here ?? was?.to ?? state.update?.version ?? null, since: was?.since ?? Date.now(), lateMs: was?.lateMs ?? lateMs, here: here !== null } });
+}
+
+function leaveField(): void {
+  const at = globalThis.document?.activeElement as HTMLElement | null | undefined;
+  if (at?.matches?.("input, textarea")) at.blur();
+}
+
+function dropArrival(): void {
+  if (!arrival) return;
+  clearTimeout(arrival);
+  arrival = null;
+  if (state.updating) set({ updating: { ...state.updating, here: false } });
+}
+
+/** Greeted by `version`: this page's own, or the one it loads itself again for. */
+function greetedBy(version: string): void {
+  // (The browser build is its own recorder.)
+  if (transport.kind !== "desktop") return;
+  const what = greeted(version, pageVersion, !!state.updating, state.update);
+  pageVersion ??= version;
+  if (what === "on" && state.updating) set({ updating: null });
+  if (what !== "load") return;
+  dropArrival();
+  waitForUpdate(version);
+  const since = Date.now();
+  const look = () => {
+    const held = Date.now() - since;
+    if (held < HOLDS_MS || ((state.phase === "starting" || unsaved()) && held < HOLDS_AT_MOST_MS)) return void (arrival = setTimeout(look, 250));
+    arrival = null;
+    pageVersion = version;
+    if (!loadAgain()) set({ updating: null, notice: `The recorder is v${version} now. Reload this page.` });
+  };
+  look();
+}
+
 // ── live audio ───────────────────────────────────────────────────────────────
 
 /** The short name of the system a call or audio frame names by number (its number this run); "" if unknown. */
@@ -2709,4 +2830,36 @@ export function setListen(on: boolean, system: number | null = state.listenSyste
 function onAudio(a: AudioChunk): void {
   // (What's still on its way after the filters changed: the recorder sends only what they want.)
   if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemId(state.status, a.system), a.talkgroup)) player.play(a);
+}
+
+// ── kept as the page loads itself again ──────────────────────────────────────
+
+keep("version", () => pageVersion, (was) => void (typeof was === "string" && (pageVersion = was)));
+keep("updated", () => askedUpdate && pageVersion, (was) => void (typeof was === "string" && addNotice(`Updated to v${was}.`)));
+// (Not applied yet: still so in the page that comes. But not one with a key or password in it, which would stay in the tab's storage if that page never came. All of it goes, not the secret alone: applied without that, it would be another change than the one made. Its name does come, to say so.)
+keep("held", () => state.held.filter((h) => !holdsSecret(h)), (was) => set({ held: (Array.isArray(was) ? (was as HeldChange[]) : []).filter((h) => typeof h?.form?.plugin === "string" && typeof h.name === "string" && !!h.values && typeof h.values === "object") }));
+keep("dropped", () => [...new Set(state.held.filter(holdsSecret).map((h) => h.name))], (was) => {
+  const names = (Array.isArray(was) ? was : []).filter((n) => typeof n === "string" && n);
+  if (names.length) addNotice(`Your changes to ${names.join(", ")} weren't applied, and are gone: passwords and keys aren't kept when this page loads again. Make them again.`);
+});
+keep("listen", () => state.listen && { system: state.listenSystem, talkgroup: state.listenTalkgroup }, (was) => void (was && typeof was === "object" && listenAgain(was as { system: number | null; talkgroup: number | null })));
+
+/** Whether change `h` can have a secret in it, by its plugin's manifest; when that isn't known, it can. */
+function holdsSecret({ form, values }: HeldChange): boolean {
+  const m = state.plugins?.plugins.find((p) => p.id === form.plugin)?.manifest;
+  return mayHaveSecret(form.kind === "settings" || form.kind === "override" ? m?.config : m?.system_config, values);
+}
+
+/** Say `text` too, after what's said already. */
+function addNotice(text: string): void {
+  setNotice(state.notice ? `${state.notice} ${text}` : text);
+}
+
+/** Live audio on again, as it was in the page before, if the browser lets this one play before it's clicked in; else off, saying so. */
+async function listenAgain({ system, talkgroup }: { system: number | null; talkgroup: number | null }): Promise<void> {
+  set({ listen: true, listenSystem: system, listenTalkgroup: talkgroup });
+  const plays = await Promise.race([player.resume().then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))]);
+  if (plays || !state.listen) return;
+  setListen(false);
+  addNotice("The browser stopped live audio as this page loaded again: turn it on again.");
 }
