@@ -144,7 +144,7 @@ pub fn release_listing(repository: &str, tag: Option<&str>) -> Result<Listing, S
     let rel = Release::of(repository, tag, "the plugin template's release workflow")?;
     let release = format!("{}/{} {}", rel.owner, rel.repo, rel.tag);
     let manifest_name = rel.files.keys().find(|n| n.ends_with(".manifest.json")).cloned().ok_or_else(|| format!("{release} has no <id>-<version>.manifest.json"))?;
-    let raw = rel.fetch(&manifest_name, 1 << 20)?;
+    let raw = rel.fetch(&manifest_name, 1 << 20, crate::store::FETCH)?;
     let m: Manifest = serde_json::from_slice(&raw).map_err(|e| format!("{manifest_name}: {e}"))?;
     let assets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "universal-apple-darwin", "x86_64-pc-windows-msvc"]
         .into_iter()

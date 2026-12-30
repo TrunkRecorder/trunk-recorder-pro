@@ -14,7 +14,8 @@
 //!   Where it came from is kept beside it ([`Provenance`]).
 //! - **Releases that aren't listed** ([`Release`]): a GitHub release's files,
 //!   checked against its own `SHA256SUMS`. That proves they arrived intact,
-//!   not that anyone reviewed them, and the interface says so.
+//!   not that anyone reviewed them, and the interface says so. The recorder's own
+//!   ([`crate::update`]) is fetched the same way.
 
 use trunk_app::protocol::{StoreKind, ToClient};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use trunk_app::files::{self, Problem};
+use trunk_app::files::{self, Doing, Problem};
 pub use trunk_app::versions::newer;
 
 use serde::de::DeserializeOwned;
@@ -391,10 +392,10 @@ impl Release {
         Some((self.files.get(name)?.clone(), self.sums.get(name)?.clone()))
     }
 
-    /// Download file `name`, checked against the release's SHA256SUMS.
-    pub fn fetch(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+    /// Download file `name` (at most `limit` bytes, `within` so long), checked against the release's SHA256SUMS.
+    pub fn fetch(&self, name: &str, limit: u64, within: Duration) -> Result<Vec<u8>, String> {
         let (url, sum) = self.asset(name).ok_or_else(|| format!("{}/{} {} has no {name} (or it isn't in its SHA256SUMS)", self.owner, self.repo, self.tag))?;
-        let data = http::get(&url, limit, Duration::from_secs(120))?;
+        let data = http::get(&url, limit, within)?;
         if sha256_hex(&data) != sum {
             return Err(format!("{name} doesn't match the release's SHA256SUMS"));
         }
@@ -402,11 +403,15 @@ impl Release {
     }
 }
 
+/// How long a plugin's or an interface's file may take to come ([`Release::fetch`]).
+pub const FETCH: Duration = Duration::from_secs(120);
+
 /// GitHub's description of release `tag` (or the latest) of `owner/repo`.
 fn release_json(owner: &str, repo: &str, tag: Option<&str>) -> Result<Value, String> {
+    let github = crate::update::github();
     let api = match tag {
-        Some(t) => format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{t}"),
-        None => format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"),
+        Some(t) => format!("{github}/repos/{owner}/{repo}/releases/tags/{t}"),
+        None => format!("{github}/repos/{owner}/{repo}/releases/latest"),
     };
     let body = http::find(&api, 4 << 20, Duration::from_secs(20))?.ok_or_else(|| format!("{owner}/{repo} has no {} release", tag.unwrap_or("published")))?;
     serde_json::from_slice(&body).map_err(|e| format!("GitHub's answer isn't readable ({e})"))
@@ -454,13 +459,31 @@ pub fn stage(dest: &Path, data: &[u8], zip: bool) -> Result<(Staging, PathBuf), 
 /// Removed when dropped: what's left of a failed (or finished) install.
 pub struct Staging(PathBuf);
 
+impl Staging {
+    /// A new folder at `at`, whose own folder is there.
+    pub fn new(at: PathBuf) -> Result<Staging, String> {
+        std::fs::create_dir(&at).map_err(|e| Problem::of(Doing::Make, &at, &e))?;
+        Ok(Staging(at))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// It stays: someone else sees to it.
+    pub fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = files::remove_dir_all(&self.0);
     }
 }
 
-fn only_folder(dir: &Path) -> Option<PathBuf> {
+/// The folder in `dir` that's all there is in it: an archive's own.
+pub fn only_folder(dir: &Path) -> Option<PathBuf> {
     let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
     match entries.as_slice() {
         [e] if e.path().is_dir() => Some(e.path()),

@@ -501,14 +501,19 @@ fn request(a: &Args) -> Result<(TuneRequest, Option<usize>), String> {
     Ok((req, place))
 }
 
-/// A connection to a recorder's `/api/ws`.
-struct Conn {
+/// A connection to a recorder's `/api/ws`, for a command line that asks a running one ([`crate::update::cli`] too).
+pub struct Conn {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
 }
 
 impl Conn {
     /// Connected, and greeted: the greeting's messages.
     fn open(url: &str) -> Result<(Conn, Vec<serde_json::Value>), String> {
+        Conn::greeted(url).map(|(c, greeting, _)| (c, greeting))
+    }
+
+    /// [`Conn::open`], with the `hello` that ends the greeting.
+    pub fn greeted(url: &str) -> Result<(Conn, Vec<serde_json::Value>, serde_json::Value), String> {
         let ws_url = ws_url(url)?;
         let (ws, _) = tungstenite::connect(&ws_url).map_err(|e| format!("couldn't connect to {ws_url}: {e}"))?;
         if let MaybeTlsStream::Plain(s) = ws.get_ref() {
@@ -518,7 +523,7 @@ impl Conn {
         let (mut greeting, until) = (vec![], Instant::now() + Duration::from_secs(15));
         while Instant::now() < until {
             match c.next()? {
-                Some(m) if m["type"] == "hello" => return Ok((c, greeting)),
+                Some(m) if m["type"] == "hello" => return Ok((c, greeting, m)),
                 Some(m) => greeting.push(m),
                 None => {}
             }
@@ -526,7 +531,8 @@ impl Conn {
         Err("the recorder didn't finish greeting".into())
     }
 
-    fn next(&mut self) -> Result<Option<serde_json::Value>, String> {
+    /// The next message; none within half a second. Err: the connection is gone.
+    pub fn next(&mut self) -> Result<Option<serde_json::Value>, String> {
         match self.ws.read() {
             Ok(Message::Text(t)) => serde_json::from_str(t.as_str()).map(Some).map_err(|e| e.to_string()),
             Ok(Message::Close(_)) => Err("the recorder closed the connection".into()),
@@ -536,7 +542,7 @@ impl Conn {
         }
     }
 
-    fn send(&mut self, cmd: serde_json::Value) -> Result<(), String> {
+    pub fn send(&mut self, cmd: serde_json::Value) -> Result<(), String> {
         self.ws.send(Message::text(cmd.to_string())).map_err(|e| format!("sending to the recorder: {e}"))
     }
 

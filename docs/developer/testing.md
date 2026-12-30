@@ -45,6 +45,20 @@ cargo test --release -p trunk-core multisite   # tests whose path contains "mult
 interface first ([Building](README.md#building)). For a build that only replays captures, CI
 makes an empty one instead (`mkdir -p web/dist && touch web/dist/index.html`).
 
+The recorder updating itself is tested from end to end by `cargo test --release -p trunk-pro update` (macOS and Linux):
+`crates/trunk-pro/src/update/e2e.rs` installs a recorder in a temp folder, updates it from a web server of its own, and has
+new versions that work, die, crash or never answer ([Architecture §16.5](architecture.md#165-the-tests)). They're programs
+running for real: if a test is killed in the middle, one may be left (`as_trunk_pro` in its command line).
+
+No build can update itself until its platform can, so there's one to look at while working on the page. It says its address,
+and quitting it in the page ends it. `TRP_LOOK_AT` is how the update goes: nothing for well, `findings` (it waits for a yes),
+`fatal`, `crash`, `deaf` or `keys` (it goes back, for different reasons), `store` (with the store), or `folder` and
+`unofficial` (it can't, and says why). With `TRP_LOOK_PORT=8080`, `npm run dev` in `web/` shows the page as you change it.
+
+```bash
+TRP_LOOK_AT=findings cargo test -p trunk-pro --bin trunk-pro -- update::e2e::to_look_at --ignored --nocapture
+```
+
 `crates/trunk-pro/tests/auth_e2e.rs` tests signing in against the real binary over real
 sockets, with a config of its own. `crates/rtlsdr-nusb/tests/hardware.rs` needs an RTL-SDR
 plugged in, so it is `#[ignore]`d and never runs in CI:

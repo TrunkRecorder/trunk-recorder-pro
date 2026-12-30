@@ -246,6 +246,8 @@ plans, talker aliases, the Heard list, the radio registry and the dashboard's hi
 | `plugin-frames.jsonl` | The calls' vocoder frames files written for plugins and not deleted yet, so what a crash leaves is deleted at the next start |
 | `session-key` | What browsers' sign-ins are signed with ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it signs every browser out |
 | `access-state.json` | When each user was last signed out everywhere, and each passkey's count of sign-ins ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it lets sessions signed out everywhere count again until they expire |
+| `update.json` | An update being installed: what the next start is to do about it ([`update`](../command-line.md#update)). Gone once the new version works. Deleting it leaves what the update kept beside the program for you to remove |
+| `trunk-pro.sqlite.before-<version>` | The store as it was before an update that changes its format, for going back. Gone once the new version works |
 | `logs/` | Log files, when `log.file` is on and `log.dir` is empty |
 | `spool/` | macOS only: where the RAM spool's RAM disk is mounted, when `recording.ramSpool` is on |
 

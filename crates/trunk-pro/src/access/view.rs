@@ -63,7 +63,7 @@ fn without(v: &mut serde_json::Value, keys: &[&str]) {
 /// The `host` message as a listen-only page is sent it: the computer's figures, without where on it
 /// things are kept (the disks' and folders' paths and mount points, what the system said of a
 /// folder, which names it, Spotlight's note on the recordings folder, and where TETRA's codec tables
-/// go, which Setup alone shows), and its problems without
+/// go, which Setup alone shows, and how the recorder itself is updated), and its problems without
 /// the plugins' (whose messages are control access's).
 pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
     use serde_json::Value;
@@ -73,6 +73,10 @@ pub fn listen_host(b: &trunk_app::protocol::Body) -> trunk_app::protocol::Body {
             p.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten().for_each(|r| without(r, keys));
         }
         without(p, &["spotlight", "tetraCodec"]);
+        // (How this copy gets the newer version: it names the folder it's in.)
+        if let Some(u) = p.get_mut("update") {
+            without(u, &["install"]);
+        }
     }
     if let Some(ps) = b.get_mut("problems").and_then(Value::as_array_mut) {
         listen_problems(ps);
@@ -194,6 +198,7 @@ mod tests {
             "os": "macOS", "disks": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "mount": "/Users/MARK-me", "totalBytes": 100, "freeBytes": 40 }],
             "folders": [{ "name": "recordings", "path": "/Users/MARK-me/calls", "ok": false, "why": "Not a folder", "detail": "/Users/MARK-me/calls: not a directory", "fix": "Remove /Users/MARK-me/calls", "lost": 2 }],
             "spotlight": { "path": "/Users/MARK-me/calls", "state": "indexed", "why": "10 files" },
+            "update": { "version": "9.9.9", "url": "https://example.com", "install": { "kind": "folder", "why": "The recorder can't write to /opt/MARK-me", "command": "sudo /opt/MARK-me/trunk-pro update" } },
             "tetraCodec": { "folder": "/Users/MARK-me/tetra-codec", "found": false, "problem": "/Users/MARK-me/tetra-codec: no CLSP_334.TAB" } },
             "problems": [{ "about": { "of": "plugin", "id": "MARK-plugin" }, "level": "error", "what": { "kind": "serviceDown", "name": "MARK-service", "error": "" }, "since": 1 },
                          { "about": { "of": "system", "id": 1 }, "level": "info", "what": { "kind": "updateFailing", "service": "radioReference", "error": "RadioReference didn't take the login: MARK-user expired" }, "since": 1 },
@@ -203,6 +208,7 @@ mod tests {
         assert_eq!((&sent["t"], &sent["values"]["plat/cpu"], &sent["platform"]["os"]), (&json!(1.5), &json!(3), &json!("macOS")));
         assert_eq!((&sent["platform"]["disks"][0]["freeBytes"], &sent["platform"]["disks"][0]["name"]), (&json!(40), &json!("recordings")));
         assert_eq!((&sent["platform"]["folders"][0]["why"], &sent["platform"]["folders"][0]["lost"], &sent["platform"]["folders"][0]["ok"]), (&json!("Not a folder"), &json!(2), &json!(false)));
+        assert_eq!(sent["platform"]["update"], json!({ "version": "9.9.9", "url": "https://example.com" }));
         assert_eq!(sent["problems"].as_array().map(Vec::len), Some(1), "the disk's, not the plugin's or the update's");
         // The same of the same problems, whichever message has them.
         let all: Vec<Problem> = serde_json::from_value(full["problems"].clone()).unwrap();

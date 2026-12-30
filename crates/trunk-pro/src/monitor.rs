@@ -37,9 +37,8 @@ pub const EVERY: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// How often Spotlight is asked again (and when the recordings folder changes).
 const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`): sooner
+/// How often the app asks for its latest release ([`crate::update::repository`]; `monitor.checkUpdates`): sooner
 /// when it got no answer (offline as it started, rate-limited).
-const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
 const UPDATES: Every = Every::new(Duration::from_secs(24 * 3600), Backoff::fixed(Duration::from_secs(3600)));
 /// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
 const ENCODER_EVERY: Duration = Duration::from_secs(60);
@@ -62,9 +61,11 @@ fn run(ctx: Arc<Ctx>) {
     let capture = ctx.config.lock().unwrap().recording.capture_dir.clone();
     // Both read the settings as they are now: an edit applies at once.
     let c = ctx.clone();
-    ctx.clock.start(move || c.config.lock().unwrap().monitor.time_server());
+    let going = move || c.leaving.get().is_none();
     let c = ctx.clone();
-    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks());
+    ctx.clock.start(move || c.config.lock().unwrap().monitor.time_server(), going.clone());
+    let c = ctx.clone();
+    let probes = Probes::start(move || c.config.lock().unwrap().monitor.checks(), going);
     let watched = vec![Watched { name: "recordings", path: capture.into() }, Watched { name: "data", path: crate::paths::data_dir() }];
     let clock = ctx.clock.clone();
     run_with(ctx, Platform::new(watched, probes, clock));
@@ -90,7 +91,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let found: Arc<Mutex<crate::reach::Found>> = Default::default();
     let looking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut looked: Option<Instant> = None;
-    loop {
+    // (Until the recorder ends: its process may stay beside a new version that took its place.)
+    while ctx.leaving.get().is_none() {
         let t = crate::clock::unix_s();
         // The clock judged once a tick: the dashboard, its problem and the calls go by it.
         let warn_ms = ctx.config.lock().unwrap().monitor.clock_warn_ms;
@@ -124,8 +126,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             if update.lock().unwrap().due(Instant::now()) {
                 let out = update.clone();
                 let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-                    let latest = crate::store::latest_release(APP_REPO);
-                    out.lock().unwrap().answered(latest, env!("CARGO_PKG_VERSION"), Instant::now());
+                    let latest = crate::store::latest_release(crate::update::repository());
+                    out.lock().unwrap().answered(latest, crate::update::version(), Instant::now());
                 });
             }
         } else {
@@ -133,6 +135,9 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             *update.lock().unwrap() = UpdateCheck::default();
         }
         p["update"] = update.lock().unwrap().newer.clone().unwrap_or(Value::Null);
+        if p["update"].is_object() {
+            p["update"]["install"] = json!(ctx.updater.how());
+        }
         // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
         // system's problem while they aren't; Setup says where). (Looking again is what puts tables
         // that appear in the recording's hands.)
@@ -349,6 +354,7 @@ mod tests {
 
     #[test]
     fn a_newer_release_is_shown_and_no_other() {
+        const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
         let rel = |t: &str| (t.to_string(), format!("https://github.com/{APP_REPO}/releases/tag/{t}"));
         assert_eq!(newer_app(rel("v0.4.0"), "0.3.8"), Some(json!({ "version": "0.4.0", "url": format!("https://github.com/{APP_REPO}/releases/tag/v0.4.0") })));
         assert_eq!(newer_app(rel("v0.3.8"), "0.3.8"), None, "the one running");
@@ -377,7 +383,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_latest_release() {
-        let (tag, url) = crate::store::latest_release(APP_REPO).unwrap();
+        let (tag, url) = crate::store::latest_release(crate::update::repository()).unwrap();
         println!("latest: {tag} {url}");
         assert!(newer_app((tag.clone(), url.clone()), "0.0.1").is_some() && url.starts_with("https://github.com/"));
         assert!(newer_app((tag.clone(), url), tag.trim_start_matches('v')).is_none(), "already on it: nothing newer");

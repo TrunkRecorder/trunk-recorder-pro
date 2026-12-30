@@ -52,8 +52,9 @@ pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let _awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &NSString::from_str("Recording radio calls"));
     RUNNING.store(true, Ordering::Release);
     let server = std::thread::Builder::new().name("server".into()).spawn(move || {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(serve)).is_err() {
-            // (As when it panics on the main thread; the hook said why.)
+        if let Err(why) = trunk_core::panics::caught(serve) {
+            // (As when it panics on the main thread; the hook said it.)
+            crate::update::gone_wrong(&why);
             std::process::exit(101);
         }
         on_main(Delegate::server_done);

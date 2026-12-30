@@ -116,18 +116,34 @@ pub fn recorder_id(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("directory-recorder-id")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// What opening a store says that another recorder has open.
+pub const HELD: &str = "another Trunk Recorder Pro is using";
+
 impl Db {
     /// The store `storage` asks for (`data` is the data folder). One that
     /// can't be opened is left off ([`Db::failure`] says why, and the
     /// interface shows it); recording goes on either way. Low-write mode
     /// keeps no call index and commits at most once an hour.
     pub fn from_settings(storage: &trunk_app::config::StorageSettings, data: &Path) -> Db {
+        Db::from_settings_within(Duration::ZERO, storage, data)
+    }
+
+    /// [`Db::from_settings`], asking again for up to `wait` for one that another recorder has ([`HELD`]):
+    /// after an update, that one is on its way out.
+    pub fn from_settings_within(wait: Duration, storage: &trunk_app::config::StorageSettings, data: &Path) -> Db {
         use trunk_app::config::StorageBackend;
         let commit = if storage.low_write { storage.commit_seconds.max(LOW_WRITE_COMMIT_S) } else { storage.commit_seconds };
         let batch = Duration::from_secs(u64::from(commit));
-        let opened = match storage.backend {
-            StorageBackend::Sqlite => sqlite::open(&data.join("trunk-pro.sqlite")),
-            StorageBackend::Postgres => postgres::open(&storage.url),
+        let until = std::time::Instant::now() + wait;
+        let opened = loop {
+            let opened = match storage.backend {
+                StorageBackend::Sqlite => sqlite::open(&data.join("trunk-pro.sqlite")),
+                StorageBackend::Postgres => postgres::open(&storage.url),
+            };
+            if opened.as_ref().err().is_none_or(|e| !e.contains(HELD)) || std::time::Instant::now() >= until {
+                break opened;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         };
         match opened {
             Ok(store) => {

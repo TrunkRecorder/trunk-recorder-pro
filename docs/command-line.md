@@ -35,6 +35,7 @@ tools. Most people only ever run `trunk-pro` with no arguments and do the rest i
 | [`plugin …`](#plugin) | Find, install, update, remove and test plugins |
 | [`interface …`](#interface) | Find, install, update and remove interfaces, or add a folder of your own |
 | [`access …`](#access) | Signing in: users and their access tokens, and turning it on or off |
+| [`update`](#update) | Install the latest release in place of this one, or see what there is |
 
 ## Running the app (`serve`)
 
@@ -668,6 +669,33 @@ trunk-pro plugin search upload
 trunk-pro plugin install openmhz
 trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 ```
+
+## update
+
+```bash
+trunk-pro update [--check] [--yes] [--config file.json]
+```
+
+`trunk-pro update --check` says which version this is, which the latest release is, and how this copy is updated. It
+changes nothing.
+
+`trunk-pro update` installs the latest release in place of this program, where this copy can do that. **No platform can yet**:
+for now it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
+container, or that wasn't made as a release (built from source, a development build), never replaces itself, and says what to
+do instead.
+
+Where it can, a recorder that's running does it itself: it goes on recording while the new version is downloaded, checked
+and tried with your config, then saves the calls in progress, starts again on the new version and goes on recording. If the
+new version doesn't work, the one before is put back, with the store as it was. The command follows it, and ends when the
+new version is known to work (about 10 seconds after it has started) or the one before is back. With no recorder running, the program is
+replaced and the next start is the new version's first.
+
+| Option | What it does |
+|---|---|
+| `--check` | Only say what there is |
+| `--yes` | Go on when there's something to know first (a plugin that won't work with the new version, a store that starts afresh). Without it, you're asked |
+| `--config file.json` | The recorder to update, by its config |
+| `--port n`, `--bind address` | Where that recorder listens, when it was started with these |
 
 ## interface
 

@@ -537,6 +537,8 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         db,
         opened_storage,
         quit: tokio::sync::Notify::new(),
+        leaving: Default::default(),
+        updater: Default::default(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
         tune: Default::default(),
@@ -679,7 +681,9 @@ fn the_servers_messages() {
     let mut agg = trunk_app::stats::Aggregator::default();
     let mut platform = crate::platform::Platform::new(vec![crate::platform::Watched { name: "data", path: dir.clone() }], Arc::new(crate::platform::Probes::default()), Default::default());
     agg.begin(now as f64);
-    let p = platform.sample(&mut agg, true);
+    let mut p = platform.sample(&mut agg, true);
+    p["update"] = json!({ "version": "99.0.0", "url": "https://github.com/x/y/releases/tag/v99.0.0", "install": ctx.updater.how() });
+    ctx.updater.tell(&ctx, trunk_app::protocol::UpdateState { stage: trunk_app::protocol::UpdateStage::Failed, version: Some("99.0.0".into()), message: Some("why".into()), findings: vec![] });
     let problems = {
         use trunk_app::problems::{About, Level, Problem, What};
         let at = |about, level, what| Problem { about, level, what, since: now as f64 };
@@ -703,12 +707,12 @@ fn the_servers_messages() {
     let (all, some) = (kinds(&greeting), kinds(&listening));
     assert_eq!(all.last().map(String::as_str), Some("hello"));
     assert_eq!(all.iter().filter(|k| *k == "monitorEvent").count(), 3);
-    for k in ["state", "config", "talkgroups", "heard", "found", "history", "radios", "survey", "host", "reach", "keys", "plugins", "interfaces"] {
+    for k in ["state", "config", "talkgroups", "heard", "found", "history", "radios", "survey", "host", "reach", "keys", "update", "plugins", "interfaces"] {
         assert!(all.iter().any(|a| a == k), "the greeting has no {k}: {all:?}");
     }
     // (`radios`: SoapyRemote servers found on the network, device arguments, driver search paths;
     // no View page reads them.)
-    for k in ["radios", "keys", "plugins", "interfaces", "reach"] {
+    for k in ["radios", "keys", "update", "plugins", "interfaces", "reach"] {
         assert!(!some.iter().any(|a| a == k), "a listen-only greeting has {k}");
     }
     // `host` is every connection's heartbeat (transport.ts's frozen and behind checks): it goes to
@@ -718,6 +722,18 @@ fn the_servers_messages() {
     assert!(matches!(crate::runtime::Out::of(&host), crate::runtime::Out::Split { .. }), "host is sent to every connection, as each may have it");
     assert!(!listening.iter().find(|m| m["type"] == "host").unwrap().to_string().contains(&dir.display().to_string()), "a listen-only connection is told no folder of the computer");
     assert!(listening.iter().find(|m| m["type"] == "host").unwrap()["t"].is_number());
+    // How a copy of the recorder is updated: each way there is, as protocol.ts has them; not told to a listen-only one.
+    {
+        use crate::update::install::{How, Kind};
+        let mut host = greeting.iter().find(|m| m["type"] == "host").unwrap().clone();
+        assert!(host["platform"]["update"]["install"]["kind"].is_string());
+        for kind in [Kind::Here, Kind::Container, Kind::Unofficial, Kind::Folder, Kind::OutsideApp, Kind::Translocated, Kind::Unsupported] {
+            host["platform"]["update"]["install"] = json!(How { kind, why: Some("why".into()), command: Some("command".into()) });
+            check_all("FromRecorder", std::slice::from_ref(&host));
+        }
+        let theirs = &listening.iter().find(|m| m["type"] == "host").unwrap()["platform"]["update"];
+        assert!(theirs["version"].is_string() && theirs.get("install").is_none(), "{theirs}");
+    }
     // The events replayed are told as their problems are: a plugin's to control access alone, and
     // none names a folder of the computer.
     let events = |g: &[Value]| g.iter().filter(|m| m["type"] == "monitorEvent").map(|m| m["problem"]["about"]["of"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
@@ -808,6 +824,9 @@ fn the_servers_messages() {
         crate::interfaces::store::message(&crate::interfaces::store::REGISTRY.built_in()),
         ToClient::InstallProgress { kind: trunk_app::protocol::StoreKind::Interface, key: "trunkamp".into(), id: "trunkamp".into(), stage: "downloading", message: None },
         ToClient::InstallProgress { kind: trunk_app::protocol::StoreKind::Plugin, key: "a/b".into(), id: String::new(), stage: "failed", message: Some("no release".into()) },
+        ToClient::Update(Default::default()),
+        ToClient::Update(trunk_app::protocol::UpdateState { stage: trunk_app::protocol::UpdateStage::Ready, version: Some("1.0.0".into()), message: None, findings: vec!["A plugin won't work with it.".into()] }),
+        ToClient::Update(trunk_app::protocol::UpdateState { stage: trunk_app::protocol::UpdateStage::Failed, version: Some("1.0.0".into()), message: Some("why".into()), findings: vec![] }),
         crate::server::dir(&dir.display().to_string()),
         crate::server::dir(&dir.join("missing").display().to_string()),
         crate::server::tr_config(&dir.display().to_string()),
@@ -1011,6 +1030,7 @@ fn messages_to_the_recorder() {
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 101, "edit": { "ignore": true } }),
         json!({ "type": "setTalkgroup", "system": "dcfd", "talkgroup": 102, "edit": { "alphaTag": "FIRE4A", "description": "", "tag": "Fire Tac", "category": "Fire" } }),
         json!({ "type": "createToken", "id": 6, "name": "kiosk", "access": "listen" }),
+        json!({ "type": "installUpdate" }),
         json!({ "type": "setSystemEnabled", "system": 2, "enabled": false }),
         json!({ "type": "shareNow", "system": 2 }),
         json!({ "type": "releaseRadio", "source": 3 }),

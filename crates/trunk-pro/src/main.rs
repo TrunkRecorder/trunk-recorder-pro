@@ -102,6 +102,9 @@
 //!     Interfaces besides the built-in one (the config's `server.interfaces`), each on a
 //!     port of its own: find them in the store, install, update, add a folder of your own.
 //!
+//! trunk-pro update [--check] [--yes]
+//!     The latest release in place of this program, where it can be (update/); --check: what there is.
+//!
 //! trunk-pro access list | add <name> [--access listen|control] | remove <name> | signout <name> | on | off
 //!     Signing in (the config's `server.auth`): its users and their access tokens, and on or off.
 //! ```
@@ -109,6 +112,7 @@
 mod access;
 mod advertise;
 mod api_v1;
+mod child;
 mod clock;
 mod corpus;
 mod data;
@@ -165,6 +169,7 @@ mod tetratool;
 mod tool;
 mod tune;
 mod unlock;
+mod update;
 
 pub use trunk_app::config;
 
@@ -188,8 +193,8 @@ pub struct Args {
 /// value (`--quiet capture.cu8` is a flag and a positional). `--k=v` sets
 /// any option, these included (`--start=0`).
 const FLAGS: &[&str] = &[
-    "analog-default", "auto-tune", "bursts", "diversity", "dmr-trunk", "f32", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
-    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "tray", "until-found",
+    "analog-default", "auto-tune", "bursts", "check", "diversity", "dmr-trunk", "f32", "find", "frames", "full", "hard-fec", "keep-silent", "kinds", "messages", "no-gain", "no-open",
+    "no-unknown", "osw", "patterns", "quality", "quiet", "record-encrypted", "repeat", "s16", "separation", "start", "tetra", "threads", "transmissions", "tray", "until-found", "yes",
 ];
 
 impl Args {
@@ -359,6 +364,11 @@ usage:
       Interfaces besides the built-in one, each on a port of its own: find
       them in the store, install and update them, add a folder of your own
       (`trunk-pro interface` for the options).
+  trunk-pro update [--config file.json] [--yes]
+      Install the latest release in place of this program, where it can be;
+      a recorder that's running does it itself, and starts again on it.
+      --check: only say what's running, the latest release, and how this
+      copy is updated.
   trunk-pro access list | add <name> [--access listen|control] | remove <name> | signout <name> | on | off
       Signing in: add and remove users, each with an access token (its
       secret is printed once), and turn it on or off. A running recorder
@@ -378,9 +388,15 @@ fn main() {
         said(info);
     }));
     // Finder may pass a process serial number (-psn_…) to an app bundle.
-    let argv: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect();
+    run(std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect());
+}
+
+/// `trunk-pro` with arguments `argv`.
+fn run(argv: Vec<String>) {
+    // (Before anything can replace its file.)
+    update::install::remember(&argv);
     match argv.first().map(|s| s.as_str()) {
-        Some("--version" | "-V" | "version") => println!("trunk-pro {}", env!("CARGO_PKG_VERSION")),
+        Some("--version" | "-V" | "version") => println!("trunk-pro {}", update::version()),
         Some("--help" | "-h" | "help") => print!("{USAGE}"),
         None | Some("serve") => serve(&Args::parse(argv.get(1..).unwrap_or(&[]))),
         Some(s) if s.starts_with("--") => serve(&Args::parse(&argv)),
@@ -393,6 +409,7 @@ fn main() {
         Some("tune") => tune::cli(&Args::parse(&argv[1..])),
         Some("plugin") => plugins::cli::run(&Args::parse(&argv[1..])),
         Some("interface") => interfaces::cli::run(&Args::parse(&argv[1..])),
+        Some("update") => update::cli::run(&Args::parse(&argv[1..])),
         Some("access") => access::cli::run(&Args::parse(&argv[1..])),
         _ => die(USAGE),
     }
@@ -1061,11 +1078,14 @@ fn capture(a: &Args) {
 /// launcher there is no terminal to print to, so also show a dialog.
 fn fatal(msg: &str) -> ! {
     use std::io::IsTerminal;
+    // (A new version on trial goes back to the one before it instead.)
+    update::gone_wrong(msg);
     let text = format!("Trunk Recorder Pro couldn't start.\n\n{msg}");
     if desktop::tray() {
         // (Its console is there, but nobody sees it.)
         desktop::alert(&text);
-    } else if !std::io::stderr().is_terminal() {
+    } else if !cfg!(test) && !std::io::stderr().is_terminal() {
+        // (Not from a test's recorder: nobody's there to answer it.)
         if cfg!(target_os = "macos") {
             let script = format!("display alert \"Trunk Recorder Pro\" message {:?} as critical", text);
             let _ = std::process::Command::new("osascript").args(["-e", &script]).status();
@@ -1077,14 +1097,25 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn serve(a: &Args) {
+    if let Err(why) = trunk_core::panics::caught(|| recorder(a)) {
+        // (The hook said it. A new version on trial goes back; else it ends as a panic does.)
+        update::gone_wrong(&why);
+        std::process::exit(101);
+    }
+}
+
+/// The recorder, from its start to its end.
+fn recorder(a: &Args) {
     use std::sync::{Arc, Mutex};
-    // (Asked now: where the OS can't say when this process started, this moment stands in, not the first connection's.)
+    // (Asked now: this moment is when it started, not the first connection's.)
     platform::started_at();
     if a.flag("tray") {
         desktop::ask_tray();
     }
     let config_path = paths::config_path(a.get("config"));
     paths::init(&config_path);
+    // (Before anything is read that a version may have changed: an update that failed puts it back first.)
+    let began = update::begin(a);
     let mut cfg = config::Config::load(&config_path).unwrap_or_else(|e| fatal(&e));
     let level = a.get("log-level").map(|l| trunk_app::log::Level::parse(l).unwrap_or_else(|| fatal(&format!("--log-level {l}: trace, debug, info, warning, error or fatal"))));
     let (hub, _) = tokio::sync::broadcast::channel(4096);
@@ -1098,7 +1129,7 @@ fn serve(a: &Args) {
     server::hold_to_limits(&mut cfg, &config_path);
     // (Read once: what the store and the dashboard's history go by until the next start, Ctx::opened_storage.)
     let opened_storage = cfg.storage.clone();
-    let db = db::Db::from_settings(&opened_storage, &paths::data_dir());
+    let db = db::Db::from_settings_within(std::time::Duration::from_secs(if began.waits { 20 } else { 0 }), &opened_storage, &paths::data_dir());
     for why in server::accept(&mut cfg, None, &config_path, db.first_free_system_id()) {
         log::warn!("{}: {why}", config_path.display());
     }
@@ -1128,12 +1159,20 @@ fn serve(a: &Args) {
     // (localhost for the loopback address too: browsers allow passkeys there, on no IP address.)
     let host = cfg.server.url_host(&addr.ip().to_string());
     let url = format!("{}://{host}:{}", cfg.server.scheme(), addr.port());
-    let listener = match std::net::TcpListener::bind(addr) {
+    // (The one it takes over from lets go of the port in a moment.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(if began.waits { 60 } else { 0 });
+    let bound = loop {
+        match std::net::TcpListener::bind(addr) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
+            bound => break bound,
+        }
+    };
+    let listener = match bound {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Launched twice (a double-click on an app that is already
             // running): show the running one.
-            if already_running(addr.port()) {
+            if !update::trying() && update::answering(std::net::SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), addr.port())).is_some() {
                 log::info!("Trunk Recorder Pro is already running — {url}");
                 if !a.flag("no-open") {
                     open_browser(&url);
@@ -1221,6 +1260,8 @@ fn serve(a: &Args) {
         db,
         opened_storage,
         quit: tokio::sync::Notify::new(),
+        leaving: Default::default(),
+        updater: Default::default(),
         interfaces_due: tokio::sync::Notify::new(),
         survey_last: Mutex::new(None),
         tune: Default::default(),
@@ -1275,7 +1316,7 @@ fn serve(a: &Args) {
     {
         let c = ctx.config.lock().unwrap();
         let l = &c.log;
-        log::info!("Trunk Recorder Pro {} — open {url}", env!("CARGO_PKG_VERSION"));
+        log::info!("Trunk Recorder Pro {} — open {url}", update::version());
         log::info!("Using Config file: {}", config_path.display());
         log::info!("DSP code: {}", trunk_core::dsp::simd::describe());
         log::info!("Capture Directory: {}", c.recording.capture_dir);
@@ -1287,17 +1328,21 @@ fn serve(a: &Args) {
         log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
     }
     monitor::start(ctx.clone());
-    let auto = a.flag("start") || ctx.config.lock().unwrap().server.auto_start;
+    // (After an update, as the run before it was: neither --start nor autoStart is needed to go on, nor starts what was stopped.)
+    let auto = began.resume.unwrap_or_else(|| a.flag("start") || ctx.config.lock().unwrap().server.auto_start);
     if auto {
         if let Err(e) = ctx.begin_recording() {
+            update::gone_wrong(&format!("it didn't record: {e}"));
             log::error!("Not started: {e}");
         }
     }
+    update::running(&ctx, &began, addr);
     if let Some(u) = &ui_url {
         log::info!("--ui: your interface is at {u}");
     }
     let shown = ui_url.unwrap_or(url);
-    if !a.flag("no-open") {
+    // (After an update, the page that was open comes back by itself.)
+    if !a.flag("no-open") && began.resume.is_none() {
         open_browser(&shown);
     }
     ctx.announce();
@@ -1311,6 +1356,10 @@ fn serve(a: &Args) {
         if let Err(e) = rt.block_on(server::serve(ctx.clone(), listener)) {
             fatal(&format!("web server on {addr}: {e}"));
         }
+        if ctx.leaving.get() == Some(&trunk_app::protocol::Closing::Update) {
+            // (What it still does by itself, saving a config from RadioReference say, ends here: another version is about to run beside this one.)
+            rt.shutdown_timeout(std::time::Duration::from_secs(10));
+        }
         ctx.advertiser.stop();
         mdns::shutdown();
         spotlight::quit();
@@ -1319,25 +1368,14 @@ fn serve(a: &Args) {
             log::warn!("Call store: {e}");
         }
         log::info!("Cleaning up & Exiting...");
+        // (The last thing: after an update, the new version starts here.)
+        update::end(&ctx);
     });
 }
 
 /// The address to listen on: `bind` (`--bind`, else `server.bind`; [`Server::bind_ip`]) at `port`.
 fn bind_addr(bind: &str, port: u16) -> Result<std::net::SocketAddr, String> {
     trunk_app::config::Server::bind_ip(bind).map(|ip| std::net::SocketAddr::new(ip, port)).ok_or_else(|| format!("{bind:?} isn't an IP address (127.0.0.1, 0.0.0.0, ::)"))
-}
-
-/// Is trunk-pro what answers on this port?
-fn already_running(port: u16) -> bool {
-    use std::io::{Read, Write};
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_secs(1)) else { return false };
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    if s.write_all(b"GET /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
-        return false;
-    }
-    let mut body = String::new();
-    let _ = s.read_to_string(&mut body);
-    body.contains(&format!("\"app\":\"{}\"", server::APP_ID))
 }
 
 fn open_browser(url: &str) {

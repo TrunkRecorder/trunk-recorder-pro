@@ -306,7 +306,7 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&name).map_err(|e| Problem::of(Doing::Write, &name, &e))?;
     match f.try_lock() {
         Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!("another Trunk Recorder Pro is using {}", path.display())),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("{} {}", super::HELD, path.display())),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", name.display())),
     }
 }
@@ -539,7 +539,7 @@ mod tests {
         let db = Db::open(&path, std::time::Duration::ZERO, 0).unwrap();
         let meta = |k: &str| crate::db::Change::Meta { key: k.into(), value: "1".into() };
         assert!(db.send(meta("a")));
-        assert!(open(&path).is_err(), "a second recorder is refused");
+        assert!(open(&path).err().is_some_and(|e| e.contains(super::super::HELD)), "a second recorder is refused");
         db.let_go();
         let next = open(&path).unwrap();
         assert!(next.meta("a").unwrap().is_some(), "what was sent is written first");

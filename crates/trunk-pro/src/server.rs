@@ -89,6 +89,9 @@ fn open(path: &str) -> bool {
 /// What `GET /api/version` answers — how a second launch recognises us.
 pub const APP_ID: &str = "trunk-pro";
 
+/// How long a recorder that's updating itself waits for requests still being answered.
+const UPDATE_WAITS: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Serve until `quit` from a browser, Ctrl-C or SIGTERM. Recording is stopped
 /// first either way, so calls in progress are written out.
 pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::Result<()> {
@@ -119,20 +122,36 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
     #[cfg(unix)]
     tokio::spawn(reopen_log_on_hangup());
     let ctx2 = ctx.clone();
+    let updating = Arc::new(tokio::sync::Notify::new());
+    let asked = updating.clone();
     let shutdown = async move {
         tokio::select! {
             _ = ctx2.quit.notified() => {}
             _ = tokio::signal::ctrl_c() => log::info!("Caught an Exit Signal..."),
             _ = terminate() => log::info!("Caught an Exit Signal..."),
         }
+        // (Said by an update already, when that's why.)
+        let ctx3 = ctx2.clone();
+        let why = tokio::task::spawn_blocking(move || crate::update::leave(&ctx3)).await.unwrap_or(Closing::Quit);
         let ctx3 = ctx2.clone();
         let _ = tokio::task::spawn_blocking(move || ctx3.quit()).await;
-        let _ = ctx2.hub.send(Arc::new(Out::Quit));
+        let _ = ctx2.hub.send(Arc::new(Out::Leave(why)));
         // Let the sessions close theirs, saying why, before the server stops.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         crate::interfaces::serve::stop_all(&ctx2);
+        if why == Closing::Update {
+            asked.notify_one();
+        }
     };
-    crate::tls::serve(listener, tls.as_ref(), app, shutdown).await
+    // (Quitting waits for what's still being sent, an export, say. An update doesn't for long: the new version is due.)
+    let late = async move {
+        updating.notified().await;
+        tokio::time::sleep(UPDATE_WAITS).await;
+    };
+    tokio::select! {
+        r = crate::tls::serve(listener, tls.as_ref(), app, shutdown) => r,
+        () = late => Ok(()),
+    }
 }
 
 /// The built-in interface's server: its pages, the API, and the Interfaces page's screenshots.
@@ -147,7 +166,7 @@ fn builtin_app(ctx: Arc<Ctx>, loopback: bool) -> Router {
 
 /// What `GET /api/version` answers (plain HTTP to an HTTPS port too, [`crate::tls`]).
 pub(crate) fn version() -> Value {
-    json!({ "app": APP_ID, "version": env!("CARGO_PKG_VERSION"), "api": crate::interfaces::API_VERSION })
+    json!({ "app": APP_ID, "version": crate::update::version(), "api": crate::interfaces::API_VERSION })
 }
 
 /// The recorder's API, served on every interface's port: the WebSocket,
@@ -1389,7 +1408,7 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
         m.push(ctx.interfaces.list(&cfg, &ctx.config_path));
     }
     m.push(ToClient::Hello {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: crate::update::version().into(),
         platform: std::env::consts::OS.into(),
         computer,
         started_at: Some(crate::platform::started_at()),
@@ -1404,13 +1423,15 @@ pub(crate) async fn greeting(ctx: &Arc<Ctx>, access: ApiAccess, user: Option<Str
 }
 
 /// What `hello` says the recorder can do: everything, but `calls` and
-/// `history` only while the call store is open, and `macIcon` only as the Mac app.
+/// `history` only while the call store is open, `macIcon` only as the Mac app, and `update` only
+/// where this copy can be replaced ([`crate::update::Updater::can`]).
 fn capabilities(ctx: &Ctx) -> Vec<trunk_app::protocol::Capability> {
     use trunk_app::protocol::Capability;
     Capability::ALL.iter().copied().filter(|c| match c {
         Capability::Calls => ctx.db.indexes_calls(),
         Capability::History => !ctx.db.is_disabled(),
         Capability::MacIcon => crate::desktop::in_app(),
+        Capability::Update => ctx.updater.can(),
         _ => true,
     }).collect()
 }
@@ -1471,6 +1492,7 @@ pub(crate) fn greeting_now(ctx: &Ctx, radios: Option<ToClient>, history: ToClien
     if control {
         m.push(crate::unlock::status(ctx));
         m.push(crate::radioreference::status(ctx));
+        m.extend(ctx.updater.last());
     }
     m
 }
@@ -1481,7 +1503,7 @@ pub(crate) fn text_for(out: &Out, control: bool) -> Option<&Said> {
         Out::Text(s) => Some(s),
         Out::Control(s) => control.then_some(s),
         Out::Split { full, listen } => Some(if control { full } else { listen }),
-        Out::Topic { .. } | Out::Audio { .. } | Out::Quit => None,
+        Out::Topic { .. } | Out::Audio { .. } | Out::Leave(_) => None,
     }
 }
 
@@ -1590,6 +1612,12 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
         close(&mut socket, Closing::Refused).await;
         return;
     };
+    // (Already on its way out: the hub's word of it went before this connection listened, or is still to
+    // come. Greeted, it would show a recorder that's gone a moment later.)
+    if let Some(why) = ctx.leaving.get() {
+        close(&mut socket, *why).await;
+        return;
+    }
     let control = access == ApiAccess::Control;
     for m in greeting(&ctx, access, caller.who.user().map(str::to_string)).await {
         let out = Out::of(&m);
@@ -1637,8 +1665,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                             _ => continue,
                         },
                         // After whatever came before it: the close says why.
-                        Out::Quit => {
-                            close(&mut socket, Closing::Quit).await;
+                        Out::Leave(why) => {
+                            close(&mut socket, *why).await;
                             return;
                         }
                         out => match text_for(out, control) {
@@ -2131,6 +2159,10 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             ctx.quit.notify_one();
             None
         }
+        Command::InstallUpdate => {
+            let ctx2 = ctx.clone();
+            tokio::task::spawn_blocking(move || crate::update::ask(&ctx2)).await.ok().and_then(Result::err).map(ToClient::error)
+        }
         Command::SurveyStart(b) => {
             let cfg = ctx.config.lock().unwrap().clone();
             let req = trunk_app::survey::Request::from_json(&Value::Object(b));
@@ -2563,8 +2595,8 @@ mod tests {
         }
         let dir = crate::db::TestDir::new("hello-calls");
         let open = crate::runtime::test_ctx(&dir.join("open"));
-        // (macIcon is the Mac app's, which a test isn't.)
-        let all: Vec<_> = Capability::ALL.iter().copied().filter(|&c| c != Capability::MacIcon).collect();
+        // (macIcon is the Mac app's, which a test isn't; update is a release's, which can be replaced.)
+        let all: Vec<_> = Capability::ALL.iter().copied().filter(|&c| c != Capability::MacIcon && c != Capability::Update).collect();
         assert_eq!(capabilities(&open).await, all);
         let store = dir.join("trunk-pro.sqlite");
         crate::db::seed_unopenable(&store);
@@ -2904,7 +2936,7 @@ mod tests {
                     Ws::Text(t) => {
                         let v: serde_json::Value = serde_json::from_str(&t).unwrap();
                         if v["type"] == "hello" {
-                            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Quit));
+                            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Leave(super::Closing::Quit)));
                         }
                         seen.push(v["type"].as_str().unwrap_or_default().to_string());
                     }
@@ -2923,6 +2955,25 @@ mod tests {
         assert_eq!(seen.last().map(String::as_str), Some("4000 quit"), "{seen:?}");
         assert!(seen.contains(&"hello".to_string()) && !seen.contains(&"quit".to_string()), "no quit message: {seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A connection made while the recorder is on its way out (it answers for a moment more) is told so and
+    /// nothing else: a page that greeted it would show a recorder that's gone.
+    #[tokio::test]
+    async fn a_recorder_on_its_way_out_greets_nobody() {
+        use super::Closing;
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        for why in [Closing::Quit, Closing::Update] {
+            let dir = crate::db::TestDir::new(&format!("leaving-{}", why.reason()));
+            let ctx = crate::protocol_tests::ctx(crate::protocol_tests::conventional_config(), &dir);
+            let url = format!("ws://{}/api/ws", super::test_server(&ctx, super::Door::Builtin).await);
+            ctx.leaving.set(why).unwrap();
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let first = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+            let Ws::Close(Some(f)) = first else { panic!("{first:?}") };
+            assert_eq!((u16::from(f.code), f.reason.as_str()), (why.code(), why.reason()));
+        }
     }
 
     /// A connection subscribed to `unit` gets its `unitEvent`s, and the
@@ -4154,6 +4205,7 @@ mod tests {
             (r#"{"type":"radioReferenceChannels","id":1,"system":2,"subcats":[1234]}"#, C),
             (r#"{"type":"radioReferenceSystem","id":1,"sid":6999}"#, C),
             (r#"{"type":"radioReferencePreview","id":1,"system":1,"sid":6999}"#, C),
+            (r#"{"type":"installUpdate"}"#, C),
             (r#"{"type":"quit"}"#, C),
         ]
     }

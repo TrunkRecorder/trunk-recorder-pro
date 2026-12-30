@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Local, Offset, TimeZone};
 use serde_json::Value;
 use tokio::sync::broadcast;
-use trunk_app::protocol::{body, Audience, DroppedCall, Frame, ToClient};
+use trunk_app::protocol::{body, Audience, Closing, DroppedCall, Frame, ToClient};
 use trunk_app::saving::Saved;
 use trunk_recorder_plugin::Topic;
 use trunk_app::{Feeder, Output, Session};
@@ -93,8 +93,8 @@ pub enum Out {
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
     Audio { system: SystemId, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
-    /// The recorder is quitting: every connection is closed, saying so ([`trunk_app::protocol::Closing::Quit`]).
-    Quit,
+    /// The recorder is going: every connection is closed, saying why ([`Ctx::leaving`]).
+    Leave(Closing),
 }
 
 impl Out {
@@ -186,8 +186,13 @@ pub struct Ctx {
     /// The storage settings the store and the dashboard's history opened with, when the
     /// app started: what they go by until the next ([`trunk_app::config::StorageSettings::waits_for_app_start`]).
     pub opened_storage: trunk_app::config::StorageSettings,
-    /// Signalled by a browser's `quit`.
+    /// Signalled by a browser's `quit`, and by an update once the new version is in place.
     pub quit: tokio::sync::Notify,
+    /// The recorder is on its way out, and what its connections are told ([`Closing::Quit`], or
+    /// [`Closing::Update`]): one made from now on is closed with it, not greeted.
+    pub leaving: std::sync::OnceLock<Closing>,
+    /// The recorder's update of itself ([`crate::update`]).
+    pub updater: crate::update::Updater,
     /// The interfaces the config serves changed: the server serves them so ([`crate::interfaces::serve::reconcile`]).
     pub interfaces_due: tokio::sync::Notify,
     /// The survey's latest snapshot, for browsers that connect meanwhile.
@@ -423,6 +428,7 @@ impl Ctx {
         if l.quitting {
             return Ok(());
         }
+        l.free()?;
         if let Some(r) = l.recording.take() {
             r.stop();
         }
@@ -489,6 +495,7 @@ impl Ctx {
         if l.quitting {
             return Ok(());
         }
+        l.free()?;
         self.end_survey(&mut l);
         match &req.radio {
             Some(r) => {
@@ -511,7 +518,7 @@ impl Ctx {
         if l.quitting {
             return None;
         }
-        Some(self.free_radios(&mut l, what).map(|()| {
+        Some(l.free().and_then(|()| self.free_radios(&mut l, what)).map(|()| {
             self.end_survey(&mut l);
             f()
         }))
@@ -530,6 +537,32 @@ impl Ctx {
             self.end_survey(l);
         }
         Ok(())
+    }
+
+    /// For an update to put the new version in place ([`crate::update`]): the recording stopped, its calls saved,
+    /// a survey ended, and nothing starts until [`Ctx::update_over`].
+    pub fn stop_for_update(&self) {
+        let mut l = self.lifecycle.lock().unwrap();
+        l.updating = true;
+        if let Some(r) = l.recording.take() {
+            r.stop();
+        }
+        self.end_survey(&mut l);
+    }
+
+    /// The update came to nothing: things may start again, and what was recording does (`resume`).
+    pub fn update_over(self: &Arc<Self>, resume: bool) {
+        self.lifecycle.lock().unwrap().updating = false;
+        if resume {
+            if let Err(e) = self.begin_recording() {
+                log::error!("Not started again: {e}");
+            }
+        }
+    }
+
+    /// Whether it's recording (not a run whose capture files have ended).
+    pub fn recording(&self) -> bool {
+        self.lifecycle.lock().unwrap().recording.as_ref().is_some_and(|r| !r.finished())
     }
 
     /// Stop recording, if it is (a survey on a spare radio goes on).
@@ -637,8 +670,17 @@ pub struct Lifecycle {
     pub survey: Option<crate::survey::SurveyRunner>,
     /// The recorder is exiting: nothing starts any more.
     quitting: bool,
+    /// An update is putting the new version in place: nothing starts meanwhile ([`Ctx::stop_for_update`]).
+    updating: bool,
     /// When recording last stopped by a panic and was started again ([`Ctx::crashed`]).
     crashes: Vec<Instant>,
+}
+
+impl Lifecycle {
+    /// Whether something may start: Err while an update is under way.
+    fn free(&self) -> Result<(), String> {
+        if self.updating { Err("The recorder is being updated: it starts again in a moment.".into()) } else { Ok(()) }
+    }
 }
 
 pub struct Runner {

@@ -442,7 +442,8 @@ pub enum ToClient {
         /// This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty.
         #[serde(skip_serializing_if = "String::is_empty")]
         computer: String,
-        /// When this recorder (its process) started, Unix s: Stop and Start don't change it (the browser build: none).
+        /// When this recorder (this version of it, as a process) started, Unix s: Stop and Start don't change it, an update's
+        /// restart does (the browser build: none).
         #[serde(skip_serializing_if = "Option::is_none")]
         started_at: Option<u64>,
         /// The interface API version ([`INTERFACE_API`]).
@@ -573,6 +574,9 @@ pub enum ToClient {
     Store { kind: StoreKind, #[serde(flatten)] list: Body },
     /// An install from a store (or a GitHub release) as it goes, to everyone.
     InstallProgress { kind: StoreKind, key: String, id: String, stage: &'static str, message: Option<String> },
+    /// The recorder's update of itself ([`Command::InstallUpdate`]), each stage as it comes, to control connections; on
+    /// connecting, the one it's at, or how the last try failed.
+    Update(UpdateState),
     /// Every second while recording: each series' value now, and the session's problems ([`crate::problems`]).
     Stats { t: f64, values: Body, problems: Vec<crate::problems::Problem> },
     /// The computer's and the plugins' series, and the computer's own figures (desktop app).
@@ -866,8 +870,8 @@ pub struct DataSystem {
 }
 
 /// Something a recorder can do beyond recording (`hello.capabilities`). The
-/// desktop app can do all of them (`calls` while its call store is open, `macIcon` as the Mac app);
-/// the browser build, none.
+/// desktop app can do all of them (`calls` while its call store is open, `macIcon` as the Mac app,
+/// `update` where this copy can be replaced); the browser build, none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, strum::VariantArray)]
 #[serde(rename_all = "camelCase")]
 pub enum Capability {
@@ -903,6 +907,8 @@ pub enum Capability {
     DeflateText,
     /// The Mac app, with an icon in the menu bar or Dock: `server.macIcon`.
     MacIcon,
+    /// Installing a newer release of itself, and starting again on it: `installUpdate`.
+    Update,
 }
 
 impl Capability {
@@ -972,6 +978,8 @@ pub enum Closing {
     Refused = 4003,
     /// The interface it came through isn't served on its port any more.
     Unserved = 4004,
+    /// The recorder is starting again on another version of itself (`installUpdate`): back in seconds.
+    Update = 4005,
 }
 
 impl Closing {
@@ -989,6 +997,7 @@ impl Closing {
             Closing::Access => "access",
             Closing::Refused => "refused",
             Closing::Unserved => "unserved",
+            Closing::Update => "update",
         }
     }
 }
@@ -1013,7 +1022,7 @@ impl ToClient {
     pub fn audience(&self) -> Audience {
         use ToClient::*;
         match self {
-            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Keys { .. } | RadioReference(_) | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
+            Plugins(_) | PluginRuntime { .. } | Interfaces(_) | Store { .. } | InstallProgress { .. } | Update(_) | Keys { .. } | RadioReference(_) | Tune(_) | Reach(_) | Radios { .. } => Audience::Control,
             _ => Audience::Everyone,
         }
     }
@@ -1067,6 +1076,50 @@ impl TalkgroupEdit {
         cells.extend(self.ignore.map(|i| ("Ignore", if i { "x" } else { "" })));
         cells
     }
+}
+
+/// The recorder's update of itself ([`Command::InstallUpdate`]) as it goes (`update`): each stage as it
+/// comes, to control connections; on connecting, the one it's at, or how the last try failed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateState {
+    pub stage: UpdateStage,
+    /// The version it's to (none: still being found).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// At [`UpdateStage::Failed`]: why. The version before is running, and recording if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// What the new version's trial found that's to be known before going on, in words, one each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+}
+
+/// How far an update is. Recording goes on until [`UpdateStage::Stopping`], and nothing installed has
+/// changed until [`UpdateStage::Installing`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum::VariantArray)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateStage {
+    /// Asking GitHub for the latest release.
+    #[default]
+    Finding,
+    Downloading,
+    /// Its checksum, and that it's a program for this computer.
+    Checking,
+    /// The new version run once beside this one, writing nothing: whether it starts here, reads this
+    /// config, and what it would do with the call store and the plugins.
+    Trying,
+    /// Waiting for a second `installUpdate`: [`UpdateState::findings`] has something to be known first.
+    Ready,
+    /// Recording stops, the calls in progress saved.
+    Stopping,
+    /// The call store is copied, to go back to: the new version changes its format.
+    Copying,
+    Installing,
+    /// The connection closes next ([`Closing::Update`]).
+    Restarting,
+    /// It didn't work, and the version before is the one running.
+    Failed,
 }
 
 /// Which store: the plugins' or the interfaces'.
@@ -1271,6 +1324,11 @@ pub enum Command {
     /// config (the token's secret's hash): answered with `tokenCreated` `id`,
     /// the secret in it.
     CreateToken { id: u64, name: String, access: ApiAccess },
+    /// Install the latest release of the recorder itself and start again on it, saving the calls
+    /// in progress first: told as it goes with `update`. It names no version and no address: the
+    /// recorder installs the latest of the repository its own build came from, or nothing. Sent
+    /// again at [`UpdateStage::Ready`]: go on, knowing what that said.
+    InstallUpdate,
     Quit,
 }
 
@@ -1495,6 +1553,7 @@ mod tests {
             ToClient::Interfaces(Body::new()),
             ToClient::Store { kind: StoreKind::Plugin, list: Body::new() },
             ToClient::InstallProgress { kind: StoreKind::Plugin, key: "x".into(), id: "x".into(), stage: "done", message: None },
+            ToClient::Update(Default::default()),
             ToClient::Keys { sources: Value::Null },
             ToClient::RadioReference(Default::default()),
             ToClient::Tune(Default::default()),

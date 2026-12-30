@@ -74,7 +74,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `stats-load`, `stats-store` | one each | Load/append stats rollups. |
 | `db-writer`, `db-backfill` | one each | The store's one writer; bringing the store up to date with the capture folder. |
 | `recent` | at start | With the store off: fill the live call list from the newest calls on disk. |
-| `clock`, `update-check`, `store-sizes`, `share`, `tune`, `radio-open` | as needed | The clock checks (SNTP and the OS's time service); the daily look for a newer release; the store's sizes; sharing a system with the directory; a gain being tuned; a radio opening under its deadline. |
+| `clock`, `update-check`, `update`, `update-watch`, `store-sizes`, `share`, `tune`, `radio-open` | as needed | The clock checks (SNTP and the OS's time service); the daily look for a newer release; one being installed, and watched until it's well (section 16); the store's sizes; sharing a system with the directory; a gain being tuned; a radio opening under its deadline. |
 | `iq-capture`, `iq-rules`, `iq-send`, `iq-watch`, `iq-N` | while capturing | IQ captures and their rules. |
 | `survey`, `survey-source-N` | while surveying | The first-run survey and its radio (on a spare radio when recording). |
 
@@ -97,11 +97,11 @@ topic from the session instead, so none is sent twice.
 ### 1.3 The recorder's lifecycle
 
 `Ctx.lifecycle` (`runtime.rs`) is one `Mutex<Lifecycle>`: `recording: Option<Runner>`,
-`survey: Option<SurveyRunner>` and `quitting` (a survey can run beside recording, on a spare
+`survey: Option<SurveyRunner>`, `quitting` and `updating` (a survey can run beside recording, on a spare
 radio no source uses). Only `Ctx`'s methods change it, each holding the lock
 throughout (`begin_recording`, `begin_survey`, `with_radios` for profiling a source,
-`stop_recording`, `stop_survey`, `quit`), so two starts never interleave and nothing starts once
-quitting. The phase the browsers see (`state`: idle, starting, running, stopping) is the engine
+`stop_recording`, `stop_survey`, `stop_for_update`, `update_over`, `quit`), so two starts never interleave and nothing
+starts once quitting, or while an update is put in place. The phase the browsers see (`state`: idle, starting, running, stopping) is the engine
 thread's report.
 
 While recording, everything for the engine thread goes through one channel, `Ctx.engine`
@@ -2049,6 +2049,8 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
   decision for both backends (`schema::meets`): an older one is brought up to this one when the
   change only adds to it (`schema::upgrade`), otherwise set aside and made afresh; a newer one is
   left untouched, with the store off (`storeOff`), so that going back a version loses nothing.
+- `update.json` is an update under way, for whichever version starts next, and `trunk-pro.sqlite.before-<version>` the
+  store as it was before it (section 16): both go once the new version is well.
 - An older install's `<short>.talkgroups.csv`, `<short>.bandplan`, `<short>.units.csv`,
   `conventional.heard.json`, `tune.json` and `radio/<short>.json` are imported once and renamed
   `.imported` or `.unused` (`migrate.rs`).
@@ -2381,7 +2383,7 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 |---|---|
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level) |
-| Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
+| Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `update`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
 | The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
@@ -2393,14 +2395,16 @@ reason (`protocol::Closing`; client.js's `CLOSING`). `4000` `quit`: the recorder
 more than 4,096 messages behind on the hub, or a send took over 10 s; it reconnects and is greeted afresh. `4002`
 `access`: its access changed, or what it signed in with expired. `4003` `refused`: its access went between the
 guard letting it in and its session starting; ordinarily the guard answers 401 before the upgrade, and there is no
-close code to read. `4004` `unserved`: its interface isn't served on that port any more. Any other code, or none, is
-the connection lost.
+close code to read. `4004` `unserved`: its interface isn't served on that port any more. `4005` `update`: the
+recorder is starting again on another version of itself (section 16). Any other code, or none, is the connection lost.
+Once the recorder is on its way out (`Ctx::leaving`), a connection made in its last moments is closed with the same
+code, not greeted.
 
 ### 14.3 Commands (client → recorder)
 
 | Area | Commands |
 |---|---|
-| Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `channelFile`, `tuneGain`, `tuneStop` |
+| Recording | `setConfig`, `setTalkgroups`, `setUnitNames`, `setUnitName`, `setTalkgroup`, `undoRestart`, `start`, `stop`, `quit`, `installUpdate` (progress in `update {stage, version, message, findings}`), `channelFile`, `tuneGain`, `tuneStop` |
 | Watching | `subscribe`, `listen`, `statsQuery`, `radioQuery`, `callsQuery` |
 | Setup | `devices`, `findRadios`, `listDir`, `readTrConfig`, `profileSource`, `surveyStart`, `surveyListen`, `surveyRescan`, `surveyStop`, `foundIgnore`, `licenseQuery`, `callSignQuery`, `iqCapture*`, `iqRuleCheck`, `dataSummary`, `deleteData`, `compactData`, `createToken` (docs/api/README.md lists them all) |
 | Plugins and interfaces | `plugins`, `addPlugin`, `removePlugin`, `pluginAction`, `interfaces`, `addInterface`, `removeInterface`; their stores: `store {kind, refresh?}`, `install {kind, id}` or `{kind, repository, tag?}` (progress in `installProgress {kind, key, id, stage, message}`), `kind` `plugin` or `interface` |
@@ -2541,6 +2545,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Asking web services (GitHub, the registries, the directory, licenses, RadioReference, the corpus), and why there's no answer | `trunk-pro/src/http.rs`; in the page and the browser build, `web/src/trpApi.ts` |
 | Asked every so often, sooner after no answer | `trunk-app/src/backoff.rs` (`Every`) |
 | Web server | `trunk-pro/src/server.rs` |
+| The recorder updating itself (section 16) | `trunk-pro/src/update/`; what differs between platforms, `update/platform.rs` (`Platform`) and `linux.rs`, `macos.rs`, `windows.rs`; running a program with a time limit, `trunk-pro/src/child.rs` |
 | Live audio frames (PCM, Opus), who is sent which | `trunk-app/src/protocol.rs` (`Frame::audio`, their header), `session.rs` (`audio_frame`), `trunk-pro/src/opus_live.rs`, `server.rs` (`Listen`), `docs/api/client.js` (`AudioReceiver`) |
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | The Mac app's menu bar and Dock icon (`server.macIcon`), its menu, and quitting from them | `trunk-pro/src/desktop/`: AppKit has the main thread there, the server its own |
@@ -2554,3 +2559,117 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Stores (plugins and interfaces) | `trunk-pro/src/store.rs`, `plugins/store.rs`, `interfaces/` |
 | Plugin protocol and SDK | `trunk-recorder-plugin/src/` |
 | Config in the UI, Trunk Recorder import | `web/src/config.ts`, `web/src/Setup.tsx`; the rules it applies are the recorder's, as WebAssembly: `trunk-web/src/rules.rs` → `web/src/rules.ts` |
+
+---
+
+## 16. How the recorder updates itself
+
+`trunk-pro/src/update/`. Asked for by a browser (`installUpdate`, control access) or by `trunk-pro update`, and by nothing
+else: the recorder looks for a newer release once a day (`monitor.checkUpdates`) and only says there is one. Neither names a
+version or an address. What's installed is the latest release of the repository whose workflow made the build that's running,
+which `build.yml` builds in for a version's tag alone (`TRP_UPDATES_FROM`); a build made any other way installs nothing.
+
+**No platform installs an update yet.** `linux.rs`, `macos.rs` and `windows.rs` each say they can't (`Platform::cannot`), so
+no build has the capability `update` and `trunk-pro update` says what to do instead. What's below runs in the tests.
+
+| Part | File | What it does |
+|---|---|---|
+| This copy | `install.rs` | Where its program is, remembered as it starts (Linux forgets once the file is replaced), its arguments, and how it's updated (`How`: `host.platform.update.install`) |
+| What differs by platform | `platform.rs` | `Platform`: the release's file, what's checked and replaced, how it's put back and started |
+| Ready | `ready.rs`, `trial.rs` | The new version downloaded, checked, unpacked beside the install and tried |
+| The swap | `swap.rs`, `note.rs` | The note, the store's copy, the program |
+| The restart | `restart.rs` | In the same process, or handed over to another |
+| The first run, going back | `back.rs`, `crash.rs` | The new version watched until it's well; the old one put back if it isn't |
+| Command line | `cli.rs` | `trunk-pro update`, `--check`, `trial` |
+
+### 16.1 From the button to the new version
+
+1. **Ready**, while recording goes on (`ready::get`, on the `update` thread). The latest release has to be newer than what's
+   running. Its file is checked against the release's `SHA256SUMS`, unpacked into `.trunk-pro-update-…` beside the install (so
+   that putting it in place is a rename; `store::unpack` takes no links and no path that leads out), then checked as the
+   platform does (`Platform::check`: a signature).
+2. **The trial** (`trial.rs`). The new program is run as `trunk-pro update trial --config <file>`, for 2 minutes at most. It
+   answers in a line of JSON: its version (which has to be the release's), the store it keeps and which it brings up to date,
+   why it wouldn't start or record with this config, and the plugins and interfaces it doesn't work with. It reads the config
+   as it is (`Config::read`, not `load`, which moves things out of an old one), and opens no radio, port or store.
+3. **What there is to know first** is told (`ready`, with `findings`) and it waits to be asked again: a store that would
+   start afresh, one on PostgreSQL that changes (which there's no copy of), a plugin or an interface that stops working.
+4. **The swap** (`swap.rs`). The note is written, recording stops as for Stop (`Ctx::stop_for_update`), the store is copied if
+   its format changes, and the program is replaced.
+5. **The restart**. The recorder ends as for Quit, its connections closed with `update` (4005), and as the last thing it does
+   (`update::end`) starts the new version.
+
+A failure anywhere before the program is replaced is told (`failed`, with why) and leaves the install, the config and the
+store as they were, recording again if it was. Quit and the swap decide between them under one lock (`Updater::deciding`).
+
+### 16.2 The note
+
+`update.json`, beside the config (`note.rs`), is written before anything changes, so whatever happens next (a crash, a power
+cut), the next start knows what was under way: the two versions, the program, where the old one and the store's copy are kept,
+whether it was recording, how often the new one has started, which processes are at it, and what went wrong. `back::begin` reads
+it before the config is:
+
+| The start is | and | it |
+|---|---|---|
+| the new version | hasn't started before | is on trial (16.3) |
+| the new version | has, without having been well | goes back |
+| the old version | the new one ran, or failed | puts the store's copy back, says what happened (`update`, `failed`), clears up |
+| the old version | nothing was replaced yet | clears up |
+| either | the note says it's well | clears up |
+| another version | | removes what was kept, but not the store's copy, which the log names |
+
+A start after an update records if the recorder was recording, whatever `--start` and `server.autoStart` say. A note about a
+program elsewhere (two copies of the recorder with one config) is left alone, and so is one that names files no update makes.
+
+Somebody who sees the page or the icon go may open the recorder again in the middle of an update. While a process the note
+names is still at it (`Note::is_at_it`), that start waits, and then finds the recorder running, as always.
+
+### 16.3 On trial
+
+A new version is **well** once its web server answers and, if it was recording, it's recording, and that has held for 10 s. Then
+the note, the old program and the store's copy go. It has 3 minutes, and more where the store changes, by its size. Until then
+it goes back (`back::gone_wrong`) when it
+
+- ends in `fatal()` or a panic, or its recording doesn't start;
+- crashes (`crash.rs`, Unix: a signal's handler that puts the old program back, as its platform does
+  (`Platform::put_back_crashed`), and runs it);
+- isn't well in time;
+- is well as far as it can tell, but its platform has something more to go by (`Platform::settled`);
+- starts a second time without having been well. This is what's left for an end that nothing can catch (`SIGKILL`, the
+  power): it needs something to start it again, a service or a person.
+
+A Quit or a service's stop before then isn't a failure: the next start is a first one again.
+
+Going back is the reason put in the note, the old program put back, and that started; the old version does the rest as it
+starts. If it can't be put in its place, it's run from where it's kept.
+
+### 16.4 Two ways to restart
+
+`Platform::restart` says which:
+
+- **In place** (`restart::in_place`): `exec`. The process is the same one, so systemd, launchd and a terminal see nothing. Its
+  start as the system tells it doesn't change: `platform::started_at` (`hello.startedAt`) is when this version started.
+- **Handed over** (`restart::hand_over`), where a process can't become another or an app has to be opened as one: the old one
+  lets go of its port and its store, starts the new one with `--replaces <its id>`, and waits, reading the note. The new one
+  waits for the port instead of taking whoever has it for a recorder that's already running. Once it's well the old one ends;
+  if it dies or gives up, the old one puts itself back and starts that. The new one may be the old one's child or, where the
+  system opens it, nobody's: then the old one knows it by the process the note names, and gives it a minute to get that far.
+
+Two things a platform that hands over may add. Where whoever started the old process may be waiting for it to end (a prompt,
+a service's wrapper), it stays, with nothing open, and ends as the new one does (`Platform::stays`). And where a crash can't be
+caught in the process itself, a new version installed while no recorder ran starts itself again in a process of its own and
+watches that, as the old one would have (`Platform::watches`).
+
+Either way the version that starts waits for the port and the store (`Began::waits`), going back too: what the one before had
+open can outlast it for a moment. In the same process as well: on a Mac the old program's threads are still ending as the new
+one begins.
+
+### 16.5 The tests
+
+`update/e2e.rs` runs all of it with real processes: a recorder recording from a file, a web server with the "release", and new
+versions that are well, die, crash, never answer or change the store. What's a build's own (`given.rs`: its version, where its
+releases are, its platform, how long things take) has `stand_in.rs` in its place there, compiled only for the tests, so
+nothing in a build can be turned by an environment variable; `tests/update_e2e.rs` checks that of the program itself.
+
+A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
+temp folder, `check` on what a release holds.

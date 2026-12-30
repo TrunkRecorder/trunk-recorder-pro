@@ -342,10 +342,12 @@ export const CLOSING = {
   refused: 4003,
   /** The interface it came through isn't served on its port any more. */
   unserved: 4004,
+  /** The recorder is starting again on another version of itself: back in seconds. */
+  update: 4005,
 };
 
 /** Why a connection closed: a name in CLOSING, or "lost".
- *  @typedef {"quit" | "behind" | "access" | "refused" | "unserved" | "lost"} ClosedWhy */
+ *  @typedef {"quit" | "behind" | "access" | "refused" | "unserved" | "update" | "lost"} ClosedWhy */
 
 /** A close's code → why, a name in CLOSING; "lost" for any other.
  *  @param {number | undefined} code @returns {ClosedWhy} */

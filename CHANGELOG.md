@@ -5,6 +5,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+### Added
+
+- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
+  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
+  to do instead. See [update](docs/command-line.md#update).
+
 ### Fixed
 
 - **Going back to an older version no longer costs the call store.** A recorder that found a store made by a newer version

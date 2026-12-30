@@ -230,14 +230,14 @@ impl Default for Clock {
 impl Clock {
     /// Ask the time server `server()` names now (SNTP, when there's one) and
     /// the OS's time service, each as often as it should be, on a thread of
-    /// their own. The server changed or gone, its answers are forgotten.
-    pub fn start(self: &Arc<Self>, server: impl Fn() -> Option<String> + Send + 'static) {
+    /// their own, for as long as `going` says. The server changed or gone, its answers are forgotten.
+    pub fn start(self: &Arc<Self>, server: impl Fn() -> Option<String> + Send + 'static, going: impl Fn() -> bool + Send + 'static) {
         let me = self.clone();
         let _ = std::thread::Builder::new().name("clock".into()).spawn(move || {
             let (mut next_time, mut next_service) = (Instant::now(), Instant::now());
             let mut asked: Option<String> = None;
             let mut time = TIME;
-            loop {
+            while going() {
                 let server = server();
                 if server != asked {
                     me.forget_server();

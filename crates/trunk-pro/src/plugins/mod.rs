@@ -48,10 +48,9 @@ pub use encode::Encoder;
 pub use host::{Calls, Note, PluginHost, Products, Saves, Spec};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 use trunk_core::trunk::SystemId;
@@ -200,6 +199,22 @@ pub fn describe(exe: &Path) -> Result<Manifest, String> {
 
 /// [`describe`], saying whether it failed by running out of time.
 pub fn try_describe(exe: &Path) -> Result<Manifest, DescribeError> {
+    let m = manifest(exe)?;
+    match API.why(m.api) {
+        Some(why) => Err(DescribeError { text: format!("{}: {why}", m.id), timed_out: false }),
+        None => Ok(m),
+    }
+}
+
+/// The plugin whose program is `exe`, when this recorder can't run it for the API it's written for: its name, and why.
+/// None: it can, or it can't be asked.
+pub fn fits(exe: &Path) -> Option<(String, String)> {
+    let m = manifest(exe).ok()?;
+    Some((m.name, API.why(m.api)?))
+}
+
+/// What an executable says it is (`--describe`), whether or not this recorder can run it.
+fn manifest(exe: &Path) -> Result<Manifest, DescribeError> {
     let fail = |text: String| DescribeError { text, timed_out: false };
     let mut late = Vec::new();
     let (status, out, err) = loop {
@@ -225,9 +240,21 @@ pub fn try_describe(exe: &Path) -> Result<Manifest, DescribeError> {
     if m.id.is_empty() {
         return Err(fail(format!("{}: its manifest has no id", exe.display())));
     }
-    match API.why(m.api) {
-        Some(why) => Err(fail(format!("{}: {why}", m.id))),
-        None => Ok(m),
+    Ok(m)
+}
+
+/// Run `exe --describe` for at most `limit`: its exit status, stdout and stderr.
+fn run_describe(exe: &Path, limit: Duration) -> Result<(std::process::ExitStatus, String, String), Run> {
+    let ran = crate::child::run(Command::new(exe).arg("--describe"), limit)?;
+    match ran.status {
+        Some(status) => Ok((status, ran.out, ran.err)),
+        None => {
+            let printed = match ran.out.len() {
+                0 => "it printed nothing".to_string(),
+                n => format!("it printed {n} bytes but didn't exit"),
+            };
+            Err(Run::TimedOut(format!("killed after {:.1} s, started in {:.2} s, {printed}{}", limit.as_secs_f64(), ran.spawned.as_secs_f64(), said(&ran.err))))
+        }
     }
 }
 
@@ -239,61 +266,10 @@ enum Run {
     TimedOut(String),
 }
 
-/// Run `exe --describe` for at most `limit`: its exit status, stdout and stderr.
-fn run_describe(exe: &Path, limit: Duration) -> Result<(std::process::ExitStatus, String, String), Run> {
-    let t0 = Instant::now();
-    let mut child = Command::new(exe)
-        .arg("--describe")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| Run::Failed(e.to_string()))?;
-    let spawned = t0.elapsed();
-    // Both pipes are read as it goes, so neither can fill and stall it, and
-    // what came is there even if something it started keeps a pipe open.
-    type Pipe = (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
-    let read = |pipe: Option<Box<dyn Read + Send>>| -> Pipe {
-        let (buf, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), std::sync::mpsc::channel());
-        if let Some(mut p) = pipe {
-            let buf = buf.clone();
-            std::thread::spawn(move || {
-                let mut b = [0u8; 4096];
-                while let Ok(n @ 1..) = p.read(&mut b) {
-                    buf.lock().unwrap().extend_from_slice(&b[..n]);
-                }
-                let _ = tx.send(());
-            });
-        }
-        (buf, rx)
-    };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
-    // (The end of each pipe, waited on until `by`: not for whatever still holds one.)
-    let got = |(buf, done): Pipe, by: Instant| {
-        let _ = done.recv_timeout(by.saturating_duration_since(Instant::now()));
-        let b = buf.lock().unwrap();
-        String::from_utf8_lossy(&b).into_owned()
-    };
-    let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| Run::Failed(e.to_string()))? {
-            break s;
-        }
-        if t0.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            let by = Instant::now() + Duration::from_secs(1);
-            let (out, err) = (got(out, by), got(err, by));
-            let printed = match out.len() {
-                0 => "it printed nothing".to_string(),
-                n => format!("it printed {n} bytes but didn't exit"),
-            };
-            return Err(Run::TimedOut(format!("killed after {:.1} s, started in {:.2} s, {printed}{}", limit.as_secs_f64(), spawned.as_secs_f64(), said(&err))));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let by = Instant::now() + Duration::from_secs(1);
-    Ok((status, got(out, by), got(err, by)))
+impl From<String> for Run {
+    fn from(why: String) -> Run {
+        Run::Failed(why)
+    }
 }
 
 /// What a plugin wrote to stderr, the end of it, to add to an error ("" for nothing).
@@ -629,7 +605,7 @@ mod tests {
             p
         };
         let hangs = script("hangs", "echo '{\"id\":'; echo 'waiting on something' >&2; sleep 5");
-        let t0 = Instant::now();
+        let t0 = std::time::Instant::now();
         let Err(Run::TimedOut(what)) = run_describe(&hangs, Duration::from_secs(2)) else { panic!("it should time out") };
         assert!(t0.elapsed() < Duration::from_secs(4), "killed, not waited out");
         assert!(what.contains("killed after") && what.contains("printed 7 bytes but didn't exit"), "{what}");

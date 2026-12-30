@@ -1169,9 +1169,10 @@
         "releaseRadio",
         "audioOpus",
         "deflateText",
-        "macIcon"
+        "macIcon",
+        "update"
       ],
-      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)\n- `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`\n\nA binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed."
+      "description": "Something a recorder can do beyond recording (`hello.capabilities`).\n- `service`: a program of its own on a computer: quit, start recording when it starts, log files, M4A encoding, files by path (capture files, channel files, browsing folders, a Trunk Recorder config, the recordings folder, the RAM spool, keeping audio and JSON once plugins are done)\n- `drivers`: radio drivers beyond RTL-SDR (USRP, Airspy, SoapySDR), finding radios, an RTL-SDR's USB transfer sizes\n- `plugins`: plugins (listing, adding, the store, their settings)\n- `interfaces`: other interfaces, served on ports of their own\n- `host`: the computer's and plugins' figures (`host`)\n- `keys`: key containers opened with a password\n- `calls`: the call store (`callsQuery`); the desktop app has it while its call store is open\n- `tuneGain`: tuning a radio's gain while recording (`tuneGain`, `tune`)\n- `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)\n- `audioOpus`: live audio as Opus on request (`listen`'s `codec: \"opus\"`, binary frame type 3)\n- `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`\n- `update`: installing a newer release of itself and starting again on it (`installUpdate`, `update`); only where this copy can be replaced\n\nA binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed."
     },
     "CaptureRule": {
       "type": "object",
@@ -2982,7 +2983,7 @@
             },
             "startedAt": {
               "type": "number",
-              "description": "When this recorder (its process) started, Unix s: Stop and Start don't change it. Absent: the browser build."
+              "description": "When this recorder started, Unix s: Stop and Start don't change it, an update's restart does. Absent: the browser build."
             },
             "api": {
               "type": "number",
@@ -4840,6 +4841,49 @@
             "key",
             "kind",
             "message",
+            "stage",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stage": {
+              "type": "string",
+              "enum": [
+                "finding",
+                "downloading",
+                "checking",
+                "trying",
+                "ready",
+                "stopping",
+                "copying",
+                "installing",
+                "restarting",
+                "failed"
+              ]
+            },
+            "version": {
+              "type": "string",
+              "description": "The version it's to, once found."
+            },
+            "message": {
+              "type": "string"
+            },
+            "findings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "What to know before going on, in words, one each."
+            },
+            "type": {
+              "type": "string",
+              "const": "update"
+            }
+          },
+          "required": [
             "stage",
             "type"
           ]
@@ -6976,6 +7020,9 @@
                 },
                 "url": {
                   "type": "string"
+                },
+                "install": {
+                  "$ref": "#/definitions/UpdateInstall"
                 }
               },
               "required": [
@@ -15115,6 +15162,19 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "installUpdate"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "quit"
             }
           },
@@ -15533,6 +15593,34 @@
       ],
       "additionalProperties": false,
       "description": "A radio as heard (radioQuery units / unit)."
+    },
+    "UpdateInstall": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "here",
+            "container",
+            "unofficial",
+            "folder",
+            "outsideApp",
+            "translocated",
+            "unsupported"
+          ]
+        },
+        "why": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "How the copy of the recorder that's running gets a newer release (`host.platform.update.install`; not sent to listen-only connections). `kind`:\n- `here`: `installUpdate` installs it and starts again on it\n- `container`: its image is updated instead\n- `unofficial`: this copy wasn't made by the project's release workflow (built from source, say), so it isn't replaced\n- `folder`: the recorder's user can't write to the folder it's in\n- `outsideApp`, `translocated`: a Mac's program run by itself, outside its app; the app opened from where macOS put a copy aside, not from Applications\n- `unsupported`: this version can't replace itself on this kind of computer\n\n`why`: why not, in words (absent for `here`). `command`: what updates it, run on the recorder's computer, where there's one command that does."
     },
     "VocoderName": {
       "type": "string",

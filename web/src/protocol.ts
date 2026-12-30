@@ -2711,6 +2711,38 @@ export interface Reach {
   advertised?: string;
 }
 
+/**
+ * How the copy of the recorder that's running gets a newer release (`host.platform.update.install`; not sent to listen-only connections). `kind`:
+ * - `here`: `installUpdate` installs it and starts again on it
+ * - `container`: its image is updated instead
+ * - `unofficial`: this copy wasn't made by the project's release workflow (built from source, say), so it isn't replaced
+ * - `folder`: the recorder's user can't write to the folder it's in
+ * - `outsideApp`, `translocated`: a Mac's program run by itself, outside its app; the app opened from where macOS put a copy aside, not from Applications
+ * - `unsupported`: this version can't replace itself on this kind of computer
+ *
+ * `why`: why not, in words (absent for `here`). `command`: what updates it, run on the recorder's computer, where there's one command that does.
+ */
+export interface UpdateInstall {
+  kind: "here" | "container" | "unofficial" | "folder" | "outsideApp" | "translocated" | "unsupported";
+  why?: string;
+  command?: string;
+}
+
+/**
+ * The recorder's update of itself as it goes (`update`), after an `installUpdate`: `finding` the latest release, `downloading`, `checking` it (its checksum, and that
+ * it's for this computer), `trying` it (run once beside this one, writing nothing: whether it starts, reads this config, and what it would do with the call store
+ * and the plugins). `ready`: `findings` has something to know first, and it waits for a second `installUpdate`. Then `stopping` the recording, `copying` the call
+ * store (when its format changes), `installing`, `restarting`: the connection closes (4005). `failed`: `message` says why, and the version before is running.
+ */
+export interface UpdateState {
+  stage: "finding" | "downloading" | "checking" | "trying" | "ready" | "stopping" | "copying" | "installing" | "restarting" | "failed";
+  /** The version it's to, once found. */
+  version?: string;
+  message?: string;
+  /** What to know before going on, in words, one each. */
+  findings?: string[];
+}
+
 /** The computer, as last sampled (desktop app). Missing values are listed in `unavailable`. */
 export interface PlatformInfo {
   os: string;
@@ -2728,7 +2760,7 @@ export interface PlatformInfo {
   /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
-  update?: { version: string; url: string } | null;
+  update?: { version: string; url: string; install?: UpdateInstall } | null;
   /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s; while they aren't, each such system has a `noCodec` problem); null without one. Not sent to listen-only connections. */
   tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];
@@ -3022,10 +3054,11 @@ export interface RadioResultBody {
  * - `releaseRadio`: releasing a radio while recording, and resuming it (`releaseRadio`, `resumeRadio`)
  * - `audioOpus`: live audio as Opus on request (`listen`'s `codec: "opus"`, binary frame type 3)
  * - `deflateText`: long text messages compressed (binary frame type 4) for a connection that asked in its address, `/api/ws?deflate=1`
+ * - `update`: installing a newer release of itself and starting again on it (`installUpdate`, `update`); only where this copy can be replaced
  *
  * A binary message's first byte says what it is (client.js's `FRAME`): 2 live audio as PCM, 3 as Opus, 4 a text message compressed.
  */
-export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText" | "macIcon";
+export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText" | "macIcon" | "update";
 
 /** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call. */
 export interface ListenFilter {
@@ -3306,7 +3339,7 @@ export type FromRecorder =
       platform: string;
       /** This computer's name: what the recorder is called (tab title, rail) when `server.name` is empty. */
       computer?: string;
-      /** When this recorder (its process) started, Unix s: Stop and Start don't change it. Absent: the browser build. */
+      /** When this recorder started, Unix s: Stop and Start don't change it, an update's restart does. Absent: the browser build. */
       startedAt?: number;
       /** The interface API this recorder speaks (docs/interfaces). */
       api: number;
@@ -3396,6 +3429,8 @@ export type FromRecorder =
   | ({ type: "store" } & Store)
   /** An install from a store or a GitHub release as it goes, to every connection with control access. */
   | ({ type: "installProgress" } & InstallProgress)
+  /** The recorder's update of itself, to control connections: each stage as it comes (`installUpdate`); on connecting, the one it's at, or how the last try failed. */
+  | ({ type: "update" } & UpdateState)
   /** Control access only (as the plugin messages). */
   | ({ type: "interfaces" } & InterfacesList)
   /** Every second while recording: each series' value now (see the series names above), and the problems with its sources, sites and systems. */
@@ -3560,6 +3595,8 @@ export type ToRecorder =
   | { type: "compactData"; id: number }
   /** A new user `name` (1–64 characters, not taken) with `access` and an access token, put in the config's server.auth.users; works with signing in off too. Answered with tokenCreated. */
   | { type: "createToken"; id: number; name: string; access: ApiAccess }
+  /** Install the latest release of the recorder itself and start again on it, saving the calls in progress first (`update` as it goes; the `update` capability). There's no version or address to give: it installs the latest of the project it was made by, or nothing. Sent again at stage `ready`: go on. */
+  | { type: "installUpdate" }
   | { type: "quit" };
 
 /** Live audio: one 20 ms (or longer) chunk of a call, 8 kHz. */

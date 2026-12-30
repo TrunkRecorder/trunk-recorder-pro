@@ -8,6 +8,25 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Unreleased
+
+### Interfaces and apps
+
+**The recorder can update itself, and says so with a close code of its own**: `4005` `update`, when it's starting again on
+another version. It's back in seconds: reconnect, as for a connection lost, and load again what you keep per version.
+If you treat every code you don't know as a lost connection, there's nothing to change. In client.js it's `CLOSING.update`,
+and `closed`'s `why` can be `"update"`. No released version sends it yet: that comes with the platforms' own parts.
+
+New beside it, for control access: the `installUpdate` command, the `update` message (the stage it's at), the `update`
+capability, and `install` in `host.platform.update` (how this copy gets the newer release)
+([API](../api/README.md)). Offer the update only with the capability: without it, `install.why` says what's in the way,
+and `install.command`, when there is one, does it.
+
+**`hello.startedAt` is when this version started**: an update's restart changes it, though the process can be the same.
+
+**A recorder that is exiting closes new connections too**, with the code the others got (`4000`, or `4005`). Before, one
+made in its last moments was greeted and then lost.
+
 ## Recorder 0.9.0 (SDK 0.28.0)
 
 ### Plugins, interfaces and apps

@@ -246,7 +246,7 @@ fn connect(url: &str, schema: Option<&str>) -> Result<Conn, postgres::Error> {
 /// lock, let go when the connection closes.
 fn take(c: &mut Client) -> Result<(), String> {
     let got: bool = c.query_one("select pg_try_advisory_lock(hashtext('trunk-pro:' || current_schema()))", &[]).map_err(said)?.get(0);
-    if got { Ok(()) } else { Err("another Trunk Recorder Pro is using this database".into()) }
+    if got { Ok(()) } else { Err(format!("{} this database", super::HELD)) }
 }
 
 /// The tables at this build's schema, in one transaction: kept if they are,

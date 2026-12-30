@@ -43,6 +43,11 @@ pub fn confined(root: &Path, rel: &Path) -> Option<PathBuf> {
     real.starts_with(&root).then_some(real)
 }
 
+/// Whether `a` and `b` are one file or folder, however each is written (links; on Windows, a letter's case and short names too).
+pub fn same(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The folder band plans, talker aliases, heard codes and plugins are kept in.
 pub fn data_dir() -> PathBuf {
     DATA_DIR.get().cloned().unwrap_or_else(crate::config::config_dir)
@@ -70,5 +75,8 @@ mod tests {
             assert_eq!(confined(&root, Path::new(out)), None, "{out}");
         }
         assert_eq!(confined(&root.join("gone"), Path::new("x")), None);
+        // One file, by two ways to it; one that isn't there is only itself.
+        assert!(same(&root.join("inside"), &root.join("sub/a.wav")) && !same(&root.join("inside"), &outside.join("secret")));
+        assert!(same(Path::new("/not/there"), Path::new("/not/there")) && !same(Path::new("/not/there"), Path::new("/nor/there")));
     }
 }

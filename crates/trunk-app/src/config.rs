@@ -4016,6 +4016,12 @@ impl Config {
         // An older config's talkgroup files and unit names are written beside it first:
         // whoever reads it (the desktop app, its command lines) then saves it without them.
         crate::migrate::move_files_out(path).map_err(|e| format!("{}: couldn't move its talkgroup files or unit names out of it ({e})", path.display()))?;
+        Config::read(path)
+    }
+
+    /// The config at `path` as [`Config::load`] has it, nothing written: for a look at whether this version
+    /// reads it (what an older config still has in it stays there).
+    pub fn read(path: &Path) -> Result<Config, String> {
         let mut c: Config = match std::fs::read_to_string(path) {
             Ok(s) => Config::from_json(&s).map_err(|e| format!("{}: not a config this version reads ({e})", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),

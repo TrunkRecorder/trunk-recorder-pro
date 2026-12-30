@@ -157,7 +157,7 @@ pub fn release_listing(repository: &str, tag: Option<&str>) -> Result<Listing, S
     let [name] = zips.as_slice() else {
         return Err(format!("{}/{} {} should have one <id>-<version>.zip in its SHA256SUMS; it has {}", rel.owner, rel.repo, rel.tag, zips.len()));
     };
-    let data = rel.fetch(name, MAX_DOWNLOAD)?;
+    let data = rel.fetch(name, MAX_DOWNLOAD, crate::store::FETCH)?;
     let m = manifest_in_zip(&data)?;
     if rel.tag != format!("v{}", m.version) {
         return Err(format!("{}/{} {}: its interface.json says version {}, so its tag should be v{}", rel.owner, rel.repo, rel.tag, m.version, m.version));

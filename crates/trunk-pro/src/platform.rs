@@ -22,19 +22,44 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Disks and temperatures change slowly: this often.
 const SLOW_EVERY: Duration = Duration::from_secs(30);
 
-/// When this recorder's process started, Unix s: the OS's record of it (when it can't say, the first time this is asked:
-/// `serve` asks at once). Stop and Start don't change it; quitting the app does. Its own lookup, not the monitor's
-/// [`Platform`]: the greeting may come before the monitor's thread has made one, and not every mode starts it.
+/// When this recorder started, Unix s: the first time this is asked (`serve` asks at once). Stop and Start don't change
+/// it. Not the OS's record of the process: an update can go on in the same one ([`crate::update::restart::in_place`]), and
+/// what's asked is how long this version has been running.
 pub fn started_at() -> u64 {
     static AT: OnceLock<u64> = OnceLock::new();
-    *AT.get_or_init(|| {
-        let pid = sysinfo::get_current_pid().ok();
-        let mut sys = System::new();
-        if let Some(pid) = pid {
-            sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, ProcessRefreshKind::nothing());
-        }
-        pid.and_then(|p| sys.process(p)).map(|p| p.start_time()).filter(|&t| t > 0).unwrap_or_else(|| crate::clock::unix_s() as u64)
-    })
+    *AT.get_or_init(|| crate::clock::unix_s() as u64)
+}
+
+/// The room there is for files in `dir`, bytes. None: it can't be told.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    if let Some((_, free)) = crate::spool::statvfs(dir) {
+        return Some(free);
+    }
+    // (Windows: the disk its path is on.)
+    let dir = std::path::absolute(dir).ok()?;
+    let disks = Disks::new_with_refreshed_list();
+    disks.list().iter().filter(|d| dir.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space())
+}
+
+/// Whether process `pid` is there, and running (not one that has ended and waits to be asked how).
+pub fn process_runs(pid: u32) -> bool {
+    process_began(pid).is_some()
+}
+
+/// When process `pid`, which is there and running, began, Unix s (0: the system doesn't say, as of another user's on Windows).
+pub fn process_began(pid: u32) -> Option<u64> {
+    let (pid, mut sys) = (Pid::from_u32(pid), System::new());
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+    sys.process(pid).filter(|p| !matches!(p.status(), sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead)).map(|p| p.start_time())
+}
+
+/// End process `pid` at once, without its say.
+pub fn end_process(pid: u32) {
+    let (pid, mut sys) = (Pid::from_u32(pid), System::new());
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+    if let Some(p) = sys.process(pid) {
+        p.kill();
+    }
 }
 
 /// What kind of container we're in, if any.
@@ -196,14 +221,14 @@ pub struct Probes {
 
 impl Probes {
     /// Probe the targets `plan()` names now (`host:port`), as often as it
-    /// says, on a thread of their own. A target taken off the list (all of
+    /// says, on a thread of their own, for as long as `going` says. A target taken off the list (all of
     /// them, with the checks off) is forgotten; one added is tried at once.
-    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static) -> Arc<Probes> {
+    pub fn start(plan: impl Fn() -> (Vec<String>, Duration) + Send + 'static, going: impl Fn() -> bool + Send + 'static) -> Arc<Probes> {
         let p = Arc::new(Probes::default());
         let p2 = p.clone();
         let _ = std::thread::Builder::new().name("net-probe".into()).spawn(move || {
             let mut next = Instant::now();
-            loop {
+            while going() {
                 let (targets, every) = plan();
                 if p2.keep(&targets) {
                     next = Instant::now();

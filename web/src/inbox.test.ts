@@ -107,7 +107,7 @@ function fakeSockets(t: { after: (f: () => void) => void }): void {
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
 test("a close says why: its code's name in CLOSING, else lost", () => {
-  assert.deepEqual([4000, 4001, 4002, 4003, 4004].map(closedWhy), ["quit", "behind", "access", "refused", "unserved"]);
+  assert.deepEqual([4000, 4001, 4002, 4003, 4004, 4005].map(closedWhy), ["quit", "behind", "access", "refused", "unserved", "update"]);
   assert.deepEqual([1000, 1005, 1006, undefined].map(closedWhy), ["lost", "lost", "lost", "lost"]);
 });
 
