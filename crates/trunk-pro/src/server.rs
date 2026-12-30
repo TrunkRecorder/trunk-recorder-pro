@@ -124,11 +124,12 @@ pub async fn serve(ctx: Arc<Ctx>, listener: std::net::TcpListener) -> std::io::R
     let ctx2 = ctx.clone();
     let updating = Arc::new(tokio::sync::Notify::new());
     let asked = updating.clone();
+    let terminated = terminate();
     let shutdown = async move {
         tokio::select! {
             _ = ctx2.quit.notified() => {}
             _ = tokio::signal::ctrl_c() => log::info!("Caught an Exit Signal..."),
-            _ = terminate() => log::info!("Caught an Exit Signal..."),
+            _ = terminated => log::info!("Caught an Exit Signal..."),
         }
         // (Said by an update already, when that's why.)
         let ctx3 = ctx2.clone();
@@ -239,13 +240,18 @@ async fn reopen_log_on_hangup() {
     }
 }
 
+/// SIGTERM: heard from this call on, not from when it's first waited for. (One that came in between, once the first page was
+/// answered, ended the recorder there and then: an update's new version stopped like that was gone back on.)
 #[cfg(unix)]
-async fn terminate() {
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut s) => {
-            s.recv().await;
+fn terminate() -> impl std::future::Future<Output = ()> {
+    let s = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    async move {
+        match s {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
         }
-        Err(_) => std::future::pending().await,
     }
 }
 /// The console window closed, Ctrl-Break, or the user logging off or
