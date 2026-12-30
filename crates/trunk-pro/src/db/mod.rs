@@ -16,9 +16,7 @@ pub mod sqlite;
 pub mod store;
 pub mod writer;
 
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
@@ -368,6 +366,28 @@ impl Db {
         self.post(Msg::Checkpoint)
     }
 
+    /// The files the store is in, its own first (none: it's off, or on PostgreSQL).
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.store().map(Store::files).unwrap_or_default()
+    }
+
+    /// Copy the whole store, with every write sent before this, to file `to` ([`Store::copy`]).
+    pub fn copy(&self, to: &Path) -> Result<(), String> {
+        self.flush()?;
+        self.store()?.copy(to)
+    }
+
+    /// What was sent is written, and then the store is let go of ([`Store::let_go`]): another recorder can open it
+    /// while this process goes on. Nothing is kept or read here any more.
+    pub fn let_go(&self) {
+        let Ok(store) = self.store() else { return };
+        store.checkpoint();
+        if let Err(e) = self.flush() {
+            log::warn!("Call store: {e}");
+        }
+        store.let_go();
+    }
+
     /// Have the writer cut calls started before `before_ms` (tests).
     #[cfg(test)]
     pub fn retire_for_test(&self, before_ms: i64) {
@@ -375,7 +395,7 @@ impl Db {
     }
 
     fn post(&self, m: Msg) -> bool {
-        let Some(tx) = self.0.as_deref().and_then(|i| i.tx.as_ref()) else { return false };
+        let Some(tx) = self.0.as_deref().filter(|i| !i.store.gone()).and_then(|i| i.tx.as_ref()) else { return false };
         if tx.send(m).is_err() {
             log::warn!("Call store: the writer has stopped; write dropped");
             return false;
@@ -558,7 +578,9 @@ impl Db {
             return Ok(());
         }
         let (done, wait) = std::sync::mpsc::channel();
-        self.post(Msg::Flush(done));
+        if !self.post(Msg::Flush(done)) {
+            return Err("the writer has stopped, or the store was handed over".into());
+        }
         wait.recv().map_err(|_| "the writer has stopped".to_string())?
     }
 

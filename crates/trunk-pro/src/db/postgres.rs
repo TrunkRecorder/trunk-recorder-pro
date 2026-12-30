@@ -102,6 +102,14 @@ impl Backend for PostgresBackend {
         w.client.batch_execute(&format!("vacuum (full, analyze) {}", tables.join(", "))).map_err(|e| format!("vacuum failed: {}", said(e)))
     }
 
+    /// (Its lock is the connection's: let go of here, as the connection stays open while this process does.)
+    fn let_go(&self) {
+        self.readers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Err(e) = self.writer.lock().unwrap_or_else(|e| e.into_inner()).client.batch_execute("select pg_advisory_unlock_all()") {
+            log::warn!("Call store: {}: not let go of: {}", self.location, said(e));
+        }
+    }
+
     /// `f` on a read connection from the pool (a new one when all are out,
     /// or the one taken had dropped).
     fn read(&self, f: &mut dyn FnMut(&mut dyn Exec) -> Result<(), String>) -> Result<(), String> {
@@ -311,6 +319,11 @@ mod tests {
         let err = PostgresBackend::open_in(&url, Some("t_pg_lock".into())).err().expect("refused");
         assert!(err.contains("another Trunk Recorder Pro"), "{err}");
         first.apply(vec![crate::db::Change::Meta { key: "a".into(), value: "1".into() }]).unwrap();
+        // Handed over (an update's new version opens it while this process goes on), it isn't.
+        first.let_go();
+        assert!(first.meta("a").unwrap_err().contains("handed over"));
+        let first = Store::new(Box::new(PostgresBackend::open_in(&url, Some("t_pg_lock".into())).unwrap()));
+        assert_eq!(first.meta("a"), Ok(Some("1".into())));
         first.batch_for_test("update schema_version set version = 3");
         drop(first);
         let again = Store::new(Box::new(PostgresBackend::open_in(&url, Some("t_pg_lock".into())).unwrap()));

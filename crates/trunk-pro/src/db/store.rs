@@ -6,6 +6,9 @@
 //! retention timing (`writer.rs`), the live list merged into every query
 //! (`runtime::calls`), the paging rules (`read.rs`), and the backfill.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use trunk_app::calls::{CallsPage, CallsQuery, StoredCall};
 use trunk_app::protocol::{DataCounts, DataKind, DataTable};
 use trunk_app::stats::radio::{RegistryChanges, SystemRadio};
@@ -114,6 +117,17 @@ pub trait Backend: Send + Sync {
     fn backup(&self, _tables: &[&str]) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// The files it's in, the store's own first (none: a server keeps it).
+    fn files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Copy all of it, as it is now, to file `to` (writes wait meanwhile): only one that is in files can.
+    fn copy(&self, _to: &Path) -> Result<(), String> {
+        Err("this store isn't a file that can be copied".into())
+    }
+    /// Let go of it, for another recorder to have: its connections, and what keeps a second one out.
+    /// Nothing is asked of it after this ([`Store::let_go`]).
+    fn let_go(&self);
 }
 
 /// What a backup keeps: what people made and the recorder learned, which
@@ -125,11 +139,42 @@ pub const KEEP_SAFE: &[&str] = &["systems", "talkgroups", "unit_names", "units",
 /// are free to call from async code.
 pub struct Store {
     backend: Box<dyn Backend>,
+    /// Another recorder has it now ([`Store::let_go`]).
+    gone: AtomicBool,
 }
 
 impl Store {
     pub fn new(backend: Box<dyn Backend>) -> Store {
-        Store { backend }
+        Store { backend, gone: AtomicBool::new(false) }
+    }
+
+    /// Whether it was let go of ([`Store::let_go`]).
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    /// Err once it's another recorder's.
+    fn ours(&self) -> Result<(), String> {
+        if self.gone() { Err("the call store was handed over".into()) } else { Ok(()) }
+    }
+
+    /// Let go of the store while this process goes on: the version an update starts beside it opens it
+    /// ([`crate::update::restart`]). Every read and write from now on is an error.
+    pub fn let_go(&self) {
+        if !self.gone.swap(true, Ordering::SeqCst) {
+            self.backend.let_go();
+        }
+    }
+
+    /// The files the store is in, its own first (none: PostgreSQL's server keeps it).
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.backend.files()
+    }
+
+    /// Copy all of it, as it is now, to file `to` ([`Backend::copy`]).
+    pub fn copy(&self, to: &Path) -> Result<(), String> {
+        self.ours()?;
+        self.backend.copy(to)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -141,6 +186,7 @@ impl Store {
     }
 
     fn read<T>(&self, f: impl FnOnce(&mut dyn Exec) -> Result<T, String>) -> Result<T, String> {
+        self.ours()?;
         let (mut f, mut out) = (Some(f), None);
         self.backend.read(&mut |x| {
             out = Some(f.take().expect("run once")(x)?);
@@ -150,6 +196,7 @@ impl Store {
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut dyn Exec) -> Result<T, String>) -> Result<T, String> {
+        self.ours()?;
         let (mut f, mut out) = (Some(f), None);
         self.backend.write(&mut |x| {
             out = Some(f.take().expect("run once")(x)?);
@@ -454,11 +501,15 @@ impl Store {
     }
 
     pub fn checkpoint(&self) {
-        self.backend.checkpoint()
+        if self.ours().is_ok() {
+            self.backend.checkpoint()
+        }
     }
 
     pub fn close(&self) {
-        self.backend.close()
+        if self.ours().is_ok() {
+            self.backend.close()
+        }
     }
 
     /// Give deleted rows' space back to the disk ([`Backend::compact`]): how
@@ -467,12 +518,14 @@ impl Store {
     pub fn compact(&self) -> Result<(i64, i64), String> {
         let size = |s: StoreSizes| s.file_bytes + s.wal_bytes;
         let before = size(self.sizes()?);
+        self.ours()?;
         self.backend.compact()?;
         Ok((before, size(self.sizes()?)))
     }
 
     /// Back up what can't be rebuilt ([`KEEP_SAFE`]); where, if anywhere.
     pub fn backup(&self) -> Result<Option<String>, String> {
+        self.ours()?;
         self.backend.backup(KEEP_SAFE)
     }
 

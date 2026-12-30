@@ -18,6 +18,16 @@ use super::store::{Backend, Store};
 
 /// Read-only connections opened up front, and the most the pool keeps.
 const READERS: usize = 2;
+/// How often a copy asks for what's pending to be folded in, while readers hold some of it, and how far apart.
+const COPY_TRIES: u32 = 20;
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `path` with `end` after its whole name (`trunk-pro.sqlite-wal`).
+pub fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(end);
+    name.into()
+}
 
 pub struct SqliteBackend {
     path: PathBuf,
@@ -26,7 +36,7 @@ pub struct SqliteBackend {
     readers: Mutex<Vec<Connection>>,
     /// Held while open, so a second recorder on the same data folder runs
     /// with its store off rather than as a second writer.
-    _lock: std::fs::File,
+    lock: Mutex<Option<std::fs::File>>,
 }
 
 /// The store in the SQLite database at `path` ([`SqliteBackend::open`]).
@@ -59,7 +69,7 @@ impl SqliteBackend {
             Err(e) => return Err(format!("open {}: {e}", path.display())),
         };
         let readers = (0..READERS).map(|_| open_reader(path)).collect::<rusqlite::Result<Vec<_>>>().map_err(|e| format!("open reader {}: {e}", path.display()))?;
-        Ok(SqliteBackend { path: path.to_path_buf(), writer: Mutex::new(conn), readers: Mutex::new(readers), _lock: lock })
+        Ok(SqliteBackend { path: path.to_path_buf(), writer: Mutex::new(conn), readers: Mutex::new(readers), lock: Mutex::new(Some(lock)) })
     }
 
     #[cfg(test)]
@@ -127,6 +137,47 @@ impl Backend for SqliteBackend {
         copied.map_err(|e| e.to_string())?;
         trunk_app::files::rename(&tmp, &to)?;
         Ok(Some(to.display().to_string()))
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        ["", "-wal", "-shm"].map(|end| beside(&self.path, end)).to_vec()
+    }
+
+    /// The file itself, once what's pending is folded into it: as fast as the disk copies, and at once where the
+    /// file system shares the blocks. While a reader keeps some of it pending, a copy SQLite makes.
+    fn copy(&self, to: &Path) -> Result<(), String> {
+        let conn = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let folded = (0..COPY_TRIES).any(|n| {
+            if n > 0 {
+                std::thread::sleep(COPY_WAIT);
+            }
+            // (Its first answer: 1 when it couldn't fold it all in.)
+            conn.query_row("pragma wal_checkpoint(truncate)", [], |r| r.get::<_, i64>(0)).is_ok_and(|busy| busy == 0)
+        });
+        // (Whole, then named so: what has its name is never part of one.)
+        let tmp = beside(to, ".tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let made = if folded {
+            trunk_app::files::copy(&self.path, &tmp).map(|_| ()).map_err(String::from)
+        } else {
+            conn.execute("vacuum into ?1", [tmp.to_string_lossy()]).map(|_| ()).map_err(|e| e.to_string())
+        };
+        drop(conn);
+        // (Opened to be written: Windows flushes no other.)
+        let kept = made.and_then(|()| std::fs::OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(|e| e.to_string())).and_then(|()| Ok(trunk_app::files::rename(&tmp, to)?));
+        kept.inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// Its connections closed (an empty one in memory in the writer's place), then the lock.
+    fn let_go(&self) {
+        let closed = Connection::open_in_memory().map(|none| *self.writer.lock().unwrap_or_else(|e| e.into_inner()) = none);
+        if let Err(e) = closed {
+            log::warn!("Call store: not closed: {e}");
+        }
+        self.readers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     fn close(&self) {
@@ -251,13 +302,12 @@ pub fn version_at(path: &Path) -> Option<u32> {
 /// The lock beside `path` (`<name>.lock`), held exclusively while the store
 /// is open; an error when another process holds it.
 fn lock(path: &Path) -> Result<std::fs::File, String> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&name).map_err(|e| Problem::of(Doing::Write, Path::new(&name), &e))?;
+    let name = beside(path, ".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&name).map_err(|e| Problem::of(Doing::Write, &name, &e))?;
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!("another Trunk Recorder Pro is using {}", path.display())),
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", Path::new(&name).display())),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", name.display())),
     }
 }
 
@@ -449,6 +499,52 @@ mod tests {
         assert!(files() == before);
         assert_eq!(theirs.query_row("select x from later", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
         assert_eq!(version_at(&path), Some(schema::SCHEMA_VERSION + 1));
+    }
+
+    /// A copy is the whole store as it was then, whether or not a reader holds some of it pending, and it
+    /// opens as the store does; one that can't be made leaves nothing.
+    #[test]
+    fn a_copy_is_the_whole_store() {
+        let dir = TestDir::new("db-copy");
+        let path = dir.join("trunk-pro.sqlite");
+        let store = open(&path).unwrap();
+        let meta = |k: &str| crate::db::Change::Meta { key: k.into(), value: "1".into() };
+        store.apply(vec![meta("a")]).unwrap();
+        let copy = dir.join("trunk-pro.sqlite.before-9.9.9");
+        store.copy(&copy).unwrap();
+        // A reader in the middle of something: SQLite makes the copy.
+        let reading = Connection::open(&path).unwrap();
+        reading.execute_batch("begin; select count(*) from meta").unwrap();
+        assert_eq!(reading.query_row("select count(*) from meta where key in ('a', 'b')", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        store.apply(vec![meta("b")]).unwrap();
+        let second = dir.join("second");
+        store.copy(&second).unwrap();
+        drop(reading);
+        store.apply(vec![meta("c")]).unwrap();
+        assert!(store.copy(&dir.join("nowhere/x")).is_err());
+        assert!(!std::fs::read_dir(&*dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".tmp")));
+        assert_eq!([&copy, &second].map(|c| version_at(c)), [Some(schema::SCHEMA_VERSION); 2]);
+        for (file, has) in [(copy, [true, false, false]), (second, [true, true, false])] {
+            let c = open(&file).unwrap();
+            assert_eq!(["a", "b", "c"].map(|k| c.meta(k).unwrap().is_some()), has, "{}", file.display());
+        }
+    }
+
+    /// Handed over, the store can be opened by another while this one is still there, which writes and reads
+    /// nothing more (an update's new version, started beside the old).
+    #[test]
+    fn a_store_let_go_of_is_another_s() {
+        let dir = TestDir::new("db-let-go");
+        let path = dir.join("trunk-pro.sqlite");
+        let db = Db::open(&path, std::time::Duration::ZERO, 0).unwrap();
+        let meta = |k: &str| crate::db::Change::Meta { key: k.into(), value: "1".into() };
+        assert!(db.send(meta("a")));
+        assert!(open(&path).is_err(), "a second recorder is refused");
+        db.let_go();
+        let next = open(&path).unwrap();
+        assert!(next.meta("a").unwrap().is_some(), "what was sent is written first");
+        assert!(!db.send(meta("b")) && db.flush().is_err() && db.copy(&dir.join("x")).is_err());
+        assert!(next.meta("b").unwrap().is_none());
     }
 
     #[test]
