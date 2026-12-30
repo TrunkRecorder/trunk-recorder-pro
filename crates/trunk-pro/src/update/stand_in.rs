@@ -1,13 +1,20 @@
 //! For the tests, in `given.rs`'s place (so none of it is in a build): what a program made for a test says it is, from the
-//! environment its script sets (`e2e.rs`), and a platform to update on, which is any Unix with nothing of its own to check.
+//! environment its script sets (`e2e.rs`), and a platform to update on, which is any Unix with nothing of its own to check. (On
+//! Windows, that's Windows itself: there's no other way to do it there, and nothing in it but what a test can have.)
 
-use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::{Child, Command};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+#[cfg(not(windows))]
 use super::install::Cannot;
-use super::{Platform, Restart};
+use super::Platform;
+#[cfg(not(windows))]
+use super::Restart;
 
 /// (Short, where a test waits it out.)
 pub fn wait() -> Duration {
@@ -49,20 +56,26 @@ pub fn program() -> std::io::Result<PathBuf> {
 }
 
 pub fn platform() -> &'static dyn Platform {
+    #[cfg(windows)]
+    return &super::windows::Windows;
+    #[cfg(not(windows))]
     &StandIn
 }
 
 /// Everything as [`Platform`] has it. `TRP_TEST_RESTART=handOver`: restarted in a process of its own, a child of the one
 /// before; `handOverAndStay`: and watched and waited for from that ([`Platform::watches`], [`Platform::stays`]); `apart`: in one
 /// that's nobody's child (as macOS opens an app). `TRP_TEST_PLATFORM`: what goes wrong with it (`check`, `replace`).
+#[cfg(not(windows))]
 struct StandIn;
 
+#[cfg(not(windows))]
 impl StandIn {
     fn goes_wrong(what: &str) -> Result<(), String> {
         if set("TRP_TEST_PLATFORM").as_deref() == Some(what) { Err(format!("the test's platform fails to {what}")) } else { Ok(()) }
     }
 }
 
+#[cfg(not(windows))]
 impl Platform for StandIn {
     fn cannot(&self, _program: &Path) -> Option<Cannot> {
         None
@@ -107,8 +120,10 @@ impl Platform for StandIn {
 }
 
 /// [`Platform`]'s own of everything.
+#[cfg(not(windows))]
 struct AsItIs;
 
+#[cfg(not(windows))]
 impl Platform for AsItIs {
     fn cannot(&self, _program: &Path) -> Option<Cannot> {
         None
@@ -122,6 +137,12 @@ impl Platform for AsItIs {
 }
 
 /// The release's file for the platform made for the tests.
+#[cfg(not(windows))]
 pub fn asset(version: &str) -> String {
     format!("trunk-pro-{version}-stand-in.tar.gz")
+}
+
+#[cfg(windows)]
+pub fn asset(version: &str) -> String {
+    platform().asset(version)
 }

@@ -13,6 +13,10 @@ static DAEMON: OnceLock<Result<ServiceDaemon, String>> = OnceLock::new();
 
 /// The daemon, started now if it isn't yet; why it can't be (no network, the socket refused).
 pub fn daemon() -> Result<&'static ServiceDaemon, String> {
+    if cfg!(all(test, windows)) {
+        // (Windows' firewall would ask whoever is at the screen about each program a test makes.)
+        return Err("not in a test".into());
+    }
     DAEMON.get_or_init(|| ServiceDaemon::new().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
 }
 

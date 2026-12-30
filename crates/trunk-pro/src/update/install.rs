@@ -124,6 +124,7 @@ pub struct Cannot {
 
 impl Cannot {
     /// `system` has no updating yet.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn not_yet(system: &str) -> Cannot {
         Cannot { kind: Kind::Unsupported, why: format!("This version can't update itself on {system} yet: install the new one as you did this one.") }
     }

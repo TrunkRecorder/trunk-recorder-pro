@@ -7,6 +7,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,12 +28,17 @@ const WITH_ICON: &str = "Trunk Recorder Pro (tray)";
 /// The icon, of the window's; what Windows sends about it.
 const ICON: u32 = 1;
 const ON_ICON: u32 = WM_APP + 1;
+/// The window is to go, and its icon ([`over`]).
+const OVER: u32 = WM_APP + 2;
 /// `NIN_KEYSELECT`: Enter or Space on it.
 const KEY_SELECT: u32 = NIN_SELECT | 1;
 /// The icon follows the recorder this often, ms.
 const EVERY_MS: u32 = 1000;
 /// Signing out waits this long at most for the calls in progress to be saved (Windows gives about 5 s, longer if the user lets it).
 const SAVING: Duration = Duration::from_secs(20);
+
+/// The window, while it's there.
+static WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 /// The server's end, waited for.
 type Ended = Arc<(Mutex<bool>, Condvar)>;
@@ -87,6 +93,7 @@ pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
         log::warn!("No icon by the clock: starting its thread: {e}");
     }
     let window: Option<usize> = window.recv().ok();
+    WINDOW.store(window.unwrap_or(0), Ordering::Relaxed);
     serve();
     *ended.0.lock().unwrap() = true;
     ended.1.notify_all();
@@ -95,6 +102,16 @@ pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
         let data = icon_data(window as HWND);
         // SAFETY: `data` is whole; any thread may take an icon away.
         unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+    }
+}
+
+/// The recorder has ended, and its process has more to do, or waits: its icon and its window go now. (Another recorder is about
+/// to have its own; and Windows waits for the answer of every window there is before somebody is signed out.)
+pub fn over() {
+    let window = WINDOW.swap(0, Ordering::Relaxed);
+    if window != 0 {
+        // SAFETY: a message of our own to our window; its thread has a moment to take it.
+        unsafe { SendMessageTimeoutW(window as HWND, OVER, 0, 0, SMTO_ABORTIFHUNG, 5000, null_mut()) };
     }
 }
 
@@ -169,6 +186,15 @@ unsafe extern "system" fn on_message(window: HWND, msg: u32, w: WPARAM, l: LPARA
         WM_ENDSESSION => {
             if w != 0 {
                 with(Tray::finish);
+            }
+            0
+        }
+        OVER => {
+            // SAFETY: the window is this thread's; its icon by its name.
+            unsafe {
+                Shell_NotifyIconW(NIM_DELETE, &icon_data(window));
+                DestroyWindow(window);
+                PostQuitMessage(0);
             }
             0
         }

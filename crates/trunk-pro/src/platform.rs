@@ -62,6 +62,15 @@ pub fn end_process(pid: u32) {
     }
 }
 
+/// Whether what started this process still runs. (Not another that was given its number since: that began later.)
+#[cfg(windows)]
+pub fn starter_runs() -> bool {
+    let (me, mut sys) = (Pid::from_u32(std::process::id()), System::new());
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, ProcessRefreshKind::nothing());
+    let Some(me) = sys.process(me) else { return false };
+    me.parent().and_then(|p| process_began(p.as_u32())).is_some_and(|began| began <= me.start_time())
+}
+
 /// What kind of container we're in, if any.
 pub fn container() -> Option<&'static str> {
     if Path::new("/run/.containerenv").exists() {

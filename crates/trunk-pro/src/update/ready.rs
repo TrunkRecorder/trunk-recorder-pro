@@ -214,6 +214,8 @@ mod tests {
         assert!(store("2.0.0", &same, file(), 11).unwrap_err().contains("doesn't read this version's call store"));
     }
 
+    /// (A big file with nothing in it takes no room on Unix; Windows gives it all of its own at once.)
+    #[cfg(unix)]
     #[test]
     fn the_store_s_copy_needs_room() {
         let dir = crate::db::TestDir::new("update-room");
@@ -226,7 +228,14 @@ mod tests {
         assert_eq!(room(&[]), Ok(()));
     }
 
-    /// What's swept is an update's own folder, and only one left long ago.
+    /// Windows' launcher looks in the same folder for a recorder that lost its place.
+    #[test]
+    fn the_launcher_knows_the_folder() {
+        assert!(include_str!("../../../trunk-pro-launcher/src/main.rs").contains(&format!("const UPDATE: &str = \"{FOLDER}\";")));
+    }
+
+    /// What's swept is an update's own folder, and only one left long ago. (Windows opens no folder as a file, to set its time.)
+    #[cfg(unix)]
     #[test]
     fn only_an_update_s_old_folder_is_swept() {
         let dir = crate::db::TestDir::new("update-sweep");

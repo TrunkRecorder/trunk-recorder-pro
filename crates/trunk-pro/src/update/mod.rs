@@ -18,6 +18,8 @@ mod back;
 pub mod cli;
 #[cfg(unix)]
 mod crash;
+#[cfg(any(windows, test))]
+mod exchange;
 #[cfg(not(test))]
 mod given;
 pub mod install;
@@ -35,11 +37,10 @@ pub mod restart;
 mod stand_in;
 mod swap;
 mod trial;
-#[cfg_attr(test, allow(dead_code))]
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod e2e;
 
 use std::sync::{Arc, Mutex};
@@ -307,6 +308,7 @@ pub fn end(ctx: &Ctx) {
         }
         Restart::HandOver => {
             ctx.db.let_go();
+            crate::desktop::over();
             restart::hand_over(install, &file);
         }
     }

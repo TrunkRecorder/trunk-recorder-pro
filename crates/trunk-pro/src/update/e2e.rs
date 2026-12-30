@@ -5,11 +5,16 @@
 //! The programs are this test program itself. What's installed as `trunk-pro` is a script ([`Bench::script`]) that says in
 //! the environment which version it is and what goes wrong with it, and becomes this program running [`as_trunk_pro`], which is
 //! `main` from there on. So the code that's tested is what's built, but for `stand_in.rs` in `given.rs`'s place; and nothing
-//! of a build can be told to go wrong.
+//! of a build can be told to go wrong. (On Windows it's a copy of this program with that said at its end: `e2e/windows.rs`,
+//! which has the tests there too. Those here are of what a Unix does.)
+
+#[cfg(windows)]
+mod windows;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -24,7 +29,10 @@ use tungstenite::{Message, WebSocket};
 use super::note::Note;
 use super::stand_in::asset;
 use crate::db::schema::SCHEMA_VERSION;
-use crate::db::{sqlite, TestDir};
+#[cfg(unix)]
+use crate::db::sqlite;
+use crate::db::TestDir;
+#[cfg(unix)]
 use crate::store::tests::tar_gz;
 use crate::toolkit::sha256_hex;
 
@@ -38,7 +46,7 @@ const LONG: Duration = Duration::from_secs(120);
 fn as_trunk_pro() {
     let Ok(args) = std::env::var("TRP_TEST_ARGV") else { return };
     let args: Vec<String> = args.lines().map(String::from).collect();
-    let recorder = args.first().is_none_or(|a| a.starts_with("--"));
+    let recorder = args.first().is_none_or(|a| a == "serve" || a.starts_with("--"));
     let mut held = Vec::new();
     if recorder {
         let starts = std::env::var("TRP_TEST_STARTS").unwrap();
@@ -62,15 +70,19 @@ fn as_trunk_pro() {
             "exit" => later(|| std::process::exit(9)),
             "abort" => later(|| std::process::abort()),
             // (What nothing in it can catch.)
+            #[cfg(unix)]
             "killed" => later(|| {
                 // SAFETY: none: it's what's wanted.
                 unsafe { libc::raise(libc::SIGKILL) };
             }),
             // (Nothing in it runs any more, so it can't give up by itself, and its port and its store stay held.)
+            #[cfg(unix)]
             "frozen" => later(|| {
                 // SAFETY: none: it's what's wanted.
                 unsafe { libc::raise(libc::SIGSTOP) };
             }),
+            // (It does nothing at all, for good.)
+            "stuck" => std::thread::sleep(Duration::MAX),
             "crash" => later(|| {
                 // SAFETY: none: it's what's wanted.
                 unsafe { std::ptr::null_mut::<u32>().add(4).write_volatile(1) }
@@ -82,6 +94,7 @@ fn as_trunk_pro() {
                 crate::fatal("made to fail")
             }),
             // (What it had open outlasts it for a moment, as on a Mac it may.)
+            #[cfg(unix)]
             "holds its port" | "holds its store" => later(|| {
                 let port = answered();
                 keep_open(Some(port).filter(|_| std::env::var("TRP_TEST_FAULT").unwrap() == "holds its port"));
@@ -89,7 +102,7 @@ fn as_trunk_pro() {
                 crate::fatal("made to fail")
             }),
             // (Its web server comes late, or never: something has its port.)
-            "late" if !first => {}
+            "deaf" | "late" if !first => {}
             fault @ ("deaf" | "late") => {
                 let port = args.iter().skip_while(|a| *a != "--port").nth(1).unwrap();
                 let l = loop {
@@ -131,8 +144,13 @@ fn answered() -> u16 {
     port
 }
 
+/// What's installed as the recorder, and all there is in its folder.
+const PROGRAM: &str = OURS[0];
+const OURS: &[&str] = if cfg!(windows) { &["trunk-pro.exe", "trunk-pro-launcher.exe", "README.md", "mine.txt"] } else { &["trunk-pro"] };
+
 /// The socket this process listens on `port` with, or (none) the files it has open, stay open in what it starts from now on.
 /// (Nothing else: some of what macOS opens for a program may not be left open, and ends it.)
+#[cfg(unix)]
 fn keep_open(port: Option<u16>) {
     for fd in 3..256 {
         // SAFETY: asks of a descriptor what it is, and clears a flag of it.
@@ -251,6 +269,7 @@ struct Made<'a> {
     /// What goes wrong with it once it runs ([`as_trunk_pro`]).
     fault: &'a str,
     /// Lines of the script run before anything else.
+    #[cfg_attr(windows, allow(dead_code))]
     first: &'a str,
     /// What it answers at its trial (empty: what a recorder does).
     trial: &'a str,
@@ -262,8 +281,8 @@ impl Bench {
         let b = Bench { dir: TestDir::new(&format!("update-e2e-{name}")), port: free_port(), releases: Releases::new(), restart: "inPlace", wait: 180 };
         std::fs::create_dir_all(b.dir.join("install")).unwrap();
         std::fs::create_dir_all(b.data()).unwrap();
-        // (20 minutes of nothing, played as a radio would give it: no room on the disk.)
-        std::fs::File::create(b.data().join("air.cu8")).unwrap().set_len(20 * 60 * 2 * 240_000).unwrap();
+        // (20 minutes of nothing, played as a radio would give it: no room on the disk. On Windows it's room, so fewer.)
+        std::fs::File::create(b.data().join("air.cu8")).unwrap().set_len(if cfg!(windows) { 6 } else { 20 } * 60 * 2 * 240_000).unwrap();
         std::fs::write(b.data().join("keys.json"), r#"{ "keys": [{ "algId": "0xAA", "keyId": 1, "key": "1234567890" }] }"#).unwrap();
         b.configure(json!({}));
         b.install(&b.script("1.0.0", Made { first: r#"for a; do case "$a" in *config.json) d=$(dirname "$a"); if [ -f "$d/keys.json.gone" ]; then mv "$d/keys.json.gone" "$d/keys.json"; fi;; esac; done"#, ..Default::default() }));
@@ -276,8 +295,8 @@ impl Bench {
             "sources": [{ "type": "file", "path": self.data().join("air.cu8"), "realtime": true, "centerHz": 155_000_000, "rateHz": 240_000 }],
             "conventional": [{ "shortName": "conv", "keys": "keys.json", "channels": [{ "freqHz": 155_050_000, "mode": "p25", "name": "Fire" }] }],
             "recording": { "captureDir": self.data().join("calls") },
-            "server": { "advertise": false },
-            "monitor": { "checkUpdates": false }
+            "server": { "advertise": false, "bind": "127.0.0.1" },
+            "monitor": { "checkUpdates": false, "networkChecks": false }
         });
         for (k, v) in more.as_object().unwrap() {
             cfg[k] = v.clone();
@@ -294,10 +313,11 @@ impl Bench {
     }
 
     fn program(&self) -> PathBuf {
-        self.dir.join("install/trunk-pro")
+        self.dir.join("install").join(PROGRAM)
     }
 
     /// A program that is `version`, made as `m` says.
+    #[cfg(unix)]
     fn script(&self, version: &str, m: Made) -> String {
         let trial = if m.trial.is_empty() { String::new() } else { format!("if [ \"$1 $2\" = \"update trial\" ]; then {}; exit; fi\n", m.trial) };
         format!(
@@ -308,6 +328,7 @@ impl Bench {
         )
     }
 
+    #[cfg(unix)]
     fn install(&self, script: &str) {
         // (By a program of its own: were it open here to be written, whatever another test starts at that moment would have it
         // open too, and Linux doesn't run a file that is.)
@@ -320,7 +341,10 @@ impl Bench {
     /// Release `version`, made as `m` says. Its script.
     fn release(&self, version: &str, m: Made) -> String {
         let script = self.script(version, m);
+        #[cfg(unix)]
         let data = tar_gz(&[(&format!("trunk-pro-{version}/trunk-pro"), script.as_bytes()), (&format!("trunk-pro-{version}/README.md"), b"hi")], None);
+        #[cfg(windows)]
+        let data = windows::zip(version, &script);
         let sum = sha256_hex(&data);
         self.releases.latest(version, data, &sum);
         script
@@ -354,6 +378,7 @@ impl Bench {
     }
 
     /// Started again each time it ends otherwise than well, as a service is.
+    #[cfg(unix)]
     fn served(&self, more: &[&str]) -> Running {
         let over: Arc<AtomicBool> = Arc::default();
         let (mut c, done) = (self.recorder(more), over.clone());
@@ -416,9 +441,10 @@ impl Bench {
     /// What there is beside the program, and of copies beside the store.
     fn left(&self) -> Vec<String> {
         let names = |d: PathBuf| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
-        names(self.dir.join("install")).into_iter().filter(|n| n != "trunk-pro").chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
+        names(self.dir.join("install")).into_iter().filter(|n| !OURS.contains(&n.as_str())).chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
     }
 
+    #[cfg(unix)]
     fn installed(&self) -> String {
         std::fs::read_to_string(self.program()).unwrap()
     }
@@ -457,10 +483,12 @@ struct Running {
 }
 
 impl Running {
+    #[cfg(unix)]
     fn id(&self) -> u32 {
         self.child.as_ref().unwrap().id()
     }
 
+    #[cfg(unix)]
     fn signal(&self, s: i32) {
         // SAFETY: the test's own child, not waited for yet.
         unsafe { libc::kill(self.id() as i32, s) };
@@ -494,8 +522,10 @@ impl Drop for Bench {
     fn drop(&mut self) {
         for _ in 0..2 {
             for (_, pid) in self.starts() {
-                let is = Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("update::e2e::as_trunk_pro"));
-                if is {
+                #[cfg(windows)]
+                windows::end(pid, &self.dir);
+                #[cfg(unix)]
+                if Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("update::e2e::as_trunk_pro")) {
                     // SAFETY: a process this test started.
                     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
                 }
@@ -619,6 +649,7 @@ fn updated(b: &Bench, m: Made) -> Vec<Value> {
 
 /// An update as it should go: recording till the new version is ready to take over, its connections told why they close, and
 /// the new version recording again in the same process, by itself. What was kept goes once it's well.
+#[cfg(unix)]
 #[test]
 fn an_update_goes_on_recording() {
     let b = Bench::new("normal");
@@ -647,11 +678,13 @@ fn an_update_goes_on_recording() {
 
 /// The same where a program can't take over the process: the new version is started beside the old, which lets go of the
 /// port and the store, waits until it's well, and ends.
+#[cfg(unix)]
 #[test]
 fn an_update_handed_over_goes_on_recording() {
     std::thread::scope(|s| ["handOver", "apart"].map(|restart| s.spawn(move || handed_over(restart))).into_iter().for_each(|t| t.join().unwrap()));
 }
 
+#[cfg(unix)]
 fn handed_over(restart: &'static str) {
     let mut b = Bench::new(restart);
     b.restart = restart;
@@ -674,6 +707,7 @@ fn handed_over(restart: &'static str) {
 
 /// Where something may be waiting for the process that hands over, it stays for as long as the one that took its place runs, and
 /// ends as that does: after an update, after another, and after one that came to nothing.
+#[cfg(unix)]
 #[test]
 fn a_process_that_may_be_waited_for_stays() {
     let mut b = Bench::new("stays");
@@ -703,6 +737,7 @@ fn a_process_that_may_be_waited_for_stays() {
 
 /// Installed while no recorder ran, and started on a platform that watches from beside it: one that dies as nothing in it can
 /// catch is gone back on all the same.
+#[cfg(unix)]
 #[test]
 fn a_first_start_is_watched_from_beside_it() {
     let mut b = Bench::new("watched");
@@ -726,6 +761,7 @@ fn a_first_start_is_watched_from_beside_it() {
 }
 
 /// What wasn't recording doesn't start with the update, whatever it's started with; and a second one asked for meanwhile is refused.
+#[cfg(unix)]
 #[test]
 fn a_recorder_that_was_stopped_stays_stopped() {
     let b = Bench::new("stopped");
@@ -750,6 +786,7 @@ fn a_recorder_that_was_stopped_stays_stopped() {
 
 /// Whatever goes wrong before the new version is put in place leaves everything as it was: the program, the data, and the
 /// recording, which goes on. And it says why.
+#[cfg(unix)]
 #[test]
 fn a_failure_before_the_swap_changes_nothing() {
     let b = Bench::new("before");
@@ -809,6 +846,7 @@ fn a_failure_before_the_swap_changes_nothing() {
 }
 
 /// What the platform refuses, or fails to put in place, is as it was: recording again where that had stopped for it.
+#[cfg(unix)]
 #[test]
 fn a_platform_that_fails_changes_nothing() {
     for (fails, why, last) in [("check", "fails to check", "checking"), ("replace", "couldn't be put in place", "installing")] {
@@ -835,6 +873,7 @@ fn a_platform_that_fails_changes_nothing() {
 
 /// A new version that ends as it starts, by a fatal error, a crash or an abort, isn't left dead with nothing to start it
 /// again: the old one is back in the same process, recording.
+#[cfg(unix)]
 #[test]
 fn a_new_version_that_dies_is_gone_back_on() {
     std::thread::scope(|s| {
@@ -853,6 +892,7 @@ fn a_new_version_that_dies_is_gone_back_on() {
 }
 
 /// One that ends without a word is started again by what looks after it (systemd, say): that's its second start, so it goes back.
+#[cfg(unix)]
 #[test]
 fn a_new_version_started_a_second_time_goes_back() {
     let b = Bench::new("exits");
@@ -863,6 +903,7 @@ fn a_new_version_started_a_second_time_goes_back() {
 }
 
 /// One that runs and never does what it's there for (its web server never answers, or it can't record) goes back too.
+#[cfg(unix)]
 #[test]
 fn a_new_version_that_is_never_well_goes_back() {
     std::thread::scope(|s| {
@@ -880,6 +921,7 @@ fn a_new_version_that_is_never_well_goes_back() {
 }
 
 /// Handed over, the old version is still there: it sees the new one die or say it isn't well, and puts itself back.
+#[cfg(unix)]
 #[test]
 fn a_new_version_that_fails_beside_the_old_goes_back() {
     std::thread::scope(|s| {
@@ -914,6 +956,7 @@ fn trial_of_a_newer_store(more: &str) -> String {
 
 /// A new version that changes the call store's format has a copy made first. If it then fails, the store is as it was: what
 /// was in it is there, and the old version uses it. If it's well, the copy goes.
+#[cfg(unix)]
 #[test]
 fn the_call_store_goes_back_with_the_old_version() {
     let trial = trial_of_a_newer_store("");
@@ -942,12 +985,14 @@ fn the_call_store_goes_back_with_the_old_version() {
 }
 
 /// What a version answers at its trial that would start the store afresh, and that a plugin doesn't work with.
+#[cfg(unix)]
 fn findings() -> String {
     format!(r#"echo '{{"version":"2.0.0","schema":{{"version":{}}},"misfits":[{{"kind":"plugin","id":"pager","name":"Pager","why":"Needs an update from its author"}}]}}'"#, SCHEMA_VERSION + 1)
 }
 
 /// What's to be known first is said once the trial has found it, and it waits for a yes. Recording goes on meanwhile, and a
 /// recorder that's quit then leaves nothing behind.
+#[cfg(unix)]
 #[test]
 fn what_is_to_be_known_first_waits_for_a_yes() {
     let trial = findings();
@@ -980,6 +1025,7 @@ fn what_is_to_be_known_first_waits_for_a_yes() {
 
 /// A new version that's quit, or stopped as a service is, before it's known to be well has done nothing wrong: its next start
 /// is a first one again.
+#[cfg(unix)]
 #[test]
 fn a_new_version_stopped_early_is_tried_again() {
     let b = Bench::new("early");
@@ -1002,6 +1048,7 @@ fn a_new_version_stopped_early_is_tried_again() {
 
 /// The recorder opened again while the new version is on trial (its page or its icon was gone, for a moment): that isn't the new
 /// version's second start. It waits, finds the recorder running, and ends.
+#[cfg(unix)]
 #[test]
 fn a_recorder_opened_again_meanwhile_leaves_the_update_alone() {
     std::thread::scope(|s| {
@@ -1024,6 +1071,7 @@ fn a_recorder_opened_again_meanwhile_leaves_the_update_alone() {
 }
 
 /// An update cut short before anything was replaced (the power went): the next start clears up, and records as before it.
+#[cfg(unix)]
 #[test]
 fn an_update_cut_short_is_cleared_up() {
     let b = Bench::new("cut");
@@ -1056,6 +1104,7 @@ fn an_update_cut_short_is_cleared_up() {
 }
 
 /// A copy that isn't a release's is offered nothing and installs nothing, and says why; the newer version is still told of.
+#[cfg(unix)]
 #[test]
 fn a_copy_that_is_not_a_release_installs_nothing() {
     let b = Bench::new("unofficial");
@@ -1070,6 +1119,7 @@ fn a_copy_that_is_not_a_release_installs_nothing() {
 }
 
 /// How this copy gets the newer version is in the host's figures, as a page with control access has them.
+#[cfg(unix)]
 #[test]
 fn the_newer_version_says_how_it_is_installed() {
     let b = Bench::new("offered");
@@ -1094,6 +1144,7 @@ fn the_newer_version_says_how_it_is_installed() {
 /// A recorder that can update itself, to look at while working on its page: no build can yet. It says where it is, with 2.0.0
 /// to go to; quitting it there ends this. `TRP_LOOK_AT`: how that goes (nothing: well; `findings`, `store` or another fault of
 /// [`as_trunk_pro`]) or why it can't (`folder`, `unofficial`). `TRP_LOOK_PORT`: 8080 for `npm run dev`.
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn to_look_at() {
@@ -1146,6 +1197,7 @@ fn the_command_line_waits_until_it_s_well() {
 
 /// `trunk-pro update` with a recorder running on the config: it does it, and the command says how it went. With none: the
 /// program is replaced, and its next start is the new version's first.
+#[cfg(unix)]
 #[test]
 fn the_command_line_updates() {
     let b = Bench::new("cli");

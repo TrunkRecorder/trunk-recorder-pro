@@ -4,7 +4,7 @@
 //! is, Open, Start / Stop, Quit.
 //!
 //! Everything of it is in this folder; the rest of the recorder calls [`in_app`], [`tray`], [`run`],
-//! [`show`] and [`alert`], which do nothing where there's no such thing.
+//! [`over`], [`show`] and [`alert`], which do nothing where there's no such thing.
 //!
 //! - `status.rs`: what an icon and its menu say, from the recorder's state, and what the menu does
 //!   ([`status::Recorder`]). No windows, so tested as it is.
@@ -29,7 +29,7 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub use macos::{run, show};
 #[cfg(windows)]
-pub use windows::{alert, run};
+pub use windows::{alert, over, run};
 
 /// What the recorder is called, in a menu.
 #[cfg(any(target_os = "macos", windows, test))]
@@ -69,6 +69,10 @@ pub fn tray() -> bool {
 pub fn run(_ctx: &std::sync::Arc<crate::runtime::Ctx>, _url: String, serve: impl FnOnce() + Send + 'static) {
     serve();
 }
+
+/// The recorder has ended, and its process has more to do, or waits: its icon and its window go now.
+#[cfg(not(windows))]
+pub fn over() {}
 
 /// Show the Mac app's icon where the config now says.
 #[cfg(not(target_os = "macos"))]

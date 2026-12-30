@@ -15,7 +15,7 @@ use super::install::{Cannot, Install};
 
 /// How the version in place now is started. (Each platform has one of them; the tests, both.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(any(windows, not(test)), allow(dead_code))]
 pub enum Restart {
     /// In this process ([`super::restart::in_place`]; Unix): what watches it (systemd, launchd, a terminal) sees nothing.
     InPlace,
