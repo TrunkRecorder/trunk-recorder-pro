@@ -36,8 +36,9 @@ pub fn open(path: &Path) -> Result<Store, String> {
 
 impl SqliteBackend {
     /// Open (creating if need be) the database at `path`, at this build's
-    /// schema. A file that is not a sound database, or another version's, is
-    /// moved aside and a fresh one made.
+    /// schema. A file that is not a sound database, or an older version's
+    /// with no way up, is moved aside and a fresh one made. A newer
+    /// version's is an error, and left as it is.
     pub fn open(path: &Path) -> Result<SqliteBackend, String> {
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         trunk_app::files::make_dir(dir)?;
@@ -49,8 +50,8 @@ impl SqliteBackend {
                 log::warn!("Call store: {} is unusable ({e}); moved to {}", path.display(), aside.display());
                 open_sound(path).map_err(|e| format!("open {}: {e}", path.display()))?
             }
-            // (Nothing is migrated while in development: another version's store starts afresh.)
-            Err(OpenError::Version(v)) => {
+            // (Nothing is migrated while in development: an older version's store starts afresh.)
+            Err(OpenError::Older(v)) => {
                 let aside = move_aside(path, &format!("v{v}"))?;
                 log::warn!("Call store: {} has schema version {v}, not this build's {}; moved to {} and started afresh", path.display(), schema::SCHEMA_VERSION, aside.display());
                 open_sound(path).map_err(|e| format!("open {}: {e}", path.display()))?
@@ -188,8 +189,10 @@ impl Exec for Lite<'_> {
 enum OpenError {
     /// The file is not a sound database: it may be moved aside.
     Corrupt(String),
-    /// Another version's schema: it's moved aside.
-    Version(u32),
+    /// An older version's schema, with no way up: it's moved aside.
+    Older(u32),
+    /// A newer version's: the file is left alone.
+    Newer(u32),
     /// Anything else (busy, disk full): the file is left alone.
     Other(String),
 }
@@ -198,7 +201,8 @@ impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Corrupt(e) | Self::Other(e) => f.write_str(e),
-            Self::Version(v) => write!(f, "schema version {v}"),
+            Self::Older(v) => write!(f, "schema version {v}"),
+            Self::Newer(v) => f.write_str(&schema::newer(*v)),
         }
     }
 }
@@ -215,6 +219,10 @@ impl From<rusqlite::Error> for OpenError {
 
 /// Open the writer's connection: contents sound, pragmas set, schema current.
 fn open_sound(path: &Path) -> Result<Connection, OpenError> {
+    // (Looked at before anything is set: a newer version's file isn't so much as checkpointed.)
+    if let Some(v) = version_at(path).filter(|v| *v > schema::SCHEMA_VERSION) {
+        return Err(OpenError::Newer(v));
+    }
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // (No integrity check at every start: it reads the whole file, minutes on
@@ -228,10 +236,16 @@ fn open_sound(path: &Path) -> Result<Connection, OpenError> {
     conn.pragma_update(None, "wal_autocheckpoint", 16384)?;
     conn.pragma_update(None, "journal_size_limit", 64 << 20)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    if let schema::Prepared::Other(v) = schema::prepare(&conn)? {
-        return Err(OpenError::Version(v));
+    match schema::prepare(&conn)? {
+        schema::Prepared::Current => Ok(conn),
+        schema::Prepared::Older(v) => Err(OpenError::Older(v)),
+        schema::Prepared::Newer(v) => Err(OpenError::Newer(v)),
     }
-    Ok(conn)
+}
+
+/// The schema version of the store at `path`, only read: None for no file, or one that isn't a database.
+pub fn version_at(path: &Path) -> Option<u32> {
+    open_reader(path).ok()?.query_row("pragma user_version", [], |r| r.get(0)).ok()
 }
 
 /// The lock beside `path` (`<name>.lock`), held exclusively while the store
@@ -389,23 +403,52 @@ mod tests {
         assert_eq!(aside_count(&dir), 1);
     }
 
-    /// Another version's store (older or newer: nothing is migrated) is
-    /// moved aside and a fresh one made; one that can't be opened at all
-    /// leaves the store off.
+    /// An older version's store (nothing is migrated) is moved aside and a
+    /// fresh one made; one that can't be opened at all leaves the store off.
     #[test]
-    fn another_version_s_store_is_set_aside_and_made_afresh() {
+    fn an_older_version_s_store_is_set_aside_and_made_afresh() {
         let dir = TestDir::new("db-version");
         let path = dir.join("trunk-pro.sqlite");
         drop(open(&path).unwrap());
-        rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
+        rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 3).unwrap();
         let store = open(&path).unwrap();
         assert_eq!(store.scalar("pragma user_version"), i64::from(schema::SCHEMA_VERSION));
-        let aside = std::fs::read_dir(&*dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".v99-")).count();
+        let aside = std::fs::read_dir(&*dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".v3-")).count();
         assert_eq!(aside, 1, "kept beside, not deleted");
         drop(store);
         let off = dir.join("off.sqlite");
         seed_unopenable(&off);
         assert!(Db::open_or_off(&off, Duration::from_secs(1), 0).is_disabled(), "the recorder carries on with the store off");
+    }
+
+    /// A newer version's store, met by an older recorder (an update gone back on), is left exactly as it
+    /// is, its unfolded WAL too, and the store is off, saying why. The newer version finds it as it was.
+    #[test]
+    fn a_newer_version_s_store_is_left_alone() {
+        let dir = TestDir::new("db-newer");
+        let path = dir.join("trunk-pro.sqlite");
+        drop(open(&path).unwrap());
+        // (Its writer is still there while this one looks, so what it wrote last is in the WAL.)
+        let theirs = Connection::open(&path).unwrap();
+        theirs.execute_batch(&format!("pragma user_version = {}; create table later (x); insert into later values (7);", schema::SCHEMA_VERSION + 1)).unwrap();
+        let files = || -> Vec<(String, Vec<u8>)> {
+            let mut all: Vec<_> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect();
+            // (-shm is only an index of the WAL, which readers mark themselves in.)
+            all.retain(|(n, _)| !n.ends_with("-shm"));
+            all.sort();
+            all
+        };
+        let before = files();
+        assert!(before.iter().any(|(n, b)| n.ends_with("-wal") && !b.is_empty()), "with a WAL");
+        let e = open(&path).err().expect("not opened");
+        assert!(e.contains("a newer Trunk Recorder Pro made it") && e.contains(&format!("version {}", schema::SCHEMA_VERSION + 1)), "{e}");
+        assert!(files() == before, "nothing changed, moved or added");
+        // The recorder says so, and goes on with its store off.
+        let db = Db::from_settings(&Default::default(), &dir);
+        assert!(db.is_disabled() && db.facts().off.is_some_and(|w| w.contains("left as it is")));
+        assert!(files() == before);
+        assert_eq!(theirs.query_row("select x from later", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(version_at(&path), Some(schema::SCHEMA_VERSION + 1));
     }
 
     #[test]

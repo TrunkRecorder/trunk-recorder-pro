@@ -4,8 +4,11 @@
 //! SQLite's 0/1 and PostgreSQL's `boolean`, JSON is `text` and `jsonb`).
 //!
 //! While in development nothing is migrated: [`SCHEMA_VERSION`] is raised
-//! with any change, and a store of any other version is set aside and made
-//! afresh (`sqlite.rs`; PostgreSQL's tables dropped and made again).
+//! with any change, and a store of an older version is set aside and made
+//! afresh (`sqlite.rs`; PostgreSQL's tables dropped and made again), unless
+//! the change only adds to it ([`upgrade`]). A newer version's is left as it
+//! is, the store off ([`meets`]): somebody went back a version, and may
+//! come forward again.
 //!
 //! Indexes follow the queries, each page an index walked in order to its
 //! limit (`read::Where`): calls by start (every page), by system and start
@@ -19,7 +22,8 @@
 use super::sql::Dialect;
 
 /// This build's schema. Raise it with any change to [`TABLES`] or
-/// [`INDEXES`]: a store of another version is made afresh.
+/// [`INDEXES`]: a store of an older version is made afresh, or brought up
+/// to it ([`upgrade`]).
 pub const SCHEMA_VERSION: u32 = 10;
 
 /// What a column holds.
@@ -407,32 +411,67 @@ pub fn tables_to_drop() -> String {
     TABLES.iter().rev().map(|t| t.name).collect::<Vec<_>>().join(", ")
 }
 
+/// How this build takes a store of another schema version ([`meets`]): the same for both backends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Meets {
+    /// This build's own.
+    Current,
+    /// Older, and brought up to this one by this DDL ([`upgrade`]).
+    Upgraded(String),
+    /// Older, with no way up: made afresh.
+    Afresh,
+    /// A newer version's: left as it is, and the store off.
+    Newer,
+}
+
+/// How this build takes a store of schema version `have`.
+pub fn meets(d: Dialect, have: u32) -> Meets {
+    match have.cmp(&SCHEMA_VERSION) {
+        std::cmp::Ordering::Equal => Meets::Current,
+        std::cmp::Ordering::Greater => Meets::Newer,
+        std::cmp::Ordering::Less => upgrade(d, have).map_or(Meets::Afresh, Meets::Upgraded),
+    }
+}
+
+/// Why a newer version's store ([`Meets::Newer`]) isn't used, and what to do.
+pub fn newer(have: u32) -> String {
+    format!("a newer Trunk Recorder Pro made it (its format is version {have}; this one reads up to {SCHEMA_VERSION}), so it's left as it is. Update Trunk Recorder Pro to use it again")
+}
+
+/// The older schema versions this build brings up to its own ([`Meets::Upgraded`]).
+pub fn upgrades() -> Vec<u32> {
+    (1..SCHEMA_VERSION).filter(|v| upgrade(Dialect::Sqlite, *v).is_some()).collect()
+}
+
 /// How a SQLite database stands after [`prepare`].
 pub enum Prepared {
     /// This build's schema (made now, if the database was new).
     Current,
-    /// Another version's (older or newer): for the caller to set aside.
-    Other(u32),
+    /// An older version's, with no way up: for the caller to set aside.
+    Older(u32),
+    /// A newer version's, untouched: for the caller to leave alone.
+    Newer(u32),
 }
 
 /// A new SQLite database (no version, nothing in it) made this schema, in
-/// one transaction; one of this version left as it is.
+/// one transaction; one of this version, or a newer one, left as it is.
 pub fn prepare(conn: &rusqlite::Connection) -> rusqlite::Result<Prepared> {
     let have: u32 = conn.query_row("pragma user_version", [], |r| r.get(0))?;
-    if have == SCHEMA_VERSION {
-        return Ok(Prepared::Current);
-    }
     let tables: i64 = conn.query_row("select count(*) from sqlite_master", [], |r| r.get(0))?;
-    if let Some(sql) = upgrade(Dialect::Sqlite, have).filter(|_| tables > 0) {
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(&sql)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-        log::info!("Call store: upgraded from schema version {have} to {SCHEMA_VERSION}");
-        return Ok(Prepared::Current);
-    }
-    if have != 0 || tables > 0 {
-        return Ok(Prepared::Other(have));
+    match meets(Dialect::Sqlite, have) {
+        Meets::Current => return Ok(Prepared::Current),
+        Meets::Newer => return Ok(Prepared::Newer(have)),
+        Meets::Upgraded(sql) if tables > 0 => {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(&sql)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+            log::info!("Call store: upgraded from schema version {have} to {SCHEMA_VERSION}");
+            return Ok(Prepared::Current);
+        }
+        _ if have != 0 || tables > 0 => return Ok(Prepared::Older(have)),
+        // (Nothing in it: a new one.)
+        _ => {}
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(&ddl(Dialect::Sqlite))?;
@@ -445,6 +484,20 @@ pub fn prepare(conn: &rusqlite::Connection) -> rusqlite::Result<Prepared> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    /// How a store of another version is taken, by both backends: an older one brought up where that's
+    /// possible, else made afresh; a newer one never touched.
+    #[test]
+    fn only_an_older_store_is_changed() {
+        for d in [Dialect::Sqlite, Dialect::Postgres] {
+            assert_eq!(meets(d, SCHEMA_VERSION), Meets::Current);
+            assert_eq!((meets(d, SCHEMA_VERSION + 1), meets(d, u32::MAX)), (Meets::Newer, Meets::Newer));
+            assert_eq!((meets(d, 0), meets(d, 3)), (Meets::Afresh, Meets::Afresh));
+            for v in upgrades() {
+                assert!(matches!(meets(d, v), Meets::Upgraded(_)), "{v}");
+            }
+        }
+    }
 
     /// Both dialects' DDL come from the one declaration: each table has the
     /// same columns in the same order (PostgreSQL's too, with `TRP_PG_URL`).
