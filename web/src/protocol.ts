@@ -1612,6 +1612,8 @@ export interface CallRecord {
   clean_voice_pct?: number | null;
   /** Every talkgroup patched with this one, its own included (only when patched). */
   patched_talkgroups?: number[];
+  /** A private call, to one radio (or a radio's telephone call): `talkgroup` is the radio called. Absent: a group's, or a call saved before it was told. */
+  unit_to_unit?: boolean;
   /** The frequencies it was on (one here): `time` Unix s, `pos` / `len` s into the audio. */
   freqList: { freq: number; time: number; pos: number; len: number; error_count: number; spike_count: number }[];
   /** Voice-frame errors over the call (digital), by interval: `pos` / `len` s into the audio. */

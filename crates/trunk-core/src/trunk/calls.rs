@@ -1560,6 +1560,21 @@ mod tests {
         assert!(!call_record(&m.calls[1], &info).0.to_json().contains("patched"));
     }
 
+    /// A private call's `talkgroup` is a radio: its record says so, as a TETRA radio's ID can't be
+    /// told from a talkgroup's by its size.
+    #[test]
+    fn the_call_json_says_a_call_is_private() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        let at = |kind, slot, tg| Message { voice: Voice::Tetra { slot }, ..msg(kind, 0.0, tg) };
+        m.handle(&[at(MessageType::UuVGrant, 1, 5004), at(MessageType::Grant, 2, 2001)], &mut Host, &mut ev);
+        let errors = Default::default();
+        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::Tetra, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, sound: Default::default(), tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None, seams: &[] };
+        let told: Vec<_> = m.calls.iter().map(|c| call_record(c, &info).0).map(|r| (r.talkgroup, r.unit_to_unit)).collect();
+        assert_eq!(told, [(5004, true), (2001, false)]);
+        assert!(!call_record(&m.calls[1], &info).0.to_json().contains("unit_to_unit"));
+    }
+
     /// Each radio keeps what its own transmission said: the grant's options
     /// for the one it names, the voice channel's for the rest, and a word
     /// naming no one is about whoever is talking.

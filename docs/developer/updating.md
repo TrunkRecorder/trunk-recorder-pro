@@ -8,6 +8,16 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 `hello.version` (or `GET /api/version`) says which recorder an interface or app is talking to.
 
+## Unreleased
+
+### Plugins, interfaces and apps
+
+**A call's record says when the call is private**: `unit_to_unit`, `true` on a call to one radio rather than a group, and on a radio's
+telephone call ([call JSON](../guides/recordings.md)). Its `talkgroup` is then the radio called (or the number), as it always was, and nothing said so.
+It is in the JSON file, `call.concluded` and every call the API answers with; absent on every other call. A plugin that sends calls
+to a service that takes only talkgroups should skip these. Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 24 bits.
+A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra`. Code that builds a `CallRecord` itself needs `unit_to_unit: false`, or `..Default::default()`.
+
 ## Recorder 0.9.0 (SDK 0.28.0)
 
 ### Plugins, interfaces and apps

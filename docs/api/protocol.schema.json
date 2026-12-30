@@ -656,6 +656,10 @@
           },
           "description": "Every talkgroup patched with this one, its own included (only when patched)."
         },
+        "unit_to_unit": {
+          "type": "boolean",
+          "description": "A private call, to one radio (or a radio's telephone call): `talkgroup` is the radio called. Absent: a group's, or a call saved before it was told."
+        },
         "freqList": {
           "type": "array",
           "items": {
