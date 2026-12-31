@@ -14,6 +14,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
+  talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
+  put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the
+  voice under its own.
+- **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
+  ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

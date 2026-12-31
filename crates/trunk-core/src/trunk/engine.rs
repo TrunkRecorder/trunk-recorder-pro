@@ -949,6 +949,31 @@ struct Recording {
     /// Some of its voice was decrypted: kept here as well as on the call, which may be gone by the time the voice
     /// arrives (a call that expires in the same block), so the audio and the saved call are still known for what they are.
     decrypted: bool,
+    /// TETRA: its call's usage marker ([`Call::marker`]; kept here too, for the same reason), and the one its
+    /// slot's voice is under now ([`TrackerOut::Marker`]; None: not said since it came onto its channel).
+    marker: Option<u8>,
+    under: Option<u8>,
+    /// That was another than its call's when it was said: another call's voice.
+    anothers: bool,
+}
+
+impl Recording {
+    /// TETRA: its slot's voice is under usage marker `under` from here on, its call's own being `marker` now (None: its
+    /// call gone, or never given one). Whether that takes the slot from the call: it had its own voice there until now.
+    fn voice_under(&mut self, under: u8, marker: Option<u8>) -> bool {
+        let own = self.marker.is_some() && self.under == self.marker;
+        self.marker = marker.or(self.marker);
+        self.under = Some(under);
+        self.anothers = self.marker.is_some_and(|m| m != under);
+        own && self.anothers
+    }
+
+    /// Its slot's voice is another call's, its call's usage marker being `marker` now.
+    fn anothers_voice(&mut self, marker: Option<u8>) -> bool {
+        // (Its call may be given that marker since. Given another, what it was hearing is still its own.)
+        self.anothers = self.anothers && (marker.is_none() || marker != self.under);
+        self.anothers
+    }
 }
 
 /// A control channel's decoding, shared by its site (which follows what
@@ -1483,6 +1508,9 @@ impl SysHost<'_> {
                 rec: Recorded::new(self.decoding.inband(call.voice.analog(), false)).keeping_frames(self.decoding.keep_frames),
                 on: RecordedOn { recorder: recorder_num, source: src },
                 decrypted: false,
+                marker: call.marker,
+                under: None,
+                anothers: false,
             },
         );
         Ok(())
@@ -1497,8 +1525,14 @@ impl RecorderHost for SysHost<'_> {
         self.take_recorder(call)
     }
 
-    fn record_continued(&mut self, _old: &Call, new: &Call) -> Result<(), NotRecorded> {
-        self.take_recorder(new)
+    fn record_continued(&mut self, old: &Call, new: &Call) -> Result<(), NotRecorded> {
+        self.take_recorder(new)?;
+        // (On the same slot: what its voice is under is known.)
+        let under = self.radio.recordings.get(&old.id).and_then(|r| r.under);
+        if let Some(r) = self.radio.recordings.get_mut(&new.id) {
+            r.under = under;
+        }
+        Ok(())
     }
 
     fn relocate(&mut self, was: &Call, moved: &Call) -> Result<(), NotRecorded> {
@@ -1512,6 +1546,7 @@ impl RecorderHost for SysHost<'_> {
         self.release(was);
         if let Some(r) = self.radio.recordings.get_mut(&moved.id) {
             r.on.source = src;
+            (r.under, r.anothers) = (None, false);
             r.rec.seams.push(Seam { left_hz: was.freq_hz, at_sample: r.rec.audio.len(), at_s: moved.last_update_s });
         }
         self.open_channel(moved, src)
@@ -2848,6 +2883,22 @@ impl Core {
             let Some(t) = self.trunks.get_mut(site as usize) else { continue };
             let system = t.system;
             let now = t.now_s;
+            // TETRA: voice under another usage marker than its call's is another call's, and isn't taken. Once the
+            // call has had its own, the site has given its slot away: it's over. (Before, it's the end of the
+            // slot's last call.)
+            if let Some(r) = self.radio.recordings.get_mut(&id) {
+                let own = || t.calls.calls.iter().find(|c| c.id == id).and_then(|c| c.marker);
+                if let TrackerOut::Marker(under) = o {
+                    if r.voice_under(under, own()) {
+                        let mut host = t.host(&mut self.radio, &self.systems[system as usize].cfg);
+                        t.calls.slot_given_away(id, &mut host, &mut self.call_events);
+                    }
+                    continue;
+                }
+                if r.anothers && matches!(o, TrackerOut::Audio(..) | TrackerOut::Ended) && r.anothers_voice(own()) {
+                    continue;
+                }
+            }
             // Conversation mode off: the transmission's terminator ends its call; the channel is kept for the next.
             if let TrackerOut::Ended = o {
                 if self.radio.recordings.get(&id).is_some_and(|r| !r.rec.audio.is_empty()) {
@@ -2967,7 +3018,7 @@ impl Core {
                 TrackerOut::Subaudible(_) => {}
                 // (Handled above.)
                 // (A tap's piece went to its stream: [`Radio::route`].)
-                TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Tap(_) => {}
+                TrackerOut::Marker(_) | TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Tap(_) => {}
                 TrackerOut::Position(p) => self.events.extend(CallManager::position(system, call, &p, &mut self.call_events)),
                 TrackerOut::Alias(a) => {
                     let tg = call.map(|c| c.talkgroup);

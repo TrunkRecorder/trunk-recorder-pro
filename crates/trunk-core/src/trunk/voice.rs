@@ -162,6 +162,9 @@ pub struct CipherId {
 /// What a voice tracker heard, for the call on its slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackerOut {
+    /// TETRA: the slot's audio from here on is under this usage marker, the number the site gave the call
+    /// it's of in its grant ([`super::calls::Call::marker`]): under another than its call's, it is another call's.
+    Marker(u8),
     /// A frame of 8 kHz audio in [−1, 1] ([`Codec::samples`](super::frames::Codec::samples)), and the vocoder frame it came from.
     Audio(Vec<f32>, VoiceFrame),
     /// Who is talking (none: whoever was), and what the voice channel says
@@ -230,7 +233,8 @@ impl TrackerOut {
     /// What it says of the protocol that put it out.
     pub fn evidence(&self) -> Evidence {
         match self {
-            TrackerOut::AnalogAudio(_) | TrackerOut::Subaudible(_) | TrackerOut::Tap(_) => Evidence::None,
+            // (A marker comes with a frame of its voice.)
+            TrackerOut::Marker(_) | TrackerOut::AnalogAudio(_) | TrackerOut::Subaudible(_) | TrackerOut::Tap(_) => Evidence::None,
             TrackerOut::Audio(..) => Evidence::Frame,
             TrackerOut::Info { .. }
             | TrackerOut::Cipher(_)
@@ -1211,6 +1215,7 @@ impl VoiceDecoder for Tetra {
         let mut heard = Vec::new();
         self.voice.push(iq, &mut heard);
         out.extend(heard.into_iter().map(|h| match h {
+            Heard::Marker(slot, marker) => VoiceOut { slot, out: TrackerOut::Marker(marker) },
             Heard::Audio(slot, audio, frame) => VoiceOut { slot, out: TrackerOut::Audio(audio, frame) },
             Heard::Ended(slot) => VoiceOut { slot, out: TrackerOut::Ended },
         }));
@@ -1359,6 +1364,8 @@ impl VoiceDecoder for Analog {
 #[derive(Default)]
 struct Unclaimed {
     outs: [VecDeque<(u64, Option<u32>, TrackerOut)>; SLOTS],
+    /// TETRA: the usage marker each slot's audio was under before the first of them ([`TrackerOut::Marker`]).
+    under: [Option<u8>; SLOTS],
     /// Channel samples decoded, and how many of them it keeps.
     pos: u64,
     keep: u64,
@@ -1372,10 +1379,19 @@ impl Unclaimed {
     /// `n` more channel samples decoded.
     fn advance(&mut self, n: usize) {
         self.pos += n as u64;
-        for outs in &mut self.outs {
+        for (outs, under) in self.outs.iter_mut().zip(&mut self.under) {
             while outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
-                outs.pop_front();
+                if let Some((_, _, TrackerOut::Marker(m))) = outs.pop_front() {
+                    *under = Some(m);
+                }
             }
+        }
+    }
+
+    /// `slot`'s call was given `o` (nothing is kept while it has one).
+    fn given(&mut self, slot: usize, o: &TrackerOut) {
+        if let TrackerOut::Marker(m) = o {
+            self.under[slot % SLOTS] = Some(*m);
         }
     }
 
@@ -1384,18 +1400,23 @@ impl Unclaimed {
         if self.keep > 0 {
             let tg = voice.air(slot as u8).talkgroup;
             self.outs[slot % SLOTS].push_back((self.pos, tg, o));
+        } else {
+            self.given(slot, &o);
         }
     }
 
     /// What a call put on `slot` for `talkgroup` takes: the latest outputs
     /// named for it, or for none yet (a transmission joined late). None: the
     /// talkgroup the latest named (a tape's call, whose talkgroup it doesn't keep).
+    /// First, the usage marker they begin under.
     fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
         let outs = std::mem::take(&mut self.outs[slot % SLOTS]);
         let tg = talkgroup.or_else(|| outs.iter().rev().find_map(|(_, tg, _)| *tg));
         let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
         let skip = outs.len() - n;
-        outs.into_iter().skip(skip).map(|(_, _, o)| o)
+        let under = self.under[slot % SLOTS];
+        outs.iter().for_each(|(_, _, o)| self.given(slot, o));
+        under.map(TrackerOut::Marker).into_iter().chain(outs.into_iter().skip(skip).map(|(_, _, o)| o))
     }
 }
 
@@ -1431,7 +1452,10 @@ impl<T: Copy> Slots<T> {
     pub fn sort(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) -> Option<(T, TrackerOut)> {
         let slot = slot % SLOTS;
         match self.calls[slot] {
-            Some(c) => Some((c, o)),
+            Some(c) => {
+                self.unclaimed.given(slot, &o);
+                Some((c, o))
+            }
             None => {
                 self.unclaimed.push(voice, slot, o);
                 None
@@ -1525,6 +1549,23 @@ mod unclaimed_tests {
         assert_eq!(s.sort(&Names(Some(9)), SLOTS + 1, info(2)), None, "slot 1 (counted on past the last): none on it");
         assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [info(2)]);
         assert_eq!(s.sort(&Names(Some(9)), 1, info(3)), Some((2, info(3))));
+    }
+
+    /// TETRA: a call put on a slot is told first the usage marker what it takes begins under, whether that was said to
+    /// the slot's last call, or longer ago than is kept.
+    #[test]
+    fn a_call_put_on_a_slot_knows_its_usage_marker() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut s: Slots<u8> = Slots::new(100);
+        assert_eq!(s.sort(&Names(None), 1, TrackerOut::Marker(7)), None);
+        s.advance(101);
+        s.sort(&Names(None), 1, info(1));
+        s.sort(&Names(None), 1, TrackerOut::Marker(8));
+        assert_eq!(s.put(1, 1, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(7), info(1), TrackerOut::Marker(8)]);
+        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(8)], "as the last was told");
+        s.sort(&Names(None), 1, TrackerOut::Marker(9));
+        assert_eq!(s.put(1, 3, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(9)]);
+        assert_eq!(s.put(0, 4, Some(9)).count(), 0, "another slot's");
     }
 }
 
