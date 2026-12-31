@@ -20,6 +20,8 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   voice under its own.
 - **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
   ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
+- **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
+  `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 
 ## [0.9.1] — 2026-12-28
 

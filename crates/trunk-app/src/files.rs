@@ -187,29 +187,37 @@ pub fn unique() -> String {
 /// or the new one, never part of either: into a temporary file beside it
 /// (its own: another may be writing `path` too), flushed to disk, then renamed over it.
 pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Problem> {
-    replace(path, data.as_ref(), |tmp| File::create(tmp))
+    replace(path, written(data.as_ref(), |tmp| File::create(tmp)))
 }
 
 /// [`write_atomic`], readable by this user only (a secret: a key, sessions).
 pub fn write_private(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Problem> {
-    replace(path, data.as_ref(), private)
+    replace(path, written(data.as_ref(), private))
 }
 
-fn replace(path: &Path, data: &[u8], create: impl Fn(&Path) -> std::io::Result<File>) -> Result<(), Problem> {
-    let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", unique()));
-    let written = create(&tmp).and_then(|mut f| {
+/// Make `to` a second name for file `from` (a hard link), or a copy where the disk can't do that. What `to` was is
+/// replaced, never written into: it may itself be a name of `from`, or of a file kept elsewhere.
+pub fn link(from: &Path, to: &Path) -> Result<(), Problem> {
+    replace(to, |tmp| fs::hard_link(from, tmp).or_else(|_| fs::copy(from, tmp).map(|_| ())))
+}
+
+/// A new file holding `data`, on disk.
+fn written(data: &[u8], create: impl Fn(&Path) -> std::io::Result<File>) -> impl Fn(&Path) -> std::io::Result<()> {
+    move |tmp| {
+        let mut f = create(tmp)?;
         f.write_all(data)?;
         f.sync_all()
-    });
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(Problem::of(Doing::Write, &tmp, &e));
     }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        Problem::of(Doing::Move, path, &e)
-    })
+}
+
+/// `path` becomes the file `make` makes, all at once: made beside it, then renamed over it.
+fn replace(path: &Path, make: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), Problem> {
+    let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", unique()));
+    let done = make(&tmp).map_err(|e| Problem::of(Doing::Write, &tmp, &e)).and_then(|()| rename(&tmp, path));
+    // (Renaming one name of a file over another of its names does nothing, and leaves both.)
+    let _ = fs::remove_file(&tmp);
+    done
 }
 
 fn private(path: &Path) -> std::io::Result<File> {
@@ -330,6 +338,26 @@ mod tests {
             });
         }
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary file left");
+        remove_dir_all(&d).unwrap();
+    }
+
+    /// A second name for a file, over whatever has that name, itself included: the file is never emptied,
+    /// nor is one kept elsewhere that the name was of.
+    #[test]
+    fn a_link_replaces_the_name_and_never_writes_into_its_file() {
+        let d = dir("link");
+        make_dir(&d).unwrap();
+        let (kept, other, name) = (d.join("kept"), d.join("other"), d.join("name"));
+        write(&kept, "samples").unwrap();
+        write(&other, "another's").unwrap();
+        fs::hard_link(&other, &name).unwrap();
+        for _ in 0..2 {
+            link(&kept, &name).unwrap();
+            assert_eq!([&kept, &name, &other].map(|p| fs::read_to_string(p).unwrap()), ["samples", "samples", "another's"]);
+        }
+        assert!(link(&d.join("not-there"), &name).is_err());
+        assert_eq!(fs::read_to_string(&name).unwrap(), "samples");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 3, "no temporary file left");
         remove_dir_all(&d).unwrap();
     }
 
