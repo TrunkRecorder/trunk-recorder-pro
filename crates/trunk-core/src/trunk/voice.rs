@@ -167,13 +167,14 @@ pub enum TrackerOut {
     Marker(u8),
     /// A frame of 8 kHz audio in [−1, 1] ([`Codec::samples`](super::frames::Codec::samples)), and the vocoder frame it came from.
     Audio(Vec<f32>, VoiceFrame),
-    /// Who is talking (none: whoever was), and what the voice channel says
-    /// of the transmission: an emergency, encrypted, …
+    /// Who is talking (none: nobody named for this transmission yet), and what
+    /// the voice channel says of it: an emergency, encrypted, …
     Info { source: Option<u32>, flags: Flags },
     /// The transmission's encryption sync named its cipher (once a
     /// transmission, and again if it changes).
     Cipher(CipherId),
-    /// The transmission's encryption sync says its voice is clear (once a transmission; P25).
+    /// The transmission's encryption sync says its voice is clear (P25), or its
+    /// header does (DMR, NXDN): once a transmission, or each time it's said.
     Clear,
     /// The transmission's voice is being decrypted: once a transmission,
     /// when its key has decrypted enough of it to voice to be sure
@@ -250,6 +251,15 @@ impl TrackerOut {
             | TrackerOut::Talkgroup(_)
             | TrackerOut::Filler(_)
             | TrackerOut::Ended => Evidence::Checked,
+        }
+    }
+}
+
+impl TrackerOut {
+    /// What was said of a transmission with nobody named is about its `talker`, when that's known.
+    pub(super) fn talker(&mut self, talker: Option<u32>) {
+        if let TrackerOut::Info { source: source @ None, .. } = self {
+            *source = talker;
         }
     }
 }

@@ -405,6 +405,12 @@ impl TdmaTracker {
     /// the rest are chosen from ([`best_burst_kind`], [`best_ambe`], a MAC
     /// PDU the first copy's that passes its CRC).
     fn decode(&mut self, g: &[Packet], t: f64, out: &mut Vec<(usize, TrackerOut)>) {
+        let at = out.len();
+        self.burst(g, t, out);
+        out[at..].iter_mut().for_each(|(c, o)| o.talker(self.slots[*c].talker));
+    }
+
+    fn burst(&mut self, g: &[Packet], t: f64, out: &mut Vec<(usize, TrackerOut)>) {
         let Some(base) = g.first() else { return };
         let copies: Vec<&Packet> = g.iter().filter(|p| p.sf_slot == base.sf_slot).collect();
         let c = SLOT_CHANNEL[base.sf_slot];

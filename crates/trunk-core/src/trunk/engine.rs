@@ -2071,6 +2071,12 @@ impl Trunk {
             let mut host = self.host(radio, sys);
             self.calls.handle(&st.msgs, self.now_s, sys.policy(), &mut host, call_events);
             self.calls.heard_of(&st.heard, self.now_s);
+            // The control channel said it's encrypted: its transmission then is, as its voice's link control would say.
+            for id in std::mem::take(&mut self.calls.said_encrypted) {
+                if let Some(r) = radio.recordings.get_mut(&id) {
+                    r.rec.tx.mark_encrypted(self.now_s);
+                }
+            }
             // A call the site moved back to a channel it had just left.
             for b in std::mem::take(&mut self.calls.bounced) {
                 events.push(self.note(NoteLevel::Warning, b.to_string()));
@@ -3094,10 +3100,6 @@ impl Core {
                 self.events.extend(told);
             }
             CallEvent::Update(c) => {
-                // The control channel said it's encrypted: its transmission then is, as its voice's link control would say.
-                if let Some(r) = self.radio.recordings.get_mut(&c.id).filter(|_| c.encrypted) {
-                    r.rec.tx.mark_encrypted(c.heard_s);
-                }
                 self.events.extend(self.multisite.update(&c));
             }
             CallEvent::End(c) => {

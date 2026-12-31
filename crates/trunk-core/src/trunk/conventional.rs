@@ -1985,7 +1985,6 @@ mod tests {
     /// What the engine says of P25 `frames` heard on a conventional channel `off` Hz from the centre.
     fn p25_heard(fs: f64, off: f64, frames: &[Vec<u8>], keys: Option<Arc<crate::p25::crypt::Keyring>>) -> Vec<Event> {
         use crate::p25::synth::{dibits, modulate};
-        let (center, freq) = (155_000_000.0, 155_000_000.0 + off);
         let mut x = 3u32;
         let mut pad = |n: usize| -> Vec<u8> {
             (0..n)
@@ -1998,15 +1997,20 @@ mod tests {
         let mut d = pad(2400);
         d.extend(dibits(frames));
         d.extend(pad(2400));
-        let mut ph = 0.0;
+        heard_on(ConvMode::P25, fs, off, modulate(&d, fs, off, 0.3, &mut 0.0), keys)
+    }
+
+    /// What the engine says of `signal` heard on a conventional channel `off` Hz from the centre.
+    fn heard_on(mode: ConvMode, fs: f64, off: f64, signal: Vec<Complex32>, keys: Option<Arc<crate::p25::crypt::Keyring>>) -> Vec<Event> {
+        let (center, freq) = (155_000_000.0, 155_000_000.0 + off);
         let mut iq = vec![Complex32::default(); (fs * 0.5) as usize];
-        iq.extend(modulate(&d, fs, freq - center, 0.3, &mut ph));
+        iq.extend(signal);
         iq.extend(vec![Complex32::default(); (fs * 3.0) as usize]);
         crate::nxdn::synth::add_noise(&mut iq, 0.003, &mut 9);
         let cfg = EngineConfig {
             sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
-            conventional: vec![ConvChannel::new(freq, ConvMode::P25)],
-            systems: vec![SystemConfig { keys, ..conv_system("conv") }],
+            conventional: vec![ConvChannel::new(freq, mode)],
+            systems: vec![SystemConfig { keys, ..SystemConfig::conventional("conv") }],
             ..Default::default()
         };
         let e = Engine::new(cfg).unwrap();
@@ -2027,8 +2031,8 @@ mod tests {
         let es = EncryptionSync { algid: ALGID_AES_256, keyid: 1, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
         let clear = Tx { nac: 0x293, talkgroup: 716, source: 1, cipher: None, voice: (0..72).map(imbe).collect() };
         let secret = Tx { source: 277, cipher: Some((es, vec![0x5a; 32])), voice: clear.voice.clone(), ..clear };
-        // Nobody talking for 1.5 s.
-        let quiet = vec![vec![0u8; 7200]];
+        // Nobody talking for 0.8 s: one call.
+        let quiet = vec![vec![0u8; 3840]];
         for ninth in [0, 0xa0] {
             let sent = |mut es: EncryptionSync| {
                 es.mi[8] = ninth;
@@ -2038,10 +2042,42 @@ mod tests {
             for (order, kept) in [(vec![&c, &quiet, &s, &quiet, &c, &quiet, &s], 2), (vec![&s, &quiet, &c], 1)] {
                 let frames: Vec<Vec<u8>> = order.into_iter().flatten().cloned().collect();
                 let ev = p25_heard(240_000.0, 30_000.0, &frames, None);
+                // Each talker is marked as its own transmission was.
+                let marked: Vec<(u32, bool)> = ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.call.sources.iter().map(|s| (s.src, s.flags.encrypted))) } else { None }).flatten().collect();
+                assert_eq!(ev.iter().filter(|e| matches!(e, Event::Concluded(_) | Event::NotSaved(_))).count(), 1, "one call");
+                assert!(marked.len() >= 2 && marked.iter().all(|&(src, encrypted)| encrypted == (src == 277)), "ninth octet {ninth:#x}: {marked:?}");
                 let ms: i64 = ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.record.call_length_ms as i64) } else { None }).sum();
                 assert_eq!(ms, kept * 1440, "ninth octet {ninth:#x}");
             }
         }
+    }
+
+    /// NXDN alike: the clear answer to an encrypted transmission is kept.
+    #[test]
+    fn nxdn_clear_transmissions_after_encrypted_ones_are_kept() {
+        use crate::nxdn::synth::{dibits, modulate, Tx};
+        use crate::nxdn::{layer3::{CallHead, CALL_CONFERENCE}, Rate};
+        let (fs, off) = (240_000.0, 30_000.0);
+        let head = |source| CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source, destination: 3100 };
+        let sent = |source, cipher| modulate(&dibits(&Tx { cipher, ..Tx::new(Rate::N48, 3, head(source), 2, 4) }.frames()), None, Rate::N48, fs, off, 0.3, &mut 0.0);
+        let (secret, clear) = (sent(277, 3), sent(1, 0));
+        // (Random symbols first: the receiver takes its levels from them.)
+        let mut x = 3u32;
+        let lead: Vec<u8> = (0..1200)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 30) as u8
+            })
+            .collect();
+        let lead = modulate(&lead, None, Rate::N48, fs, off, 0.3, &mut 0.0);
+        let quiet = vec![Complex32::default(); (fs * 0.8) as usize];
+        let length = |signal: Vec<Complex32>| {
+            let ev = heard_on(ConvMode::Nxdn(Rate::N48), fs, off, signal, None);
+            assert_eq!(ev.iter().filter(|e| matches!(e, Event::Concluded(_) | Event::NotSaved(_))).count(), 1, "one call");
+            ev.iter().find_map(|e| if let Event::Concluded(k) = e { Some((k.record.call_length_ms, k.call.sources.iter().map(|s| (s.src, s.flags.encrypted)).collect::<Vec<_>>())) } else { None }).expect("saved")
+        };
+        let (without, _) = length([&lead[..], &clear, &quiet, &clear].concat());
+        assert_eq!(length([&lead[..], &clear, &quiet, &secret, &quiet, &clear].concat()), (without, vec![(1, false), (277, true), (1, false)]));
     }
 
     /// With encrypted calls off, one whose radio's syncs aren't the standard's isn't saved, though its

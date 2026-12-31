@@ -34,7 +34,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   voice keeps naming pitches no radio sends. Where only the last octet of the message indicator is the radio's own, its voice is
   decrypted too, with the key.
 - **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
-  stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. On P25, a sync that says clear now takes the mark away.
+  stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. Now a transmission that says it's clear is kept: on P25, DMR and NXDN by its own header.
+- **Trunked: a clear transmission is no longer left out because its call was encrypted earlier.** Any news of such a call
+  marked whoever was talking as encrypted; now only a message that says so does. On TETRA, each talker's own grant says whether
+  they're encrypted, where one that was had marked the rest of the call.
+- **A call's radios are marked encrypted only for their own transmissions** (#547): P25 and DMR say a transmission is encrypted
+  before they name its radio, and the one that talked before it was marked.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

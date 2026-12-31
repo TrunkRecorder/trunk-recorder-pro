@@ -704,7 +704,8 @@ short key-up still settles.
 
 **Saving a call.** `record::save_call` turns a finished call (a `Held`) into a `Concluded`:
 - it leaves out transmissions shorter than `minTransmissionS`, and encrypted ones that weren't
-  decrypted (`Transmissions` marks each), trimming the vocoder frames and error list to match
+  decrypted (`Transmissions` marks each; a mark that came before any audio is lifted when the air says
+  the voice is clear, `TrackerOut::Clear`), trimming the vocoder frames and error list to match
   (`CallFrames::keep`);
 - it refuses a call that is too short or silent (`SaveRules`), except an encrypted one when
   `recordEncrypted` keeps it;

@@ -172,6 +172,12 @@ impl VoiceTracker {
 
     /// A frame group at time `t` (s, sample clock).
     pub fn group(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
+        let at = out.len();
+        self.frames_of(g, t, out);
+        out[at..].iter_mut().for_each(|o| o.talker(self.talker));
+    }
+
+    fn frames_of(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
         let best = best_frame(g);
         match best.nid.duid {
             HDU => {
