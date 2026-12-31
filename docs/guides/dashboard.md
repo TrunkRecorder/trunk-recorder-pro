@@ -297,7 +297,8 @@ keeps its place while it's on the air. The list scrolls in a fixed space, even w
 With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
 ignored…). For a system with several sites, **Sites** picks whose calls to show: **All**, or one or more sites.
-[Lost calls](#lost-calls) and the [Control channel log](#control-channel-log) follow the same pick. It doesn't change what **Listen live** plays.
+[Lost calls](#lost-calls) and the [Control channel log](#control-channel-log) follow the same pick. It stays while you open a
+talkgroup or a radio and come back, until you leave **Radio system**. It doesn't change what **Listen live** plays.
 The card replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 

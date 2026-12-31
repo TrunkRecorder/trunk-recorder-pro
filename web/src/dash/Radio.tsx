@@ -515,9 +515,8 @@ export function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: Da
 /** (None yet: the same none, so what's drawn from them isn't drawn again.) */
 const NO_ROWS: never[] = [];
 
-function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: string }) {
+function SystemView({ s, sys, sites, focus }: { s: AppState; sys: DashSystem; sites: PickedSites; focus?: string }) {
   const [hours, setHours] = useState<Hours>("24");
-  const sites = usePickedSites(sys);
   const h = Number(hours);
   const live = running(s);
   const every = live ? 30_000 : 0;
@@ -1054,6 +1053,7 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
 
 export function RadioPage() {
   const s = useApp();
+  const sitesOf = usePickedSites();
   const systems = dashSystems(s);
   const multi = systems.length > 1;
   if (!systems.length) return <p className="empty">No systems set up yet.</p>;
@@ -1102,7 +1102,7 @@ export function RadioPage() {
           <Light level="idle" /> Not recording · past data
         </p>
       )}
-      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} focus={what} />}
+      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} sites={sitesOf(sys)} focus={what} />}
     </div>
   );
 }

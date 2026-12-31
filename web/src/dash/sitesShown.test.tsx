@@ -1,14 +1,15 @@
 // The sites picked on a system's Radio system page, used as a person does:
 // whose calls, lost calls and control messages show, one pick for all. `npm test`.
-import { click, mount } from "../testDom.ts";
+import { acted, click, mount } from "../testDom.ts";
 import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AppState } from "../controller.ts";
+import { defaultConfig, newSystem } from "../config.ts";
+import { setView, transport, type AppState } from "../controller.ts";
 import type { CallView, DroppedCall, LogLine } from "../protocol.ts";
 import type { DashSite, DashSystem } from "./data.ts";
 import { ActiveCalls, Log, usePickedSites } from "./Calls.tsx";
-import { LostCalls } from "./Radio.tsx";
+import { LostCalls, RadioPage } from "./Radio.tsx";
 
 const line = (site: string | undefined, text: string, kind = "grant"): LogLine => ({ timeS: 1, kind, text, system: "dcfd", ...(site === undefined ? {} : { site }) });
 const call = (id: number, site: string, state: CallView["state"], alsoOn: string[] = []) => ({ id, system: 0, systemName: "dcfd", site, alsoOn, talkgroup: 100 + id, alphaTag: "", freqHz: 851_600_000, slot: null, state, reason: state === "recording" ? null : "encrypted", sources: [], startS: 10 - id }) as unknown as CallView;
@@ -26,7 +27,7 @@ const three = [site(1, "dcfd"), site(2, "southside", "south"), site(3, "west")];
 
 function Page({ sites: of }: { sites: DashSite[] }) {
   const sys = { id: 1, name: "dcfd", kind: "p25", sites: of } as unknown as DashSystem;
-  const sites = usePickedSites(sys);
+  const sites = usePickedSites()(sys);
   return (
     <>
       <ActiveCalls s={s} sys={sys} sites={sites} />
@@ -98,7 +99,7 @@ test("Radio: a stopped log with lines, none of them to show, says why, not to pr
   const say = (state: AppState) => {
     const Only = () => {
       const sys = { id: 1, name: "dcfd", kind: "p25", sites: three } as unknown as DashSystem;
-      return <Log s={state} sys={sys} sites={usePickedSites(sys)} />;
+      return <Log s={state} sys={sys} sites={usePickedSites()(sys)} />;
     };
     const { at } = mount(<Only />);
     click(button(at, "southside"));
@@ -107,4 +108,36 @@ test("Radio: a stopped log with lines, none of them to show, says why, not to pr
   assert.match(say(only([line("dcfd", "one's grant")])), /No control messages from the picked sites/);
   assert.match(say(only([line("south", "two's join", "affiliation")])), /Only unit activity so far/);
   assert.match(say(only([])), /▶ Play shows/);
+});
+
+test("Radio: the pick is there on coming back from a talkgroup's, a radio's or another system's page, each system's its own", () => {
+  const c = defaultConfig();
+  let id = 0;
+  for (const [i, name] of ["dcfd", "metro"].entries()) {
+    const sys = newSystem(c, { shortName: name, controlChannelsHz: [851_000_000 + i * 1_000_000] });
+    sys.sites.push({ ...sys.sites[0], name: `${name}-south` });
+    sys.id = i + 1;
+    for (const x of sys.sites) x.id = ++id;
+    c.systems.push(sys);
+  }
+  transport.onMessage({ type: "config", config: c, version: 1 });
+  setView("radio", "dcfd");
+  const { at } = mount(<RadioPage />);
+  const on = () => [...card(at, 0).querySelectorAll("button[aria-pressed=true]")].map((b) => b.textContent);
+  const go = (...path: (string | number)[]) => acted(() => setView("radio", ...path));
+  click(button(card(at, 0), "dcfd-south"));
+  for (const page of [["tg", 100], ["unit", 7]]) {
+    go("dcfd", ...page);
+    assert.equal(at.querySelector(".site-pick"), null, "another page");
+    go("dcfd");
+    assert.deepEqual(on(), ["dcfd-south"]);
+  }
+  go("metro");
+  assert.deepEqual(on(), ["All"]);
+  click(button(card(at, 0), "metro"));
+  go("dcfd");
+  assert.deepEqual(on(), ["dcfd-south"]);
+  click(button(card(at, 0), "All"));
+  go("metro");
+  assert.deepEqual(on(), ["metro"], "All of one system leaves another's");
 });

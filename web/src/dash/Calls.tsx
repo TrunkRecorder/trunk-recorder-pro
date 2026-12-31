@@ -127,12 +127,19 @@ export interface PickedSites {
   has: (site: string | undefined) => boolean;
 }
 
-/** One pick for the whole page: Active calls, Lost calls and the control channel log show the same sites. */
-export function usePickedSites(sys: DashSystem): PickedSites {
-  const [ids, pick] = useState<number[]>([]);
+/** The sites picked (by id, of every system), each system's asked for with what this gives. One pick for a system's whole
+ *  page: Active calls, Lost calls and the control channel log show the same sites. Kept by RadioPage, which stays while a
+ *  talkgroup's, a radio's or another system's page is shown, so coming back finds it as it was. */
+export function usePickedSites(): (sys: DashSystem) => PickedSites {
+  const [ids, setIds] = useState<number[]>([]);
+  return (sys) => pickedSites(sys, ids, setIds);
+}
+
+function pickedSites(sys: DashSystem, ids: number[], setIds: (ids: number[]) => void): PickedSites {
   // (A site gone from Setup, or another system's, isn't picked: with none left, all show.)
   const sites = sys.sites.length > 1 ? sys.sites.filter((x) => x.id !== undefined && ids.includes(x.id)) : [];
   const names = new Set<string | undefined>(sites.map(runningName));
+  const pick = (own: number[]) => setIds([...ids.filter((id) => !sys.sites.some((x) => x.id === id)), ...own]);
   return { picked: sites.flatMap((x) => x.id ?? []), pick, has: (site) => !names.size || names.has(site) };
 }
 
