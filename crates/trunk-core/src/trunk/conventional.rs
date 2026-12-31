@@ -1401,7 +1401,7 @@ impl Conventional {
                 TrackerOut::Ended => h.ended = true,
                 TrackerOut::Filler(n) => h.filler.push((n, h.frames.len())),
                 // (A conventional channel has no grants: the air's talkgroup is its own.)
-                TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
+                TrackerOut::Marker(_) | TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
                 TrackerOut::BaseStationId(call_sign) => out.push(ConvOut::Event(Event::CallSign { system: ch.system as u16, freq_hz: ch.freq_hz.round() as u64, call_sign })),
             }
         }

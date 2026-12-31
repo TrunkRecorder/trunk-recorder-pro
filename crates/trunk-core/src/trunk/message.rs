@@ -313,6 +313,8 @@ pub struct Message {
     pub priority: u8,
     /// A grant's (or update's): what the call's voice is on.
     pub voice: Voice,
+    /// TETRA: the usage marker its voice is sent under ([`super::calls::Call::marker`]).
+    pub marker: Option<u8>,
     pub sys_id: u32,
     pub wacn: u32,
     pub nac: u16,
