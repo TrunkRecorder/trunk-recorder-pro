@@ -243,6 +243,15 @@ impl Transmissions {
         self.at(t_s).decrypted = true;
     }
 
+    /// The air said, at `t_s`, that the voice is clear: so is the transmission to come, whatever was
+    /// said before it. (An encrypted one that wasn't decrypted leaves no audio, and its mark waiting: #547.
+    /// Until this, what follows it isn't known to be clear.)
+    pub fn mark_clear(&mut self, t_s: f64) {
+        if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) {
+            self.next = TxFlags::default();
+        }
+    }
+
     /// The transmission going on now is left out: encrypted, not decrypted.
     pub fn current_dropped(&self) -> bool {
         self.txs.last().map_or(self.next, |x| x.flags).dropped()
@@ -615,6 +624,16 @@ mod tests {
         tx.mark_decrypted(5.4);
         assert!(!tx.current_dropped());
         assert_eq!(tx.kept(audio.len(), 0.0, 8000), None);
+        // Encrypted, with no audio of it: the next one is left out too, unless it's said to be clear.
+        for clear in [false, true] {
+            let mut tx = tx.clone();
+            tx.mark_encrypted(8.0);
+            if clear {
+                tx.mark_clear(9.0);
+            }
+            tx.note(audio.len(), 9.0);
+            assert_eq!(tx.current_dropped(), !clear);
+        }
         // Announced before its audio: the next transmission's.
         let mut tx = Transmissions::default();
         tx.mark_encrypted(0.0);

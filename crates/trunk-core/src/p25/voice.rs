@@ -14,6 +14,7 @@ use super::frame::Frame;
 use super::lc::{self, LinkControl};
 use crate::tables::{HDU_CODEWORD_BITS, LDU_LS_DATA_BITS, VOICE_CODEWORD_BITS};
 
+use super::crypt::algid_name;
 pub use super::crypt::ALGID_CLEAR;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -184,8 +185,9 @@ pub struct EncryptionSync {
 }
 
 impl EncryptionSync {
-    /// Whether it can be what was sent; if not, the RS decoder corrected to
-    /// the wrong word. Clear voice's MI is null (AAAD-B Table 5-1);
+    /// Whether it is as the standard has it; if not, the RS decoder corrected
+    /// to the wrong word, or the radio sends its own kind, and no voice is
+    /// decrypted under it. Clear voice's MI is null (AAAD-B Table 5-1);
     /// encrypted voice's never is (BAAC-C §2.6, AAAD-B §3.1), and is the
     /// LFSR's 64 bits with 8 zeros after them (AAAD-B §5.2).
     pub fn plausible(&self) -> bool {
@@ -194,6 +196,12 @@ impl EncryptionSync {
         } else {
             self.mi[..8] != [0; 8] && self.mi[8] == 0
         }
+    }
+
+    /// Whether it names a cipher there is, plausible or not. (An all-zero
+    /// word names nothing: a sender with nothing to say.)
+    pub fn names_cipher(&self) -> bool {
+        *self != Self::default() && self.algid != ALGID_CLEAR && algid_name(self.algid) != "unknown"
     }
 }
 
@@ -301,24 +309,24 @@ pub fn decode_ldu1_lc(f: &Frame, soft: bool) -> Option<LinkControl> {
     rs(&mut hb, 12, &erasures, 39, rel, LC_SPARE).then(|| lc::parse(&hexbits_to_bytes(&hb, 39)))
 }
 
-/// LDU2 encryption sync: RS(24,16,9).
+/// LDU2 encryption sync: RS(24,16,9). As sent, [`EncryptionSync::plausible`] or not.
 pub fn decode_ldu2_es(f: &Frame, soft: bool) -> Option<EncryptionSync> {
     let (mut hb, erasures, rel) = ldu_hexbits(f, soft);
     if !rs(&mut hb, 8, &erasures, 39, rel, ES_SPARE) {
         return None;
     }
     let j = 51;
-    let es = EncryptionSync {
+    Some(EncryptionSync {
         mi: hexbits_to_bytes(&hb, 39),
         algid: ((hb[j] << 2) | (hb[j + 1] >> 4)) as u8,
         keyid: (((hb[j + 1] & 0x0f) as u16) << 12) | ((hb[j + 2] as u16) << 6) | hb[j + 3] as u16,
-    };
-    es.plausible().then_some(es)
+    })
 }
 
 /// HDU: 36 Golay(18,6) hexbits → RS(36,20,17). The (18,6) code is the
 /// (24,12) with its first six bits deleted (BAAA-A §5.7): hard, a
-/// correction there means the word was too damaged, an erasure.
+/// correction there means the word was too damaged, an erasure. Its sync is
+/// as sent, [`EncryptionSync::plausible`] or not.
 pub fn decode_hdu(f: &Frame, soft: bool) -> Option<HduInfo> {
     let mut hb = [0u8; 63];
     let mut rel = [f32::INFINITY; 63];
@@ -344,7 +352,7 @@ pub fn decode_hdu(f: &Frame, soft: bool) -> Option<HduInfo> {
     }
     let j = 39;
     let h = |i: usize| hb[j + i] as u16;
-    let hdu = HduInfo {
+    Some(HduInfo {
         es: EncryptionSync {
             mi: hexbits_to_bytes(&hb, 27),
             algid: (((h(1) & 0x0f) << 4) | (h(2) >> 2)) as u8,
@@ -352,8 +360,7 @@ pub fn decode_hdu(f: &Frame, soft: bool) -> Option<HduInfo> {
         },
         mfid: ((h(0) << 2) | (h(1) >> 4)) as u8,
         tgid: ((h(5) & 0x0f) << 12) | (h(6) << 6) | h(7),
-    };
-    hdu.es.plausible().then_some(hdu)
+    })
 }
 
 /// TDULC: 12 Golay(24,12) words, two hexbits each (hard: a word it can't

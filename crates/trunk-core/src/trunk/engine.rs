@@ -2980,6 +2980,11 @@ impl Core {
                     }
                     None => {}
                 },
+                TrackerOut::Clear => {
+                    if let Some(rec) = rec {
+                        rec.rec.tx.mark_clear(now);
+                    }
+                }
                 TrackerOut::Cipher(cipher) => {
                     if let Some(c) = call {
                         if c.note_cipher(cipher) {

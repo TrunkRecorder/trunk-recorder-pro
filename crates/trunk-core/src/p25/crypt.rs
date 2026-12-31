@@ -383,6 +383,31 @@ impl KeyCheck {
     }
 }
 
+/// Whether voice no sync has said anything of is encrypted (Phase 1): what a
+/// wrong key's output is ([`KeyCheck`]), so is voice not decrypted. Told only
+/// from frames that came without a bit error. A run of frames that name no
+/// pitch counts once, and only with voice after it: a gap, or the end of a
+/// transmission (#473), filled by the site.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CipherTell {
+    check: KeyCheck,
+    run: bool,
+}
+
+impl CipherTell {
+    /// One error-free frame, and whether it could be voice: whether it's encrypted, by now.
+    pub fn frame(&mut self, voice: bool) -> bool {
+        if !voice {
+            self.run = true;
+            return false;
+        }
+        if std::mem::take(&mut self.run) {
+            self.check.frame(false);
+        }
+        self.check.frame(true) == Verdict::Wrong
+    }
+}
+
 /// Whether full-rate IMBE frame `u` (u0..u7) could be voice: its pitch b0
 /// (u0's top eight bits) a value the encoder sends (BABA-A: 0..=207).
 pub fn imbe_voice(u: &[u32; 8]) -> bool {

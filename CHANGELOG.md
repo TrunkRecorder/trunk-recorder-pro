@@ -23,6 +23,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   voice under its own.
 - **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
   ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
+- **P25: encrypted voice is no longer saved as clear where a radio's encryption sync isn't as the standard has it** (#547).
+  The recorder ignored such a sync, and when the radio's link control didn't say the voice was protected either, the call was
+  saved as noise, even with `recordEncrypted` off. Now two such syncs in a row that name the same cipher mark the
+  transmission encrypted, on Phase 1 and Phase 2. On Phase 1, where no sync says anything, the voice itself does: encrypted
+  voice keeps naming pitches no radio sends. Where only the last octet of the message indicator is the radio's own, its voice is
+  decrypted too, with the key.
+- **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
+  stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. On P25, a sync that says clear now takes the mark away.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

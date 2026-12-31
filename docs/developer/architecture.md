@@ -534,7 +534,11 @@ frame:
   RS(24,16,9). HDU: Golay(18,6) + RS(36,20,17). TDULC: Golay(24,12) + RS(24,12).
 - Voice: `VoiceTracker` (`trunk/tracker.rs`) follows HDU/LDU/TDU, reads talkgroup, source,
   emergency, encryption and talker aliases, and vocodes the best IMBE codewords. Encrypted frames
-  are not vocoded. A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
+  are not vocoded. What the voice is comes from a sync as the standard has it
+  (`EncryptionSync::plausible`), which alone can decrypt, or one whose ninth octet is the radio's own but that
+  runs on from the last by the MI LFSR; without one, from link control's protected
+  bit, from two implausible syncs in a row naming one cipher (`Crypt::heard`, Phase 2 too), or from
+  the error-free frames themselves, too many naming a pitch no encoder sends (`CipherTell`). A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
   it with is no voice. When a terminator comes right after an LDU, the frames at that LDU's end that
   are lost, name a pitch no encoder sends or have as many errors as TIA repeats a frame for were
   filler, and the tracker says how many (`TrackerOut::Filler`). They were played as they came; the

@@ -498,7 +498,7 @@ impl TdmaTracker {
             s.ess_b[s.burst_id as usize] = Some(read_ess_b(x, rel));
         } else {
             let (ess_a, ess_a_rel) = read_ess_a(x, rel);
-            let heard = decode_ess(&s.ess_b, &ess_a, &ess_a_rel);
+            let heard = s.crypt.heard(decode_ess(&s.ess_b, &ess_a, &ess_a_rel), s.active, |o| out.push((c, o)));
             s.ess_b = [None; 4];
             s.crypt.es_next = s.crypt.chain.next(s.crypt.es, heard);
             if let Some(es) = s.crypt.es_next {
@@ -722,6 +722,14 @@ mod tests {
         let h = hear(&t.packets(), Some(keyring(ALGID_AES_256, 0x370E, &[2; 32])));
         assert_eq!(h.voice.len(), 54);
         assert!(h.voice.iter().zip(&t.voice).all(|((b, _), v)| b != v));
+    }
+
+    /// ESSs that are never as the standard has them (#547; a null MI's next is null): the second says encrypted.
+    #[test]
+    fn odd_syncs_still_say_encrypted() {
+        let h = hear(&tx(Some((EncryptionSync { mi: [0; 9], ..es(ALGID_AES_256, 0x370E) }, vec![7; 32])), 6).packets(), None);
+        assert_eq!(h.cipher, [CipherId { algid: ALGID_AES_256, keyid: 0x370E }]);
+        assert!(h.voice.len() <= 36, "{} frames", h.voice.len());
     }
 
     /// An ESS that fails its FEC: the next MI follows from the LFSR.

@@ -177,14 +177,15 @@ impl VoiceTracker {
             HDU => {
                 self.end(out);
                 let h = best_hdu(g);
-                self.start(t, h.map(|h| h.tgid as u32).filter(|&tg| tg != 0));
+                // (One whose sync isn't plausible may be a miscorrection: its talkgroup isn't taken.)
+                self.start(t, h.filter(|h| h.es.plausible()).map(|h| h.tgid as u32).filter(|&tg| tg != 0));
                 // The HDU's sync is the first superframe's; without it, the
                 // first LDU2 says what the voice is.
-                if let Some(h) = h {
-                    self.set_voice(Encryption::from_sync(&h.es), out);
-                    if h.es.algid != ALGID_CLEAR {
-                        self.set_es(Some(h.es));
-                        self.report_cipher(&h.es, out);
+                if let Some(es) = self.crypt.heard(h.map(|h| h.es), true, |o| out.push(o)) {
+                    self.set_voice(Encryption::from_sync(&es), out);
+                    if es.algid != ALGID_CLEAR {
+                        self.set_es(Some(es));
+                        self.report_cipher(&es, out);
                     }
                 }
             }
@@ -208,7 +209,8 @@ impl VoiceTracker {
                         lost = 0;
                     }
                 } else {
-                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, best_es(g));
+                    let heard = self.crypt.heard(best_es(g), self.active, |o| out.push(o));
+                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, heard);
                     if let Some(es) = self.crypt.es_next {
                         self.set_voice(Encryption::from_sync(&es), out);
                         if es.algid != ALGID_CLEAR {
@@ -477,6 +479,9 @@ impl VoiceTracker {
         if self.taps.has(Tap::VoiceAir) {
             let note = air_frame(Some(f.ldu * 9 + f.k), f.errs, f.e0, f.erased, &self.crypt);
             out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&f.u), &note)));
+        }
+        if f.errs == 0 && !f.erased {
+            out.extend(self.crypt.tell(imbe_voice(&f.u), self.active));
         }
         let unsure = self.crypt.voice == Encryption::Unknown;
         let waiting = self.crypt.voice.encrypted() && self.crypt.keystream().is_none() && self.keys.is_some();

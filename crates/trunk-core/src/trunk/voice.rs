@@ -40,7 +40,7 @@ use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
 use trunk_recorder_plugin::VoiceMode;
 use crate::p25::alias::AliasLc;
-use crate::p25::crypt::{KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
+use crate::p25::crypt::{next_mi, CipherTell, KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
 use crate::p25::voice::EncryptionSync;
 use crate::p25::diversity::{best_frame, Bank, BankConfig, Group};
 use crate::p25::phase2::{self, Packet};
@@ -173,6 +173,8 @@ pub enum TrackerOut {
     /// The transmission's encryption sync named its cipher (once a
     /// transmission, and again if it changes).
     Cipher(CipherId),
+    /// The transmission's encryption sync says its voice is clear (once a transmission; P25).
+    Clear,
     /// The transmission's voice is being decrypted: once a transmission,
     /// when its key has decrypted enough of it to voice to be sure
     /// ([`crate::p25::crypt::KeyCheck`]; Phase 2: at its first frame, as
@@ -238,6 +240,7 @@ impl TrackerOut {
             TrackerOut::Audio(..) => Evidence::Frame,
             TrackerOut::Info { .. }
             | TrackerOut::Cipher(_)
+            | TrackerOut::Clear
             | TrackerOut::Decrypted
             | TrackerOut::WrongKey(_)
             | TrackerOut::Alias(_)
@@ -319,6 +322,10 @@ pub(super) struct Crypt {
     pub(super) es_next: Option<EncryptionSync>,
     /// Each sync heard checked against the MI LFSR's prediction.
     pub(super) chain: SyncCheck,
+    /// The last sync, when it wasn't plausible but named a cipher.
+    odd: Option<EncryptionSync>,
+    /// Whether the voice itself says it's encrypted, while nothing else has.
+    tell: CipherTell,
     /// The cipher last told for this transmission.
     cipher: Option<CipherId>,
     /// The keystream of the superframe `es` is for, when the system has the key.
@@ -335,7 +342,7 @@ pub(super) struct Crypt {
 
 impl Crypt {
     pub(super) fn new(phase: Phase) -> Crypt {
-        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
+        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
     }
 
     /// A new transmission: nothing known of its encryption.
@@ -363,17 +370,51 @@ impl Crypt {
         self.ks.as_ref().filter(|_| !self.wrong_key)
     }
 
-    /// What a sync says the voice is; told when it becomes encrypted (`active`: a transmission is going).
+    /// What a sync says the voice is; told when it becomes encrypted, or is found clear (`active`: a transmission is going).
     pub(super) fn set_voice(&mut self, v: Encryption, active: bool) -> Option<TrackerOut> {
-        let was = self.voice.encrypted();
-        self.voice = v;
-        (active && v.encrypted() && !was).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
+        let was = std::mem::replace(&mut self.voice, v);
+        if active && v == Encryption::Clear && was != v {
+            return Some(TrackerOut::Clear);
+        }
+        (active && v.encrypted() && !was.encrypted()).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
     }
 
     /// A message says the voice is encrypted (its protected bit): until a sync says.
     pub(super) fn hint(&mut self, active: bool) -> Option<TrackerOut> {
         let v = self.voice.hinted();
         self.set_voice(v, active)
+    }
+
+    /// A sync as it decoded: itself when plausible. Some radios' never are
+    /// as the standard has them (#547): one alone may be a miscorrection, but
+    /// where nothing better has said, two in a row naming one cipher say the
+    /// voice is under it. If the second runs on from the first (the MI LFSR),
+    /// only the ninth octet is the radio's own, and it's a sync like any other.
+    pub(super) fn heard(&mut self, es: Option<EncryptionSync>, active: bool, mut told: impl FnMut(TrackerOut)) -> Option<EncryptionSync> {
+        let es = es?;
+        if es.plausible() {
+            self.odd = None;
+            return Some(es);
+        }
+        let before = std::mem::replace(&mut self.odd, Some(es).filter(EncryptionSync::names_cipher));
+        self.odd?;
+        let before = before.filter(|b| (b.algid, b.keyid) == (es.algid, es.keyid))?;
+        let mut mi = es.mi;
+        mi[8] = 0;
+        if mi != [0; 9] && next_mi(&before.mi) == mi {
+            return Some(EncryptionSync { mi, ..es });
+        }
+        if matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
+            self.set_voice(Encryption::Encrypted(es.algid), active).into_iter().for_each(&mut told);
+            self.report_cipher(&es, active).into_iter().for_each(&mut told);
+        }
+        None
+    }
+
+    /// An error-free full-rate frame as the air had it, and whether it could be voice:
+    /// where nothing has said what the voice is, enough that couldn't say it's encrypted.
+    pub(super) fn tell(&mut self, voice: bool, active: bool) -> Option<TrackerOut> {
+        (self.voice == Encryption::Unknown && self.tell.frame(voice)).then(|| self.hint(active)).flatten()
     }
 
     /// `es`'s cipher: told once a transmission.
