@@ -5,6 +5,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
+  source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
+  **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.
 ### Added
 
 - **A call says when it's private**: `unit_to_unit` in its JSON, and in the live calls plugins and interfaces are told of, when its

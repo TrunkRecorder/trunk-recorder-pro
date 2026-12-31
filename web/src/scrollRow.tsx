@@ -85,3 +85,15 @@ export function TableWrap(props: { className?: string; outerClassName?: string; 
     </div>
   );
 }
+
+/** A live list's table, in a box of one height however many rows it has: rows coming and going don't move
+ * the page under it. `empty`: what it says instead of the table. `note`: under the table, inside the same
+ * height. `tall`: for a list that's read by itself (a busy system's calls). */
+export function LiveTable({ children, empty, note, tall }: { children: ReactNode; empty?: string; note?: ReactNode; tall?: boolean }) {
+  return (
+    <div className={tall ? "live-table tall" : "live-table"}>
+      <TableWrap>{empty ? <p className="empty">{empty}</p> : children}</TableWrap>
+      {note}
+    </div>
+  );
+}

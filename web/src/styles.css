@@ -176,6 +176,11 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .scroll-fades::after { right: 0; background: linear-gradient(to left, var(--row-bg, var(--panel)), transparent); }
 .scroll-fades.more-left::before, .scroll-fades.more-right::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .scroll-fades::before, .scroll-fades::after { transition: none; } }
+.live-table { display: flex; flex-direction: column; height: clamp(9rem, 32svh, 17rem); }
+.live-table.tall { height: clamp(14rem, 45svh, 40rem); }
+.live-table > p { margin: 4px 0 0; }
+.live-table > .scroll-fades { flex: 1; min-height: 0; }
+.live-table .table-wrap { height: 100%; overflow-y: auto; }
 .table-wrap.channels-wrap { max-height: 420px; overflow-y: auto; }
 table.channels input:not([type="checkbox"]), table.channels select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; min-width: 0; width: 100%; }
 table.channels input.narrow { width: 7em; }
@@ -229,7 +234,9 @@ table.site-checks tr.q-poor td:first-child { box-shadow: inset 3px 0 0 var(--bad
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 4px; }
 .dot-recording { background: var(--rec); }
 .dot-enc { background: var(--warn); }
-.now-playing { font-family: var(--mono); color: var(--ok); margin: -4px 0 8px; }
+/* Leave room for the filtered count so a new call can't wrap the controls. */
+.active-title { min-width: min(100%, 12em); }
+.now-playing { height: 1.5em; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); color: var(--ok); margin: -4px 0 8px; }
 .player { width: 100%; margin-top: 10px; }
 
 .log .card-head .row { gap: 14px; }
@@ -1147,6 +1154,10 @@ select.clip-options { max-width: 100%; }
 .mini-stats b { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .mini-stats span { font-size: 11px; color: var(--muted); }
 .tg-chips .chip { cursor: pointer; background: transparent; font: inherit; font-size: 12px; }
+/* Talkgroups on the air (OnAirChips): one line whatever's on it, those that don't fit left out whole. (The 2px: room for a focus ring.) */
+.tg-chips.on-air { height: 26px; padding: 2px; margin: -2px; align-content: flex-start; row-gap: 8px; overflow: hidden; }
+.tg-chips.on-air > * { box-sizing: border-box; height: 22px; line-height: 20px; }
+.tg-chips.on-air .chip { display: inline-block; max-width: 100%; padding-block: 0; overflow: hidden; text-overflow: ellipsis; }
 .tg-chips .chip:hover { border-color: var(--accent); color: var(--text); }
 .freq-strip { display: flex; flex-direction: column; gap: 3px; }
 .kv { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); }

@@ -65,7 +65,7 @@ Below that is a card for each system. Click its name to go to its Decode page.
 - **calls/min**, **on the air** now, **voice lost** (the share of voice frames that couldn't be
   decoded over the last 10 minutes; under 2% is clean), and **new TGs** (first heard in the last
   24 hours).
-- Chips for the talkgroups on the air; click one for its page.
+- Chips for the talkgroups on the air, as many as fit on one line; click one for its page.
 - A conventional system's card shows **Calls since start**, with the last 24 hours, the number of
   channels and how many are **Open** (a signal on them now).
 - **Voice lost per frequency · 24 h**: one cell per voice channel, darker where more voice was
@@ -174,7 +174,8 @@ Click a source's name for its own page, which adds:
 - **Across the band**: the noise floor across the band (bars) and each channel's power above it
   (stems). 10 dB or more above the floor is clean. A floor that sags at the edges is the radio's
   roll-off; keep channels out of it (see the guard band in [Radios](radios.md)).
-- **Channels on this source**: each channel's system, its **Site** (where the system has several), power, floor, **SNR** (green at 15 dB or more, amber
+- **Channels on this source** scrolls in a fixed space above the graphs. It shows each
+  channel's system, its **Site** (where the system has several), power, floor, **SNR** (green at 15 dB or more, amber
   from 8, red below), **Offset** (how far its carrier is from where it should be, in Hz) and
   **Quality** (see [Decode](#decode)). If every carrier is off by about the same ppm, it says so:
   set the source's ppm or turn on AutoTune.
@@ -210,7 +211,8 @@ Each card also has a **Voice lost per frequency · 24 h** strip.
 Click a system's name for its own page, which adds:
 
 - its identity (NAC, WACN, SysID, site) and calls saved this run;
-- **Channels now**: each open channel's **Site** (where the system has several), SNR, offset and quality;
+- **Channels now** scrolls in a fixed space above the graphs. It shows each open
+  channel's **Site** (where the system has several), SNR, offset and quality;
 - **Over time**: decoded and lost control messages, control channel coverage (P25), voice frames
   lost, SNR with eye opening or phase error, carrier offset;
 - **Frequencies, 24 h** (or 7 days): every voice frequency with calls, the **Site** its calls were on
@@ -291,8 +293,8 @@ calls weren't counted by site.
 ### Active calls
 
 Near the top of a system's page: every call of that system on the air now, newest first. Each call
-keeps its place while it's on the air, and the box grows with the calls but doesn't shrink while you
-look, so a busy system doesn't move the page under it; past its height it scrolls. The title counts
+keeps its place while it's on the air. The list scrolls in a fixed space, even when it empties.
+With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
 ignored…). It replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
@@ -319,9 +321,9 @@ The reasons a call isn't recorded:
 
 ### Lost calls
 
-Under **Active calls**, when there are some: the system's calls lost in the last 30 minutes of this
-run, newest first, each with its talkgroup, **Why** (a call that was never recorded: **No
-recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
+Under the system's graphs, when there are some: a scrolling list of up to 20 of the system's calls
+lost in the last 30 minutes of this run, newest first, each with its talkgroup, **Why** (a call that
+was never recorded: **No recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
 talkgroup not on the list) aren't lost.

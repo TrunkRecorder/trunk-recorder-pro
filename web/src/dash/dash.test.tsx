@@ -179,10 +179,15 @@ test("RF and Decode: each channel says its site, where its system has several (#
   setView("rf", 0);
   const rf = renderToString(<RfPage />);
   assert.deepEqual(tableUnder(rf, "Channels on this source").map((r) => [r.System, r.Site]), [["dcfd", "dcfd"], ["dcfd", "south"], ["other", "—"]]);
+  assert.match(rf, /Channels on this source.*?class="live-table"/s);
+  transport.onMessage({ type: "rfDetail", source: 0, profile: [-80, -80], channels: [] });
+  assert.match(text(renderToString(<RfPage />)), /Channels on this source No channels right now. Over time/);
   assert.match(rf, /<title>dcfd\/south voice · 851\.25/, "the plot's hover too");
   transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: dcfd, sites: [], patches: [] });
   setView("decode", "dcfd");
   assert.deepEqual(tableUnder(renderToString(<DecodePage />), "Channels now").map((r) => r.Site), ["dcfd", "south"]);
+  transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: [], sites: [], patches: [] });
+  assert.match(renderToString(<DecodePage />), /Channels now.*?class="live-table".*?No channels right now.*?Over time/s);
   // A system of one site: no such column.
   transport.onMessage({ type: "decodeDetail", system: "other", channels: [heard("other", "other", 852_100_000)], sites: [], patches: [] });
   setView("decode", "other");
@@ -381,6 +386,42 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Control channel log Unit activity ▶ Play ▶ Play shows each control message/);
 });
 
+test("Radio: Active calls keeps its space with no calls; Lost calls is under the graphs, when there are some", () => {
+  twoSites();
+  transport.onMessage({ type: "history", entries: [], dropped: [] });
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  assert.match(html, /Active calls.*?class="live-table tall".*?No calls right now/s);
+  assert.doesNotMatch(html, /Lost calls/);
+  transport.onMessage({ type: "callDropped", callNum: 1, system: "dcfd", talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, startTime: Date.now() / 1000 - 90, lengthS: 12, stage: "notRecorded", why: "noRecorder" } as DroppedCall & { type: "callDropped" });
+  assert.match(renderToString(<RadioPage />), /Active calls.*?Call outcomes.*?Lost calls.*?class="live-table"/s);
+});
+
+test("Overview and Radio: a system's talkgroups on the air have a line, there with none on it too", () => {
+  const line = /class="row tg-chips on-air"/g;
+  for (const [calls, says] of [[[], /Nothing on the air/], [[{ id: 7, system: 0, systemName: "dcfd", site: "dcfd", talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, slot: null, state: "recording", reason: null, sources: [], startS: 1 }], /title="TG 100".*?Fire/s]] as [Partial<CallView>[], RegExp][]) {
+    twoSites(calls);
+    for (const [view, page] of [["overview", <Overview />], ["radio", <RadioPage />]] as const) {
+      setView(view);
+      const html = renderToString(page);
+      assert.equal(html.match(line)?.length, 2, `${view}: each system's card`);
+      assert.match(html, says);
+    }
+  }
+});
+
+test("Decode: Channels now says it's measuring until the recorder answers, and not recording once stopped", () => {
+  twoSites();
+  transport.onMessage({ type: "state", phase: "starting", error: null, ended: false, restartNeeded: false });
+  twoSites();
+  setView("decode", "dcfd");
+  assert.match(text(renderToString(<DecodePage />)), /Channels now Measuring…/);
+  transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: [heard("dcfd", "dcfd", 851_250_000)], sites: [], patches: [] });
+  assert.equal(tableUnder(renderToString(<DecodePage />), "Channels now").length, 1);
+  transport.onMessage({ type: "state", phase: "idle", error: null, ended: false, restartNeeded: false });
+  assert.match(text(renderToString(<DecodePage />)), /Channels now Not recording\./, "not the last run's channels");
+});
+
 test("Radio: active calls keep their places, newest first, whether recording or not; the count says how many", () => {
   const call = (id: number, startS: number, state: "recording" | "monitoring"): Partial<CallView> => ({ id, system: 0, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 100 + id, alphaTag: `TG${id}`, freqHz: 851_600_000, slot: null, state, reason: state === "recording" ? null : "encrypted", sources: [], startS });
   twoSites([call(1, 10, "recording"), call(2, 30, "monitoring"), call(3, 20, "recording")]);
@@ -388,7 +429,7 @@ test("Radio: active calls keep their places, newest first, whether recording or 
   const html = renderToString(<RadioPage />);
   assert.match(text(html), /Active calls 3 Recording only/);
   assert.match(text(html), /TG2 .* TG3 .* TG1/, "by start, not by state: a call changing state doesn't jump");
-  assert.match(html, /class="scroll-fades"><div class="table-wrap tall"><table class="calls"><thead><tr><th>Talkgroup/, "a box that scrolls past its cap, fading at an end with more past it");
+  assert.match(html, /class="live-table tall"><div class="scroll-fades"><div class="table-wrap"><table class="calls"><thead><tr><th>Talkgroup/, "active calls scroll inside the reserved space");
 });
 
 test("Radio: Listen live asks for the system by its id, and another system's page says whose is playing by name", (t) => {
@@ -401,6 +442,8 @@ test("Radio: Listen live asks for the system by its id, and another system's pag
   t.mock.method(transport, "send", (m: ToRecorder) => void sent.push(m));
   setListen(true, 2, null);
   assert.deepEqual(sent, [{ type: "listen", on: true, filters: [{ system: 2, talkgroup: null }] }]);
+  setView("radio", "other");
+  assert.match(text(renderToString(<RadioPage />)), /Waiting for a call…/);
   // (A chunk carries its system's number this run: 1 is the system with id 2.)
   for (const system of [0, 1]) transport.onAudio({ callId: 70 + system, system, talkgroup: 555, samples: new Float32Array(160) });
   assert.deepEqual(played, [71], "only its calls");
