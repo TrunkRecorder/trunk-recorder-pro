@@ -90,11 +90,24 @@ fn setup() -> Vec<u8> {
 }
 
 pub fn setup_of(id: u32, group: u32, slot: u32) -> Vec<u8> {
+    setup_under(id, group, slot, None, true)
+}
+
+/// D-SETUP of call `id` to `to` (a group, or a radio) with a channel on slot `slot`, naming usage marker `marker`.
+fn setup_under(id: u32, to: u32, slot: u32, marker: Option<u32>, group: bool) -> Vec<u8> {
     let mut v = Vec::new();
-    for (x, n) in [(0, 2), (1, 1), (0, 1), (0, 2), (0, 1), (15, 6), (1, 3), (group, 24), (0, 2), (1, 1), (0, 2), (1 << (4 - slot), 4), (3, 2), (0, 2), (2342, 12), (0, 1), (1, 2)] {
+    // (16 octets with the marker, else 15; the address is an SSI, with it or alone.)
+    for (x, n) in [(0, 2), (1, 1), (0, 1), (0, 2), (0, 1), (15 + marker.is_some() as u32, 6), (if marker.is_some() { 6 } else { 1 }, 3), (to, 24)] {
         push(&mut v, x, n);
     }
-    for (x, n) in [(2, 4), (2, 3), (7, 5), (id, 14), (5, 4), (0, 2), (4, 8), (3, 2), (0, 1), (3, 4), (0, 1)] {
+    if let Some(m) = marker {
+        push(&mut v, m, 6);
+    }
+    for (x, n) in [(0, 2), (1, 1), (0, 2), (1 << (4 - slot), 4), (3, 2), (0, 2), (2342, 12), (0, 1), (1, 2)] {
+        push(&mut v, x, n);
+    }
+    // (Basic service: speech, clear, point to multipoint or point to point.)
+    for (x, n) in [(2, 4), (2, 3), (7, 5), (id, 14), (5, 4), (0, 2), ((group as u32) << 2, 8), (3, 2), (0, 1), (3, 4), (0, 1)] {
         push(&mut v, x, n);
     }
     v.push(1);
@@ -475,6 +488,121 @@ mod tests {
         let (first, second) = (of(1), of(2));
         assert!(first.len() == 1 && first[0].0 == Some(CallEnd::Terminator) && first[0].1 < 4.5, "{done:?}");
         assert!(second.len() == 1 && second[0].0 != Some(CallEnd::Terminator) && second[0].1 > 5.5, "{done:?}");
+    }
+
+    /// What a cell's slots carry, slot by slot of the air: what its control slot says (None: nothing), and
+    /// what slot 2 carries (a talk of [`two_calls`], under a usage marker; None: signalling).
+    type Script<'a> = &'a dyn Fn(u64) -> (Option<Vec<u8>>, Option<(usize, u16)>);
+
+    /// The calls saved of `n` slots of `script`: talkgroup (or radio), between two radios, why it ended,
+    /// and how many of its frames are the first talk's and the second's.
+    fn two_calls(n: u64, script: Script, set: fn(&mut crate::trunk::SystemConfig)) -> Vec<(u32, bool, Option<crate::trunk::CallEnd>, usize, usize)> {
+        use crate::trunk::{Engine, EngineConfig, Event as Ev, Protocol, SiteConfig, SourceConfig, SystemConfig};
+        let seed = fec::seed(CELL.mcc, CELL.mnc, CELL.colour);
+        let info = sysinfo_bits(&INFO);
+        let mut x = 23u64;
+        let mut random = || -> Frame { std::array::from_fn(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20 & 1) as u8 }) };
+        let talk: [[Frame; 2]; 2] = std::array::from_fn(|_| [random(), random()]);
+        let null = { let mut v = Vec::new(); for (x, n) in [(0, 2), (1, 1), (0, 4), (2, 6), (0, 3)] { push(&mut v, x, n); } v.push(1); v.resize(124, 0); v };
+        let d: Vec<u8> = (0..n)
+            .flat_map(|k| {
+                let time = Time { slot: 1, frame: 18, multiframe: 60 }.after(k);
+                let control = 9u16 << 6 | 9;
+                let (said, talking) = script(k);
+                match (time.slot, time.frame, talking) {
+                    (1, 18, _) => burst(&Slot::Sync(Sync { time, ..CELL }, &info), control, seed),
+                    (2, f, Some((who, marker))) if f != 18 => burst(&Slot::Speech(&talk[who]), 3 << 12 | marker << 6 | 9, seed),
+                    (1, ..) => burst(&Slot::Halves(said.as_ref().unwrap_or(&null), &null), control, seed),
+                    _ => burst(&Slot::Halves(&null, &null), control, seed),
+                }
+            })
+            .collect();
+        let rate = 72_000.0;
+        let iq = modulate(&d, rate, 0.0, 0.1);
+        let mut sys = SystemConfig::trunked("metro", vec![SiteConfig { control_channels: vec![858_562_500.0], protocol: Protocol::Tetra, ..Default::default() }]);
+        sys.keep_frames = true;
+        set(&mut sys);
+        let e = Engine::new(EngineConfig {
+            sources: vec![SourceConfig { center_hz: 858_562_500.0, rate_hz: rate, guard_hz: 10_000.0, ..Default::default() }],
+            systems: vec![sys],
+            codecs: made_up(),
+            ..Default::default()
+        })
+        .unwrap();
+        for c in iq.chunks(1024) {
+            e.push_iq(0, c);
+        }
+        e.finish();
+        e.drain_events()
+            .into_iter()
+            .filter_map(|x| match x { Ev::Concluded(k) => Some(k), _ => None })
+            .map(|k| {
+                let frames = k.frames.as_ref().expect("frames kept");
+                let of = |t: &[Frame; 2]| frames.iter().filter(|f| t.iter().any(|w| w[..] == f.frame.bits[..])).count();
+                (k.call.talkgroup, k.call.unit_to_unit, k.record.end_reason, of(&talk[0]), of(&talk[1]))
+            })
+            .collect()
+    }
+
+    /// Issue 540: a group's call on slot 2 whose release isn't heard, then a private call on the slot, under
+    /// another usage marker. None of the private call is saved as the group's: however it was set up
+    /// (its D-SETUP heard, or nothing), and whether or not private calls are recorded.
+    #[test]
+    fn a_slot_given_to_another_call_ends_the_one_it_had() {
+        use crate::trunk::CallEnd::Reassigned;
+        // The group talks to slot 400, and 40 slots (0.6 s) later the private call does.
+        let heard: Script = &|k| match k {
+            0..400 => (Some(setup_under(301, 2001, 2, Some(17), true)), Some((0, 17))),
+            400..440 => (None, None),
+            _ => (Some(setup_under(302, 5003, 2, Some(18), false)), Some((1, 18))),
+        };
+        let unheard: Script = &|k| if k < 440 { heard(k) } else { (None, Some((1, 18))) };
+        // (The slot straight from one call to the other, nothing between.)
+        let at_once: Script = &|k| if k < 400 { heard(k) } else { (None, Some((1, 18))) };
+        for (what, script, uu) in [("set up, recorded", heard, true), ("set up, not recorded", heard, false), ("not heard set up", unheard, true), ("not heard set up, nothing between", at_once, true)] {
+            let calls = two_calls(800, script, if uu { |_| {} } else { |s| s.calls.record_unit_to_unit = false });
+            let (group, private): (Vec<_>, Vec<_>) = calls.iter().partition(|c| !c.1);
+            assert!(matches!(group[..], [&(2001, _, Some(Reassigned), own, 0)] if own > 150), "{what}: {calls:?}");
+            assert_eq!(private.len(), (what == "set up, recorded") as usize, "{what}: {calls:?}");
+            assert!(private.iter().all(|c| c.0 == 5003 && c.3 == 0 && c.4 > 130), "{what}: {calls:?}");
+        }
+    }
+
+    /// The other way round, a group's call after a private one, and set up late: each has its own voice and no other's.
+    #[test]
+    fn a_slots_next_call_has_none_of_the_last() {
+        // The group's D-SETUP comes 20 slots after it began to talk.
+        let calls = two_calls(800, &|k| match k {
+            0..400 => (Some(setup_under(302, 5003, 2, Some(18), false)), Some((0, 18))),
+            400..420 => (None, Some((1, 17))),
+            _ => (Some(setup_under(301, 2001, 2, Some(17), true)), Some((1, 17))),
+        }, |_| {});
+        assert!(matches!(calls[..], [(5003, true, _, a, 0), (2001, false, _, 0, b)] if a > 150 && b > 150), "{calls:?}");
+    }
+
+    /// Its usage marker gone between transmissions and back is the same call still; so is a call whose
+    /// marker its site changes, and one whose D-SETUP names none, whatever its voice is under.
+    #[test]
+    fn a_call_keeps_its_voice_under_its_own_marker() {
+        let pauses: Script = &|k| (Some(setup_under(301, 2001, 2, Some(17), true)), (k / 100 % 2 == 0).then_some((k as usize / 200 % 2, 17)));
+        let changed: Script = &|k| (Some(setup_under(301, 2001, 2, Some(if k < 390 { 17 } else { 21 }), true)), Some(if k < 400 { (0, 17) } else { (1, 21) }));
+        let unnamed: Script = &|k| (Some(setup_of(301, 2001, 2)), Some(if k < 400 { (0, 17) } else { (1, 21) }));
+        for (what, script, least) in [("pauses", pauses, 50), ("changed", changed, 150), ("unnamed", unnamed, 150)] {
+            let calls = two_calls(800, script, |_| {});
+            assert!(matches!(calls[..], [(2001, false, _, a, b)] if a > least && b > least), "{what}: {calls:?}");
+        }
+    }
+
+    /// Conversation mode off: each transmission a call of its own, and still none of another call's voice.
+    #[test]
+    fn transmissions_apart_have_no_other_calls_voice() {
+        let calls = two_calls(1000, &|k| match k {
+            0..200 | 300..500 => (Some(setup_under(301, 2001, 2, Some(17), true)), Some((0, 17))),
+            200..300 => (Some(setup_under(301, 2001, 2, Some(17), true)), None),
+            500..600 => (None, None),
+            _ => (None, Some((1, 18))),
+        }, |s| s.calls.conversation = false);
+        assert!(calls.len() == 2 && calls.iter().all(|c| c.0 == 2001 && c.3 > 50 && c.4 == 0), "{calls:?}");
     }
 
     /// A call on a carrier no source covers says so, as any system's does.

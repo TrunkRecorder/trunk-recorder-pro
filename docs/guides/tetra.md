@@ -64,6 +64,13 @@ every 30 seconds, while recording too: calls are recorded from when they're foun
 The dashboard and the log number slots 1 to 4, as TETRA does. The call JSON's `tdma_slot`, and the
 number in a recording's file name, count from 0, as they do for every system.
 
+## Whose voice a slot carries
+
+A site gives each call a number, its usage marker, with its channel, and the slot says that number all the while the call's
+voice is on it. A call is recorded only from voice under its own. When the slot goes over to another number, the site has given it
+to another call, and the first call ends there (`end_reason` `reassigned`), even if neither its end nor the other call's start was
+heard. A call set up without a number takes whatever its slot carries until it ends.
+
 ## Diagnostic tools
 
 ```bash

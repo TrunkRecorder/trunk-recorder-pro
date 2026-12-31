@@ -273,6 +273,9 @@ pub struct Call {
     pub freq_hz: u64,
     /// What its voice is on.
     pub voice: Voice,
+    /// TETRA: the usage marker the site gave it, which its slot says with its voice: voice under another
+    /// is another call's, whether or not that one's grant was heard (None: its grant named none).
+    pub marker: Option<u8>,
     /// `talkgroup` is a radio, not a group: a private call to it, or its telephone call. (Not a
     /// conventional one whose row files it under a talkgroup.)
     pub unit_to_unit: bool,
@@ -341,6 +344,7 @@ impl Call {
             talkgroup_ota: None,
             freq_hz,
             voice,
+            marker: None,
             unit_to_unit: false,
             recording: false,
             followed: false,
@@ -383,6 +387,7 @@ impl Call {
             talkgroup_ota,
             freq_hz,
             voice,
+            marker,
             unit_to_unit,
             recording: _,
             followed: _,
@@ -418,6 +423,7 @@ impl Call {
             talkgroup_ota,
             freq_hz,
             voice,
+            marker,
             unit_to_unit,
             recording: false,
             followed: false,
@@ -816,6 +822,8 @@ impl CallManager {
                 // Individual calls: unit-to-unit, and a radio's telephone call.
                 MessageType::UuVGrant | MessageType::PhoneGrant if self.cfg.record_unit_to_unit => self.grant(m, now_s, true, policy, host, ev),
                 MessageType::UuVUpdate | MessageType::PhoneUpdate if self.cfg.record_unit_to_unit => self.update(m, now_s, ev),
+                // Not recorded: its channel is no longer that of a call still holding it, all the same.
+                MessageType::UuVGrant | MessageType::PhoneGrant if m.freq_hz != 0 => self.reassigned(m.freq_hz, m.voice, m.talkgroup, host, ev),
                 MessageType::PatchAdd => {
                     if let Some(p) = m.patch {
                         if self.patches.add(&p, m.time_s) {
@@ -1122,6 +1130,7 @@ impl CallManager {
     fn refresh(c: &mut Call, m: &Message, now_s: f64, patches: &Patches) -> bool {
         c.last_update_s = m.time_s;
         c.heard_s = now_s;
+        c.marker = m.marker.or(c.marker);
         let mut changed = c.note_patch(patches.members_of(c.talkgroup));
         changed |= c.latch(Flags::of(m));
         if m.source > 0 {
@@ -1217,6 +1226,7 @@ impl CallManager {
             sources: if m.source > 0 { vec![CallSource { src: m.source as u32, time_s: m.time_s, audio_pos: None, flags: Flags::of(m), position: None, signal: None }] } else { vec![] },
             patched_talkgroups: self.patches.members_of(m.talkgroup),
             ran: m.ran,
+            marker: m.marker,
             ..Call::begin(self.ids.next(), self.system, Some(self.site), m.talkgroup, tg, m.freq_hz, voice, m.time_s, now_s)
         };
         Self::granted(&mut c, m);
@@ -1256,6 +1266,14 @@ impl CallManager {
         let Some(c) = self.calls.iter().find(|c| c.id == id && !c.unit_to_unit) else { return };
         let (freq_hz, voice) = (c.freq_hz, c.voice);
         self.reassigned(freq_hz, voice, group, host, ev);
+    }
+
+    /// Call `id`'s slot carries voice under another usage marker than its own (TETRA) now: the site
+    /// gave the slot to another call, by a grant not heard or not recorded. It ends there.
+    pub fn slot_given_away(&mut self, id: CallId, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+        if let Some(i) = self.calls.iter().position(|c| c.id == id) {
+            Self::close(self.calls.remove(i), CallEnd::Reassigned, host, ev);
+        }
     }
 
     /// Record, follow or skip a call: Trunk Recorder's start_recorder()
@@ -1794,6 +1812,22 @@ mod tests {
         m.handle(&[uu(MessageType::Release, 2.0, 2002, 1001)], &mut Host, &mut ev);
         assert!(m.calls.is_empty());
         assert!(matches!(ev.last(), Some(CallEvent::End(c)) if c.talkgroup == 2002 && c.end == Some(CallEnd::Released)));
+    }
+
+    /// Unit-to-unit calls not recorded: one given a channel still held by a group's call is no call, but
+    /// ends the group's there (#540). On another channel, or as an update that may come late, it ends none.
+    #[test]
+    fn a_unit_to_unit_call_not_recorded_takes_its_channel_all_the_same() {
+        let mut m = Sys::new(CallConfig { record_unit_to_unit: false, ..Default::default() }, Talkgroups::default());
+        let mut ev = Vec::new();
+        let uu = |kind, t| Message { source: 1001, ..msg(kind, t, 2002) };
+        m.handle(&[msg(MessageType::Grant, 0.0, 3003)], &mut Host, &mut ev);
+        ev.clear();
+        m.handle(&[Message { freq_hz: 771_006_250, ..uu(MessageType::UuVGrant, 1.0) }, Message { freq_hz: 0, ..uu(MessageType::UuVGrant, 1.0) }, uu(MessageType::UuVUpdate, 1.0)], &mut Host, &mut ev);
+        assert!(ev.is_empty() && m.calls.len() == 1, "{ev:?}");
+        m.handle(&[uu(MessageType::UuVGrant, 2.0)], &mut Host, &mut ev);
+        assert!(matches!(&ev[..], [CallEvent::End(a)] if a.talkgroup == 3003 && a.end == Some(CallEnd::Reassigned)), "{ev:?}");
+        assert!(m.calls.is_empty());
     }
 
     /// A site that sends a call's grant again as an update every 5.3 s (DMR's

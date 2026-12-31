@@ -952,6 +952,7 @@ carrier within 4 s. NXDN emits Grant/Update/UuV* from `VCallAssgn` and from hear
 | `Update` | `grant(m)` (because `new_call_from_update` is always true in the app) |
 | `UuVGrant`, `PhoneGrant` | `grant(m, unit-to-unit)` if `recordUnitToUnit` |
 | `UuVUpdate`, `PhoneUpdate` | `update(m)` if `recordUnitToUnit` |
+| `UuVGrant`, `PhoneGrant` otherwise | ends a call still holding the channel for another conversation (`reassigned`) |
 | `PatchAdd` | add to `Patches`; calls fold in patch members; a call skipped as unknown talkgroup is re-admitted |
 | `PatchDelete` | remove from `Patches` |
 | everything else | ignored by the call manager; `Session` turns registrations, affiliations, etc. into plugin `unit` events |
@@ -1115,6 +1116,8 @@ Decoder outputs (`VoiceOut { slot, out: TrackerOut }`) are routed to the call on
 tape's replay routes through the same) and queued in `radio.pending`, then applied after the block (`apply_pending`), at the site's
 control channel clock, so a voice channel never borrows a `Trunk` mutably. Each output finds its
 site, recording and call once, then:
+- `Marker` (TETRA) → the usage marker the slot's audio is under from here on. Audio under another than its call's
+  (`Call::marker`, from the grant) isn't taken; once the call has had its own, that ends it (`CallManager::slot_given_away`);
 - `Audio` / `AnalogAudio` → appended to the `Recording`, `last_audio_s` moved, live
   `Event::Audio` if this site leads the talkgroup's live audio (`MultiSite::audio_lead`);
 - `Info` → the source unit and its flags (merged into the source talking when it names none), the

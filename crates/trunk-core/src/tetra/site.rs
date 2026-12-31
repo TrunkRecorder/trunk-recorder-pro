@@ -393,10 +393,10 @@ impl Site {
                 if let Some(a) = self.calls.get_mut(&id).filter(|a| a.talkgroup == ssi || a.group && to_one) {
                     let moved = (a.freq_hz, a.slot) != (freq_hz, slot);
                     (a.freq_hz, a.slot) = (freq_hz, slot);
-                    a.marker = sdu.to.usage_marker.or(a.marker);
+                    let marked = a.marked(sdu.to.usage_marker);
                     // Late entry, or what's new of it, told as its update (said again at once, once).
                     let told_s = a.told_s;
-                    if a.heard(c, t) || moved || t - told_s >= REPEAT_S {
+                    if a.heard(c, t) || moved || marked || t - told_s >= REPEAT_S {
                         out.push(a.message(MessageType::voice(a.group, !moved), t));
                     }
                     Self::heard_of(&mut self.heard, a, t);
@@ -434,7 +434,8 @@ impl Site {
                     a.heard(c, t);
                 }
                 if let Some(a) = self.calls.get_mut(&id) {
-                    if a.heard(c, t) {
+                    let marked = a.marked(sdu.to.usage_marker);
+                    if a.heard(c, t) || marked {
                         out.push(a.message(MessageType::voice(a.group, true), t));
                     }
                     Self::heard_of(&mut self.heard, a, t);
@@ -453,6 +454,12 @@ impl Active {
         self.encrypted |= c.encrypted == Some(true) || c.service.is_some_and(|s| s.encrypted);
         self.priority = c.priority.unwrap_or(self.priority);
         was != (self.talker, self.encrypted, self.priority)
+    }
+
+    /// A PDU of the call named usage marker `marker` (None: none). Whether it's another than it had.
+    fn marked(&mut self, marker: Option<u8>) -> bool {
+        let marker = marker.or(self.marker);
+        std::mem::replace(&mut self.marker, marker) != marker
     }
 
     fn message(&mut self, kind: MessageType, t: f64) -> Message {
@@ -478,6 +485,7 @@ impl Active {
             emergency,
             priority: self.priority,
             voice: Voice::Tetra { slot: self.slot - 1 },
+            marker: self.marker,
             meta: format!("{what} {of}{} {}{by} slot {}{flags}", self.talkgroup, freq(self.freq_hz), self.slot),
             ..Default::default()
         }

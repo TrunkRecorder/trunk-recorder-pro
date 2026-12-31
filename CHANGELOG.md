@@ -12,6 +12,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
   Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
 
+### Fixed
+
+- **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
+  talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
+  put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the
+  voice under its own.
+- **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
+  ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
+
 ## [0.9.1] — 2026-12-28
 
 **If 0.9.0 didn't start because of a system's own `"vocoder": "fixed"`, this version reads that config again.** It also
