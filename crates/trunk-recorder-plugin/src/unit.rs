@@ -61,7 +61,7 @@ unit_whats! {
         DataGrant = ("data_grant", "Data grant"),
         /// A radio was asked to answer a call from this one (`talkgroup`: the radio called).
         AnswerRequest = ("answer_request", "Answer request"),
-        /// It was granted a private call, or a telephone one (`talkgroup`: the radio called, or the number).
+        /// It was granted a private call, or a telephone one (`talkgroup`: the radio called; its own ID on a telephone call).
         PrivateCall = ("private_call", "Private call"),
         /// It was alerted (`talkgroup`: its address).
         CallAlert = ("call_alert", "Call alert"),

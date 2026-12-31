@@ -427,11 +427,13 @@ pub struct VoiceOut {
 }
 
 /// What the air said about a slot (conventional channels match their rows
-/// by it): the talkgroup, the P25 NAC, DMR colour code or NXDN RAN, and the
+/// by it): the talkgroup (or the radio called), the P25 NAC, DMR colour code or NXDN RAN, and the
 /// span of air the last [`VoiceDecoder::push`] heard voice in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AirInfo {
     pub talkgroup: Option<u32>,
+    /// `talkgroup` is a radio, called unit to unit (DMR, NXDN; P25's link control names no `talkgroup` then).
+    pub unit_to_unit: bool,
     pub nac: Option<u16>,
     pub color_code: Option<u8>,
     pub ran: Option<u8>,
@@ -976,7 +978,7 @@ impl VoiceDecoder for P25Fdma {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.tracker.talkgroup(), nac: self.nac, color_code: None, ran: None, air: self.air }
+        AirInfo { talkgroup: self.tracker.talkgroup(), nac: self.nac, air: self.air, ..Default::default() }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.bank.offset_hz()
@@ -1086,7 +1088,7 @@ impl VoiceDecoder for Dmr {
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
-        AirInfo { talkgroup: self.voice.talkgroup(slot), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
+        AirInfo { talkgroup: self.voice.talkgroup(slot), unit_to_unit: self.voice.private(slot), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()
@@ -1133,7 +1135,7 @@ impl VoiceDecoder for Nxdn {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.voice.talkgroup(), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
+        AirInfo { talkgroup: self.voice.talkgroup(), unit_to_unit: self.voice.private(), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()

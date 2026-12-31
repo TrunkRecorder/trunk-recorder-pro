@@ -633,7 +633,7 @@ learned and left out (`LineWatch`).
    a call is filed under is the row's `talkgroup`, else the talkgroup the air named, else the
    frequency default (kHz, then kHz×10 + k); a row never overwrites it for being one of several.
    The air's talkgroup is kept as `talkgroup_ota`, and a new one within an open call still starts
-   a new call.
+   a new call. A private call (DMR, NXDN) under the air's number is `unit_to_unit`: that number is a radio's.
 7. A conventional call is the engine's `Call` (no site; its `voice` from the channel's mode, a
    DMR call on its slot from the start), and conventional reports through the engine's own
    `Event`s (`ConvOut::Event`), link control applied as for a trunked call
@@ -1625,7 +1625,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `talkgroup` | u32 | |
 | `freq_hz` | u64 | |
 | `voice` | `Voice` | what its voice is on |
-| `unit_to_unit` | bool | |
+| `unit_to_unit` | bool | `talkgroup` is a radio: a private call to it, or its telephone call; not a conventional one its row files under a talkgroup |
 | `recording` | bool | has a recorder |
 | `followed` | bool | has a channel without a recorder (encrypted, followed for its link control) |
 | `reason` | `Option<NotRecorded>` | why not recorded: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder` |

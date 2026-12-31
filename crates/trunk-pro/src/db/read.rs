@@ -211,6 +211,7 @@ mod tests {
             r.tones = vec![ToneEntry { kind: "ctcss".into(), value: "123.0".into(), pos: 0.0, len: 4.0, src: 9001644, origin: "audio".into(), ..Default::default() }];
             r.signals = vec!["Page".into()];
             r.patched_talkgroups = vec![9181];
+            r.unit_to_unit = true;
             (r.site, r.site_id) = ("north".into(), 7);
             r.copies = vec![
                 CallCopy { site_id: 7, site: "north".into(), fate: Some(CopyFate::MostAudio), audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, lost_frames: Some(0), signal: Some(-62.5), snr: Some(21.0), ..Default::default() },

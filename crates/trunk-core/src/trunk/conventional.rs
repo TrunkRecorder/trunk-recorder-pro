@@ -655,8 +655,9 @@ struct Heard {
     positions: Vec<Position>,
     /// Air time of the first voice frame, and the end of the last (digital).
     air: Option<(f64, f64)>,
-    /// The talkgroup the air named.
+    /// The talkgroup the air named, or (`unit_to_unit`) the radio called.
     tg: Option<u32>,
+    unit_to_unit: bool,
     color_code: Option<u8>,
     /// NXDN: the RAN its SACCH carried.
     ran: Option<u8>,
@@ -1407,7 +1408,7 @@ impl Conventional {
         }
         for (slot, h) in heard.iter_mut().enumerate() {
             let a = o.voice.air(slot as u8);
-            (h.air, h.tg, h.nac, h.color_code, h.ran) = (a.air, a.talkgroup, a.nac, a.color_code, a.ran);
+            (h.air, h.tg, h.unit_to_unit, h.nac, h.color_code, h.ran) = (a.air, a.talkgroup, a.unit_to_unit, a.nac, a.color_code, a.ran);
             // A run with nothing but the cipher is dropped (no voice, no
             // link control): keep the cipher for the voice after it.
             let ahead = &mut o.cipher_ahead[slot];
@@ -1597,12 +1598,14 @@ impl Conventional {
         let row = &ch.rows[r];
         let air_tg = h.tg;
         let tg = row.talkgroup.or(air_tg).unwrap_or(row.default_talkgroup);
+        // Its number is a radio's: a private call no row files under a talkgroup.
+        let unit_to_unit = h.unit_to_unit && air_tg.is_some() && row.talkgroup.is_none();
         let dur = h.audio.len() as f64 / fm::AUDIO_RATE;
         // When what's heard began: on the air, or (analog) its audio's length ago.
         // (Analog audio comes out its squelch gate's line late: [`VoiceDecoder::delay_s`].)
         let from_s = h.air.map_or_else(|| (now_s - dur - o.voice.delay_s()).max(o.opened_s - 0.05), |a| a.0);
         if let Some(l) = o.live[slot].as_mut() {
-            // A different talkgroup on the air, or another row's
+            // A different talkgroup on the air (or a radio of its number), or another row's
             // transmission, is a new call (digital traffic that hasn't named
             // its talkgroup yet stays with the call it follows); the first
             // talkgroup named just labels the call it arrived in. One that ran
@@ -1610,7 +1613,7 @@ impl Conventional {
             // transmission, carries on in a new call: the same talkgroup, its
             // talker with it, as a trunked call does.
             let ota = l.call.talkgroup_ota;
-            let new_tg = ota.is_some() && air_tg.is_some_and(|t| Some(t) != ota);
+            let new_tg = ota.is_some() && air_tg.is_some_and(|t| Some(t) != ota || unit_to_unit != l.call.unit_to_unit);
             let new_row = l.row != r && (mode.analog() || air_tg.is_some());
             let carry_on: Option<(Vec<CallSource>, CarriesOn)> = if rules.calls.too_long(&l.call, now_s) {
                 let talking = l.call.talker().map(|s| CallSource { time_s: now_s, ..s.clone() });
@@ -1636,6 +1639,7 @@ impl Conventional {
             } else if air_tg.is_some() && ota.is_none() {
                 let info = Self::names(row, tg, rules.policy.talkgroups);
                 l.call.talkgroup_ota = air_tg;
+                l.call.unit_to_unit = unit_to_unit;
                 if l.call.talkgroup != tg {
                     l.call.talkgroup = tg;
                     l.call.encrypted |= info.as_ref().is_some_and(|t| t.encrypted_mode());
@@ -1652,6 +1656,7 @@ impl Conventional {
             let talkgroup_info = Self::names(row, tg, rules.policy.talkgroups);
             let mut call = Call {
                 talkgroup_ota: air_tg,
+                unit_to_unit,
                 last_update_s: now_s,
                 last_audio_s: now_s,
                 ran: h.ran,

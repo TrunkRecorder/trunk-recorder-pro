@@ -59,6 +59,37 @@ pub struct ConcludeInfo<'a> {
     pub seams: &'a [Seam],
 }
 
+#[cfg(test)]
+impl<'a> ConcludeInfo<'a> {
+    /// A second of a P25 system's call with nothing else known of it.
+    pub(crate) fn plain(errors: &'a FrameErrors) -> ConcludeInfo<'a> {
+        ConcludeInfo {
+            short_name: "s",
+            system_type: SystemKind::P25,
+            system_id: Default::default(),
+            site: "",
+            site_id: Default::default(),
+            epoch_ms_at_zero: 0.0,
+            audio_seconds: 1.0,
+            errors,
+            sound: mbe::Sound::default(),
+            tones: &[],
+            patterns: &[],
+            signals: &[],
+            on: RecordedOn::default(),
+            end_s: 1.0,
+            units: None,
+            unit_tags: None,
+            freq_error_hz: 0,
+            reception: Reception::default(),
+            first_s: None,
+            call_num: None,
+            first_talker: None,
+            seams: &[],
+        }
+    }
+}
+
 /// How strong a call came in: its channel's power while it carried the call,
 /// and the noise floor under the channel, both in dB full scale (a
 /// full-scale carrier is 0 dBFS; the same units on every source).
@@ -310,6 +341,7 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
         call_length_ms: (secs * 1000.0).round() as i64,
         talkgroup: call.talkgroup,
         talkgroup_ota: call.talkgroup_ota,
+        unit_to_unit: call.unit_to_unit,
         talkgroup_tag: t(|t| &t.alpha_tag),
         talkgroup_description: t(|t| &t.description),
         talkgroup_group_tag: t(|t| &t.tag),
@@ -601,30 +633,7 @@ mod tests {
         // 12 s of IMBE frames: 10 s, then 2 s.
         errors.intervals = vec![Interval { frames: 500, errors: 7, ..Default::default() }, Interval { frames: 100, errors: 3, ..Default::default() }];
         let seams = [Seam { left_hz: 771_506_250, at_sample: 8000, at_s: 101.0 }];
-        let info = ConcludeInfo {
-            short_name: "s",
-            system_type: SystemKind::P25,
-            system_id: Default::default(),
-            site: "",
-            site_id: Default::default(),
-            epoch_ms_at_zero: 1_700_000_000_000.0,
-            audio_seconds: 12.0,
-            errors: &errors,
-            sound: mbe::Sound::default(),
-            tones: &[],
-            patterns: &[],
-            signals: &[],
-            on: RecordedOn::default(),
-            end_s: 112.0,
-            units: None,
-            unit_tags: None,
-            freq_error_hz: 0,
-            reception: Reception::default(),
-            first_s: None,
-            call_num: None,
-            first_talker: None,
-            seams: &seams,
-        };
+        let info = ConcludeInfo { epoch_ms_at_zero: 1_700_000_000_000.0, audio_seconds: 12.0, end_s: 112.0, seams: &seams, ..ConcludeInfo::plain(&errors) };
         let f = call_record(&call, &info).0.freq_list;
         let got: Vec<_> = f.iter().map(|e| (e.freq, e.time, e.pos, e.len, e.error_count)).collect();
         assert_eq!(got, [(771_506_250, 1_700_000_100, 0.0, 1.0, 0), (771_831_250, 1_700_000_101, 1.0, 11.0, 10)]);
@@ -645,30 +654,7 @@ mod tests {
         assert!(!CallManager::note_position(&mut call, &Position { unit: 8, lat: 30.0529, lon: -83.17565, source: "HarrisP25_TDMA" }), "the same again");
         assert!(!CallManager::note_position(&mut call, &Position { unit: 9, lat: 1.0, lon: 1.0, source: "HarrisP25_TDMA" }), "not on the call");
         let errors = FrameErrors::default();
-        let info = ConcludeInfo {
-            short_name: "s",
-            system_type: SystemKind::P25,
-            system_id: Default::default(),
-            site: "",
-            site_id: Default::default(),
-            epoch_ms_at_zero: 0.0,
-            audio_seconds: 1.0,
-            errors: &errors,
-            sound: mbe::Sound::default(),
-            tones: &[],
-            patterns: &[],
-            signals: &[],
-            on: RecordedOn { recorder: 0, source: 2 },
-            end_s: 1.0,
-            units: None,
-            unit_tags: None,
-            freq_error_hz: 0,
-            reception: Reception::default(),
-            first_s: None,
-            call_num: None,
-            first_talker: None,
-            seams: &[],
-        };
+        let info = ConcludeInfo { on: RecordedOn { recorder: 0, source: 2 }, ..ConcludeInfo::plain(&errors) };
         let json = call_record(&call, &info).0.to_json();
         assert!(json.contains("\"src\":7,") && json.matches("\"lat\"").count() == 1, "{json}");
         assert!(json.contains("\"source_num\":2,"), "the radio it was heard on: {json}");

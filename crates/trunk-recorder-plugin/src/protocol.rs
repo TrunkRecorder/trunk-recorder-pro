@@ -488,6 +488,9 @@ pub struct CallInfo {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
+    /// As [`CallRecord::unit_to_unit`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     /// The talkgroup's alpha tag, when known.
     pub talkgroup_tag: String,
     pub freq_hz: u64,
@@ -684,6 +687,11 @@ pub struct CallRecord {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
+    /// `talkgroup` is a radio, not a group: a private call to it, or its telephone call (this
+    /// recorder's addition; absent when false). False for a conventional one that its channel row
+    /// files under a talkgroup.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     pub talkgroup_tag: String,
     pub talkgroup_description: String,
     pub talkgroup_group_tag: String,
@@ -797,6 +805,7 @@ impl Default for CallRecord {
             call_length_ms: 0,
             talkgroup: 0,
             talkgroup_ota: None,
+            unit_to_unit: false,
             talkgroup_tag: String::new(),
             talkgroup_description: String::new(),
             talkgroup_group_tag: String::new(),
@@ -2357,6 +2366,10 @@ mod tests {
         assert_eq!(v["patched_talkgroups"], serde_json::json!([101, 65001]));
         let unpatched = serde_json::to_value(CallRecord::default()).unwrap();
         assert!(unpatched.get("patched_talkgroups").is_none());
+        // A private call says so, a group's doesn't.
+        assert!(!c.unit_to_unit && unpatched.get("unit_to_unit").is_none());
+        let private: CallRecord = serde_json::from_str(r#"{"talkgroup":5004,"unit_to_unit":true}"#).unwrap();
+        assert!(private.unit_to_unit && private.to_json().contains("\"unit_to_unit\":true"));
     }
 
     #[test]
