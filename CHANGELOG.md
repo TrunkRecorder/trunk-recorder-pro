@@ -9,8 +9,7 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 - **A call's JSON says when the call is private**: `unit_to_unit`, on a call to one radio rather than a group. Its `talkgroup` is
   the radio called, and nothing told plugins so. On TETRA, whose talkgroups and radio IDs are the same size, a private call was
-  uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out; until
-  then, turning off **Unit-to-unit calls** for the system keeps them from being recorded.
+  uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
 
 ## [0.9.1] — 2026-12-28
 
