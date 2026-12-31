@@ -1408,6 +1408,8 @@ export interface CallView {
   talkgroup: number;
   /** Conventional P25 / DMR / NXDN: the talkgroup the air named (a channel row may file the call under another). */
   talkgroupOta?: number | null;
+  /** `talkgroup` is a radio, not a group: a private call to it, or its telephone call. */
+  unitToUnit?: boolean;
   alphaTag: string;
   freqHz: number;
   /** Its TDMA slot, as its system numbers them: P25 Phase 2 and DMR 0–1, TETRA 1–4. */
@@ -1612,7 +1614,7 @@ export interface CallRecord {
   clean_voice_pct?: number | null;
   /** Every talkgroup patched with this one, its own included (only when patched). */
   patched_talkgroups?: number[];
-  /** A private call, to one radio (or a radio's telephone call): `talkgroup` is the radio called. Absent: a group's, or a call saved before it was told. */
+  /** `talkgroup` is a radio, not a group: a private call to it, or its telephone call. Absent: a group's, or a call saved before it was told. */
   unit_to_unit?: boolean;
   /** The frequencies it was on (one here): `time` Unix s, `pos` / `len` s into the audio. */
   freqList: { freq: number; time: number; pos: number; len: number; error_count: number; spike_count: number }[];

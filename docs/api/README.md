@@ -1324,7 +1324,7 @@ transmission saved, [above](#concepts)), `end_reason` (why it ended: `terminator
 site it was recorded on, `{ id, name }` each, `site` first), `system_type` and
 `voice_mode`, `vocoder`, `clean_voice_pct`, `lost_frames` (voice frames that never arrived; absent: not known), `nac` (hex), `color_code` / `ran`,
 `talkgroup_ota` (a conventional call's talkgroup as the air named it),
-`unit_to_unit` (a private call: `talkgroup` is the radio called),
+`unit_to_unit` (a private or telephone call: `talkgroup` is a radio),
 `decrypted` with `algid` / `key_id`, `clock_off`, and the call's in-band
 `tones`, the `tone_patterns` they make up (each with `text` in words) and the
 system's `signals` it carried. docs/guides/recordings.md lists every field.

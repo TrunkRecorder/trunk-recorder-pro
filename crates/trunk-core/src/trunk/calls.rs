@@ -273,6 +273,8 @@ pub struct Call {
     pub freq_hz: u64,
     /// What its voice is on.
     pub voice: Voice,
+    /// `talkgroup` is a radio, not a group: a private call to it, or its telephone call. (Not a
+    /// conventional one whose row files it under a talkgroup.)
     pub unit_to_unit: bool,
     pub recording: bool,
     /// Followed without a recorder (its voice channel's link control only:
@@ -1555,7 +1557,7 @@ mod tests {
         let mut ev = Vec::new();
         m.handle(&[patch(0.0, 65001, [101, 0, 0]), msg(MessageType::Grant, 0.5, 65001), Message { freq_hz: 851_012_500, ..msg(MessageType::Grant, 0.5, 303) }], &mut Host, &mut ev);
         let errors = Default::default();
-        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::P25, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, sound: Default::default(), tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None, seams: &[] };
+        let info = ConcludeInfo::plain(&errors);
         assert!(call_record(&m.calls[0], &info).0.to_json().contains("\"short_name\":\"s\",\"patched_talkgroups\":[101,65001],\"freqList\""));
         assert!(!call_record(&m.calls[1], &info).0.to_json().contains("patched"));
     }
@@ -1569,7 +1571,7 @@ mod tests {
         let at = |kind, slot, tg| Message { voice: Voice::Tetra { slot }, ..msg(kind, 0.0, tg) };
         m.handle(&[at(MessageType::UuVGrant, 1, 5004), at(MessageType::Grant, 2, 2001)], &mut Host, &mut ev);
         let errors = Default::default();
-        let info = ConcludeInfo { short_name: "s", system_type: trunk_recorder_plugin::SystemKind::Tetra, system_id: Default::default(), site: "", site_id: Default::default(), epoch_ms_at_zero: 0.0, audio_seconds: 1.0, errors: &errors, sound: Default::default(), tones: &[], patterns: &[], signals: &[], on: Default::default(), end_s: 1.0, units: None, unit_tags: None, freq_error_hz: 0, reception: Default::default(), first_s: None, call_num: None, first_talker: None, seams: &[] };
+        let info = ConcludeInfo::plain(&errors);
         let told: Vec<_> = m.calls.iter().map(|c| call_record(c, &info).0).map(|r| (r.talkgroup, r.unit_to_unit)).collect();
         assert_eq!(told, [(5004, true), (2001, false)]);
         assert!(!call_record(&m.calls[1], &info).0.to_json().contains("unit_to_unit"));

@@ -12,11 +12,14 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 
 ### Plugins, interfaces and apps
 
-**A call's record says when the call is private**: `unit_to_unit`, `true` on a call to one radio rather than a group, and on a radio's
-telephone call ([call JSON](../guides/recordings.md)). Its `talkgroup` is then the radio called (or the number), as it always was, and nothing said so.
-It is in the JSON file, `call.concluded` and every call the API answers with; absent on every other call. A plugin that sends calls
-to a service that takes only talkgroups should skip these. Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 24 bits.
-A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra`. Code that builds a `CallRecord` itself needs `unit_to_unit: false`, or `..Default::default()`.
+**A call says when it's private**: `unit_to_unit`, `true` when its `talkgroup` is a radio, not a group: a private call to that radio, or
+its telephone call ([call JSON](../guides/recordings.md)). `talkgroup` is as it always was, and nothing said so. It is in the JSON file,
+`call.concluded`, `call.start`, `call.update` and `call.end`, and every call the API answers with, and absent on every other call. The
+calls of an interface's `status` have it as `unitToUnit`. On conventional DMR and NXDN channels it is told too, but not of a call
+whose channel row files it under a TG Number of its own. A plugin that sends calls to a service that takes only talkgroups should skip these.
+Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 24 bits.
+A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs the next SDK).
+Code that builds a `CallRecord` or `CallInfo` itself needs `unit_to_unit: false`, or `..Default::default()`.
 
 ## Recorder 0.9.0 (SDK 0.28.0)
 

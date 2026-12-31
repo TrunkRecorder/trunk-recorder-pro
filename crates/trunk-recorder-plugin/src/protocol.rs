@@ -488,6 +488,9 @@ pub struct CallInfo {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
+    /// As [`CallRecord::unit_to_unit`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     /// The talkgroup's alpha tag, when known.
     pub talkgroup_tag: String,
     pub freq_hz: u64,
@@ -684,8 +687,9 @@ pub struct CallRecord {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
-    /// A private call, to one radio rather than a group (or a radio's telephone call): `talkgroup` is
-    /// then the radio called, not a talkgroup (this recorder's addition; absent for a group's call).
+    /// `talkgroup` is a radio, not a group: a private call to it, or its telephone call (this
+    /// recorder's addition; absent when false). False for a conventional one that its channel row
+    /// files under a talkgroup.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unit_to_unit: bool,
     pub talkgroup_tag: String,

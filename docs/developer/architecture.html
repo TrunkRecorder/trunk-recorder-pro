@@ -1659,7 +1659,7 @@ const OBJ = [
     ["methods", "kind() · slot() · analog() · tdma() · decryptable() · color_code() · nxdn()", "kind(): the VoiceKind its channel needs"]]],
   ["Call", "core", "trunk-core/src/trunk/calls.rs", "One trunked or conventional call, from grant to end.", [
     ["id", "CallId (u32)", "one sequence for every system"], ["site", "Option<u16>", "engine site index; none for a conventional call"], ["system", "u16", "engine system index: trunked, then conventional, from 0"], ["twin", "bool", "multi-site: a copy of a call another site had first"],
-    ["talkgroup", "u32", ""], ["freq_hz", "u64", ""], ["voice", "Voice", "what its voice is on"], ["unit_to_unit", "bool", ""], ["recording", "bool", "has a recorder"], ["followed", "bool", "has a channel without a recorder"],
+    ["talkgroup", "u32", ""], ["freq_hz", "u64", ""], ["voice", "Voice", "what its voice is on"], ["unit_to_unit", "bool", "talkgroup is a radio, not a group"], ["recording", "bool", "has a recorder"], ["followed", "bool", "has a channel without a recorder"],
     ["reason", "Option<Reason>", "ignored · unknown_tg · encrypted · no_source · no_recorder"],
     ["encrypted · emergency", "bool", "latched on"], ["cipher · decrypted", "Option<CipherId> · bool", "the ALGID / key ID its voice named; some of it decrypted"], ["priority", "u8", ""], ["duplex · mode", "bool", ""], ["start_s · last_update_s · last_audio_s", "f64", "sample-clock times; drive timeouts"],
     ["sources", "Vec<CallSource { src, time_s, flags: Flags, audio_pos, position }>", "units heard, each with what its transmission said of itself"], ["talkgroup_info", "Option<Talkgroup>", ""], ["patched_talkgroups", "Vec<u32>", ""],

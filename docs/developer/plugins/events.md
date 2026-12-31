@@ -223,6 +223,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system and site](#systems-and-sites-in-events) |
 | `talkgroup`, `talkgroup_tag` | The talkgroup and its alpha tag, when known |
 | `talkgroup_ota` | On a conventional P25, DMR or NXDN channel: the talkgroup the air named, when a channel row files the call under another `talkgroup` |
+| `unit_to_unit` | `true` when `talkgroup` is a radio, not a group: a private call to it, or its telephone call. Left out otherwise |
 | `freq_hz` | The voice frequency |
 | `tdma_slot` | 0 or 1 on a two-slot channel (P25 Phase 2, DMR); else `null` |
 | `analog`, `encrypted`, `emergency` | Flags |
@@ -272,7 +273,7 @@ A position, which no one site tells, and the radio's alias:
 | `location` | It reported its location | the talkgroup |
 | `data_grant` | It was granted a data channel | none |
 | `answer_request` | Another radio asked to call it | the radio called |
-| `private_call` | It was granted a call to another radio, or a telephone call | the radio called |
+| `private_call` | It was granted a call to another radio, or a telephone call | the radio called (its own ID on a telephone call) |
 | `call_alert` | It was paged | the talkgroup |
 | `emergency_alarm` | It sent an emergency alarm | the talkgroup |
 | `position` | It sent its position in a call's voice or a data message (`lat`, `lon`, decimal degrees) | the call's talkgroup |

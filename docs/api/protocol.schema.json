@@ -658,7 +658,7 @@
         },
         "unit_to_unit": {
           "type": "boolean",
-          "description": "A private call, to one radio (or a radio's telephone call): `talkgroup` is the radio called. Absent: a group's, or a call saved before it was told."
+          "description": "`talkgroup` is a radio, not a group: a private call to it, or its telephone call. Absent: a group's, or a call saved before it was told."
         },
         "freqList": {
           "type": "array",
@@ -1043,6 +1043,10 @@
             "null"
           ],
           "description": "Conventional P25 / DMR / NXDN: the talkgroup the air named (a channel row may file the call under another)."
+        },
+        "unitToUnit": {
+          "type": "boolean",
+          "description": "`talkgroup` is a radio, not a group: a private call to it, or its telephone call."
         },
         "alphaTag": {
           "type": "string"
