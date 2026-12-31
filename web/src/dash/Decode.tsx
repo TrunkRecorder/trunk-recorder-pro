@@ -9,7 +9,7 @@ import { radioQuery, setView, usePolled, useApp, useTopic, type AppState } from 
 import { BackBar, Card, Choice, Clip, Fig, Figs, HeatStrip, LiveSpark, Stat, SystemTag, TimeSeries, Trend, levelOf, type Line } from "../charts.tsx";
 import { compact, num, signed, hex } from "../fmt.ts";
 import type { FreqRow, SeriesData, SiteStatus, StatsRange, WatchedDetail } from "../protocol.ts";
-import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, ZONES, type DashSite, type DashSystem, type Usual } from "./data.ts";
+import { change, coverage, dashSystems, K, KIND_LABEL, PROBLEM_LIGHT, problemsOf, recentAvg, recentSum, running, runningName, runningSites, siteHealth, sourceHover, sourceName, sumSeries, systemHealth, useHistory, useRanges, useUsual, val, voiceKeys, ZONES, type DashSite, type DashSystem, type Usual } from "./data.ts";
 import { ChannelTable, SitesCell } from "./Channels.tsx";
 import { Neighbours, Patches, WatchedSites } from "./Systems.tsx";
 import { callsCounted, sinceLabel } from "./counts.ts";
@@ -291,6 +291,8 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
       return d ? [{ ...y, ...d }] : [];
     });
   const hints = freqHints(rows, s);
+  // (A system of several sites: the channels of the one shown.)
+  const channels = x.sites.length > 1 && site ? live?.channels.filter((c) => c.site === runningName(site)) : live?.channels;
   return (
     <div className="stack">
       <BackBar to="All systems" onBack={() => setView("decode")}>
@@ -301,7 +303,7 @@ function SystemDetail({ s, name, siteName }: { s: AppState; name: string; siteNa
         <SiteIdentityLine kind={x.kind} st={st ?? null} sysCode={here.find((y) => y.watched?.sysCode)?.watched?.sysCode ?? null} calls={x.status ? callsCounted(s, x.status) : 0} since={sinceLabel(s).toLowerCase()} active={x.status?.activeCalls ?? 0} />
       )}
       <Card title="Channels now">
-        <ChannelTable s={s} channels={live?.channels} of="system" />
+        <ChannelTable s={s} channels={channels} of="system" />
       </Card>
       <div className="row">
         <h2 className="section-title">Over time</h2>

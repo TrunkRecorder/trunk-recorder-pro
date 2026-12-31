@@ -9,9 +9,10 @@ import { formatMhz, placeText, systemColor } from "../config.ts";
 import { setListen, setView, systemNamed, systemWithId, useSelect, useTopic, type AppState } from "../controller.ts";
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
+import { SitePick } from "../SitePick.tsx";
 import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
-import type { DashSystem } from "./data.ts";
+import { runningName, type DashSystem } from "./data.ts";
 import { tgText } from "./Systems.tsx";
 import { LiveTable } from "../scrollRow.tsx";
 
@@ -118,15 +119,50 @@ export function OnAirChips({ s, system }: { s: AppState; system: string }) {
   );
 }
 
+/** The sites of a system its Radio system page shows calls, lost calls and control messages of (none picked: all). */
+export interface PickedSites {
+  picked: number[];
+  pick: (ids: number[]) => void;
+  /** Whether what's of the site of this name shows. */
+  has: (site: string | undefined) => boolean;
+}
+
+/** The sites picked (by id, of every system), each system's asked for with what this gives. One pick for a system's whole
+ *  page: Active calls, Lost calls and the control channel log show the same sites. Kept by RadioPage, which stays while a
+ *  talkgroup's, a radio's or another system's page is shown, so coming back finds it as it was. */
+export function usePickedSites(): (sys: DashSystem) => PickedSites {
+  const [ids, setIds] = useState<number[]>([]);
+  return (sys) => pickedSites(sys, ids, setIds);
+}
+
+function pickedSites(sys: DashSystem, ids: number[], setIds: (ids: number[]) => void): PickedSites {
+  // (A site gone from Setup, or another system's, isn't picked: with none left, all show.)
+  const sites = sys.sites.length > 1 ? sys.sites.filter((x) => x.id !== undefined && ids.includes(x.id)) : [];
+  const names = new Set<string | undefined>(sites.map(runningName));
+  const pick = (own: number[]) => setIds([...ids.filter((id) => !sys.sites.some((x) => x.id === id)), ...own]);
+  return { picked: sites.flatMap((x) => x.id ?? []), pick, has: (site) => !names.size || names.has(site) };
+}
+
+/** The page's site pick, on each card it filters: for a system of several sites. */
+export function SitesShown({ sys, sites }: { sys: DashSystem; sites: PickedSites }) {
+  if (sys.sites.length < 2) return null;
+  return (
+    <SitePick sites={sys.sites} picked={sites.picked} onPick={sites.pick} label={`Sites of ${sys.name} to show`}>
+      Pick one or more to see only their calls and control messages: Active calls, Lost calls and the Control channel log follow the same pick. Lines about the whole system, such as a radio's alias, say no site: they show with All.
+    </SitePick>
+  );
+}
+
 /** A system's calls on the air now (with live audio): on its Radio system page. Newest first, each
- *  keeping its place while it's on the air; `Recording only` leaves out those not recorded. */
-export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
+ *  keeping its place while it's on the air; `Recording only` leaves out those not recorded, `sites` those of sites not picked. */
+export function ActiveCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; sites: PickedSites }) {
   const system = sys.name;
   const id = sys.id ?? null;
   const now = s.status?.nowS ?? 0;
   const [recordingOnly, setRecordingOnly] = useState(false);
   const all = s.calls.filter((c) => c.systemName === system);
-  const calls = all.filter((c) => !recordingOnly || c.state === "recording").sort((a, b) => b.startS - a.startS || a.id - b.id);
+  const here = all.filter((c) => sites.has(c.site));
+  const calls = here.filter((c) => !recordingOnly || c.state === "recording").sort((a, b) => b.startS - a.startS || a.id - b.id);
   // (Live audio is one system's at a time: this one's, or another's.)
   const mine = s.listen && id !== null && s.listenSystem === id;
   const playingCall = mine && s.nowPlaying ? s.calls.find((c) => c.id === s.nowPlaying?.callId) : undefined;
@@ -167,7 +203,8 @@ export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
           )}
         </div>
       )}
-      <LiveTable tall empty={calls.length ? undefined : all.length ? "None recording right now." : "No calls right now."}>
+      <SitesShown sys={sys} sites={sites} />
+      <LiveTable tall empty={calls.length ? undefined : here.length ? "None recording right now." : all.length ? "No calls on the picked sites right now." : "No calls right now."}>
         <table className="calls">
           <thead>
             <tr>
@@ -239,12 +276,15 @@ export function ActiveCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
 /**
  * A system's control channel log, on its Radio system page: always shown, and filled only
  * while Play is on (every control message as a line costs the recorder). Stop keeps the lines.
+ * Of a system of several sites, all their lines or only those of the sites picked (`sites`).
  */
-export function Log({ s, system }: { s: AppState; system: string }) {
+export function Log({ s, sys, sites }: { s: AppState; sys: DashSystem; sites: PickedSites }) {
+  const system = sys.name;
   const [show, setShow] = useState<"calls" | "all">("calls");
   const [playing, setPlaying] = useState(false);
   useTopic(playing ? `log:${system}` : null);
-  const mine = s.log[system] ?? [];
+  const all = s.log[system] ?? [];
+  const mine = all.filter((l) => sites.has(l.site));
   const lines = show === "all" ? mine : mine.filter((l) => /grant|update|release|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
   return (
     <Card
@@ -263,6 +303,7 @@ export function Log({ s, system }: { s: AppState; system: string }) {
         </>
       }
     >
+      <SitesShown sys={sys} sites={sites} />
       {lines.length ? (
         <pre className="log-lines">
           {lines
@@ -276,7 +317,7 @@ export function Log({ s, system }: { s: AppState; system: string }) {
             ))}
         </pre>
       ) : (
-        <p className="log-empty">{playing ? "Waiting for control messages…" : "▶ Play shows each control message as it's decoded"}</p>
+        <p className="log-empty">{playing ? "Waiting for control messages…" : mine.length ? "Only unit activity so far: tick Unit activity to see it" : all.length ? "No control messages from the picked sites" : "▶ Play shows each control message as it's decoded"}</p>
       )}
     </Card>
   );

@@ -26,15 +26,15 @@ export function SitesCell({ sites }: { sites: string[] }) {
   return <td className="small">{sites.length ? <Clip text={sites.join(", ")} /> : "—"}</td>;
 }
 
-/** `channels`, those `of` a source (each with its system, power and floor) or of a system (its calls and squelch);
- *  each one's site where a system among them has several. None until the recorder has sent them, and none
+/** `channels`, those `of` a source (each with its system, power and floor) or of a system, at the site shown (its calls and squelch);
+ *  a source's say their site where a system among them has several. None until the recorder has sent them, and none
  *  while it isn't recording (the last it sent are of a run that's over). */
 export function ChannelTable({ s, channels: sent, of, children }: { s: AppState; channels: ChannelSnapshot[] | undefined; of: "source" | "system"; children?: React.ReactNode }) {
   const channels = (running(s) && sent) || [];
   const empty = channels.length ? undefined : !running(s) ? "Not recording." : sent ? "No channels right now." : "Measuring…";
   const several = new Set(dashSystems(s).filter((x) => x.sites.length > 1).map((x) => x.name));
-  const sited = channels.some((c) => several.has(c.system));
   const source = of === "source";
+  const sited = source && channels.some((c) => several.has(c.system));
   // (Conventional channels: the open threshold each uses now, learned or set.)
   const squelch = !source && channels.some((c) => c.squelchDb !== undefined);
   return (
