@@ -185,7 +185,14 @@ test("RF and Decode: each channel says its site, where its system has several (#
   assert.match(rf, /<title>dcfd\/south voice · 851\.25/, "the plot's hover too");
   transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: dcfd, sites: [], patches: [] });
   setView("decode", "dcfd");
-  assert.deepEqual(tableUnder(renderToString(<DecodePage />), "Channels now").map((r) => r.Site), ["dcfd", "south"]);
+  // A system's page shows one site at a time: its channels only, so none says its site.
+  const now = () => tableUnder(renderToString(<DecodePage />), "Channels now");
+  transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: [...dcfd, heard("dcfd", "south", 852_300_000)], sites: [], patches: [] });
+  assert.deepEqual(now().map((r) => r.MHz.slice(0, 6)), ["851.25"]);
+  assert.ok(!("Site" in now()[0]));
+  setView("decode", "dcfd", "south");
+  assert.deepEqual(now().map((r) => r.MHz.slice(0, 6)), ["851.25", "852.30"]);
+  setView("decode", "dcfd");
   transport.onMessage({ type: "decodeDetail", system: "dcfd", channels: [], sites: [], patches: [] });
   assert.match(renderToString(<DecodePage />), /Channels now.*?class="live-table".*?No channels right now.*?Over time/s);
   // A system of one site: no such column.
@@ -383,7 +390,7 @@ test("Radio: a system's page has its calls on the air now, saying the site and t
   assert.match(page, /Active calls 1 Recording only Listen live .*100 Fire · south also on dcfd/);
   assert.doesNotMatch(page, /Elsewhere/, "another system's call isn't here");
   // The log is there to see, not folded away: Play starts it (each line costs the recorder).
-  assert.match(page, /Control channel log Unit activity ▶ Play ▶ Play shows each control message/);
+  assert.match(page, /Control channel log Unit activity ▶ Play Sites All dcfd south .*▶ Play shows each control message/);
 });
 
 test("Radio: Active calls keeps its space with no calls; Lost calls is under the graphs, when there are some", () => {
@@ -392,9 +399,9 @@ test("Radio: Active calls keeps its space with no calls; Lost calls is under the
   setView("radio", "dcfd");
   const html = renderToString(<RadioPage />);
   assert.match(html, /Active calls.*?class="live-table tall".*?No calls right now/s);
-  assert.doesNotMatch(html, /Lost calls/);
+  assert.doesNotMatch(html, /<h3>Lost calls/);
   transport.onMessage({ type: "callDropped", callNum: 1, system: "dcfd", talkgroup: 100, alphaTag: "Fire", freqHz: 851_600_000, startTime: Date.now() / 1000 - 90, lengthS: 12, stage: "notRecorded", why: "noRecorder" } as DroppedCall & { type: "callDropped" });
-  assert.match(renderToString(<RadioPage />), /Active calls.*?Call outcomes.*?Lost calls.*?class="live-table"/s);
+  assert.match(renderToString(<RadioPage />), /Active calls.*?Call outcomes.*?<h3>Lost calls.*?class="live-table"/s);
 });
 
 test("Overview and Radio: a system's talkgroups on the air have a line, there with none on it too", () => {
@@ -471,7 +478,7 @@ test("Radio: a system's page names why a call on the air isn't recorded, and lis
   const html = renderToString(<RadioPage />);
   const page = text(html);
   assert.match(page, /out of band/, "the call on the air: why, as the recorder names it");
-  assert.match(page, /Lost calls 2 Talkgroup Why Length Lost Fire Write failed 12 s 1 m ago Fire No recorder 12 s 1 m ago/, "newest first, a system's own");
+  assert.match(page, /Lost calls 2 Sites All dcfd south .*Talkgroup Why Length Lost Fire Write failed 12 s 1 m ago Fire No recorder 12 s 1 m ago/, "newest first, a system's own");
   assert.match(html, /title="Disk full"/, "what the recorder said of the write");
   assert.doesNotMatch(page, /Silent/, "another system's isn't here");
   setView("radio", "other");

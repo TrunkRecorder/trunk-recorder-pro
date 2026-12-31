@@ -8,8 +8,12 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
   source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
   **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.
+
 ### Added
 
+- **Radio system page: pick which sites to show** (#537), for a system of several: **Sites** on **Active calls**, **Lost calls** and
+  the **Control channel log**, one pick for all three. In the log it works on the lines already there too, stopped or playing.
+- **Decode: a system's Channels now shows the site picked on its page**, as the rest of the page does, not every site's channels.
 - **A call says when it's private**: `unit_to_unit` in its JSON, and in the live calls plugins and interfaces are told of, when its
   `talkgroup` is a radio rather than a group. Nothing told plugins so. On TETRA, whose talkgroups and radio IDs are the same size, a
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.

@@ -15,7 +15,7 @@ import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
-import { ActiveCalls, aliasOf, Log, OnAirChips, Unit, unitIdOf } from "./Calls.tsx";
+import { ActiveCalls, aliasOf, Log, OnAirChips, SitesShown, Unit, unitIdOf, usePickedSites, type PickedSites } from "./Calls.tsx";
 import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -193,13 +193,15 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
   );
 }
 
-/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
-function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
-  const rows = s.dropped.filter((d) => d.system === sys.name);
-  if (rows.length === 0) return null;
+/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. `sites`: the page's pick. */
+export function LostCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; sites: PickedSites }) {
+  const all = s.dropped.filter((d) => d.system === sys.name);
+  if (all.length === 0) return null;
+  const rows = all.filter((d) => sites.has(d.site));
   return (
-    <Card title={<>Lost calls <span className="count">{rows.length}</span></>}>
-      <LiveTable note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
+    <Card title={<>Lost calls <span className="count">{rows.length === all.length ? all.length : `${rows.length} of ${all.length}`}</span></>}>
+      <SitesShown sys={sys} sites={sites} />
+      <LiveTable empty={rows.length ? undefined : "None lost on the picked sites."} note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
         <table className="calls">
           <thead>
             <tr>
@@ -513,7 +515,7 @@ export function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: Da
 /** (None yet: the same none, so what's drawn from them isn't drawn again.) */
 const NO_ROWS: never[] = [];
 
-function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: string }) {
+function SystemView({ s, sys, sites, focus }: { s: AppState; sys: DashSystem; sites: PickedSites; focus?: string }) {
   const [hours, setHours] = useState<Hours>("24");
   const h = Number(hours);
   const live = running(s);
@@ -553,7 +555,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         />
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
-      <ActiveCalls s={s} sys={sys} />
+      <ActiveCalls s={s} sys={sys} sites={sites} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />
         <Lengths h={lenR?.histogram} />
@@ -570,11 +572,11 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         </Card>
       )}
       <Network s={s} sys={sys} tgs={tgs} units={units} />
-      <LostCalls s={s} sys={sys} />
+      <LostCalls s={s} sys={sys} sites={sites} />
       <Talkgroups sys={sys} rows={tgs} hours={h} />
       <Units system={sys.name} rows={units} total={unitsR?.total ?? units.length} />
       <SystemEvents events={s.events} system={sys.name} />
-      <Log s={s} system={sys.name} />
+      <Log s={s} sys={sys} sites={sites} />
       <Tones s={s} sys={sys} hours={h} />
     </div>
   );
@@ -1051,6 +1053,7 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
 
 export function RadioPage() {
   const s = useApp();
+  const sitesOf = usePickedSites();
   const systems = dashSystems(s);
   const multi = systems.length > 1;
   if (!systems.length) return <p className="empty">No systems set up yet.</p>;
@@ -1099,7 +1102,7 @@ export function RadioPage() {
           <Light level="idle" /> Not recording · past data
         </p>
       )}
-      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} focus={what} />}
+      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} sites={sitesOf(sys)} focus={what} />}
     </div>
   );
 }

@@ -35,10 +35,11 @@ import {
   type Selection,
 } from "../listen.ts";
 import { merge } from "../callPages.ts";
-import type { CallEntry, Config, RecordingOverride, System } from "../protocol.ts";
+import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
 import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
+import { SitePick } from "../SitePick.tsx";
 import { aliasOf, AirTg, Unit, unitIdOf } from "./Calls.tsx";
 import { CallQuality } from "./CallQuality.tsx";
 import { Products } from "./Products.tsx";
@@ -462,32 +463,6 @@ function Chips({ title, by, sel, tgs, known }: { title: string; by: (t: Tg) => s
   );
 }
 
-/** Which of a system's sites to hear: all, or the calls those picked heard. */
-function SitePick({ sys, picked }: { sys: System; picked: number[] }) {
-  const ids = sys.sites.flatMap((x) => x.id ?? []);
-  const toggle = (id: number) => {
-    const next = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
-    setSites(sys.shortName, next.length === ids.length ? [] : next);
-  };
-  return (
-    <div className="tg-sites" role="group" aria-label={`Sites of ${sys.shortName} to hear`}>
-      <span className="muted small">Sites</span>
-      <button type="button" className={`chip tick${picked.length ? "" : " on"}`} aria-pressed={!picked.length} onClick={() => setSites(sys.shortName, [])}>
-        All
-      </button>
-      {sys.sites.map((x, i) => {
-        const on = x.id !== undefined && picked.includes(x.id);
-        return (
-          <button type="button" key={x.id ?? `new${i}`} className={`chip tick${on ? " on" : ""}`} aria-pressed={on} disabled={x.id === undefined} onClick={() => toggle(x.id!)}>
-            {siteNameOf(sys, x)}
-          </button>
-        );
-      })}
-      <Info label="Sites">Pick one or more to hear only the calls they heard. A call several sites heard plays its best copy, whichever site that came from.</Info>
-    </div>
-  );
-}
-
 export function Talkgroups({ s }: { s: ListenState }) {
   const l = useListen((x) => ({ calls: x.calls, sel: x.sel }));
   const cat = useMemo(() => catalog(s, l.calls), [s.config, s.talkgroups, l.calls]);
@@ -558,7 +533,11 @@ export function Talkgroups({ s }: { s: ListenState }) {
                 <b>{sysOn ? tgs.filter((t) => !sel.offTalkgroups.includes(t.key)).length : 0}</b> of {tgs.length} talkgroups
               </span>
             </label>
-            {sys && sites > 1 && <SitePick sys={sys} picked={sel.onlySites[system] ?? []} />}
+            {sys && sites > 1 && (
+              <SitePick sites={sys.sites.map((x) => ({ id: x.id, name: siteNameOf(sys, x) }))} picked={sel.onlySites[system] ?? []} onPick={(ids) => setSites(system, ids)} label={`Sites of ${system} to hear`}>
+                Pick one or more to hear only the calls they heard. A call several sites heard plays its best copy, whichever site that came from.
+              </SitePick>
+            )}
             <div className="tg-grid">
               {shown.map((t) => {
                 // (Ticked: heard. A system that's off has none; ticking one brings it back.)

@@ -212,7 +212,7 @@ Click a system's name for its own page, which adds:
 
 - its identity (NAC, WACN, SysID, site) and calls saved this run;
 - **Channels now** scrolls in a fixed space above the graphs. It shows each open
-  channel's **Site** (where the system has several), SNR, offset and quality;
+  channel's SNR, offset and quality (of the site picked at the top, where the system has several);
 - **Over time**: decoded and lost control messages, control channel coverage (P25), voice frames
   lost, SNR with eye opening or phase error, carrier offset;
 - **Frequencies, 24 h** (or 7 days): every voice frequency with calls, the **Site** its calls were on
@@ -296,7 +296,10 @@ Near the top of a system's page: every call of that system on the air now, newes
 keeps its place while it's on the air. The list scrolls in a fixed space, even when it empties.
 With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
-ignored…). It replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
+ignored…). For a system with several sites, **Sites** picks whose calls to show: **All**, or one or more sites.
+[Lost calls](#lost-calls) and the [Control channel log](#control-channel-log) follow the same pick. It stays while you open a
+talkgroup or a radio and come back, until you leave **Radio system**. It doesn't change what **Listen live** plays.
+The card replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 
 | Column | What it shows |
@@ -326,7 +329,8 @@ lost in the last 30 minutes of this run, newest first, each with its talkgroup, 
 was never recorded: **No recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
-talkgroup not on the list) aren't lost.
+talkgroup not on the list) aren't lost. For a system with several sites, **Sites** is the same pick as
+[Active calls](#active-calls)'.
 
 ### A saved call's reception
 
@@ -370,6 +374,11 @@ system's last 150 control channel messages as they arrive, newest first (a site'
 for a system with several sites): grants, updates, calls ending and why (TETRA), patches,
 the system's identity, neighbouring sites, talker aliases, protocol notes (such as a DMR site's
 colour code and kind), plugin notes and errors. Tick **Unit activity** to also see affiliations, registrations and the like.
+
+For a system with several sites, **Sites** picks whose lines to show: **All**, or one or more sites. It's the same pick as
+[Active calls](#active-calls)' and [Lost calls](#lost-calls)' **Sites**: changed on one, it changes on all. It works on the lines
+already there too, so you can stop the log and then go through it a site at a time. Lines about the
+whole system, such as a radio's alias, have no site and show only with **All**.
 
 The log is only made while it's open, because turning every control message into a line costs
 the recorder some work. This is not the same as the app's log file: see
