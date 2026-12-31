@@ -12,6 +12,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
   Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
 
+### Fixed
+
+- **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
+  `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
+
 ## [0.9.1] — 2026-12-28
 
 **If 0.9.0 didn't start because of a system's own `"vocoder": "fixed"`, this version reads that config again.** It also
