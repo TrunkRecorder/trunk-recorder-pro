@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 use crate::{http, iq_capture};
 use crate::toolkit::{hex, sha256_hex};
 use crate::{die, Args};
+use trunk_app::files;
 use trunk_core::trunk::frames::VoiceFrame;
 
 const EXPECTED: &str = "corpus/expected";
@@ -134,11 +135,6 @@ fn blob_path(cache: &Path, sha256: &str) -> PathBuf {
     cache.join("blobs").join(sha256)
 }
 
-/// A second name for `from`, or a copy where the disk can't do that.
-fn link(from: &Path, to: &Path) -> Result<(), String> {
-    fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(|_| ())).map_err(|e| format!("{}: {e}", to.display()))
-}
-
 /// Put the capture in `folder` in the manifest (replacing one of the same id) and its files in the cache.
 fn add(manifest: &Path, cache: &Path, folder: &Path, id: &str, tier: &str, protocol: &str) -> Result<(), String> {
     if !safe_name(id) {
@@ -151,17 +147,17 @@ fn add(manifest: &Path, cache: &Path, folder: &Path, id: &str, tier: &str, proto
     let mut names: Vec<String> = fs::read_dir(folder).map_err(|e| format!("{name}: {e}"))?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n == iq_capture::DIAGNOSTICS || [".sigmf-meta", ".sigmf-data", ".sigmf-collection"].iter().any(|x| n.ends_with(x))).collect();
     names.sort();
     fs::create_dir_all(cache.join("blobs")).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let mut files = Vec::new();
+    let mut refs = Vec::new();
     for n in names {
         let path = folder.join(&n);
         let sha256 = sha256_of(&path)?;
         let blob = blob_path(cache, &sha256);
         if !blob.exists() {
-            link(&path, &blob)?;
+            files::link(&path, &blob)?;
         }
-        files.push(FileRef { bytes: fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len(), name: n, sha256 });
+        refs.push(FileRef { bytes: fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len(), name: n, sha256 });
     }
-    let entry = Entry { id: id.into(), tier: tier.into(), protocol: protocol.into(), seconds, bytes: files.iter().map(|f| f.bytes).sum(), files, state: "active".into(), issue: None, tolerance: 0 };
+    let entry = Entry { id: id.into(), tier: tier.into(), protocol: protocol.into(), seconds, bytes: refs.iter().map(|f| f.bytes).sum(), files: refs, state: "active".into(), issue: None, tolerance: 0 };
     let mut m = if manifest.exists() { read_manifest(manifest)? } else { Manifest { version: 1, captures: vec![] } };
     match m.captures.iter_mut().find(|e| e.id == id) {
         Some(e) => *e = entry,
@@ -175,12 +171,20 @@ fn add(manifest: &Path, cache: &Path, folder: &Path, id: &str, tier: &str, proto
 
 /// `f` in the cache, downloaded if it isn't there: an interrupted download
 /// goes on where it stopped, and nothing is kept under its hash until it matches.
+/// One download at a time in a cache: another run may want the same file.
 fn fetch(base: &str, cache: &Path, f: &FileRef) -> Result<PathBuf, String> {
     let blob = blob_path(cache, &f.sha256);
-    if fs::metadata(&blob).is_ok_and(|m| m.len() == f.bytes) {
+    let here = || fs::metadata(&blob).is_ok_and(|m| m.len() == f.bytes);
+    if here() {
         return Ok(blob);
     }
     fs::create_dir_all(cache.join("blobs")).map_err(|e| format!("{}: {e}", cache.display()))?;
+    let lock = files::append(&cache.join(".lock"))?;
+    lock.lock().map_err(|e| format!("{}: {e}", cache.display()))?;
+    // (Another may have downloaded it meanwhile.)
+    if here() {
+        return Ok(blob);
+    }
     let part = blob.with_extension("part");
     let fail = |e: std::io::Error| format!("{}: {e}", part.display());
     let have = fs::metadata(&part).map_or(0, |m| m.len());
@@ -208,13 +212,21 @@ fn fetch(base: &str, cache: &Path, f: &FileRef) -> Result<PathBuf, String> {
     Ok(blob)
 }
 
-/// A capture's files under their own names, in the cache: what `replay` is given.
+/// A capture's files under their own names, in the cache: what `replay` is given. A folder already there
+/// is made right file by file, never taken away: another run may be replaying it.
 fn lay_out(base: &str, cache: &Path, e: &Entry) -> Result<PathBuf, String> {
     let dir = cache.join("captures").join(&e.id);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    files::make_dir(&dir)?;
     for f in &e.files {
-        link(&fetch(base, cache, f)?, &dir.join(&f.name))?;
+        files::link(&fetch(base, cache, f)?, &dir.join(&f.name))?;
+    }
+    // What the capture no longer has. (Not a hidden file: another run's, on its way to its name.)
+    for old in fs::read_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?.flatten() {
+        let name = old.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with('.') && !e.files.iter().any(|f| f.name == name) {
+            if old.path().is_dir() { files::remove_dir_all(&old.path())? } else { files::remove_file(&old.path())? }
+        }
     }
     Ok(dir)
 }
@@ -927,6 +939,9 @@ pub fn run(a: &Args) {
             ok(add(Path::new(need("manifest")), &cache, Path::new(folder), need("id"), a.get("tier").unwrap_or("wideband"), need("protocol")));
         }
         "fetch" | "run" => {
+            if let Some(extra) = a.positional.get(2) {
+                die(&format!("tool corpus {what}: {extra:?} isn't an option. For some of the captures: --only {}", a.positional[2..].join(",")));
+            }
             let m = load_manifest(manifest).unwrap_or_else(|e| die(&e));
             let entries = chosen(&m, a.get("only"), a.get("tier")).unwrap_or_else(|e| die(&e));
             if what == "fetch" {
@@ -1035,6 +1050,39 @@ mod tests {
         let (url, asked) = serve(body.clone(), 1);
         assert_eq!(fs::read(fetch(&url, &cache, &f).unwrap()).unwrap(), body);
         assert_eq!(*asked.lock().unwrap(), vec![Some(4)]);
+        fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// Runs overlapping in one cache: a capture's files are there and whole for each, all the time, and the
+    /// recording it was added from (one file with the cache's) is never written to. What it no longer has goes.
+    #[test]
+    fn runs_at_once_share_a_cache() {
+        let cache = temp("at-once");
+        let body: Vec<u8> = (0..100_000u32).map(|i| i as u8).collect();
+        let (url, asked) = serve(body.clone(), 8);
+        let original = cache.join("original.cu8");
+        fs::write(&original, b"my own recording").unwrap();
+        let (had, new) = (file("source-0.sigmf-data", b"my own recording"), file("source-1.sigmf-data", &body));
+        fs::create_dir_all(cache.join("blobs")).unwrap();
+        fs::hard_link(&original, blob_path(&cache, &had.sha256)).unwrap();
+        let old = cache.join("captures/one/source-2.sigmf-data");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, "of its last version").unwrap();
+        let e = Entry { id: "one".into(), files: vec![had, new], ..Default::default() };
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    for _ in 0..30 {
+                        let dir = lay_out(&url, &cache, &e).unwrap();
+                        assert_eq!(fs::read(dir.join("source-0.sigmf-data")).unwrap(), b"my own recording");
+                        assert!(fs::read(dir.join("source-1.sigmf-data")).unwrap() == body);
+                    }
+                });
+            }
+        });
+        assert_eq!(asked.lock().unwrap().len(), 1, "downloaded once");
+        assert_eq!(fs::read(&original).unwrap(), b"my own recording");
+        assert_eq!(fs::read_dir(cache.join("captures/one")).unwrap().count(), 2, "the old file and any temporary one gone");
         fs::remove_dir_all(&cache).unwrap();
     }
 

@@ -37,6 +37,8 @@ struct Slot {
 /// What a carrier's voice gives.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
+    /// Slot `.0`'s audio from here on is under usage marker `.1`: said before a talk's first frame.
+    Marker(u8, u8),
     /// Slot `.0`'s (0–3) audio: a frame of it, and the vocoder frame it came from.
     Audio(u8, Vec<f32>, VoiceFrame),
     /// Slot `.0`'s talk, after its audio, is over: its AACH no longer carries its usage marker.
@@ -104,9 +106,7 @@ impl Voice {
                     *s = Slot { marker: traffic(u), ..Default::default() };
                 }
             }
-            if s.marker.is_none() {
-                continue;
-            }
+            let Some(marker) = s.marker else { continue };
             if s.decoder.is_some() && t - s.burst_s <= MAX_GAP_S {
                 let speech = |i: &u32| c.slot_at(s.burst_s + *i as f64 * FRAME_S).frame != 18;
                 s.missing += 2 * (1..=blocks_missed(s.burst_s, t, FRAME_S)).filter(speech).count() as u32;
@@ -115,7 +115,12 @@ impl Voice {
             for f in speech::frames(b, seed) {
                 s.lost = if f.is_some() { 0 } else { s.lost + 1 };
                 let d = match (&f, &mut s.decoder) {
-                    (Some(_), d) => d.get_or_insert_with(|| Decoder::new(tables.clone())),
+                    (Some(_), d) => {
+                        if d.is_none() {
+                            out.push(Heard::Marker(k, marker));
+                        }
+                        d.get_or_insert_with(|| Decoder::new(tables.clone()))
+                    }
                     (None, Some(d)) if s.lost <= MAX_LOST => d,
                     // (A burst whose halves may be signalling, or no speech at all, isn't known to have been voice.)
                     (None, d) => {

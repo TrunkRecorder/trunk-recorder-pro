@@ -191,13 +191,13 @@ keys, and a key left out picks everything:
 
 ```json
 {
-  "pluginDelays": [{ "plugins": ["broadcastify"], "delayS": 120 }],
+  "pluginDelays": [{ "plugins": ["openmhz"], "delayS": 120 }],
   "systems": [
     { "shortName": "dcfd", "type": "p25", "sites": [{ "controlChannelsHz": [857987500] }],
       "pluginDelays": [
         { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1000-1099"] }, "delayS": 1800 },
         { "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1000-1099"] }, "plugins": ["rdioscanner"], "delayS": 0 },
-        { "plugins": ["broadcastify"], "delayS": 0 }
+        { "plugins": ["openmhz"], "delayS": 0 }
       ] }
   ]
 }
@@ -214,10 +214,15 @@ When several rules pick the same call for a plugin:
 2. Of the rules left, the **longest** delay wins.
 
 So a sensitive system's or talkgroup's delay is never cut short by a plugin's own delay, while a
-system can still change one plugin's delay for itself. With the example above, Broadcastify gets
+system can still change one plugin's delay for itself. With the example above, OpenMHz gets
 dcfd's talkgroups 1000–1099 after 30 minutes and dcfd's other calls at once (its own `0` narrows
 the top-level 2 minutes), and other systems' calls after 2 minutes. Rdio Scanner gets everything at
 once. Every other plugin gets 1000–1099 after 30 minutes.
+
+**Don't delay Broadcastify Calls.** It refuses a call that reaches it more than 15 seconds after the
+call's end, so a delayed call never gets there: it fails. That goes for a rule for every plugin too,
+as the one for 1000–1099 above. To keep sensitive talkgroups from Broadcastify, leave them out in the
+plugin's **Talkgroups** ([Choosing talkgroups](#choosing-talkgroups)).
 
 In the app, each delay's talkgroups are picked as a system's recorded talkgroups are: **Every
 talkgroup**, **Only these** (with a list, and another of those to leave out) or **All but these**
