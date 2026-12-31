@@ -21,6 +21,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
+  on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
+  the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
+  sent and on the dashboard. With conversation mode off, it could cut a transmission into several calls.
 - **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
   talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
   put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the

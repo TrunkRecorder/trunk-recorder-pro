@@ -645,6 +645,8 @@ impl Site {
         m.voice = Voice::Dmr { slot, color_code: m.voice.color_code() };
         m.talkgroup = tg;
         m.source = src.map_or(-1, |s| s as i64);
+        // (Every update from here is a grant repeated for late entry; Capacity Max's own name no radio.)
+        m.late_entry = update;
         m.emergency = emergency;
         m.meta = format!(
             "{what}: TG {tg}{} on channel {lcn} slot {} ({})",
@@ -1210,4 +1212,56 @@ mod tests {
         assert_eq!((out.last().unwrap().talkgroup, out.last().unwrap().source), (149, 5006));
     }
 
+    /// #536: a site repeats a call's grant for late entry several times a second, naming the radio that set
+    /// it up, while another talks: the talker is the one its voice names, one entry a transmission, until a
+    /// new grant or the voice names another. With conversation mode off too.
+    #[test]
+    fn a_late_entry_grant_doesnt_name_the_talker() {
+        use crate::trunk::calls::{Call, CallConfig, CallManager, NotRecorded, Policy, RecorderHost};
+        use super::super::slot::Lc;
+        struct Host;
+        impl RecorderHost for Host {
+            fn record(&mut self, _: &Call) -> Result<(), NotRecorded> {
+                Ok(())
+            }
+            fn release(&mut self, _: &Call) {}
+        }
+        let mut s = Site::new(&[450_500_000.0], 24_000.0, DmrConfig { lcn_table: [(7, 451_012_500)].into(), channels: vec![451_012_500.0], ..Default::default() });
+        s.color_code = Some(1);
+        s.carriers.iter_mut().flat_map(|c| &mut c.chan.slots).for_each(|x| x.color_code = Some(1));
+        let grant = |by| tier3_grant(0x31, 7, 0, 3001, by);
+        let mut late = grant(12);
+        put(&mut late.0, 29, 30, 1);
+        let mut m = CallManager::new(CallConfig { conversation: false, ..Default::default() });
+        let (tgs, picked) = (Default::default(), Default::default());
+        let mut ev = Vec::new();
+        // Bursts of 60 ms. Radio 12 sets the call up and talks for 1.8 s, then 34 does, and at 7.2 s 56 is granted it.
+        for i in 0..180 {
+            let (t, mut out) = (1.0 + i as f64 * 0.06, Vec::new());
+            let talker = if i < 30 { 12 } else if i < 120 { 34 } else { 56 };
+            if matches!(i, 0 | 120) {
+                s.csbk(0, 0, &grant(talker), None, t, &mut out);
+            } else if i % 6 < 4 {
+                s.csbk(0, 0, &late, None, t, &mut out);
+            }
+            if i % 6 == 5 {
+                s.event(1, 0, SlotEvent::Lc { lc: Lc([0, 0, 0, 0, 0x0b, 0xb9, 0, 0, talker as u8]), from: LcFrom::Embedded }, t, &mut out);
+            }
+            m.handle(&out, t, Policy { talkgroups: &tgs, picked: &picked, can_decrypt: false }, &mut Host, &mut ev);
+        }
+        assert_eq!(m.calls.len(), 1);
+        assert_eq!(m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>(), [12, 34, 56]);
+        // Its transmission over, the next one's talker isn't the late entry's either.
+        let id = m.terminated(m.calls[0].id, 12.0, &mut Host, &mut ev).unwrap();
+        let mut out = Vec::new();
+        s.csbk(0, 0, &late, None, 12.1, &mut out);
+        m.handle(&out, 12.1, Policy { talkgroups: &tgs, picked: &picked, can_decrypt: false }, &mut Host, &mut ev);
+        assert!(m.call_mut(id).unwrap().sources.is_empty());
+        // Joined late, nobody named yet: it's the best there is.
+        m.end_all(crate::trunk::calls::CallEnd::Stopped, &mut Host, &mut ev);
+        s.grant(0, 0, 7, 0, 3001, None, true, false, false, None, "Grant", 13.0, &mut out);
+        s.csbk(0, 0, &late, None, 13.1, &mut out);
+        m.handle(&out[1..], 13.1, Policy { talkgroups: &tgs, picked: &picked, can_decrypt: false }, &mut Host, &mut ev);
+        assert_eq!(m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>(), [12]);
+    }
 }
