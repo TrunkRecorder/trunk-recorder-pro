@@ -755,6 +755,9 @@ pub struct CallManager {
     left: Vec<(CallId, u64, Voice, f64)>,
     /// Calls that bounced, for the owner to warn of: each talkgroup's first only.
     pub bounced: Vec<Bounce>,
+    /// Calls a message just said the voice of is encrypted, with news of them, for the owner to mark the
+    /// transmission in their recordings. (Not [`Call::encrypted`]: that says some of the call was.)
+    pub said_encrypted: Vec<CallId>,
     bounce_told: std::collections::BTreeSet<(u32, bool)>,
 }
 
@@ -764,7 +767,7 @@ const REPEAT_S: std::ops::Range<f64> = 1.0..10.0;
 
 impl CallManager {
     pub fn new(cfg: CallConfig) -> Self {
-        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new(), left: Vec::new(), bounced: Vec::new(), bounce_told: Default::default() }
+        CallManager { calls: Vec::new(), cfg, site: 0, system: 0, ids: CallIds::default(), patches: Patches::default(), tally: Default::default(), unresolved: Vec::new(), first_grant_s: None, hold_repeats: false, repeat_s: None, gone: Vec::new(), left: Vec::new(), bounced: Vec::new(), said_encrypted: Vec::new(), bounce_told: Default::default() }
     }
 
     /// Its control channel repeats a call's grant while the call goes on ([`CallManager::hold_repeats`]),
@@ -881,14 +884,15 @@ impl CallManager {
     /// What a voice channel's link control said of the call at `now_s`
     /// (who talks, encrypted, emergency), trunked or conventional; `tx`: its
     /// recording's transmissions, which drop an encrypted one's audio.
-    /// Returns whether the call changed.
+    /// With nobody named, it's of a transmission whose talker isn't known
+    /// yet: the call's, not the last talker's. Returns whether the call changed.
     pub fn note_info(c: &mut Call, tx: Option<&mut super::record::Transmissions>, source: Option<u32>, flags: Flags, now_s: f64) -> bool {
         if flags.encrypted {
             if let Some(tx) = tx {
                 tx.mark_encrypted(now_s);
             }
         }
-        c.latch(flags) | Self::note_source(c, source, now_s, flags)
+        c.latch(flags) | (source.is_some() && Self::note_source(c, source, now_s, flags))
     }
 
     /// Unit IDs its voice carried (analog: MDC1200, FleetSync), at `now_s`:
@@ -1148,6 +1152,7 @@ impl CallManager {
         self.heard_again(m, now_s);
         for c in self.calls.iter_mut().filter(|c| Self::matches(c, m)) {
             if Self::refresh(c, m, now_s, &self.patches) {
+                self.said_encrypted.extend(m.encrypted.then_some(c.id));
                 ev.push(CallEvent::Update(c.clone()));
             }
         }
@@ -1166,6 +1171,7 @@ impl CallManager {
         self.heard_again(m, now_s);
         if let Some(c) = self.calls.iter_mut().find(|c| Self::matches(c, m)) {
             if Self::refresh(c, m, now_s, &self.patches) {
+                self.said_encrypted.extend(m.encrypted.then_some(c.id));
                 ev.push(CallEvent::Update(c.clone()));
             }
             return;
@@ -1207,6 +1213,7 @@ impl CallManager {
             match host.relocate(&was, &moved) {
                 Ok(()) => {
                     self.moved(&was, &moved, m.kind, now_s);
+                    self.said_encrypted.extend(m.encrypted.then_some(moved.id));
                     self.calls[i] = moved.clone();
                     ev.push(CallEvent::Update(moved));
                     return;
@@ -1611,6 +1618,31 @@ mod tests {
         assert!(!CallManager::note_source(c, Some(8), 2.0, Flags::emergency(true)), "nothing new");
         let flags: Vec<(u32, Flags)> = c.sources.iter().map(|s| (s.src, s.flags)).collect();
         assert_eq!(flags, [(7, Flags { emergency: true, duplex: true, priority: 7, ..Default::default() }), (8, Flags { emergency: true, encrypted: true, priority: 4, ..Default::default() })]);
+    }
+
+    /// Encrypted, said before the transmission's radio is named (#547): the call is, not the last talker.
+    #[test]
+    fn what_is_said_before_a_talker_is_named_is_the_calls() {
+        let mut c = Call::default();
+        let encrypted = Flags { encrypted: true, ..Default::default() };
+        CallManager::note_info(&mut c, None, Some(1), Flags::default(), 0.0);
+        assert!(CallManager::note_info(&mut c, None, None, encrypted, 3.0) && c.encrypted);
+        CallManager::note_info(&mut c, None, Some(277), encrypted, 3.2);
+        assert_eq!(c.sources.iter().map(|s| (s.src, s.flags.encrypted)).collect::<Vec<_>>(), [(1, false), (277, true)]);
+    }
+
+    /// A call some of which was encrypted: only the message that says so marks the transmission, not news
+    /// of whoever talks next.
+    #[test]
+    fn only_a_message_that_says_encrypted_marks_the_transmission() {
+        let mut m = Sys::new(CallConfig::default(), Talkgroups::default());
+        let mut ev = Vec::new();
+        let mut said = |t: f64, source: i64, encrypted: bool| {
+            m.handle(&[Message { source, encrypted, ..msg(MessageType::Grant, t, 101) }], &mut Host, &mut ev);
+            std::mem::take(&mut m.m.said_encrypted).len()
+        };
+        assert_eq!([said(0.0, 7, false), said(1.0, 8, true), said(2.0, 7, false)], [0, 1, 0]);
+        assert!(m.m.calls[0].encrypted && ev.len() == 3, "news each time, of a call that was encrypted");
     }
 
     #[test]

@@ -282,9 +282,9 @@ fn run_p25(iq: &[Complex32], rate: f64, v: &Variant) -> Count {
             // Signalling: from whichever receiver's copy decodes, as the tracker takes it.
             let first = |duid: u8| g.iter().filter(move |f| f.nid.duid == duid);
             let sig = match g[0].nid.duid {
-                HDU => first(HDU).find_map(|f| voice::decode_hdu(f, soft)).map(|h| format!("h{h:?}")),
+                HDU => first(HDU).find_map(|f| voice::decode_hdu(f, soft).filter(|h| h.es.plausible())).map(|h| format!("h{h:?}")),
                 LDU1 => first(LDU1).find_map(|f| voice::decode_ldu1_lc(f, soft)).map(|l| format!("l{}", hex(&l.raw))),
-                LDU2 => first(LDU2).find_map(|f| voice::decode_ldu2_es(f, soft)).map(|e| format!("e{e:?}")),
+                LDU2 => first(LDU2).find_map(|f| voice::decode_ldu2_es(f, soft).filter(|es| es.plausible())).map(|e| format!("e{e:?}")),
                 TDULC => first(TDULC).find_map(|f| voice::decode_tdulc(f, soft)).map(|l| format!("t{}", hex(&l.raw))),
                 _ => None,
             };

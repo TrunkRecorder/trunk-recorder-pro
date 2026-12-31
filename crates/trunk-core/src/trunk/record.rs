@@ -151,6 +151,8 @@ impl TxFlags {
 struct Tx {
     start: usize,
     flags: TxFlags,
+    /// Its flags were all said before its audio: they may be those of one before it that had none.
+    before: bool,
 }
 
 /// A call's transmissions ([`Tx`]), in order.
@@ -168,7 +170,7 @@ impl Transmissions {
     /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`.
     pub fn note(&mut self, at: usize, t_s: f64) {
         if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
-            self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next) });
+            self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next), before: true });
         }
         self.last_s = Some(t_s);
         if self.marks.last().is_none_or(|&(_, a)| a != at) {
@@ -226,7 +228,10 @@ impl Transmissions {
     /// The flags of the transmission going on at `t_s`, or (none is) the next one's.
     fn at(&mut self, t_s: f64) -> &mut TxFlags {
         match self.txs.last_mut() {
-            Some(x) if self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S) => &mut x.flags,
+            Some(x) if self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S) => {
+                x.before = false;
+                &mut x.flags
+            }
             _ => &mut self.next,
         }
     }
@@ -241,6 +246,19 @@ impl Transmissions {
     /// then, or (none is) the next one.
     pub fn mark_decrypted(&mut self, t_s: f64) {
         self.at(t_s).decrypted = true;
+    }
+
+    /// The air said, at `t_s`, that the voice is clear: so is the transmission to come, or the one going
+    /// on, whatever was said before its audio. (An encrypted one that wasn't decrypted leaves none, and
+    /// its mark waiting: #547. Until this, what follows it isn't known to be clear.) What was said of the
+    /// one going on since stands.
+    pub fn mark_clear(&mut self, t_s: f64) {
+        let going = self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S);
+        match self.txs.last_mut().filter(|_| going) {
+            Some(x) if x.before => x.flags = TxFlags::default(),
+            Some(_) => {}
+            None => self.next = TxFlags::default(),
+        }
     }
 
     /// The transmission going on now is left out: encrypted, not decrypted.
@@ -261,7 +279,7 @@ impl Transmissions {
         // Each transmission runs to the next one's start (audio before the first, if any, is kept as it is).
         let mut txs: Vec<Tx> = self.txs.iter().copied().filter(|x| x.start < len).collect();
         if txs.first().is_none_or(|x| x.start > 0) {
-            txs.insert(0, Tx { start: 0, flags: TxFlags::default() });
+            txs.insert(0, Tx { start: 0, flags: TxFlags::default(), before: false });
         }
         let ends = txs.iter().skip(1).map(|x| x.start).chain([len]);
         Some(txs.iter().zip(ends).filter(|(x, end)| end - x.start >= min && !x.flags.dropped()).map(|(x, end)| x.start..end).collect())
@@ -615,6 +633,23 @@ mod tests {
         tx.mark_decrypted(5.4);
         assert!(!tx.current_dropped());
         assert_eq!(tx.kept(audio.len(), 0.0, 8000), None);
+        // Encrypted, with no audio of it: the next one is left out too, unless it's said to be clear.
+        for clear in [false, true] {
+            let mut tx = tx.clone();
+            tx.mark_encrypted(8.0);
+            if clear {
+                tx.mark_clear(9.0);
+            }
+            tx.note(audio.len(), 9.0);
+            assert_eq!(tx.current_dropped(), !clear);
+            // Said once its audio has begun: the mark was the last one's.
+            tx.mark_clear(9.2);
+            assert!(!tx.current_dropped());
+            // Not one said of itself.
+            tx.mark_encrypted(9.3);
+            tx.mark_clear(9.4);
+            assert!(tx.current_dropped());
+        }
         // Announced before its audio: the next transmission's.
         let mut tx = Transmissions::default();
         tx.mark_encrypted(0.0);

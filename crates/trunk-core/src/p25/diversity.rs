@@ -850,15 +850,27 @@ pub fn best_ambe<'a>(copies: &[([u8; BURST_DIBITS], Option<&'a [f32]>)], four: b
     (x, rel)
 }
 
+/// The first of the receivers' copies whose sync is plausible, else the first there is.
+fn plausible_first<T>(copies: impl Iterator<Item = T>, es: impl Fn(&T) -> &EncryptionSync) -> Option<T> {
+    let mut odd = None;
+    for c in copies {
+        if es(&c).plausible() {
+            return Some(c);
+        }
+        odd = odd.or(Some(c));
+    }
+    odd
+}
+
 /// The HDU, from whichever receivers' copy decodes.
 pub fn best_hdu(g: &Group) -> Option<HduInfo> {
-    g.iter().filter(|f| f.nid.duid == HDU).find_map(|f| decode_hdu(f, true))
+    plausible_first(g.iter().filter(|f| f.nid.duid == HDU).filter_map(|f| decode_hdu(f, true)), |h| &h.es)
 }
 pub fn best_lc(g: &Group) -> Option<LinkControl> {
     g.iter().filter(|f| f.nid.duid == LDU1).find_map(|f| decode_ldu1_lc(f, true))
 }
 pub fn best_es(g: &Group) -> Option<EncryptionSync> {
-    g.iter().filter(|f| f.nid.duid == LDU2).find_map(|f| decode_ldu2_es(f, true))
+    plausible_first(g.iter().filter(|f| f.nid.duid == LDU2).filter_map(|f| decode_ldu2_es(f, true)), |es| es)
 }
 
 #[cfg(test)]

@@ -64,7 +64,9 @@ struct Active {
     slot: u8,
     /// Its channel's usage marker.
     marker: Option<u8>,
+    /// Its service's encryption, and what the last D-TX GRANTED said of who talks now.
     encrypted: bool,
+    talker_encrypted: Option<bool>,
     priority: u8,
     heard_s: f64,
     told_s: f64,
@@ -411,6 +413,7 @@ impl Site {
                     slot,
                     marker: sdu.to.usage_marker,
                     encrypted: false,
+                    talker_encrypted: None,
                     priority: 0,
                     heard_s: t,
                     told_s: t,
@@ -449,11 +452,17 @@ impl Active {
     /// A PDU named the call. Whether it said something new of it.
     fn heard(&mut self, c: &Call, t: f64) -> bool {
         self.heard_s = t;
-        let was = (self.talker, self.encrypted, self.priority);
+        let was = (self.talker, self.is_encrypted(), self.priority);
         self.talker = c.radio.or(self.talker);
-        self.encrypted |= c.encrypted == Some(true) || c.service.is_some_and(|s| s.encrypted);
+        self.encrypted |= c.service.is_some_and(|s| s.encrypted);
+        self.talker_encrypted = c.encrypted.or(self.talker_encrypted);
         self.priority = c.priority.unwrap_or(self.priority);
-        was != (self.talker, self.encrypted, self.priority)
+        was != (self.talker, self.is_encrypted(), self.priority)
+    }
+
+    /// Whether who talks now is encrypted: as its grant said, else as the call's service is.
+    fn is_encrypted(&self) -> bool {
+        self.talker_encrypted.unwrap_or(self.encrypted)
     }
 
     /// A PDU of the call named usage marker `marker` (None: none). Whether it's another than it had.
@@ -474,14 +483,14 @@ impl Active {
         let of = if self.group { "TG " } else { "" };
         let by = self.talker.map_or(String::new(), |s| format!(" src {s}"));
         let emergency = self.priority == EMERGENCY;
-        let flags = [(self.encrypted, " ENC"), (emergency, " EMERGENCY")].into_iter().filter(|f| f.0).map(|f| f.1).collect::<String>();
+        let flags = [(self.is_encrypted(), " ENC"), (emergency, " EMERGENCY")].into_iter().filter(|f| f.0).map(|f| f.1).collect::<String>();
         Message {
             kind,
             time_s: t,
             freq_hz: self.freq_hz,
             talkgroup: self.talkgroup,
             source: self.talker.map_or(-1, |s| s as i64),
-            encrypted: self.encrypted,
+            encrypted: self.is_encrypted(),
             emergency,
             priority: self.priority,
             voice: Voice::Tetra { slot: self.slot - 1 },
@@ -740,9 +749,11 @@ mod tests {
         s.signalling(&sdu, Some(&Pdu::Call(Call { service: Some(Service { circuit: 0, encrypted: true, communication: 1 }), ..c.clone() })), Some(&INFO), 0.0, &mut out);
         let (sdu, pdu) = setup(302, 2002, 4, 1);
         s.signalling(&sdu, Some(&pdu), Some(&INFO), 0.0, &mut out);
-        s.signalling(&sdu, Some(&Pdu::Call(Call { kind: CallKind::TxGranted, id: Some(302), encrypted: Some(true), service: None, ..c })), Some(&INFO), 1.0, &mut out);
+        s.signalling(&sdu, Some(&Pdu::Call(Call { kind: CallKind::TxGranted, id: Some(302), encrypted: Some(true), service: None, ..c.clone() })), Some(&INFO), 1.0, &mut out);
+        // The next to talk is clear.
+        s.signalling(&sdu, Some(&Pdu::Call(Call { kind: CallKind::TxGranted, id: Some(302), encrypted: Some(false), service: None, ..c })), Some(&INFO), 5.0, &mut out);
         let said: Vec<_> = out.iter().map(|m| (m.talkgroup, m.encrypted)).collect();
-        assert_eq!(said, [(2001, true), (2002, false), (2002, true)]);
+        assert_eq!(said, [(2001, true), (2002, false), (2002, true), (2002, false)]);
         assert!(out[0].meta.ends_with(" ENC"), "{}", out[0].meta);
     }
 

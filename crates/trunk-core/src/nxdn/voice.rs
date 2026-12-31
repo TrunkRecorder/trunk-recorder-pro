@@ -212,6 +212,14 @@ impl NxdnVoice {
         std::mem::take(&mut self.voiced)
     }
 
+    /// The transmission's cipher type and key, as said: told when it's first said to be clear.
+    fn ciphered(&mut self, cipher: (u8, Option<u8>), t: f64, out: &mut Vec<Out>) {
+        let was = self.cipher.replace(cipher);
+        if cipher.0 == 0 && was.is_none_or(|w| w.0 != 0) {
+            out.push(Out { t, out: TrackerOut::Clear });
+        }
+    }
+
     /// A Type-D SCCH: INFO1 the cipher, INFO2 / INFO4 the destination,
     /// INFO3 the source (special IDs 2041–2046 are the repeater's own news).
     fn scch(&mut self, s: &channel::Scch, t: f64, out: &mut Vec<Out>) {
@@ -219,7 +227,7 @@ impl NxdnVoice {
         match s.info() {
             1 => {
                 let encrypted = s.cipher() != 0;
-                self.cipher = Some((s.cipher(), None));
+                self.ciphered((s.cipher(), None), t, out);
                 if encrypted != self.encrypted {
                     self.encrypted = encrypted;
                     out.push(Out { t, out: TrackerOut::Info { source: self.source, flags: Flags { emergency: self.emergency, encrypted, ..Default::default() } } });
@@ -254,7 +262,7 @@ impl NxdnVoice {
         match &m {
             Message::VCallIv { iv } => self.iv = Some(*iv),
             Message::VCall { head, cipher, key_id } => {
-                self.cipher = Some((*cipher, Some(*key_id)));
+                self.ciphered((*cipher, Some(*key_id)), t, out);
                 let tg = (head.destination != 0).then_some(head.destination as u32);
                 let src = (head.source != 0).then_some(head.source as u32);
                 let encrypted = *cipher != 0;

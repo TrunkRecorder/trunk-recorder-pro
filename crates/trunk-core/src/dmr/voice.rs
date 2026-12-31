@@ -184,7 +184,10 @@ impl DmrVoice {
                     // A new transmission: what an earlier one was (its
                     // terminator lost in a fade) doesn't carry over.
                     s.encrypted = lc.encrypted();
-                    s.privacy = None;
+                    // (After a privacy header, one repeated that doesn't say so isn't believed.)
+                    if s.privacy.take().is_none() && !s.encrypted {
+                        push(TrackerOut::Clear);
+                    }
                     s.emergency = lc.emergency();
                 } else {
                     s.encrypted |= lc.encrypted();
@@ -198,7 +201,7 @@ impl DmrVoice {
                 s.privacy = Some((alg, key, iv));
                 if !s.encrypted {
                     s.encrypted = true;
-                    push(TrackerOut::Info { source: None, flags: Flags { emergency: s.emergency, encrypted: true, ..Default::default() } });
+                    push(TrackerOut::Info { source: s.source.filter(|&u| u != 0), flags: Flags { emergency: s.emergency, encrypted: true, ..Default::default() } });
                 }
             }
             SlotEvent::Voice { frame, air, pos, k } => {
@@ -512,6 +515,26 @@ mod tests {
         out.clear();
         v.event(1, voice(Some(0), 0), 0.0, &mut out);
         assert!(!out.iter().any(|o| matches!(o.out, TrackerOut::Tap(_))));
+    }
+
+    /// A header that says its voice is clear is told, for what an encrypted transmission before it left
+    /// (#547); not one of an encrypted transmission, whether link control or a privacy header says so.
+    #[test]
+    fn a_clear_header_is_told() {
+        let mut v = DmrVoice::new(1);
+        let mut told = |e: SlotEvent, t: f64| {
+            let mut out = Vec::new();
+            v.event(0, e, t, &mut out);
+            (out.iter().any(|o| matches!(o.out, TrackerOut::Clear)), out.iter().any(|o| matches!(o.out, TrackerOut::Info { source: Some(5), flags: Flags { encrypted: true, .. } })))
+        };
+        let head = |enc| SlotEvent::Lc { lc: lc(0, 0, enc), from: LcFrom::Header };
+        let end = || SlotEvent::Lc { lc: lc(0, 0, false), from: LcFrom::Terminator };
+        assert_eq!(told(head(true), 0.0), (false, true));
+        told(end(), 1.0);
+        assert_eq!(told(head(false), 2.0), (true, false));
+        // Its privacy header says otherwise, of the radio talking.
+        assert_eq!(told(SlotEvent::Privacy { alg: 1, key: 1, iv: [1; 4] }, 2.1), (false, true));
+        assert!(!told(head(false), 2.2).0);
     }
 
     #[test]
