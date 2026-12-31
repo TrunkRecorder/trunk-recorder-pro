@@ -1620,6 +1620,17 @@ mod tests {
         assert_eq!(flags, [(7, Flags { emergency: true, duplex: true, priority: 7, ..Default::default() }), (8, Flags { emergency: true, encrypted: true, priority: 4, ..Default::default() })]);
     }
 
+    /// Encrypted, said before the transmission's radio is named (#547): the call is, not the last talker.
+    #[test]
+    fn what_is_said_before_a_talker_is_named_is_the_calls() {
+        let mut c = Call::default();
+        let encrypted = Flags { encrypted: true, ..Default::default() };
+        CallManager::note_info(&mut c, None, Some(1), Flags::default(), 0.0);
+        assert!(CallManager::note_info(&mut c, None, None, encrypted, 3.0) && c.encrypted);
+        CallManager::note_info(&mut c, None, Some(277), encrypted, 3.2);
+        assert_eq!(c.sources.iter().map(|s| (s.src, s.flags.encrypted)).collect::<Vec<_>>(), [(1, false), (277, true)]);
+    }
+
     /// A call some of which was encrypted: only the message that says so marks the transmission, not news
     /// of whoever talks next.
     #[test]
