@@ -103,9 +103,10 @@ as the wrong site. More system IDs can be applied for at
 Merging two systems in Setup (**Make them one system**) keeps this: the merged system's API key
 and system ID go to the sites that move, so each keeps uploading as its own ID.
 
-A system can also set **Upload server**, **Send talker aliases** and **Skip certificate checks**
-again, in **Broadcastify Calls shared settings** on its card (`override` in its
-`plugins.broadcastify` entry). Each server has its own queue and Health status.
+A system can set **Send talker aliases** again for itself (`override` in its `plugins.broadcastify`
+entry). The upload server and the certificate check are the copy's: a system that uploads to another
+server is another copy of the plugin ([Copies](../configuration/plugins.md#copies)), with its own queue
+and Health status.
 
 Nor will it start with a talkgroup list entry that isn't a talkgroup, a range or a pattern
 (*dcfd's talkgroups: "10O1" isn't a talkgroup…*). Ranges (`1000-1099`) and the menu are plugin 0.1.7
@@ -183,11 +184,15 @@ We recommend leaving them on.
 
 - **Broadcastify can't be reached, has a server error, or gives an answer the plugin doesn't
   recognise.** The call is tried again after 10 seconds, 1 minute, 5 minutes and 15 minutes; after
-  that it's marked failed. While calls are waiting, the plugin shows **Needs attention**. As in
-  Trunk Recorder, this includes Broadcastify rejecting the API key, so a wrong key shows up as
-  retries and then failures: check the log's last error.
+  that it's marked failed. While calls are waiting, the plugin shows **Needs attention**.
+- **Broadcastify refuses the API key or system ID.** The call fails at once, and the plugin's status
+  says which system's settings to check.
+- **A call reaches Broadcastify more than 15 seconds after its end.** Broadcastify refuses it
+  (`REJECTED-CALL-SKEW`) and it's marked failed. Check that this computer's clock is right, and that no
+  [delay](../configuration/plugins.md#delays) applies to Broadcastify.
 - **Recording stops with calls still waiting.** They're saved in
-  `plugin-data/broadcastify/queue.jsonl` and uploaded when recording starts again.
+  `plugin-data/broadcastify/queue.jsonl` and tried when recording starts again, but Broadcastify
+  refuses those that are too old by then.
 - **Every call skipped as already received.** Another node uploads the same system or site, and
   Broadcastify keeps one copy of each call: it answers the other
   `SKIPPED---ALREADY-RECEIVED-THIS-CALL`. The card shows **Sent 0** and **Why skipped: already
