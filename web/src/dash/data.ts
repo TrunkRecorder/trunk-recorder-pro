@@ -142,6 +142,10 @@ export function dashSystems(s: AppState): DashSystem[] {
   return out;
 }
 
+/** The name the recorder says a site by (its calls', channels' and log lines'): the one it runs with, a name given in
+ *  Setup since being used only from the next Start. */
+export const runningName = (x: DashSite) => x.status?.name ?? x.name;
+
 /** A site as the dashboard names it beside others': "dcfd" (the one named as its system), "dcfd/south". */
 export const siteTitle = (system: string, site: string) => (site === system ? system : `${system}/${site}`);
 

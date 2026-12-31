@@ -240,7 +240,7 @@ table.site-checks tr.q-poor td:first-child { box-shadow: inset 3px 0 0 var(--bad
 .player { width: 100%; margin-top: 10px; }
 
 .log .card-head .row { gap: 14px; }
-.panel-head + .site-pick, .log .site-pick { padding: 0 0 10px; }
+.panel-head + .site-pick, .card > .site-pick { padding: 0 0 10px; }
 .log-play { min-width: 84px; }
 .log-play.on { border-color: var(--rec); color: var(--rec); }
 .log-empty { margin: 0; padding: 22px 10px; text-align: center; color: var(--muted); background: var(--panel-2); border-radius: 6px; }

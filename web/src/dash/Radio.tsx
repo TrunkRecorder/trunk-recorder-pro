@@ -15,7 +15,7 @@ import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
-import { ActiveCalls, aliasOf, Log, OnAirChips, Unit, unitIdOf, usePickedSites } from "./Calls.tsx";
+import { ActiveCalls, aliasOf, Log, OnAirChips, SitesShown, Unit, unitIdOf, usePickedSites, type PickedSites } from "./Calls.tsx";
 import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -193,13 +193,15 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
   );
 }
 
-/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
-function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
-  const rows = s.dropped.filter((d) => d.system === sys.name);
-  if (rows.length === 0) return null;
+/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. `sites`: the page's pick. */
+export function LostCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; sites: PickedSites }) {
+  const all = s.dropped.filter((d) => d.system === sys.name);
+  if (all.length === 0) return null;
+  const rows = all.filter((d) => sites.has(d.site));
   return (
-    <Card title={<>Lost calls <span className="count">{rows.length}</span></>}>
-      <LiveTable note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
+    <Card title={<>Lost calls <span className="count">{rows.length === all.length ? all.length : `${rows.length} of ${all.length}`}</span></>}>
+      <SitesShown sys={sys} sites={sites} />
+      <LiveTable empty={rows.length ? undefined : "None lost on the picked sites."} note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
         <table className="calls">
           <thead>
             <tr>
@@ -571,7 +573,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         </Card>
       )}
       <Network s={s} sys={sys} tgs={tgs} units={units} />
-      <LostCalls s={s} sys={sys} />
+      <LostCalls s={s} sys={sys} sites={sites} />
       <Talkgroups sys={sys} rows={tgs} hours={h} />
       <Units system={sys.name} rows={units} total={unitsR?.total ?? units.length} />
       <SystemEvents events={s.events} system={sys.name} />

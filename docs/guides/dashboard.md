@@ -212,7 +212,7 @@ Click a system's name for its own page, which adds:
 
 - its identity (NAC, WACN, SysID, site) and calls saved this run;
 - **Channels now** scrolls in a fixed space above the graphs. It shows each open
-  channel's **Site** (where the system has several), SNR, offset and quality;
+  channel's SNR, offset and quality (of the site picked at the top, where the system has several);
 - **Over time**: decoded and lost control messages, control channel coverage (P25), voice frames
   lost, SNR with eye opening or phase error, carrier offset;
 - **Frequencies, 24 h** (or 7 days): every voice frequency with calls, the **Site** its calls were on
@@ -297,7 +297,7 @@ keeps its place while it's on the air. The list scrolls in a fixed space, even w
 With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
 ignored…). For a system with several sites, **Sites** picks whose calls to show: **All**, or one or more sites.
-The [Control channel log](#control-channel-log) follows the same pick. It doesn't change what **Listen live** plays.
+[Lost calls](#lost-calls) and the [Control channel log](#control-channel-log) follow the same pick. It doesn't change what **Listen live** plays.
 The card replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 
@@ -328,7 +328,8 @@ lost in the last 30 minutes of this run, newest first, each with its talkgroup, 
 was never recorded: **No recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
-talkgroup not on the list) aren't lost.
+talkgroup not on the list) aren't lost. For a system with several sites, **Sites** is the same pick as
+[Active calls](#active-calls)'.
 
 ### A saved call's reception
 
@@ -374,7 +375,7 @@ the system's identity, neighbouring sites, talker aliases, protocol notes (such 
 colour code and kind), plugin notes and errors. Tick **Unit activity** to also see affiliations, registrations and the like.
 
 For a system with several sites, **Sites** picks whose lines to show: **All**, or one or more sites. It's the same pick as
-[Active calls](#active-calls)' **Sites**: changed on one, it changes on both. It works on the lines
+[Active calls](#active-calls)' and [Lost calls](#lost-calls)' **Sites**: changed on one, it changes on all. It works on the lines
 already there too, so you can stop the log and then go through it a site at a time. Lines about the
 whole system, such as a radio's alias, have no site and show only with **All**.
 

@@ -1,20 +1,23 @@
 // The sites picked on a system's Radio system page, used as a person does:
-// whose calls and control messages show, one pick for both. `npm test`.
+// whose calls, lost calls and control messages show, one pick for all. `npm test`.
 import { click, mount } from "../testDom.ts";
 import "../testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AppState } from "../controller.ts";
-import type { CallView, LogLine } from "../protocol.ts";
+import type { CallView, DroppedCall, LogLine } from "../protocol.ts";
 import type { DashSite, DashSystem } from "./data.ts";
 import { ActiveCalls, Log, usePickedSites } from "./Calls.tsx";
+import { LostCalls } from "./Radio.tsx";
 
 const line = (site: string | undefined, text: string, kind = "grant"): LogLine => ({ timeS: 1, kind, text, system: "dcfd", ...(site === undefined ? {} : { site }) });
 const call = (id: number, site: string, state: CallView["state"], alsoOn: string[] = []) => ({ id, system: 0, systemName: "dcfd", site, alsoOn, talkgroup: 100 + id, alphaTag: "", freqHz: 851_600_000, slot: null, state, reason: state === "recording" ? null : "encrypted", sources: [], startS: 10 - id }) as unknown as CallView;
+const lost = (callNum: number, site: string) => ({ callNum, system: "dcfd", site, talkgroup: 200 + callNum, alphaTag: "", freqHz: 851_600_000, startTime: 1, lengthS: 2, stage: "notRecorded", why: "noRecorder" }) as DroppedCall;
 const s = {
   // (Call 2 is on two sites: each site's copy is a call of its own.)
   calls: [call(1, "dcfd", "recording"), call(2, "dcfd", "recording", ["south"]), call(3, "south", "monitoring", ["dcfd"])],
   log: { dcfd: [line("dcfd", "one's grant"), line("south", "two's grant"), line("south", "two's join", "affiliation"), line("west", "three's grant"), line(undefined, "an alias", "alias")] },
+  dropped: [lost(1, "dcfd"), lost(2, "south")],
   units: {}, unitNames: {}, mdcUnits: {}, talkgroups: {}, config: null, status: null, listen: false, listenSystem: null, listenTalkgroup: null, nowPlaying: null,
 } as unknown as AppState;
 /** (`ran`: the name it runs with, renamed in Setup since.) */
@@ -28,15 +31,16 @@ function Page({ sites: of }: { sites: DashSite[] }) {
     <>
       <ActiveCalls s={s} sys={sys} sites={sites} />
       <Log s={s} sys={sys} sites={sites} />
+      <LostCalls s={s} sys={sys} sites={sites} />
     </>
   );
 }
 
-const card = (at: HTMLElement, i: 0 | 1) => at.querySelectorAll<HTMLElement>(".site-pick")[i];
+const card = (at: HTMLElement, i: 0 | 1 | 2) => at.querySelectorAll<HTMLElement>(".site-pick")[i];
 const button = (at: HTMLElement, name: string) => [...at.querySelectorAll("button")].find((b) => b.textContent === name)!;
 /** The lines shown, oldest first: each from its text on. */
 const lines = (at: HTMLElement) => [...at.querySelectorAll(".log-lines > div")].map((d) => /(one's|two's|three's|an) \w+$/.exec(d.textContent!)![0]).reverse();
-const calls = (at: HTMLElement) => [...at.querySelectorAll("table.calls tbody .tg")].map((x) => Number(x.textContent));
+const calls = (at: HTMLElement) => [...at.querySelectorAll(".panel table.calls tbody .tg")].map((x) => Number(x.textContent));
 
 test("Radio: the sites picked are whose calls and control messages show, picked on either card", () => {
   const { at } = mount(<Page sites={three} />);
@@ -73,4 +77,34 @@ test("Radio: a system of one site has nothing to pick", () => {
   const { at } = mount(<Page sites={three.slice(0, 1)} />);
   assert.equal(at.querySelector(".site-pick"), null);
   assert.deepEqual([calls(at).length, lines(at).length], [3, 4]);
+});
+
+test("Radio: Lost calls follows the pick, and stays to pick from when the picked sites lost none", () => {
+  const { at } = mount(<Page sites={three} />);
+  const lostCard = () => [...at.querySelectorAll("section.card")].find((c) => /^Lost calls/.test(c.textContent!))!;
+  const rows = () => lostCard().querySelectorAll("tbody tr").length;
+  assert.equal(rows(), 2);
+  click(button(card(at, 0), "southside"));
+  assert.deepEqual([rows(), lostCard().querySelector(".count")!.textContent], [1, "1 of 2"]);
+  assert.match(lostCard().textContent!, /202/);
+  click(button(card(at, 2), "southside"));
+  click(button(card(at, 2), "west"));
+  assert.match(lostCard().textContent!, /0 of 2.*None lost on the picked sites/);
+  assert.deepEqual(lines(at), ["three's grant"], "picked on Lost calls: the log follows");
+});
+
+test("Radio: a stopped log with lines, none of them to show, says why, not to press Play", () => {
+  const only = (log: LogLine[]) => ({ ...s, log: { dcfd: log } }) as AppState;
+  const say = (state: AppState) => {
+    const Only = () => {
+      const sys = { id: 1, name: "dcfd", kind: "p25", sites: three } as unknown as DashSystem;
+      return <Log s={state} sys={sys} sites={usePickedSites(sys)} />;
+    };
+    const { at } = mount(<Only />);
+    click(button(at, "southside"));
+    return at.querySelector(".log-empty")!.textContent!;
+  };
+  assert.match(say(only([line("dcfd", "one's grant")])), /No control messages from the picked sites/);
+  assert.match(say(only([line("south", "two's join", "affiliation")])), /Only unit activity so far/);
+  assert.match(say(only([])), /▶ Play shows/);
 });
