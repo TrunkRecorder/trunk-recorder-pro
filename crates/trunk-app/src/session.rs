@@ -1996,6 +1996,7 @@ impl Session {
             site_id: self.site_id(c.site),
             talkgroup: c.talkgroup,
             talkgroup_ota: c.talkgroup_ota,
+            unit_to_unit: c.unit_to_unit,
             talkgroup_tag: c.talkgroup_info.as_ref().map_or(String::new(), |t| t.alpha_tag.clone()),
             freq_hz: c.freq_hz,
             tdma_slot: c.voice.slot(),
@@ -2587,6 +2588,7 @@ fn call_view(c: &Call, system_name: &str, patched: Vec<Value>) -> Value {
         "talkgroup": c.talkgroup,
         // Conventional digital: the talkgroup the air named.
         "talkgroupOta": c.talkgroup_ota,
+        "unitToUnit": c.unit_to_unit,
         "alphaTag": c.talkgroup_info.as_ref().map_or("", |t| t.alpha_tag.as_str()),
         "freqHz": c.freq_hz,
         // (As its system numbers it: TETRA 1–4.)
@@ -3829,6 +3831,11 @@ mod patch_tests {
         assert_eq!(serde_json::to_value(&info).unwrap()["patched"], json!([{ "talkgroup": 202, "alpha_tag": "EMS" }, { "talkgroup": 303 }]));
         let alone = Call { talkgroup: 101, talkgroup_info: Some(named(101, "Fire Dispatch")), ..Default::default() };
         assert!(s.call_info(&alone).patched.is_empty(), "not patched: none");
+        // Its talkgroup a radio: a live call says so, as its record does.
+        let private = Call { unit_to_unit: true, ..alone.clone() };
+        for (c, uu) in [(&alone, false), (&private, true)] {
+            assert_eq!((s.call_info(c).unit_to_unit, call_view(c, "conv", vec![])["unitToUnit"].as_bool()), (uu, Some(uu)));
+        }
     }
 }
 

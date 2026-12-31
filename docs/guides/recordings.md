@@ -132,6 +132,7 @@ It is written on a single line.
 | `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source_id` (the radio it was recorded on, by the `id` its source has in the config; absent when not known, as in a call saved before 0.23), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, `lost_frames` (its own, as below), and `signal` and `snr` (dB). Every saved copy of a call has the same list |
 | `system_id` | The system's `id` in the config: the same across renames |
 | `patched_talkgroups` | Only when the talkgroup was patched with others: all of them |
+| `unit_to_unit` | `true` when `talkgroup` is a radio, not a group: a private call to it, or its telephone call. On a conventional DMR or NXDN channel too, unless its row files the call under a TG Number of its own (`talkgroup_ota` is then the radio called). Absent on every other call, and on those saved before it was told |
 | `freqList` | One entry for the call: `freq`, `time`, `pos` (0), `len` (seconds of audio), `error_count` (FEC errors), `spike_count` (0) |
 | `errorList` | Per 10 s of audio: `pos`, `len`, `frames`, `error_count`, `bad_frames` (repeated, muted or erased), `max_frame_errors`, and `lost_frames`: those that never arrived just before one of its frames |
 | `lost_frames` | Voice frames that were sent and never arrived (a fade), so are in neither the audio nor any count above: the sum of `errorList`'s. `0`: none known to be missing. Absent: not known (analog calls, and those saved before it was told). Voice missed at a transmission's start or end isn't counted, nor a gap over a second |
@@ -143,7 +144,7 @@ It is written on a single line.
 Compared with Trunk Recorder's JSON:
 
 - `transmission_id`, `snr`, `clean_voice_pct`, `nac`, `ran`, `talkgroup_ota`, `system_type`,
-  `voice_mode`, `vocoder`, `errorList`, `lost_frames`, `tones`, `tone_patterns`, `signals` and the three tone fields are
+  `voice_mode`, `vocoder`, `errorList`, `lost_frames`, `unit_to_unit`, `tones`, `tone_patterns`, `signals` and the three tone fields are
   additions.
 - `signal` and `noise` are in dBFS with a decimal, not whole numbers.
 - `freqList` has one entry for the whole call rather than one per transmission.

@@ -520,6 +520,34 @@ mod tests {
         assert!(done[0].base_name.ends_with("_460050000.1") && done[0].record.to_json().contains("\"color_code\":5"), "{} {}", done[0].base_name, done[0].record.to_json());
     }
 
+    /// A private call on a conventional channel says its number is a radio's, but not when its row files
+    /// it under a talkgroup; a group's call of the same number is another.
+    #[test]
+    fn a_conventional_private_call_says_so() {
+        let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_050_000.0);
+        // FLCO 3: unit to unit voice.
+        let lc = |flco: u8| { let mut lc = lc_bytes(4321, 98765); lc[0] = flco; lc };
+        let calls = |flcos: &[u8], tg: Option<u32>| {
+            let (mut d, mut on) = (Vec::new(), Vec::new());
+            for &flco in flcos {
+                let (a, b) = dibits_on_lc(&Tx { idle_after: if flcos.len() > 1 { 2 } else { 20 }, ..tx() }, lc(flco));
+                d.extend(a);
+                on.extend(b);
+            }
+            let iq = modulate_on(&d, Some(&on), fs, freq - center, 0.3, &mut 0.0);
+            let cfg = EngineConfig {
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
+                conventional: vec![ConvChannel { talkgroup: tg, ..ConvChannel::new(freq, ConvMode::Dmr) }],
+                ..Default::default()
+            };
+            run(cfg, &iq).into_iter().map(|k| (k.record.talkgroup, k.record.talkgroup_ota, k.record.unit_to_unit)).collect::<Vec<_>>()
+        };
+        assert_eq!(calls(&[3], None), [(4321, Some(4321), true)]);
+        assert_eq!(calls(&[0], None), [(4321, Some(4321), false)]);
+        assert_eq!(calls(&[3], Some(9001)), [(9001, Some(4321), false)], "filed under a talkgroup");
+        assert_eq!(calls(&[0, 3], None), [(4321, Some(4321), false), (4321, Some(4321), true)]);
+    }
+
     #[test]
     fn rows_pick_dmr_calls_by_colour_code_slot_and_talkgroup() {
         use crate::trunk::{Access, Talkgroup};

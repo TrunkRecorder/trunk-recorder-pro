@@ -260,7 +260,8 @@ Helpers: escapeHtml(s), duration(seconds) → "1:05", mhz(hz) → "155.2000 MHz"
 
 CallView: a call on the air (rec.calls, from the "status" message)
   id, system (number), systemName (short name), site? (its site's name), talkgroup, alphaTag ("" if
-  not in the talkgroup file), talkgroupOta? (conventional: the talkgroup the air named), freqHz,
+  not in the talkgroup file), talkgroupOta? (conventional: the talkgroup the air named),
+  unitToUnit (true: talkgroup is a radio, called privately or by telephone), freqHz,
   slot, analog, nxdn ("nxdn48" | "nxdn96" | null), ran (NXDN's RAN or null), tone, encrypted, decrypted, emergency, startS (engine seconds), sources (unit numbers that talked,
   in order), state ("recording" | "monitoring"), reason (why it's only
   monitored: "ignored" | "unknown_tg" | "encrypted" | "no_source" |
@@ -272,7 +273,8 @@ CallEntry: a recorded call (rec.history, the "concluded" message)
   { path, record }. path has no extension; the files are
   /calls/<path>.wav and .json (rec.callUrl(entry)).
   record is Trunk Recorder's call JSON (snake_case):
-    talkgroup, talkgroup_ota? (conventional P25/DMR/NXDN: the talkgroup the air named), talkgroup_tag,
+    talkgroup, talkgroup_ota? (conventional P25/DMR/NXDN: the talkgroup the air named),
+    unit_to_unit? (true: talkgroup is a radio, called privately or by telephone), talkgroup_tag,
     talkgroup_description, talkgroup_group,
     short_name (the system), site? (the site its copy was kept from), system_id? / site_id?
     (its system's and site's ids: the same across renames and runs), sites? ([{ id, name }]:

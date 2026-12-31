@@ -68,6 +68,8 @@ struct Detail {
     signals: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     patched_talkgroups: Vec<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unit_to_unit: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     copies: Vec<CallCopy>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -100,6 +102,7 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
         tone_patterns: r.tone_patterns.clone(),
         signals: r.signals.clone(),
         patched_talkgroups: r.patched_talkgroups.clone(),
+        unit_to_unit: r.unit_to_unit,
         copies: r.copies.clone(),
         site_id: r.site_id,
         end_reason: r.end_reason,
@@ -268,6 +271,7 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         site_id: detail.site_id,
         copies: detail.copies,
         patched_talkgroups: detail.patched_talkgroups,
+        unit_to_unit: detail.unit_to_unit,
         freq_list: detail.freq_list,
         error_list: detail.error_list,
         lost_frames: detail.lost_frames,
