@@ -234,6 +234,13 @@ impl CallFrames {
         self.errors.add(f);
     }
 
+    /// Whether any of samples `at` of the call's `audio_len` is voice decoded as sent: a frame neither repeated nor
+    /// muted, nor filler. Audio with no frames (analog), or not in step with them: all of it is.
+    pub fn decoded_in(&self, at: &std::ops::Range<usize>, audio_len: usize) -> bool {
+        let frame = self.errors.frame_samples();
+        self.stats.is_empty() || self.stats.len() * frame != audio_len || self.stats.iter().take(at.end.div_ceil(frame)).skip(at.start / frame).any(|s| !s.bad && !s.filler)
+    }
+
     /// Frames so far.
     pub fn count(&self) -> usize {
         self.stats.len()
