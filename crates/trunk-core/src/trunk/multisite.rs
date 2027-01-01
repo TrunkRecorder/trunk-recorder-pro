@@ -261,7 +261,7 @@ impl Held {
         if len == 0 || named.iter().any(|s| s.audio_pos.is_none()) {
             return named.iter().map(|s| s.src).collect();
         }
-        let min = (super::record::TRANSMISSION_GAP_S * crate::mbe::SAMPLE_RATE as f64) as usize;
+        let min = super::record::TRANSMISSION_GAP;
         let at = |i: usize| named.get(i).and_then(|s| s.audio_pos).unwrap_or(len).min(len);
         let mut out: Vec<u32> = (0..named.len()).filter(|&i| at(i + 1).saturating_sub(at(i)) >= min).map(|i| named[i].src).collect();
         if out.is_empty() {
@@ -269,6 +269,22 @@ impl Held {
             out.extend((0..named.len()).max_by_key(|&i| at(i + 1).saturating_sub(at(i))).map(|i| named[i].src));
         }
         out
+    }
+
+    /// Where somebody else starts talking in its audio, once trimmed: its transmissions. An analog repeater can hold
+    /// its carrier from one talker to the next, which is then one transmission: there it's where the system named
+    /// another radio too ([`super::calls::CallSource::by_system`]).
+    pub fn talks(&self) -> Vec<usize> {
+        let mut starts = self.rec.starts.clone();
+        if self.call.voice.analog() {
+            // (Named just after a transmission began, it's that one's.)
+            let late = super::record::TRANSMISSION_GAP;
+            let named = self.call.sources.iter().filter(|s| s.by_system()).filter_map(|s| s.audio_pos);
+            let more: Vec<usize> = named.filter(|&p| p > late && !self.rec.starts.iter().any(|&s| (s..s + late).contains(&p))).collect();
+            starts.extend(more);
+            starts.sort_unstable();
+        }
+        starts
     }
 
     /// Leave out what the saved call won't have ([`Recorded::trim`]), and
@@ -1091,6 +1107,27 @@ mod tests {
         let before = burst.rec.audio.len();
         burst.trim(20.0 * frame_s);
         assert_eq!(burst.rec.audio.len(), before);
+    }
+
+    /// A carrier held between talkers is divided by who the system says is talking: not by an ID in the audio, nor
+    /// by one named just after its transmission began. Digital transmissions are apart already.
+    #[test]
+    fn a_held_carrier_is_divided_by_its_talkers() {
+        use crate::dsp::inband::units::Kind;
+        use crate::trunk::calls::Voice;
+        let talks = |voice, starts: &[usize], sources: &[(usize, Option<Kind>)]| {
+            let mut h = held(1, 0, 0, 0, 0);
+            h.call.voice = voice;
+            h.call.sources = sources.iter().zip(7..).map(|(&(at, signal), src)| CallSource { src, audio_pos: Some(at), signal, ..Default::default() }).collect();
+            h.rec.starts = starts.to_vec();
+            h.talks()
+        };
+        let two = [(0, None), (40_000, None)];
+        assert_eq!(talks(Voice::Fm, &[0], &two), [0, 40_000]);
+        assert_eq!(talks(Voice::Fm, &[], &two), [40_000], "none noted");
+        assert_eq!(talks(Voice::P25, &[0], &two), [0]);
+        assert_eq!(talks(Voice::Fm, &[0, 40_000], &[(2000, None), (43_000, None)]), [0, 40_000]);
+        assert_eq!(talks(Voice::Fm, &[0], &[(0, Some(Kind::Mdc1200)), (39_000, Some(Kind::Mdc1200))]), [0]);
     }
 
     #[test]

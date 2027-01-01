@@ -109,7 +109,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn tone(hz: f32, n: usize, amp: f32) -> Vec<f32> {
+    pub(crate) fn tone(hz: f32, n: usize, amp: f32) -> Vec<f32> {
         (0..n).map(|i| amp * (2.0 * std::f32::consts::PI * hz * i as f32 / S as f32).sin()).collect()
     }
 
@@ -147,6 +147,11 @@ pub(crate) mod tests {
                 syllable * (3..20).map(|k| (k as f32 * ph).sin() / k as f32).sum::<f32>() * 0.6
             })
             .collect()
+    }
+
+    /// [`talking`], `amp` loud.
+    pub(crate) fn talk(amp: f32, secs: f64) -> Vec<f32> {
+        talking(secs).into_iter().map(|v| v * amp).collect()
     }
 
     /// Speech is; data in bursts, a Morse ID, hiss and silence aren't, though the first two aren't steady.

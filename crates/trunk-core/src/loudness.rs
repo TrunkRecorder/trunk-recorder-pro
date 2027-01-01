@@ -24,6 +24,8 @@
 //! What has no speech to judge (too little, or one steady sound: an open microphone,
 //! hiss) has the gain the call's speech as a whole asks for.
 
+use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::ops::Range;
 
 use crate::dsp::content::Content;
@@ -68,13 +70,21 @@ fn to_target(level: f64) -> f64 {
     (TARGET_DB - level).clamp(MIN_GAIN_DB, MAX_GAIN_DB)
 }
 
-/// How a call is brought to its level: [`normalize`]d or not, then raised or lowered by `gain_db`.
+/// How a call is brought to its level: normalised or not, then raised or lowered by `gain_db`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
-    pub normalize: bool,
-    /// Normalised each transmission by itself. None: the whole call by one gain.
-    pub each: Option<Each>,
+    pub normalize: Normalize,
     pub gain_db: f64,
+}
+
+/// What is brought to [`TARGET_DB`] by a gain of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Normalize {
+    Off,
+    /// The whole call ([`normalize`]).
+    Call,
+    /// Each transmission in it, and each tone pattern.
+    Each(Each),
 }
 
 /// What of a call is normalised by itself: its transmissions, and the tone patterns in them.
@@ -94,35 +104,36 @@ struct Talk {
 }
 
 impl Each {
-    /// Of a call's audio as it was received, its transmissions starting at `starts` (in order), with
-    /// `tones` in it. What is steady is settled here, so that a copy with its noise reduced is
+    /// Of a call's audio as it was received, its transmissions starting at `starts`, with `tones` in it
+    /// (both in order). What is steady is settled here, so that a copy with its noise reduced is
     /// levelled as the call itself is.
     pub fn of(x: &[f32], starts: &[usize], tones: impl IntoIterator<Item = Range<usize>>) -> Each {
-        let mut near: Vec<Range<usize>> = tones.into_iter().filter(|t| t.len() >= MIN_FRAMES * FRAME).map(|t| beside_tone(&t, x.len())).filter(|t| !t.is_empty()).collect();
-        near.sort_by_key(|t| t.start);
-        let mut tones: Vec<Range<usize>> = Vec::new();
-        for t in near {
-            match tones.last_mut() {
+        let mut apart: Vec<Range<usize>> = Vec::new();
+        for t in tones.into_iter().filter(|t| t.len() >= MIN_FRAMES * FRAME).map(|t| beside_tone(&t, x.len())).filter(|t| !t.is_empty()) {
+            match apart.last_mut() {
                 Some(l) if t.start <= l.end => l.end = l.end.max(t.end),
-                _ => tones.push(t),
+                _ => apart.push(t),
             }
         }
-        let mut cuts: Vec<usize> = [0].into_iter().chain(starts.iter().copied().filter(|&s| s > 0 && s < x.len())).chain([x.len()]).collect();
+        let mut cuts = vec![0];
+        cuts.extend(starts.iter().copied().filter(|&s| s < x.len()));
+        cuts.push(x.len());
         cuts.dedup();
-        let talks = cuts.windows(2).map(|w| w[0]..w[1]).map(|range| Talk { steady: Content::of(&besides(x, &range, &tones)).is_some_and(|c| c.steady()), range }).collect();
-        Each { talks, tones }
+        let talk = |range: Range<usize>| Talk { steady: Content::of(&besides(x, &range, &apart)).is_some_and(|c| c.steady()), range };
+        Each { talks: cuts.windows(2).map(|w| talk(w[0]..w[1])).collect(), tones: apart }
     }
 
-    /// `x` in pieces, each with the gain that brings it to the target: a tone pattern, or a
-    /// transmission's audio before, between or after them (by one gain for all of it).
-    fn pieces(&self, x: &[f32]) -> Vec<Piece> {
-        let said: Vec<Vec<f32>> = self.talks.iter().map(|t| besides(x, &t.range, &self.tones)).collect();
-        let speech: Vec<f32> = said.iter().zip(&self.talks).filter(|(_, t)| !t.steady).flat_map(|(s, _)| s.iter().copied()).collect();
-        let call = speech_level_db(&speech).or_else(|| speech_level_db(x)).map_or(0.0, to_target);
-        let mut out: Vec<Piece> = self.tones.iter().map(|t| Piece { range: t.clone(), db: speech_level_db(&x[t.clone()]).map_or(call, to_target), tone: true }).collect();
+    /// `x` in pieces, each with the gain that brings it to the target, and `extra_db`: a tone pattern, or
+    /// a transmission's audio before, between or after them (by one gain for all of it).
+    fn pieces(&self, x: &[f32], extra_db: f64) -> Vec<Piece> {
+        // (A steady one says nothing.)
+        let said: Vec<Cow<[f32]>> = self.talks.iter().map(|t| if t.steady { Cow::default() } else { besides(x, &t.range, &self.tones) }).collect();
+        let call = LazyCell::new(|| speech_level_db(&said.concat()).or_else(|| speech_level_db(x)).map_or(0.0, to_target));
+        let db = |x: &[f32]| speech_level_db(x).map_or_else(|| *call, to_target) + extra_db;
+        let mut out: Vec<Piece> = self.tones.iter().map(|t| Piece { range: t.clone(), db: db(&x[t.clone()]), tone: true }).collect();
         for (t, said) in self.talks.iter().zip(&said) {
-            let db = if t.steady { None } else { speech_level_db(said) }.map_or(call, to_target);
-            out.extend(outside(&t.range, &self.tones).map(|range| Piece { range, db, tone: false }));
+            let db = db(said);
+            out.extend(outside(&t.range, &self.tones).into_iter().map(|range| Piece { range, db, tone: false }));
         }
         out.sort_by_key(|p| p.range.start);
         out
@@ -130,16 +141,26 @@ impl Each {
 }
 
 /// The parts of `r` outside `tones`, in order.
-fn outside<'a>(r: &Range<usize>, tones: &'a [Range<usize>]) -> impl Iterator<Item = Range<usize>> + 'a {
-    let (start, end) = (r.start, r.end);
-    let froms = [start].into_iter().chain(tones.iter().map(move |t| t.end.clamp(start, end)));
-    let tos = tones.iter().map(move |t| t.start.clamp(start, end)).chain([end]);
-    froms.zip(tos).map(|(a, b)| a..b).filter(|r| !r.is_empty())
+fn outside(r: &Range<usize>, tones: &[Range<usize>]) -> Vec<Range<usize>> {
+    let (mut out, mut at) = (Vec::new(), r.start);
+    for t in tones.iter().filter(|t| t.end > r.start && t.start < r.end) {
+        if at < t.start {
+            out.push(at..t.start);
+        }
+        at = t.end;
+    }
+    if at < r.end {
+        out.push(at..r.end);
+    }
+    out
 }
 
 /// What `x` has in `r` besides `tones`.
-fn besides(x: &[f32], r: &Range<usize>, tones: &[Range<usize>]) -> Vec<f32> {
-    outside(r, tones).flat_map(|r| x[r].iter().copied()).collect()
+fn besides<'a>(x: &'a [f32], r: &Range<usize>, tones: &[Range<usize>]) -> Cow<'a, [f32]> {
+    match &outside(r, tones)[..] {
+        [one] => Cow::Borrowed(&x[one.clone()]),
+        parts => Cow::Owned(parts.iter().map(|r| &x[r.clone()]).collect::<Vec<_>>().concat()),
+    }
 }
 
 /// A stretch of a call given one gain.
@@ -153,14 +174,10 @@ impl Level {
     /// `x` (8 kHz) brought to it, in place.
     pub fn apply(&self, x: &mut [f32]) {
         let rate = crate::mbe::SAMPLE_RATE;
-        match &self.each {
-            _ if !self.normalize => gain(x, rate, self.gain_db),
-            None => _ = normalize(x, rate, self.gain_db),
-            Some(each) => {
-                let mut pieces = each.pieces(x);
-                pieces.iter_mut().for_each(|p| p.db += self.gain_db);
-                gains(x, rate, &pieces);
-            }
+        match &self.normalize {
+            Normalize::Off => gain(x, rate, self.gain_db),
+            Normalize::Call => _ = normalize(x, rate, self.gain_db),
+            Normalize::Each(each) => gains(x, rate, &each.pieces(x, self.gain_db)),
         }
     }
 }
@@ -179,18 +196,19 @@ fn gains(x: &mut [f32], rate: u32, pieces: &[Piece]) {
     let linear = |p: &Piece| 10f64.powf(p.db / 20.0) as f32;
     for (i, p) in pieces.iter().enumerate() {
         let g = linear(p);
-        let from = i.checked_sub(1).filter(|_| !p.tone).map_or(g, |before| linear(&pieces[before]));
-        let to = pieces.get(i + 1).filter(|n| n.tone && !p.tone).map_or(g, linear);
-        let n = p.range.len();
-        let fade = TONE_FADE.min(n / 2);
-        for (k, v) in x[p.range.clone()].iter_mut().enumerate() {
-            *v *= if k < fade {
-                from + (g - from) * (k as f32 / fade as f32)
-            } else if k >= n - fade {
-                g + (to - g) * ((k + 1 + fade - n) as f32 / fade as f32)
-            } else {
-                g
-            };
+        let x = &mut x[p.range.clone()];
+        let (from, to) = if p.tone { (g, g) } else { (i.checked_sub(1).map_or(g, |i| linear(&pieces[i])), pieces.get(i + 1).filter(|n| n.tone).map_or(g, linear)) };
+        let fade = TONE_FADE.min(x.len() / 2);
+        let (head, rest) = x.split_at_mut(fade);
+        let (held, tail) = rest.split_at_mut(rest.len() - fade);
+        for (k, v) in head.iter_mut().enumerate() {
+            *v *= from + (g - from) * (k as f32 / fade as f32);
+        }
+        for v in held {
+            *v *= g;
+        }
+        for (k, v) in tail.iter_mut().enumerate() {
+            *v *= g + (to - g) * ((k + 1) as f32 / fade as f32);
         }
     }
     limit(x, rate);
@@ -222,6 +240,7 @@ fn limit(x: &mut [f32], rate: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::content::tests::talk;
 
     fn tone(amp: f32, secs: f64) -> Vec<f32> {
         (0..(8000.0 * secs) as usize).map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 8000.0).sin()).collect()
@@ -272,11 +291,6 @@ mod tests {
         assert!(speech_level_db(&x).unwrap() > TARGET_DB + 6.0);
     }
 
-    /// Something like speech, `amp` loud.
-    fn talk(amp: f32, secs: f64) -> Vec<f32> {
-        crate::dsp::content::tests::talking(secs).into_iter().map(|v| v * amp).collect()
-    }
-
     fn hiss(amp: f32, secs: f64) -> Vec<f32> {
         crate::dsp::inband::units::tests::noise((8000.0 * secs) as usize, 3).into_iter().map(|v| v * amp).collect()
     }
@@ -289,7 +303,7 @@ mod tests {
 
     fn by_transmission(x: &[f32], starts: &[usize], tones: &[Range<usize>]) -> Vec<f32> {
         let mut y = x.to_vec();
-        Level { normalize: true, each: Some(Each::of(x, starts, tones.iter().cloned())), gain_db: 0.0 }.apply(&mut y);
+        Level { normalize: Normalize::Each(Each::of(x, starts, tones.iter().cloned())), gain_db: 0.0 }.apply(&mut y);
         assert!(y.iter().all(|v| v.abs() <= CEILING + 1e-3));
         y
     }
@@ -297,6 +311,10 @@ mod tests {
     /// The gain `x` was given at each sample loud enough to tell it by.
     fn given(x: &[f32], y: &[f32]) -> Vec<f32> {
         x.iter().zip(y).filter(|(x, _)| x.abs() > 1e-4).map(|(x, y)| y / x).collect()
+    }
+
+    fn most(x: &[f32], y: &[f32]) -> f32 {
+        given(x, y).into_iter().fold(0.0, f32::max)
     }
 
     fn one_gain(x: &[f32], y: &[f32]) -> f32 {
@@ -311,7 +329,7 @@ mod tests {
     fn a_call_by_one_gain_is_as_it_always_was() {
         let was = [-0.13266557, 0.0045244754, 0.26576304, -0.00868259, -0.09899283, 0.00011840755, -0.12756585, 0.004127814, 0.038450427, -0.0004944601, 0.1007335, 0.0055127633, 0.2329864, 0.0034512735, 0.12779248];
         let mut x: Vec<f32> = crate::dsp::inband::units::tests::noise(72_000, 9).into_iter().enumerate().map(|(i, v)| v * [0.3, 0.05, 0.15][i / 24_000] * [1.0, 0.03][i / 1600 % 2]).collect();
-        Level { normalize: true, each: None, gain_db: 3.0 }.apply(&mut x);
+        Level { normalize: Normalize::Call, gain_db: 3.0 }.apply(&mut x);
         let got: Vec<f32> = x.into_iter().step_by(4801).collect();
         assert_eq!(got.len(), was.len());
         assert!(got.iter().zip(&was).all(|(a, b): (&f32, &f32)| (a - b).abs() < 1e-6), "{got:?}");
@@ -341,7 +359,7 @@ mod tests {
     fn one_transmission_is_as_by_the_call() {
         for x in [talk(0.05, 3.0), hiss(0.01, 3.0), tone(0.0005, 2.0), talk(0.1, 0.1), Vec::new()] {
             let mut y = x.clone();
-            Level { normalize: true, each: None, gain_db: 0.0 }.apply(&mut y);
+            Level { normalize: Normalize::Call, gain_db: 0.0 }.apply(&mut y);
             assert_eq!(by_transmission(&x, &[0], &[]), y);
             assert_eq!(by_transmission(&x, &[], &[]), y, "none known of");
         }
@@ -361,8 +379,7 @@ mod tests {
         let l = speech_level_db(&y[page.clone()]).unwrap();
         assert!((l - TARGET_DB).abs() < 0.1, "{l}");
         // Before it and after it, one transmission's voice has one gain, its own.
-        let most = |r: Range<usize>| given(&x[r.clone()], &y[r]).into_iter().fold(0.0, f32::max);
-        let (before, after) = (most(0..at[1] - 400), most(at[3] + 400..x.len()));
+        let (before, after) = (most(&x[..at[1] - 400], &y[..at[1] - 400]), most(&x[at[3] + 400..], &y[at[3] + 400..]));
         let own = 10f64.powf(to_target(speech_level_db(&[&x[..at[1]], &x[at[3]..]].concat()).unwrap()) / 20.0) as f32;
         assert!((before / own - 1.0).abs() < 0.02 && (after / own - 1.0).abs() < 0.02, "{before}, {after}: {own}");
     }
@@ -372,9 +389,8 @@ mod tests {
     fn a_steady_transmission_isnt_brought_up() {
         let (x, at) = call(&[talk(0.3, 3.0), hiss(0.02, 3.0), talk(0.3, 3.0)]);
         let y = by_transmission(&x, &at, &[]);
-        let (loud, quiet) = (given(&x[4000..8000], &y[4000..8000]), given(&x[at[1] + 400..at[2] - 400], &y[at[1] + 400..at[2] - 400]));
-        let most = loud.iter().copied().fold(0.0, f32::max);
-        assert!((quiet[0] / most - 1.0).abs() < 1e-3, "the speech's gain: {} and {most}", quiet[0]);
+        let (loud, quiet) = (most(&x[4000..8000], &y[4000..8000]), one_gain(&x[at[1] + 400..at[2] - 400], &y[at[1] + 400..at[2] - 400]));
+        assert!((quiet / loud - 1.0).abs() < 1e-3, "the speech's gain: {quiet} and {loud}");
         let (x, at) = call(&[tone(0.5, 3.0), hiss(0.02, 3.0)]);
         let y = by_transmission(&x, &[0], &[0..at[1]]);
         assert!(one_gain(&x[at[1] + 400..], &y[at[1] + 400..]) < 1.0);

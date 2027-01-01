@@ -3563,6 +3563,8 @@ function LogPanel(props: { c: Config }) {
 }
 
 type BoolRule = { [K in keyof RecordingRules]: RecordingRules[K] extends boolean ? K : never }[keyof RecordingRules];
+/** Those that are one of a few words. */
+type ChoiceKey = { [K in keyof RecordingRules]: RecordingRules[K] extends string ? (string extends RecordingRules[K] ? never : K) : never }[keyof RecordingRules];
 type NumRule = { [K in keyof RecordingRules]: RecordingRules[K] extends number ? K : never }[keyof RecordingRules];
 
 /**
@@ -3585,8 +3587,7 @@ type Rule =
       suggest?: (sites: number, r: RecordingRules) => string | undefined;
     }
   | { key: NumRule; kind: "num"; label: string; hint?: string; zero?: string; service?: boolean; codecs?: readonly CodecName[] }
-  | ChoiceRule<"vocoder" | "ambeVocoder">
-  | ChoiceRule<"normalizeBy">
+  | { [K in ChoiceKey]: ChoiceRule<K> }[ChoiceKey]
   | { key: "filenameFormat"; kind: "text"; label: string };
 
 type ChoiceRule<K extends keyof RecordingRules> = {
@@ -3712,10 +3713,10 @@ const speaks = (r: Rule, codecs?: readonly CodecName[]) => !codecs || !("codecs"
 const ruleShown = (r: Rule) => !((r.kind === "bool" || r.kind === "num") && r.service && !can("service"));
 
 /** The option `v` is; the first for one that isn't listed. */
-const choiceOf = (r: Rule & { kind: "choice" }, v: unknown) => {
-  const options: readonly { value: string; label: string; hint: string }[] = r.options;
-  return options.find((o) => o.value === v) ?? options[0];
-};
+const choiceOf = (r: Rule & { kind: "choice" }, v: unknown) => r.options.find((o) => o.value === v) ?? r.options[0];
+
+/** Why `r` does nothing with these settings, if it doesn't. */
+const inactive = (r: Rule, s: RecordingRules) => ("inactive" in r ? r.inactive?.(s) : undefined);
 
 function ruleValue(r: Rule, v: Recording[keyof Recording] | undefined): string {
   if (r.kind === "bool") return v ? "on" : "off";
@@ -3738,9 +3739,9 @@ function CallRules(props: { c: Config; groups: typeof RULE_GROUPS }) {
               <Toggle
                 key={rule.key}
                 label={rule.label}
-                hint={rule.inactive?.(r) ?? rule.note?.(m4a) ?? rule.hint}
+                hint={inactive(rule, r) ?? rule.note?.(m4a) ?? rule.hint}
                 checked={!!r[rule.key]}
-                disabled={!!rule.inactive?.(r)}
+                disabled={!!inactive(rule, r)}
                 onChange={(v) => set(rule.key, v)}
               />
             ) : rule.kind === "num" ? (
@@ -3754,8 +3755,8 @@ function CallRules(props: { c: Config; groups: typeof RULE_GROUPS }) {
                 />
               </Field>
             ) : rule.kind === "choice" ? (
-              <Field key={rule.key} label={rule.label} hint={rule.inactive?.(r) ?? choiceOf(rule, r[rule.key]).hint}>
-                <select disabled={!!rule.inactive?.(r)} value={choiceOf(rule, r[rule.key]).value} onChange={(e) => set(rule.key, e.target.value as RecordingRules[typeof rule.key])}>
+              <Field key={rule.key} label={rule.label} hint={inactive(rule, r) ?? choiceOf(rule, r[rule.key]).hint}>
+                <select disabled={!!inactive(rule, r)} value={choiceOf(rule, r[rule.key]).value} onChange={(e) => set(rule.key, e.target.value as RecordingRules[typeof rule.key])}>
                   {rule.options.map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}
@@ -3868,11 +3869,12 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
                 onChange={(v) => set("filenameFormat", v.trim() ? v : undefined)}
               />
             );
+          const off = inactive(rule, effective);
           return (
-            <Field key={rule.key} label={rule.label} origin={origin} hint={suggested(rule) || ((rule.kind === "bool" || rule.kind === "choice") && rule.inactive?.(effective)) || (rule.kind === "bool" && rule.note?.(m4a)) || (rule.kind === "choice" && choiceOf(rule, effective[rule.key]).hint) || undefined}>
+            <Field key={rule.key} label={rule.label} origin={origin} hint={suggested(rule) || off || (rule.kind === "bool" && rule.note?.(m4a)) || (rule.kind === "choice" && choiceOf(rule, effective[rule.key]).hint) || undefined}>
               {rule.kind === "bool" ? (
                 <select
-                  disabled={!!rule.inactive?.(effective)}
+                  disabled={!!off}
                   value={own[rule.key] === undefined ? "" : own[rule.key] ? "on" : "off"}
                   onChange={(e) => set(rule.key, e.target.value === "" ? undefined : e.target.value === "on")}
                 >
@@ -3881,7 +3883,7 @@ function RecordingOverridePanel(props: OverrideProps & { title: string; groups: 
                   <option value="off">Off</option>
                 </select>
               ) : rule.kind === "choice" ? (
-                <select disabled={!!rule.inactive?.(effective)} value={own[rule.key] ?? ""} onChange={(e) => set(rule.key, (e.target.value || undefined) as RecordingRules[typeof rule.key] | undefined)}>
+                <select disabled={!!off} value={own[rule.key] ?? ""} onChange={(e) => set(rule.key, (e.target.value || undefined) as RecordingRules[typeof rule.key] | undefined)}>
                   <option value="">As Recording ({ruleValue(rule, base[rule.key])})</option>
                   {rule.options.map((o) => (
                     <option key={o.value} value={o.value}>

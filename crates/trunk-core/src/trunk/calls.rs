@@ -187,6 +187,14 @@ pub struct CallSource {
     pub signal: Option<crate::dsp::inband::units::Kind>,
 }
 
+impl CallSource {
+    /// Named by the system (a grant, its voice channel), not by analog signalling in the audio, whose ID can
+    /// come as its radio unkeys.
+    pub fn by_system(&self) -> bool {
+        self.src != 0 && self.signal.is_none()
+    }
+}
+
 /// What a radio's transmission said of itself: P25's service options
 /// (AABC-D §2.3.24: in grants, link control and Phase 2's voice channel user
 /// messages), or the emergency and encryption flags other protocols have.

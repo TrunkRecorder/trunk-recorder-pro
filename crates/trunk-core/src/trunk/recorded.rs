@@ -110,7 +110,8 @@ impl Recorded {
         self.tx.place(sources, self.audio.len());
         let len = self.audio.len();
         // (None noted: trimmed before, and they're as that left them.)
-        if let Some(starts) = self.tx.starts(len) {
+        let starts = self.tx.starts();
+        if !starts.is_empty() {
             self.starts = starts;
         }
         let kept = self.tx.kept(len, min_tx_s, SAMPLE_RATE);

@@ -23,22 +23,24 @@ pub struct PatternInfo {
     /// The lengths it's played at where its own aren't known, s ([`steps`], and Setup's "if empty"):
     /// each of its tones in turn (pulsed: on, then off), the last for any after.
     pub usual_s: &'static [f32],
+    /// Surely tones: not a lone beep, which a held vowel can be heard as.
+    pub sure: bool,
 }
 
 /// [`PatternInfo`] of `kind`: the table the recorder and the web (`patternKinds.gen.ts`) read.
 pub fn info(kind: PatternKind) -> PatternInfo {
-    let i = |label, usual_s| PatternInfo { label, usual_s };
+    let i = |label, usual_s, sure| PatternInfo { label, usual_s, sure };
     match kind {
-        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0]),
-        PatternKind::Long => i("long tone", &[3.0]),
-        PatternKind::HiLow => i("hi-low", &[0.25]),
-        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2]),
-        PatternKind::Digits => i("DTMF", &[0.1]),
+        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0], true),
+        PatternKind::Long => i("long tone", &[3.0], true),
+        PatternKind::HiLow => i("hi-low", &[0.25], true),
+        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2], true),
+        PatternKind::Digits => i("DTMF", &[0.1], true),
         // (A dot.)
-        PatternKind::Morse => i("Morse", &[0.06]),
-        PatternKind::Sequence => i("sequence", &[0.07]),
-        PatternKind::Beep => i("beep", &[0.2]),
-        PatternKind::Other => i("pattern", &[]),
+        PatternKind::Morse => i("Morse", &[0.06], true),
+        PatternKind::Sequence => i("sequence", &[0.07], true),
+        PatternKind::Beep => i("beep", &[0.2], false),
+        PatternKind::Other => i("pattern", &[], false),
     }
 }
 
@@ -216,6 +218,11 @@ pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
 }
 
 impl Pattern {
+    /// Where it is in the call's audio, samples.
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.start..self.start + self.len
+    }
+
     /// For a log line: "two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)",
     /// "DTMF 072864", "Morse WRV713 (990 Hz)".
     pub fn describe(&self) -> String {

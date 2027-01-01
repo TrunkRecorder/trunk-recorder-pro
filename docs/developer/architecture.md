@@ -718,9 +718,9 @@ short key-up still settles.
   as recorded;
 - it normalises loudness (`loudness.rs`, −12 dBFS speech, about −14 LUFS; gain clamped
   −18..+24 dB; look-ahead limiter at −2.5 dBFS; `normalizeAudio`) and applies the digital /
-  analog level. By one gain for the whole call, or with `normalizeBy` "transmission" (`Level::each`, a `loudness::Each`) by one
+  analog level. By one gain for the whole call, or with `normalizeBy` "transmission" (`loudness::Each`) by one
   for each transmission (`Recorded::starts`, which `trim` keeps in the saved audio; on an analog call also where the control channel named
-  another radio, `record::talks`, as a repeater can hold its carrier between talkers) and each tone pattern but a lone beep; a
+  another radio, `Held::talks`, as a repeater can hold its carrier between talkers) and each tone pattern but a lone beep; a
   transmission that is one steady sound (`dsp::content`, judged on the audio as received, so the cleaned copy is levelled
   alike) or has too little speech has the gain of the call's speech. The gain moves between them over 10 ms, outside the tones;
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
