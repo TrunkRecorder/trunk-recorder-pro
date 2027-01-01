@@ -21,6 +21,11 @@ Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 2
 A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs the next SDK).
 Code that builds a `CallRecord` or `CallInfo` itself needs `unit_to_unit: false`, or `..Default::default()`.
 
+### Interfaces and apps
+
+**A newer release says its download**: `host.platform.update` has `file`, the recorder's computer's, and `downloaded` or `notDownloaded` from
+[the updater](../install/updater.md) ([API](../api/README.md)). Nothing to change. All three can be absent.
+
 ## Recorder 0.9.0 (SDK 0.28.0)
 
 ### Plugins, interfaces and apps

@@ -19,6 +19,7 @@ message, and the developer pages cover the internals. Other pages link to them.
    [Raspberry Pi](install/raspberry-pi.md), [Docker](install/docker.md), or
    [in the browser](install/browser.md) with nothing to install.
    [USRP, bladeRF and SoapySDR radios](install/other-radios.md) need a driver.
+   On a Mac and Windows, [the updater](install/updater.md) can download new versions for you.
 2. [Getting started](getting-started.md): from a new install to your first recorded call, and how
    trunking works.
 3. [Coming from Trunk Recorder](migrating-from-trunk-recorder.md): importing your config, and what

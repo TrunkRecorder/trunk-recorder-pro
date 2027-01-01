@@ -25,6 +25,8 @@ pub struct Now {
     pub worst: Option<Level>,
     /// Why it isn't recording, when it should be.
     pub error: Option<String>,
+    /// The newer version whose download is on this computer, if one is ([`crate::updates`]).
+    pub downloaded: Option<String>,
 }
 
 /// The icon's picture.
@@ -43,6 +45,8 @@ pub enum Does {
     Open,
     Start,
     Stop,
+    /// Show the newer version's download in its folder.
+    ShowDownload,
     Quit,
 }
 
@@ -64,7 +68,7 @@ impl Now {
             (p.phase, p.error.clone())
         };
         let levels: Vec<Level> = ctx.problems.lock().unwrap().all().iter().map(|p| p.level).filter(|&l| l >= Level::Warning).collect();
-        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.or(not_started).filter(|_| phase == Phase::Idle) }
+        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.or(not_started).filter(|_| phase == Phase::Idle), downloaded: ctx.updates.download().map(|d| d.version) }
     }
 
     /// Under the mark: which recorder it is, while there are others to tell it from. Brief, the menu bar
@@ -112,6 +116,9 @@ impl Now {
             Phase::Starting | Phase::Running => Line::Does("Stop Recording".into(), Does::Stop),
             Phase::Stopping => Line::Says("Stop Recording".into()),
         });
+        if let Some(version) = &self.downloaded {
+            lines.extend([Line::Gap, Line::Does(format!("Show the Download of {version}"), Does::ShowDownload)]);
+        }
         if quit {
             lines.extend([Line::Gap, Line::Does(format!("Quit {NAME}"), Does::Quit)]);
         }
@@ -187,6 +194,27 @@ impl Recorder {
         self.aside(|ctx| ctx.stop_recording());
     }
 
+    /// A newer release's download, to announce here: a notification's title and its text, and which version's it is
+    /// (for [`Recorder::announced`]).
+    pub fn to_announce(&self) -> Option<(String, &'static str, String)> {
+        let d = self.ctx.upgrade()?.updates.to_announce()?;
+        Some((format!("{NAME} {} is ready to install", d.version), "Click to show the download.", d.version))
+    }
+
+    pub fn announced(&self, version: &str) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            ctx.updates.announced(version);
+        }
+    }
+
+    /// The notification or the menu's line was clicked: the download in its folder. (Gone since, installed say: the dashboard.)
+    pub fn show_download(&self) {
+        match self.ctx.upgrade().and_then(|c| c.updates.download()).filter(|d| d.path.is_file()) {
+            Some(d) => super::reveal(&d.path),
+            None => self.open(),
+        }
+    }
+
     /// The server ends, the calls in progress saved.
     pub fn quit(&self) {
         if let Some(ctx) = self.ctx.upgrade() {
@@ -251,6 +279,8 @@ mod tests {
         assert_eq!(on.menu(false), [says("County"), says("Recording"), does("2 problems", Does::Open), Line::Gap, does("Open Trunk Recorder Pro", Does::Open), does("Stop Recording", Does::Stop)]);
         assert_eq!(on.before_quitting().unwrap().1, "County\nCalls in progress are saved.");
         assert_eq!(on.tooltip(), "County: Recording");
+        let newer = Now { downloaded: Some("1.2.3".into()), ..on.clone() }.menu(true);
+        assert_eq!(newer[newer.len() - 4..], [Line::Gap, does("Show the Download of 1.2.3", Does::ShowDownload), Line::Gap, does("Quit Trunk Recorder Pro", Does::Quit)]);
         assert!(Now { phase: Phase::Stopping, ..on }.menu(true).contains(&says("Stop Recording")), "not twice");
     }
 

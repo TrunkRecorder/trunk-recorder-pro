@@ -36,6 +36,11 @@ isn't found.
 Windows SmartScreen may say it protected your PC from an unrecognised app. Click **More info**,
 then **Run anyway**.
 
+## Updating
+
+Quit the recorder, then unzip the new version over the folder you have. Your settings and recordings aren't touched.
+[The updater](updater.md) can download new versions for you.
+
 ## Running it
 
 `trunk-pro-launcher.exe` opens your browser at `http://localhost:8080` and puts an icon by the clock,
@@ -43,7 +48,8 @@ at the right end of the taskbar. Windows may keep it behind the **^** there: dra
 The icon is grey when it isn't recording, with a red dot when something is wrong.
 
 - **Click** it to open the interface.
-- **Right-click** it for how the recording is, **Start Recording** or **Stop Recording**, and **Quit**.
+- **Right-click** it for how the recording is, **Start Recording** or **Stop Recording**, and **Quit**, and for
+  a new version's download once [the updater](updater.md) has it.
 
 Closing the browser tab doesn't stop recording. Opening the launcher while the recorder is
 already running opens the running one in your browser.

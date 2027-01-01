@@ -2715,6 +2715,19 @@ export interface Reach {
   advertised?: string;
 }
 
+/** A newer release of the app. */
+export interface NewerRelease {
+  version: string;
+  /** Its page on GitHub. */
+  url: string;
+  /** Its file for the recorder's computer, when it has one. */
+  file?: { name: string; url: string };
+  /** Where that is on the recorder's computer, once the updater (a program of its own, for a Mac and Windows) has downloaded it. Not sent to listen-only connections. */
+  downloaded?: string;
+  /** Why the updater couldn't download it (tried again every hour). Not sent to listen-only connections. */
+  notDownloaded?: string;
+}
+
 /** The computer, as last sampled (desktop app). Missing values are listed in `unavailable`. */
 export interface PlatformInfo {
   os: string;
@@ -2732,7 +2745,7 @@ export interface PlatformInfo {
   /** macOS: whether Spotlight indexes the recordings folder (null: not checked yet, or not macOS; not sent to listen-only connections). */
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
-  update?: { version: string; url: string } | null;
+  update?: NewerRelease | null;
   /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s; while they aren't, each such system has a `noCodec` problem); null without one. Not sent to listen-only connections. */
   tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];
