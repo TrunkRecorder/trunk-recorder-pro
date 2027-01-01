@@ -737,7 +737,7 @@ mod tests {
         for &(from, to) in stretches {
             let mut t = from;
             while t <= to + 1e-9 {
-                rec.tx.note(rec.audio.len(), t);
+                rec.tx.note(rec.audio.len(), t, false);
                 for _ in 0..9 {
                     rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None });
                 }
@@ -1065,16 +1065,16 @@ mod tests {
             h.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None });
         }
         h.rec.audio = vec![0.1; 100 * FRAME_SAMPLES];
-        h.rec.tx.note(0, 0.0);
-        h.rec.tx.note(50 * FRAME_SAMPLES, 5.0);
+        h.rec.tx.note(0, 0.0, false);
+        h.rec.tx.note(50 * FRAME_SAMPLES, 5.0, false);
         h.rec.tx.mark_encrypted(5.0);
         h.trim(0.0);
         assert_eq!(h.clean_s(), 0.0);
         // Decrypted from its second transmission only: half of it, which loses to a whole clear copy even preferred.
         let mut late = held(1, 0, 100, 0, 0);
-        late.rec.tx.note(0, 0.0);
+        late.rec.tx.note(0, 0.0, false);
         late.rec.tx.mark_encrypted(0.0);
-        late.rec.tx.note(50 * FRAME_SAMPLES, 5.0);
+        late.rec.tx.note(50 * FRAME_SAMPLES, 5.0, false);
         late.rec.tx.mark_encrypted(5.0);
         late.rec.tx.mark_decrypted(5.0);
         late.trim(0.0);
@@ -1082,8 +1082,8 @@ mod tests {
         assert_eq!(picked(&[late.clone(), held(2, 1, 100, 0, 0)], &[true, false]).map(|p| p.0), Some(1));
         // A burst under the site's minimum isn't counted.
         let mut burst = held(1, 0, 10, 50, 0);
-        burst.rec.tx.note(0, 0.0);
-        burst.rec.tx.note(10 * FRAME_SAMPLES, 5.0);
+        burst.rec.tx.note(0, 0.0, false);
+        burst.rec.tx.note(10 * FRAME_SAMPLES, 5.0, false);
         burst.trim(20.0 * frame_s);
         assert_eq!(burst.clean_s(), 0.0);
         assert_eq!(burst.rec.audio.len(), 50 * FRAME_SAMPLES);
@@ -1102,7 +1102,7 @@ mod tests {
             let mut t = t0;
             let end = h.rec.audio.len() + (secs * SAMPLE_RATE as f64) as usize;
             while h.rec.audio.len() < end {
-                h.rec.tx.note(h.rec.audio.len(), t);
+                h.rec.tx.note(h.rec.audio.len(), t, false);
                 h.rec.audio.extend(std::iter::repeat_n(0.1, FRAME_SAMPLES * 9));
                 t += 0.18;
             }

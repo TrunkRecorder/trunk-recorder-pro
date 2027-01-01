@@ -12,6 +12,7 @@ pub const ERROR_INTERVAL_S: f64 = 10.0;
 const INTERVAL_SAMPLES: usize = (ERROR_INTERVAL_S * SAMPLE_RATE as f64) as usize;
 
 /// The longest gap in a transmission's voice, s: after a longer one, what comes next is another's.
+/// (P25 Phase 1 tells its own from another's after longer: [`super::tracker`].)
 pub const MAX_GAP_S: f64 = 1.0;
 /// How far off its grid a voice block after a gap may come, s: further off, it is another radio's.
 const GRID_S: f64 = 0.003;
@@ -22,14 +23,21 @@ pub fn blocks_missed(last: f64, t: f64, block_s: f64) -> u32 {
 }
 
 /// Whether `t` is a whole number of blocks (one or more) after `last`.
-fn on_grid(last: f64, t: f64, block_s: f64) -> bool {
+pub fn on_grid(last: f64, t: f64, block_s: f64) -> bool {
     (t - last - (blocks_missed(last, t, block_s) + 1) as f64 * block_s).abs() <= GRID_S
 }
 
 /// Voice blocks lost between one heard at `last` and the next at `t`: those missed, or none when the
 /// next is off the last one's grid (another transmission's, the end of the one before missed).
-pub fn blocks_lost(last: f64, t: f64, block_s: f64) -> u32 {
+fn blocks_lost(last: f64, t: f64, block_s: f64) -> u32 {
     if on_grid(last, t, block_s) { blocks_missed(last, t, block_s) } else { 0 }
+}
+
+/// Whether `frames`, heard after none for a while, go on with the transmission before: their decoder says the
+/// voice between was its own and never arrived ([`VoiceFrame::lost`]), a fade. The one answer to that, for where
+/// calls and their transmissions divide ([`super::calls::CallConfig::new_transmission`], [`super::record::Transmissions`]).
+pub fn after_fade(frames: &[VoiceFrame]) -> bool {
+    frames.first().and_then(|f| f.lost).is_some_and(|n| n > 0)
 }
 
 /// When a transmission's last voice block came, to tell what never arrived before the next

@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use super::calls::CallSource;
-use super::frames::{CallFrames, VoiceFrame};
+use super::frames::{after_fade, CallFrames, VoiceFrame};
 use super::inband::{InBand, InBandSpec, News};
 use super::record::{talking_at, Reception, Transmissions};
 use crate::dsp::inband::pattern::Pattern;
@@ -57,7 +57,7 @@ impl Recorded {
     /// they were vocoded from. What it carried besides speech, newly found.
     pub fn push(&mut self, samples: &[f32], frames: &[VoiceFrame], now_s: f64) -> News {
         let at = self.audio.len();
-        self.tx.note(at, now_s);
+        self.tx.note(at, now_s, after_fade(frames));
         self.audio.extend_from_slice(samples);
         for f in frames {
             self.inband.frame(f, self.frames.count());

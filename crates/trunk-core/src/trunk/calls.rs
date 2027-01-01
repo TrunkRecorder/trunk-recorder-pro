@@ -574,13 +574,19 @@ impl CallConfig {
     /// a new talker heard while the audio ran on (analog hang time, a quick
     /// handover), once the last had talked that long. Where in its `sources`
     /// the new one's talkers start; None: the same transmission.
-    pub fn new_transmission(&self, c: &Call, from_s: f64) -> Option<usize> {
+    ///
+    /// `faded`: the decoder says the voice in the gap was this transmission's
+    /// own, lost on the way ([`super::frames::after_fade`]). With no talker
+    /// announced in it, the transmission goes on: split there, its rest would
+    /// be a transmission no other site has.
+    pub fn new_transmission(&self, c: &Call, from_s: f64, faded: bool) -> Option<usize> {
         const GAP: f64 = super::record::TRANSMISSION_GAP_S;
         if self.conversation || !c.recording {
             return None;
         }
         if from_s - c.last_audio_s > GAP {
-            return Some(c.sources.iter().position(|s| s.time_s > c.last_audio_s).unwrap_or(c.sources.len()));
+            let announced = c.sources.iter().position(|s| s.time_s > c.last_audio_s);
+            return announced.or((!faded).then_some(c.sources.len()));
         }
         match c.sources.as_slice() {
             [.., last, new] if new.time_s - last.time_s > GAP => Some(c.sources.len() - 1),
@@ -1009,15 +1015,16 @@ impl CallManager {
 
     /// Conversation mode off ([`CallConfig::conversation`]): recorded call
     /// `id`, about to take more audio at `now_s`, has a new transmission —
-    /// audio again after a gap ([`super::record::TRANSMISSION_GAP_S`]), with
+    /// audio again after a gap ([`super::record::TRANSMISSION_GAP_S`]) that
+    /// was no fade (`faded`: [`CallConfig::new_transmission`]), with
     /// the talkers announced since (a grant comes before its voice); or a new
     /// talker heard while the audio ran on (analog hang time, a quick
     /// handover), once the last had talked that long. It ends with what it
     /// had, and a new call on its channel takes the new transmission. The new
     /// call's id; None: the same transmission, or no such call.
-    pub fn next_transmission(&mut self, id: CallId, now_s: f64, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) -> Option<CallId> {
+    pub fn next_transmission(&mut self, id: CallId, now_s: f64, faded: bool, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) -> Option<CallId> {
         let i = self.calls.iter().position(|c| c.id == id)?;
-        let next = self.cfg.new_transmission(&self.calls[i], now_s)?;
+        let next = self.cfg.new_transmission(&self.calls[i], now_s, faded)?;
         let talking = self.calls[i].sources.split_off(next);
         Some(self.split(i, now_s, talking, CarriesOn::NewTransmission, host, ev))
     }
@@ -1506,11 +1513,11 @@ mod tests {
             m.handle(&[msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
             let first = m.calls[0].id;
             m.note_audio(first, 1.0);
-            assert_eq!(m.m.next_transmission(first, 1.2, &mut Host, &mut ev), None, "no gap: the same transmission");
+            assert_eq!(m.m.next_transmission(first, 1.2, false, &mut Host, &mut ev), None, "no gap: the same transmission");
             m.note_audio(first, 3.0);
             // The next talker's grant, before its voice.
             m.handle(&[Message { source: 9, ..msg(MessageType::Grant, 4.0, 101) }], &mut Host, &mut ev);
-            let next = m.m.next_transmission(first, 4.5, &mut Host, &mut ev);
+            let next = m.m.next_transmission(first, 4.5, false, &mut Host, &mut ev);
             if conversation {
                 assert_eq!(next, None);
                 assert_eq!(m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>(), [7, 9]);
@@ -1527,11 +1534,11 @@ mod tests {
             m.note_audio(next, 5.0);
             assert!(CallManager::note_source(&mut m.m.calls[0], Some(11), 5.2, Flags::default()));
             m.note_audio(next, 5.3);
-            let third = m.m.next_transmission(next, 5.4, &mut Host, &mut ev).expect("a new talker");
+            let third = m.m.next_transmission(next, 5.4, false, &mut Host, &mut ev).expect("a new talker");
             assert_eq!((m.calls[0].id, m.calls[0].sources.iter().map(|s| s.src).collect::<Vec<_>>()), (third, vec![11]));
             // But not one heard right after the last began (the voice channel's word on who the grant's radio was).
             assert!(CallManager::note_source(&mut m.m.calls[0], Some(12), 5.5, Flags::default()));
-            assert_eq!(m.m.next_transmission(third, 5.6, &mut Host, &mut ev), None);
+            assert_eq!(m.m.next_transmission(third, 5.6, false, &mut Host, &mut ev), None);
         }
     }
 
@@ -1935,6 +1942,20 @@ mod tests {
         assert!(ev.iter().all(|e| !matches!(e, CallEvent::Update(_))), "nothing new told of it");
     }
 
+    /// Conversation mode off: audio after a gap its decoder says was a fade is the same transmission, unless a
+    /// talker was announced in it; after any other gap, a new one.
+    #[test]
+    fn a_fade_is_the_same_transmission() {
+        let cfg = CallConfig { conversation: false, ..Default::default() };
+        let talker = |src, time_s| CallSource { src, time_s, ..Default::default() };
+        let c = Call { recording: true, last_audio_s: 1.3, sources: vec![talker(7, 0.0)], ..Default::default() };
+        assert_eq!(cfg.new_transmission(&c, 2.0, true), None);
+        assert_eq!(cfg.new_transmission(&c, 2.0, false), Some(1), "the same radio again");
+        assert_eq!(cfg.new_transmission(&c, 1.6, false), None, "no gap");
+        let announced = Call { sources: vec![talker(7, 0.0), talker(9, 1.8)], ..c };
+        assert_eq!(cfg.new_transmission(&announced, 2.0, true), Some(1), "the next talker's grant came in it");
+    }
+
     /// The rules trunked and conventional calls share, on one call.
     #[test]
     fn one_rule_for_when_a_call_is_over_split_or_a_transmission() {
@@ -1949,9 +1970,9 @@ mod tests {
         assert_eq!(CallConfig { max_call_s: 0.0, ..cfg.clone() }.max_len_s(), STUCK_CALL_S);
         // Audio again after the gap: a new transmission, with the talkers heard since.
         c.sources = vec![CallSource { src: 7, time_s: 9.3, ..Default::default() }, CallSource { src: 8, time_s: 9.7, ..Default::default() }];
-        assert_eq!(cfg.new_transmission(&c, 9.8), None);
-        assert_eq!(cfg.new_transmission(&c, 10.2), Some(1));
-        assert_eq!(CallConfig { conversation: true, ..cfg.clone() }.new_transmission(&c, 10.2), None, "a conversation");
+        assert_eq!(cfg.new_transmission(&c, 9.8, false), None);
+        assert_eq!(cfg.new_transmission(&c, 10.2, false), Some(1));
+        assert_eq!(CallConfig { conversation: true, ..cfg.clone() }.new_transmission(&c, 10.2, false), None, "a conversation");
         // The air's flags last as long as the call; decrypted voice is digital.
         assert!(c.latch(Flags { encrypted: true, ..Default::default() }) && !c.latch(Flags { encrypted: true, ..Default::default() }));
         assert!(c.decrypted_voice(false));

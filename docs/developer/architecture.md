@@ -722,7 +722,7 @@ short key-up still settles.
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
   `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
-  by their own superframes (Phase 1 on the last LDU's grid only: `frames::blocks_lost`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
+  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 
@@ -1155,7 +1155,16 @@ transmission: `Core::apply_pending`, taking a recorded call's audio after more t
 `TRANSMISSION_GAP_S` (0.5 s) of none, or a new talker after the last had talked that long, asks
 `CallManager::next_transmission`, and the audio (and
 what's queued after it in that pass) goes to the new call. The talkers announced since the last
-audio (a grant before its voice) move with it.
+audio (a grant before its voice) move with it. A gap the decoder says was a fade, with no talker
+announced in it, divides nothing (`frames::after_fade`: the next frame's `lost` counts voice that was this
+transmission's and never arrived). That one answer serves `CallConfig::new_transmission`, trunked and
+conventional, and the recording's own `Transmissions`; its rest, split off, would be a transmission no other
+site has. Each decoder judges by what its protocol gives, up to `MAX_GAP_S` (1 s): frames on the last one's
+grid, a superframe that goes on, no data burst or terminator between. A P25 Phase 1 radio's LDUs keep a beat
+of its own, LDU1 and LDU2 in turn, so it is known again after 3 s (`VoiceTracker::goes_on`). On Phase 2, DMR and
+TETRA the site's slots keep one beat whoever talks, so the same radio keying up again within the second, its
+terminator and header both missed, passes for a fade. ProVoice sends no terminator: its frames' stopping ends
+it only after `MAX_GAP_S`. Analog voice ends on the gap.
 
 The recorder is freed in `Core::conclude`, at the end of the block, when the recording is
 removed and its number returned to `free_nums`.

@@ -7,7 +7,7 @@
 //! voice is decrypted (AMBE frame f of a superframe: 4 per 4V burst, then
 //! the 2V's two).
 
-use super::frames::{AirBits, Codec, VoiceFrame};
+use super::frames::{AirBits, Codec, VoiceFrame, MAX_GAP_S};
 use super::calls::Flags;
 use super::taps::{Tap, TapPiece, TapSet};
 use super::tracker::air_frame;
@@ -477,7 +477,7 @@ impl TdmaTracker {
         if skipped_2v {
             (s.burst_id, s.first4v) = (0, Some(pos));
         }
-        if !s.active || t - s.end_s > 1.0 {
+        if !s.active || t - s.end_s > MAX_GAP_S {
             // Joined mid-transmission (no MAC_PTT heard): cipher unknown until the ESS.
             s.start(t, keys);
         }
@@ -795,6 +795,7 @@ mod tests {
             assert_eq!(lost(&t, &without(6..7)), [(22, 4)]);
             assert_eq!(lost(&t, &without(9..10)), [(34, 2)]);
             assert_eq!(lost(&t, &without(6..12)), [(22, 22)]);
+            assert_eq!(lost(&t, &without(6..16)), [(22, 36)]);
             // In the first superframe, held for its ESS: still where it happened.
             assert_eq!(lost(&t, &without(2..3)), [(8, 4)]);
             // A FACCH in a burst's place; and one with the burst before it lost.

@@ -22,8 +22,9 @@ use std::sync::Arc;
 use num_complex::Complex32;
 
 use super::calls::Flags;
-use super::frames::{Codec, VoiceFrame};
+use super::frames::{Codec, VoiceFrame, MAX_GAP_S};
 use super::inband::InBandSpec;
+use super::record::TRANSMISSION_GAP_S;
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -752,7 +753,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
         VoiceKind::Analog => Box::new(Analog {
             kind: VoiceKind::Analog,
@@ -760,10 +761,10 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
-        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate, MAX_GAP_S) }),
+        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate, TRANSMISSION_GAP_S) }),
         VoiceKind::Tetra => Box::new(Tetra { voice: crate::tetra::voice::Voice::new(spec.rate, spec.t0, spec.acelp.clone()) }),
         VoiceKind::Auto => Auto::new(spec),
     }
@@ -1298,9 +1299,10 @@ struct Analog {
 }
 
 /// Analog voice and ProVoice have no terminator: a transmission is over once
-/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
-/// (the squelch shut, the frames stopped), the gap that tells one transmission
-/// from the next ([`TrackerOut::Ended`]).
+/// no audio has come for a while after its audio ([`TrackerOut::Ended`]): analog,
+/// [`super::record::TRANSMISSION_GAP_S`] after the squelch shut, the gap that tells
+/// one from the next; ProVoice, [`super::frames::MAX_GAP_S`] after its frames
+/// stopped, as until then they may come back on their beat, from a fade.
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,
@@ -1310,8 +1312,8 @@ struct Ending {
 }
 
 impl Ending {
-    fn new(rate: f64) -> Ending {
-        Ending { shut: 0, gap: (super::record::TRANSMISSION_GAP_S * rate) as usize, voiced: false }
+    fn new(rate: f64, gap_s: f64) -> Ending {
+        Ending { shut: 0, gap: (gap_s * rate) as usize, voiced: false }
     }
 
     /// `n` samples, with audio out of them or not: whether the transmission just ended.
@@ -1646,7 +1648,7 @@ mod ending_tests {
     /// after audio, once; a shorter drop (a flutter) isn't an end.
     #[test]
     fn analog_ends_when_the_squelch_stays_shut() {
-        let mut e = Ending::new(1000.0);
+        let mut e = Ending::new(1000.0, TRANSMISSION_GAP_S);
         assert!(!e.after(1000, false), "no audio yet");
         assert!(!e.after(100, true));
         assert!(!e.after(300, false), "0.3 s: a flutter");

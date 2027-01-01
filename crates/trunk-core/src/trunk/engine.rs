@@ -34,6 +34,7 @@ use num_complex::Complex32;
 
 use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
+use super::frames::after_fade;
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
 use super::multisite::{Held, Kept, LiveKey, MultiSite, Recent, Saving};
 use trunk_recorder_plugin::{CallCopy, CopyFate};
@@ -2921,10 +2922,11 @@ impl Core {
             {
                 self.call_events.push(CallEvent::Start(c));
             }
-            // Conversation mode off: audio again after a gap is a new transmission, and a call of its own.
+            // Conversation mode off: audio again after a gap (not a fade) is a new transmission, and a call of its own.
             if matches!(o, TrackerOut::Audio(..) | TrackerOut::AnalogAudio(_)) && self.radio.recordings.get(&id).is_some_and(|r| !r.rec.audio.is_empty()) {
+                let faded = if let TrackerOut::Audio(_, f) = &o { after_fade(std::slice::from_ref(f)) } else { false };
                 let mut host = t.host(&mut self.radio, &self.systems[system as usize].cfg);
-                if let Some(next) = t.calls.next_transmission(id, now, &mut host, &mut self.call_events) {
+                if let Some(next) = t.calls.next_transmission(id, now, faded, &mut host, &mut self.call_events) {
                     went_on.push((id, next));
                     id = next;
                 }
@@ -5003,16 +5005,48 @@ mod tests {
 
     /// What site `i`'s voice channel on `f` gave at `t`: 100 ms of voice (with `errs` errors), or its terminator.
     fn heard(e: &mut Core, i: usize, f: u64, t: f64, o: Option<u32>) {
+        heard_after(e, i, f, t, o, 0);
+    }
+
+    /// [`heard`], the voice after `lost` frames that never arrived.
+    fn heard_after(e: &mut Core, i: usize, f: u64, t: f64, o: Option<u32>, lost: u32) {
         use super::super::frames::{Codec, VoiceFrame};
         let id = e.trunks[i].calls.calls.iter().find(|c| c.freq_hz == f).unwrap().id;
         let out = match o {
-            Some(errs) => TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: mbe::Kind::Voice, tone: None, lost: None, air: None }),
+            Some(errs) => TrackerOut::Audio(vec![0.1; mbe::FRAME_SAMPLES * 5], VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind: mbe::Kind::Voice, tone: None, lost: Some(lost), air: None }),
             None => TrackerOut::Ended,
         };
         e.trunks[i].now_s = t;
         e.radio.pending.push((i as u16, id, out));
         e.apply_pending();
         e.emit_call_events();
+    }
+
+    /// A weak site's fade in a transmission another heard whole: its copy is one, and a duplicate. Voice after a
+    /// gap with none lost in it is the next transmission.
+    #[test]
+    fn a_weak_sites_fade_makes_no_call_of_its_own() {
+        for (lost, copies) in [(45, 1), (0, 2)] {
+            let mut e = east_west(false);
+            let (east, west) = (851_500_000, 851_600_000);
+            say(&mut e, 0, MessageType::Grant, 0.0, east, 7);
+            say(&mut e, 1, MessageType::Grant, 0.05, west, 7);
+            for k in 0..20 {
+                let t = 0.5 + 0.1 * k as f64;
+                heard(&mut e, 0, east, t, Some(0));
+                if !(5..14).contains(&k) {
+                    heard_after(&mut e, 1, west, t, Some(0), if k == 14 { lost } else { 0 });
+                }
+            }
+            for i in [0, 1] {
+                heard(&mut e, i, [east, west][i], 2.5, None);
+                tick(&mut e, i, 20.0);
+                e.emit_call_events();
+            }
+            let ev = e.drain_events();
+            assert_eq!(concluded(&ev).iter().map(|k| k.call.site).collect::<Vec<_>>(), [Some(0)], "east's whole copy");
+            assert_eq!(ev.iter().filter(|x| matches!(x, Event::CopyEnd(c) if c.site == Some(1) && c.recording)).count(), copies, "{lost} lost");
+        }
     }
 
     /// #231: one transmission heard on two sites, saved once, whichever is
