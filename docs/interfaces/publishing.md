@@ -4,7 +4,8 @@ The interface store lists interfaces from the
 [TrunkRecorder/interfaces](https://github.com/TrunkRecorder/interfaces) registry, as the plugin
 store lists [plugins](../plugins/writing-plugins.md). Each listing pins one release: its version,
 the commit it was built from, and the SHA-256 of its archive. The recorder installs only an
-archive that matches, so what users get is what was reviewed.
+archive that matches. An interface is reviewed when it's added; its later releases are checked and
+listed by themselves.
 
 Your interface lives in your own GitHub repository. The registry only points to its releases.
 
@@ -104,11 +105,14 @@ A release made this way can be installed before it's listed, with **Install from
    ./check interfaces/trunkamp.json
    ```
 
-   `add-release` writes `interfaces/<id>.json` from the release and rebuilds `index.json`;
-   `check` downloads the zip and checks it.
-3. Open a pull request. A maintainer reviews it.
+   `add-release` writes `interfaces/<id>.json` from the release, adds your repository to
+   `approved.json` and rebuilds `index.json`; `check` downloads the zip and checks it.
+3. Open a pull request with those three files. A maintainer reviews it.
 
-To release an update, do the same with the new tag. Your entry keeps its tier.
+**An update needs no pull request.** Release it, and the registry finds it within about an hour, runs
+the same checks and lists it. Prereleases aren't listed. A maintainer looks first if its name or license
+changed, if it asks for control when it asked to listen, if the repository changed hands, or if a check
+fails ([the registry's README](https://github.com/TrunkRecorder/interfaces#updates)).
 
 ## An entry
 
@@ -216,7 +220,8 @@ recorder version it is made for.
 
 ## What review looks at
 
-The checks prove where the files came from. A maintainer reviews the rest:
+The checks prove where the files came from. A maintainer reviews the rest when an
+interface is added:
 
 - **The source is public**, and its license allows it to be listed.
 - **It does what it says**, and sends nothing anywhere the user didn't ask for. In particular, no
