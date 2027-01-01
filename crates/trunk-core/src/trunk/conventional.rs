@@ -69,7 +69,7 @@ use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
 use super::voice::{self, Decoding, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
-use super::frames::VoiceFrame;
+use super::frames::{after_fade, VoiceFrame};
 use super::auto_squelch::AutoSquelch;
 use crate::dsp::am;
 use crate::dsp::content;
@@ -1628,7 +1628,7 @@ impl Conventional {
                 let talking = l.call.talker().map(|s| CallSource { time_s: now_s, ..s.clone() });
                 Some((talking.into_iter().collect(), CarriesOn::TooLong))
             } else {
-                rules.calls.new_transmission(&l.call, from_s).map(|i| (l.call.sources.split_off(i), CarriesOn::NewTransmission))
+                rules.calls.new_transmission(&l.call, from_s, after_fade(&h.frames)).map(|i| (l.call.sources.split_off(i), CarriesOn::NewTransmission))
             };
             if new_tg || new_row || carry_on.is_some() {
                 let l = o.live[slot].take().unwrap();
@@ -2002,6 +2002,11 @@ mod tests {
 
     /// What the engine says of `signal` heard on a conventional channel `off` Hz from the centre.
     fn heard_on(mode: ConvMode, fs: f64, off: f64, signal: Vec<Complex32>, keys: Option<Arc<crate::p25::crypt::Keyring>>) -> Vec<Event> {
+        heard_by(SystemConfig { keys, ..SystemConfig::conventional("conv") }, mode, fs, off, signal)
+    }
+
+    /// [`heard_on`], as `system` has it.
+    fn heard_by(system: SystemConfig, mode: ConvMode, fs: f64, off: f64, signal: Vec<Complex32>) -> Vec<Event> {
         let (center, freq) = (155_000_000.0, 155_000_000.0 + off);
         let mut iq = vec![Complex32::default(); (fs * 0.5) as usize];
         iq.extend(signal);
@@ -2010,7 +2015,7 @@ mod tests {
         let cfg = EngineConfig {
             sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![ConvChannel::new(freq, mode)],
-            systems: vec![SystemConfig { keys, ..SystemConfig::conventional("conv") }],
+            systems: vec![system],
             ..Default::default()
         };
         let e = Engine::new(cfg).unwrap();
@@ -2171,6 +2176,58 @@ mod tests {
         assert_eq!(calls.iter().map(|c| c.end).collect::<Vec<_>>(), [Some(CallEnd::Terminator); 2]);
         assert_eq!(calls[0].sources.len(), calls[1].sources.len(), "the second as whole as the first");
         assert!((calls[1].last_audio_s - calls[1].start_s - (calls[0].last_audio_s - calls[0].start_s)).abs() < 0.1);
+    }
+
+    /// Conversation mode off: a fade in the middle of a transmission doesn't make two calls of it, whatever the
+    /// protocol. One that takes the terminator and the next transmission's header with it still does, where the
+    /// radio's beat tells (P25 Phase 1).
+    #[test]
+    fn a_fade_doesnt_make_two_calls_of_a_transmission() {
+        let (fs, off) = (240_000.0, 30_000.0);
+        let calls = |mode: ConvMode, mut signal: Vec<Complex32>, faded: std::ops::Range<f64>| -> Vec<Option<CallEnd>> {
+            signal[(faded.start * fs) as usize..(faded.end * fs) as usize].fill(Complex32::default());
+            let sys = SystemConfig { calls: CallConfig { conversation: false, ..Default::default() }, ..SystemConfig::conventional("conv") };
+            heard_by(sys, mode, fs, off, signal).into_iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.call.end) } else { None }).collect()
+        };
+        let whole = vec![Some(CallEnd::Terminator)];
+        let p25 = {
+            use crate::p25::synth::{dibits, imbe, modulate, Tx};
+            let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: None, voice: (0..216).map(imbe).collect() };
+            move |apart: usize, n: usize| {
+                let mut d = vec![0u8; 2400];
+                for _ in 0..n {
+                    d.extend(dibits(&tx.frames()));
+                    d.extend(vec![0u8; apart]);
+                }
+                d.extend(vec![0u8; 2400]);
+                modulate(&d, fs, off, 0.3, &mut 0.0)
+            }
+        };
+        // Its voice is from 0.6 s to 4.9 s.
+        for faded in [0.0..0.0, 1.5..2.2, 1.5..3.1] {
+            assert_eq!(calls(ConvMode::P25, p25(0, 1), faded.clone()), whole, "P25, {faded:?}");
+        }
+        // The same radio again 0.2 s on, the end of the one and the start of the other lost.
+        assert_eq!(calls(ConvMode::P25, p25(960, 2), 4.5..5.6), [Some(CallEnd::NextTransmission), Some(CallEnd::Terminator)]);
+        let dmr = {
+            use crate::dmr::synth::{dibits, modulate, Tx};
+            let tx = Tx { cc: 5, slot: 1, talkgroup: 4321, source: 98765, superframes: 8, idle_before: 20, idle_after: 20, csbks: vec![], mobile: false };
+            modulate(&dibits(&tx), fs, off, 0.3, &mut 0.0)
+        };
+        let nxdn = {
+            use crate::nxdn::synth::{dibits, modulate, Tx};
+            use crate::nxdn::layer3::{CallHead, CALL_CONFERENCE};
+            let tx = Tx::new(crate::nxdn::Rate::N48, 3, CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source: 501, destination: 3100 }, 2, 12);
+            // (Random symbols first: the receiver takes its levels from them.)
+            let mut x = 3u32;
+            let mut d: Vec<u8> = std::iter::repeat_with(|| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 30) as u8 }).take(1200).collect();
+            d.extend(dibits(&tx.frames()));
+            modulate(&d, None, crate::nxdn::Rate::N48, fs, off, 0.3, &mut 0.0)
+        };
+        for faded in [0.0..0.0, 1.9..2.6] {
+            assert_eq!(calls(ConvMode::Dmr, dmr.clone(), faded.clone()), whole, "DMR, {faded:?}");
+            assert_eq!(calls(ConvMode::Nxdn(crate::nxdn::Rate::N48), nxdn.clone(), faded.clone()), whole, "NXDN, {faded:?}");
+        }
     }
 
     #[test]

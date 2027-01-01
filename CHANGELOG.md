@@ -21,6 +21,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **With `conversationMode` off, a fade no longer cuts a transmission in two** (#367, from VoltTech21). On a weak site, voice
+  lost for more than half a second made the rest a call of its own, which no other site had. Now it stays one call when the
+  frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and
+  TETRA, trunked and conventional. A talker announced in the gap still starts a new call. Where each site heard something the
+  others missed, their copies are still all saved.
+- **`minTransmissionS` weighs a transmission with a fade in it as one**, so a short piece before or after the fade is kept. Calls on weak sites can be longer.
+- **`lost_frames` counts P25 Phase 1 fades of up to 3 s**; it was 1 s.
+- **ProVoice: with `conversationMode` off, a call ends 1 s after its voice stops**, not half a second, in case it comes back.
 - **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
   talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
   put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the

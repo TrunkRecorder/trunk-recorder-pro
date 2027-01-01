@@ -272,7 +272,7 @@ mod tests {
         let none = (0.0, 0.0);
         assert_eq!(through(none, none), (108, 0));
         // Its voice is from 1.41 s to 3.57 s, a burst every 60 ms.
-        for cut in [(2.0, 2.3), (1.9, 2.74), (2.02, 2.08)] {
+        for cut in [(2.0, 2.3), (1.9, 2.74), (2.02, 2.08), (1.9, 2.5)] {
             let (heard, lost) = through(none, cut);
             assert!(lost > 0 && heard + lost == 108, "{cut:?}: {heard} heard, {lost} lost");
         }

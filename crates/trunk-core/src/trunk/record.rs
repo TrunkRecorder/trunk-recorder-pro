@@ -132,7 +132,7 @@ impl Reception {
 pub const TRANSMISSION_GAP_S: f64 = 0.5;
 
 /// What the air said of one transmission.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TxFlags {
     encrypted: bool,
     decrypted: bool,
@@ -167,9 +167,11 @@ pub struct Transmissions {
 }
 
 impl Transmissions {
-    /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`.
-    pub fn note(&mut self, at: usize, t_s: f64) {
-        if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
+    /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`. After a gap it's another
+    /// transmission's, unless it `faded` ([`super::frames::after_fade`]) and nothing was said of one meanwhile.
+    pub fn note(&mut self, at: usize, t_s: f64, faded: bool) {
+        let goes_on = faded && !self.txs.is_empty() && self.next == TxFlags::default();
+        if !goes_on && self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
             self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next), before: true });
         }
         self.last_s = Some(t_s);
@@ -617,7 +619,7 @@ mod tests {
             let mut t = t0;
             let end = audio.len() + (secs * 8000.0) as usize;
             while audio.len() < end {
-                tx.note(audio.len(), t);
+                tx.note(audio.len(), t, false);
                 audio.extend(std::iter::repeat_n(t0 as f32, 1440.min(end - audio.len())));
                 t += 0.18;
             }
@@ -640,7 +642,7 @@ mod tests {
             if clear {
                 tx.mark_clear(9.0);
             }
-            tx.note(audio.len(), 9.0);
+            tx.note(audio.len(), 9.0, false);
             assert_eq!(tx.current_dropped(), !clear);
             // Said once its audio has begun: the mark was the last one's.
             tx.mark_clear(9.2);
@@ -654,8 +656,28 @@ mod tests {
         let mut tx = Transmissions::default();
         tx.mark_encrypted(0.0);
         tx.mark_decrypted(0.0);
-        tx.note(0, 0.1);
+        tx.note(0, 0.1, false);
         assert!(!tx.current_dropped());
+    }
+
+    /// What follows a fade is the same transmission's: a piece of it too short to be one isn't left out, and it's
+    /// encrypted or clear as one. When it was heard still shows the gap. Said to be encrypted meanwhile, it's another's.
+    #[test]
+    fn a_fade_doesnt_divide_a_transmission() {
+        let heard = |faded: bool, encrypted: bool| {
+            let mut tx = Transmissions::default();
+            tx.note(0, 0.0, false);
+            if encrypted {
+                tx.mark_encrypted(0.8);
+            }
+            tx.note(1440, 0.9, faded);
+            tx.note(2880, 1.08, false);
+            (tx.kept(4320, 0.2, 8000), tx.stretches())
+        };
+        let apart = vec![(0.0, 0.0), (0.9, 1.08)];
+        assert_eq!(heard(true, false), (Some(vec![0..4320]), apart.clone()));
+        assert_eq!(heard(false, false), (Some(vec![1440..4320]), apart.clone()), "a key-up, then a transmission");
+        assert_eq!(heard(true, true), (Some(vec![]), apart));
     }
 
     /// A call the site moved has a `freqList` entry for each channel: when it
