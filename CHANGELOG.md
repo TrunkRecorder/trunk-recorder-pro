@@ -25,6 +25,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **Fewer duplicate recordings on a system of several sites** (#451). A site's copy of a call was saved too, as **Audio of its own**,
+  when all it had that the kept copy didn't was audio it couldn't decode: most often a fraction of a second on P25 Phase 2, some
+  seconds after the talker stopped. Now only voice that was decoded counts. Sites set up as separate systems each still save their own.
 - **With `conversationMode` off, a fade no longer cuts a transmission in two** (#367, from VoltTech21). On a weak site, voice
   lost for more than half a second made the rest a call of its own, which no other site had. Now it stays one call when the
   frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and

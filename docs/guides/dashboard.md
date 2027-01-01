@@ -345,7 +345,7 @@ and why the kept copy was kept. Click it for the call's **Signal**, **SNR**, how
 | **Clean audio** | Seconds decoded cleanly, the bar against the longest copy: what copies are ranked by (yellow under 90%, red under 70%) |
 | **Errors** | Bit errors corrected (hover: frames too damaged to play) |
 | **Signal**, **SNR** | dB while it was heard |
-| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (another transmission no kept copy had); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
+| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (voice no kept copy had, such as another transmission); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
 
 See [Multi-site](multi-site.md#calls-heard-on-several-sites) for how copies are judged.
 
