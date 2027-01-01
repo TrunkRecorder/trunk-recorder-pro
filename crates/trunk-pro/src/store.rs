@@ -371,12 +371,7 @@ impl Release {
         let tag = tag.map(str::trim).filter(|t| !t.is_empty()).map(String::from).or(url_tag);
         let rel = release_json(&owner, &repo, tag.as_deref())?;
         let tag = rel["tag_name"].as_str().unwrap_or_default().to_string();
-        let files: BTreeMap<String, String> = rel["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string())))
-            .collect();
+        let files = files_of(&rel);
         let sums_url = files.get("SHA256SUMS").ok_or_else(|| format!("{owner}/{repo} {tag} has no SHA256SUMS: it wasn't made with {made_with}"))?;
         let sums = parse_sums(&String::from_utf8_lossy(&http::get(sums_url, 1 << 20, Duration::from_secs(30))?));
         Ok(Release { owner, repo, tag, files, sums })
@@ -412,14 +407,28 @@ fn release_json(owner: &str, repo: &str, tag: Option<&str>) -> Result<Value, Str
     serde_json::from_slice(&body).map_err(|e| format!("GitHub's answer isn't readable ({e})"))
 }
 
-/// The latest release of `repository`: its tag and its page.
-pub fn latest_release(repository: &str) -> Result<(String, String), String> {
+/// The latest release of a repository.
+pub struct Latest {
+    pub tag: String,
+    /// Its page.
+    pub page: String,
+    /// Its files' download URLs, by name.
+    pub files: BTreeMap<String, String>,
+}
+
+pub fn latest_release(repository: &str) -> Result<Latest, String> {
     let (owner, repo, _) = parse_github(repository)?;
     let rel = release_json(&owner, &repo, None)?;
     match (rel["tag_name"].as_str(), rel["html_url"].as_str()) {
-        (Some(tag), Some(url)) => Ok((tag.to_string(), url.to_string())),
+        (Some(tag), Some(page)) => Ok(Latest { tag: tag.to_string(), page: page.to_string(), files: files_of(&rel) }),
         _ => Err(format!("{owner}/{repo}'s latest release has no tag")),
     }
+}
+
+/// A release's files' download URLs, by name, from GitHub's description of it.
+fn files_of(rel: &Value) -> BTreeMap<String, String> {
+    let assets = rel["assets"].as_array().into_iter().flatten();
+    assets.filter_map(|a| Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string()))).collect()
 }
 
 fn parse_sums(text: &str) -> BTreeMap<String, String> {

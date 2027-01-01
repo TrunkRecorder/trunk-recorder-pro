@@ -165,6 +165,7 @@ mod tetratool;
 mod tool;
 mod tune;
 mod unlock;
+mod updates;
 
 pub use trunk_app::config;
 
@@ -1254,6 +1255,7 @@ fn serve(a: &Args) {
         radioreference,
         radios_asked: Default::default(),
         tetra_codec: paths::tetra_codec(a),
+        updates: updates::Updates::new(),
     });
     ctx.plugins.archive.writes_to(ctx.folders.recordings.clone());
     iq_send::resume(&ctx, &iq_capture::root(&ctx.config.lock().unwrap()));

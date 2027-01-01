@@ -253,6 +253,8 @@ pub struct Ctx {
     pub radios_asked: crate::newest::Newest,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
+    /// A newer release of the app, and what the updater has of it.
+    pub updates: crate::updates::Updates,
 }
 
 /// Something for the running session to do: the one way into the engine

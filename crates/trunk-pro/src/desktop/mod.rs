@@ -1,14 +1,15 @@
 //! The recorder's place on the screen, besides its pages: on a Mac the app's icon in the menu bar, in the
 //! Dock, both or neither (`server.macIcon`); on Windows an icon by the clock (`--tray`, as
 //! `trunk-pro-launcher.exe` starts it, with no console window). Each has the same menu: how the recording
-//! is, Open, Start / Stop, Quit.
+//! is, Open, Start / Stop, Quit. A newer release that the updater downloaded ([`crate::updates`]) is announced
+//! from there, as the system's notification, and is a line of the menu.
 //!
 //! Everything of it is in this folder; the rest of the recorder calls [`in_app`], [`tray`], [`run`],
 //! [`show`] and [`alert`], which do nothing where there's no such thing.
 //!
 //! - `status.rs`: what an icon and its menu say, from the recorder's state, and what the menu does
 //!   ([`status::Recorder`]). No windows, so tested as it is.
-//! - `macos.rs`, `macos_icon.rs`: AppKit's side. It must have the main thread, so [`run`] gives it that and
+//! - `macos.rs`, `macos_icon.rs`, `macos_notify.rs`: AppKit's side. It must have the main thread, so [`run`] gives it that and
 //!   the server a thread of its own. Quitting (the menu, the Dock, logging out) waits for the server to
 //!   finish, which saves the calls in progress; App Nap is held off while it runs.
 //! - `windows.rs`: Windows' side, on a thread of its own. Its hidden window is there without `--tray` too:
@@ -20,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_icon;
+#[cfg(target_os = "macos")]
+mod macos_notify;
 #[cfg(any(target_os = "macos", windows, test))]
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod status;
@@ -73,6 +76,21 @@ pub fn run(_ctx: &std::sync::Arc<crate::runtime::Ctx>, _url: String, serve: impl
 /// Show the Mac app's icon where the config now says.
 #[cfg(not(target_os = "macos"))]
 pub fn show(_at: trunk_app::config::MacIcon) {}
+
+/// Show the file at `path` in its folder: in the Finder, or Windows' Explorer.
+#[cfg(any(target_os = "macos", windows, test))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn reveal(path: &std::path::Path) {
+    let mut c = std::process::Command::new(if cfg!(windows) { "explorer" } else { "open" });
+    // (Explorer reads its command line in a way of its own: quotes around the path alone.)
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/select,\"{}\"", path.display()));
+    #[cfg(not(windows))]
+    c.arg("-R").arg(path);
+    if let Err(e) = c.spawn() {
+        log::warn!("{} can't be shown: {e}", path.display());
+    }
+}
 
 /// Say `text` in a window of its own, and wait until it's read.
 #[cfg(not(windows))]

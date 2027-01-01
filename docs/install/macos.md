@@ -17,12 +17,18 @@ once per version.
 
 RTL-SDR dongles need no driver on macOS. Plug one in before or after you start the app.
 
+## Updating
+
+Quit the app, then install the new version the same way, and choose **Replace**. Your settings and recordings aren't touched.
+[The updater](updater.md) can download new versions for you.
+
 ## Running it
 
 The app runs in the background and opens its interface in your default browser at
 `http://localhost:8080`. While it runs, its icon is in the menu bar: grey when it isn't recording, with
 a dot when something is wrong. Its menu says how many calls are on the air, and has **Open**,
-**Start Recording** / **Stop Recording** and **Quit**.
+**Start Recording** / **Stop Recording** and **Quit**, and a new version's download once
+[the updater](updater.md) has it.
 
 To have the icon in the Dock instead, in both or in neither, choose it in **Setup → Recording → Mac app**. It
 changes at once.

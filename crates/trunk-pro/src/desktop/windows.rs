@@ -14,7 +14,7 @@ use windows_sys::core::PCWSTR;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4};
+use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIIF_INFO, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::status::{Does, Line, Mark, Now, Recorder};
@@ -152,6 +152,7 @@ unsafe extern "system" fn on_message(window: HWND, msg: u32, w: WPARAM, l: LPARA
     match msg {
         WM_TIMER => {
             with(Tray::refresh);
+            with(Tray::announce);
             0
         }
         // (Version 4's: what happened is in the low half of `l`, where in `w`.)
@@ -159,6 +160,7 @@ unsafe extern "system" fn on_message(window: HWND, msg: u32, w: WPARAM, l: LPARA
             let at = |v: usize| (v & 0xffff) as u16 as i16 as i32;
             match l as u32 & 0xffff {
                 NIN_SELECT | KEY_SELECT => drop(with(Tray::open)),
+                NIN_BALLOONUSERCLICK => drop(with(|t| t.recorder.show_download())),
                 WM_CONTEXTMENU => drop(with(|t| t.menu(POINT { x: at(w), y: at(w >> 16) }))),
                 _ => {}
             }
@@ -260,6 +262,20 @@ impl Tray {
         self.shown.replace(shows);
     }
 
+    /// A newer release's download, as a notification of the icon's: once.
+    fn announce(&self) {
+        let Some((title, text, version)) = self.there.get().then(|| self.recorder.to_announce()).flatten() else { return };
+        let mut data = icon_data(self.window);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        wide_into(&mut data.szInfoTitle, &title);
+        wide_into(&mut data.szInfo, text);
+        // SAFETY: `data` is whole.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
+            self.recorder.announced(&version);
+        }
+    }
+
     fn open(&self) {
         // SAFETY: asks for a setting.
         let twice = Duration::from_millis(unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }.into());
@@ -295,6 +311,7 @@ impl Tray {
             Does::Open => self.recorder.open(),
             Does::Start => self.recorder.start(),
             Does::Stop => self.recorder.stop(),
+            Does::ShowDownload => self.recorder.show_download(),
             Does::Quit => self.quit(),
         }
     }

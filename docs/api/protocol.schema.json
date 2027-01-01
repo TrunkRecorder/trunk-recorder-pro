@@ -6637,6 +6637,49 @@
       ],
       "additionalProperties": false
     },
+    "NewerRelease": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "description": "Its page on GitHub."
+        },
+        "file": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "additionalProperties": false,
+          "description": "Its file for the recorder's computer, when it has one."
+        },
+        "downloaded": {
+          "type": "string",
+          "description": "Where that is on the recorder's computer, once the updater (a program of its own, for a Mac and Windows) has downloaded it. Not sent to listen-only connections."
+        },
+        "notDownloaded": {
+          "type": "string",
+          "description": "Why the updater couldn't download it (tried again every hour). Not sent to listen-only connections."
+        }
+      },
+      "required": [
+        "version",
+        "url"
+      ],
+      "additionalProperties": false,
+      "description": "A newer release of the app."
+    },
     "NotRecordedWhy": {
       "type": "string",
       "enum": [
@@ -6977,20 +7020,7 @@
         "update": {
           "anyOf": [
             {
-              "type": "object",
-              "properties": {
-                "version": {
-                  "type": "string"
-                },
-                "url": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "version",
-                "url"
-              ],
-              "additionalProperties": false
+              "$ref": "#/definitions/NewerRelease"
             },
             {
               "type": "null"

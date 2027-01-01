@@ -19,6 +19,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
   Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
 
+- **A new version's download is one click away, or already there.** **v… available** now has the file for the recorder's computer, not
+  only the page with all of them. On a Mac and Windows, the new [Trunk Recorder Pro Updater](https://github.com/jlutz33/trunk-pro-updater) can
+  download it in the background. The recorder then shows where the file is, a notification on its computer, and a line in
+  its icon's menu (the Mac's menu bar or Dock, Windows' icon by the clock). Nothing is installed by itself. See [The updater](docs/install/updater.md).
+
 ### Fixed
 
 - **Fewer duplicate recordings on a system of several sites** (#451). A site's copy of a call was saved too, as **Audio of its own**,

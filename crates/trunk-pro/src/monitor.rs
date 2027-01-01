@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use trunk_app::backoff::{Backoff, Every};
 use trunk_app::problems::{self, DiskFacts, HostFacts, Problem, SpoolFacts};
 use trunk_app::stats::ring::Ring;
 use trunk_app::stats::{Aggregator, MonitorEvent, Named};
@@ -37,10 +36,6 @@ pub const EVERY: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// How often Spotlight is asked again (and when the recordings folder changes).
 const SPOTLIGHT_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Where the app's releases are, and how often it asks for the latest (`monitor.checkUpdates`): sooner
-/// when it got no answer (offline as it started, rate-limited).
-const APP_REPO: &str = "TrunkRecorder/trunk-recorder-pro";
-const UPDATES: Every = Every::new(Duration::from_secs(24 * 3600), Backoff::fixed(Duration::from_secs(3600)));
 /// How often whether M4A can be made where it's wanted is asked again (finding an encoder looks through PATH).
 const ENCODER_EVERY: Duration = Duration::from_secs(60);
 /// How often TETRA's codec tables are looked for again, with a TETRA system set up.
@@ -80,7 +75,6 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
     let mut spotlight_for: Option<(String, Instant)> = None;
-    let update: Arc<Mutex<UpdateCheck>> = Default::default();
     let mut codec: (Option<Instant>, Value) = (None, Value::Null);
     let sizes: Arc<Mutex<Option<crate::db::store::StoreSizes>>> = Default::default();
     // (PostgreSQL's server's write-ahead log, read with the sizes.)
@@ -120,19 +114,8 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             spotlight_for = Some((capture.clone(), Instant::now()));
             crate::spotlight::start(capture.into(), spotlight.clone());
         }
-        if ctx.config.lock().unwrap().monitor.check_updates {
-            if update.lock().unwrap().due(Instant::now()) {
-                let out = update.clone();
-                let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-                    let latest = crate::store::latest_release(APP_REPO);
-                    out.lock().unwrap().answered(latest, env!("CARGO_PKG_VERSION"), Instant::now());
-                });
-            }
-        } else {
-            // Turned off: nothing claimed, and asked at once when it's turned on again.
-            *update.lock().unwrap() = UpdateCheck::default();
-        }
-        p["update"] = update.lock().unwrap().newer.clone().unwrap_or(Value::Null);
+        let check = ctx.config.lock().unwrap().monitor.check_updates;
+        p["update"] = ctx.updates.tick(check);
         // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
         // system's problem while they aren't; Setup says where). (Looking again is what puts tables
         // that appear in the recording's hands.)
@@ -302,84 +285,5 @@ fn host_facts(p: &Value, agg: &Aggregator, spool_removed_ago: Option<f64>, clock
         hosts_down: rows("probes").iter().filter(|r| r["ok"] == false).filter_map(|r| r["target"].as_str().map(str::to_string)).collect(),
         clock: clock.map(|c| (c.bad, c.why)),
         ..Default::default()
-    }
-}
-
-/// The look for a newer release: when to ask next (none: now), and what was found.
-struct UpdateCheck {
-    asks: Every,
-    next: Option<Instant>,
-    newer: Option<Value>,
-}
-
-impl Default for UpdateCheck {
-    fn default() -> UpdateCheck {
-        UpdateCheck { asks: UPDATES, next: None, newer: None }
-    }
-}
-
-impl UpdateCheck {
-    /// Whether to ask at `now`: if so, taken as not answered until it is ([`UpdateCheck::answered`]).
-    fn due(&mut self, now: Instant) -> bool {
-        let due = self.next.is_none_or(|t| now >= t);
-        if due {
-            self.next = Some(now + self.asks.asked(false));
-        }
-        due
-    }
-
-    /// GitHub's answer at `now`, for the version `running`. No answer: what was known stays, and it's
-    /// asked again when `due` said.
-    fn answered(&mut self, latest: Result<(String, String), String>, running: &str, now: Instant) {
-        if let Ok(latest) = latest {
-            (self.next, self.newer) = (Some(now + self.asks.asked(true)), newer_app(latest, running));
-        }
-    }
-}
-
-/// The app's latest release (tag, page) as the dashboard shows it, `{version, url}`: only when
-/// it's newer than `running` (so the dashboard needs no "up to date" of its own).
-fn newer_app((tag, url): (String, String), running: &str) -> Option<Value> {
-    crate::store::newer(&tag, running).then(|| json!({ "version": tag.trim_start_matches('v'), "url": url }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_newer_release_is_shown_and_no_other() {
-        let rel = |t: &str| (t.to_string(), format!("https://github.com/{APP_REPO}/releases/tag/{t}"));
-        assert_eq!(newer_app(rel("v0.4.0"), "0.3.8"), Some(json!({ "version": "0.4.0", "url": format!("https://github.com/{APP_REPO}/releases/tag/v0.4.0") })));
-        assert_eq!(newer_app(rel("v0.3.8"), "0.3.8"), None, "the one running");
-        assert_eq!(newer_app(rel("v0.3.7"), "0.3.8"), None, "older");
-        assert!(newer_app(rel("v0.4.0"), "0.4.0-rc1").is_some(), "a release after its prerelease");
-        assert_eq!(newer_app(rel("nightly"), "0.3.8"), None, "not a version");
-    }
-
-    /// Asked at once, then a day after an answer; an hour after none, what was known staying.
-    #[test]
-    fn a_look_that_gets_no_answer_is_made_again_within_the_hour() {
-        let (mut u, t) = (UpdateCheck::default(), Instant::now());
-        let (hour, day) = (Duration::from_secs(3600), Duration::from_secs(24 * 3600));
-        let none = || Err("offline".to_string());
-        assert!(u.due(t) && !u.due(t), "at the start, once");
-        u.answered(none(), "0.3.8", t);
-        assert!(!u.due(t + hour / 2) && u.due(t + hour));
-        let t = t + hour;
-        u.answered(Ok(("v0.4.0".into(), "page".into())), "0.3.8", t);
-        assert!(!u.due(t + hour) && u.due(t + day));
-        u.answered(none(), "0.3.8", t + day);
-        assert_eq!(u.newer.as_ref().map(|n| &n["version"]), Some(&json!("0.4.0")), "still known");
-    }
-
-    /// Asks the real GitHub API (needs the network): `cargo test -p trunk-pro -- --ignored live`.
-    #[test]
-    #[ignore]
-    fn live_latest_release() {
-        let (tag, url) = crate::store::latest_release(APP_REPO).unwrap();
-        println!("latest: {tag} {url}");
-        assert!(newer_app((tag.clone(), url.clone()), "0.0.1").is_some() && url.starts_with("https://github.com/"));
-        assert!(newer_app((tag.clone(), url), tag.trim_start_matches('v')).is_none(), "already on it: nothing newer");
     }
 }

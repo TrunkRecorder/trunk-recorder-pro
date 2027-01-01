@@ -3,7 +3,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use block2::Block;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -16,12 +18,15 @@ use objc2_foundation::{NSActivityOptions, NSObject, NSObjectProtocol, NSProcessI
 use trunk_app::config::MacIcon;
 
 use super::macos_icon as icon;
+use super::macos_notify as notify;
 use super::status::{Does, Line, Mark, Now, Recorder};
 use super::NAME;
 use crate::runtime::Ctx;
 
 /// The icon follows the recorder this often, s.
 const EVERY_S: f64 = 1.0;
+/// A click on the app's notification comes this close to macOS opening the app again for it.
+const CLICK: Duration = Duration::from_millis(250);
 
 /// The application is running (else there's no main thread to ask, [`show`]).
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -36,7 +41,7 @@ thread_local! {
 pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| super::in_app()) else { return serve() };
     let app = NSApplication::sharedApplication(mtm);
-    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default() });
+    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), clicked: Cell::default() });
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&delegate.main_menu()));
     // (Read first: placing it reads the config too, for the name.)
@@ -47,6 +52,7 @@ pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     timer.setTolerance(EVERY_S / 2.0);
     // SAFETY: AppKit's own mode, a constant.
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    notify::told_to(&delegate);
     APP.with(|a| drop(a.set(delegate)));
     // No App Nap: with no window it would be slowed, and samples lost. (The Mac may still sleep when idle, as before.)
     let _awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &NSString::from_str("Recording radio calls"));
@@ -93,6 +99,8 @@ struct Ivars {
     /// AppKit was told to wait for the server's end.
     leaving: Cell<bool>,
     done: Cell<bool>,
+    /// The notification was last clicked.
+    clicked: Cell<Option<Instant>>,
 }
 
 define_class!(
@@ -105,10 +113,18 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl NSApplicationDelegate for Delegate {
-        /// Opened again (Finder, a click in the Dock): macOS asks the running one.
+        /// Opened again (Finder, a click in the Dock): macOS asks the running one. It does for a click on the
+        /// notification too, which shows a file instead: whichever comes first, that's known a moment later.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopened(&self, _app: &NSApplication, _windows: bool) -> bool {
-            self.ivars().recorder.open();
+            std::thread::spawn(|| {
+                std::thread::sleep(CLICK);
+                on_main(|d| {
+                    if d.ivars().clicked.get().is_none_or(|t| t.elapsed() > 2 * CLICK) {
+                        d.ivars().recorder.open();
+                    }
+                });
+            });
             false
         }
 
@@ -157,6 +173,11 @@ define_class!(
             self.ivars().recorder.stop();
         }
 
+        #[unsafe(method(showDownload:))]
+        fn show_download(&self, _from: Option<&AnyObject>) {
+            self.ivars().recorder.show_download();
+        }
+
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _from: Option<&AnyObject>) {
             if self.now().before_quitting().is_none_or(|(question, rest)| self.confirm(question, &rest)) {
@@ -167,6 +188,25 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.refresh();
+            if let Some((title, text, version)) = self.ivars().recorder.to_announce() {
+                self.ivars().recorder.announced(&version);
+                notify::show(title, text);
+            }
+        }
+
+        // The notification's (UNUserNotificationCenterDelegate), which may come on any thread: clicked, and about to be shown.
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn clicked(&self, _center: &AnyObject, _response: &AnyObject, done: &Block<dyn Fn()>) {
+            on_main(|d| {
+                d.ivars().clicked.set(Some(Instant::now()));
+                d.ivars().recorder.show_download();
+            });
+            done.call(());
+        }
+
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn presented(&self, _center: &AnyObject, _notification: &AnyObject, how: &Block<dyn Fn(usize)>) {
+            how.call((notify::SHOWN,));
         }
     }
 );
@@ -240,6 +280,7 @@ impl Delegate {
                 Line::Does(t, Does::Open) => self.add(menu, &t, Some(sel!(openDashboard:)), ""),
                 Line::Does(t, Does::Start) => self.add(menu, &t, Some(sel!(startRecording:)), ""),
                 Line::Does(t, Does::Stop) => self.add(menu, &t, Some(sel!(stopRecording:)), ""),
+                Line::Does(t, Does::ShowDownload) => self.add(menu, &t, Some(sel!(showDownload:)), ""),
                 Line::Does(t, Does::Quit) => self.add(menu, &t, Some(sel!(quitApp:)), "q"),
             }
         }
