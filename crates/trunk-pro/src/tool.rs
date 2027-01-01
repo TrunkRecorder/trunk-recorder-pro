@@ -465,7 +465,7 @@ fn run_denoise(a: &Args) {
     let tones: Vec<_> = rec.inband.segs().iter().map(ToneSeg::range).collect();
     let n = tones.len();
     let began = std::time::Instant::now();
-    let audio = Cleaning { audio, max_db: db as f32, tones, level: Level { normalize: true, gain_db: 0.0 } }.cleaned();
+    let audio = Cleaning { audio, max_db: db as f32, tones, level: Level { normalize: true, each: None, gain_db: 0.0 } }.cleaned();
     let took = began.elapsed();
     std::fs::write(out, trunk_core::wav::encode(&audio, mbe::SAMPLE_RATE)).unwrap_or_else(|e| die(&format!("{out}: {e}")));
     eprintln!("{out}: {:.1} s of audio, noise reduced by up to {db} dB in {:.1} ms; {n} tones left as they were", audio.len() as f64 / mbe::SAMPLE_RATE as f64, took.as_secs_f64() * 1e3);

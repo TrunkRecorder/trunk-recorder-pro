@@ -41,6 +41,7 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `maxCallS` | | `0` | number | Per system. Save a call this long and carry on in a new one, s; nothing is lost. `0`: parts of 600 s, so a stuck carrier never records without bound. 0–3600 |
 | `minTransmissionS` | | `0` | number | Per system. Leave out transmissions shorter than this (key-ups, data bursts), s. `0` keeps all. 0–10 |
 | `normalizeAudio` | | `true` | bool | Per system. Bring every call's speech to the same loudness (about −14 LUFS, peaks limited to −2.5 dBFS) |
+| `normalizeBy` | | `"call"` | string | Per system. What `normalizeAudio` brings to one loudness by itself: `"call"`, the whole call by one gain, or `"transmission"`, each transmission in it, and each page or other pattern of tones, by its own. Any case; anything else is refused when the config is read. Nothing with `normalizeAudio` off. See [Each call or each transmission](../guides/recordings.md#each-call-or-each-transmission) |
 | `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. ±20 |
 | `analogLevelDb` | | `0` | number | Per system. The same for analog calls |
 | `vocoder` | | `"radio"` | string | Per system. What plays P25 Phase 1 and ProVoice calls: `"standard"`, `"radio"`, `"enhanced"` or `"mbelib"`; any case, and anything else is refused when the config is read. (`"fixed"`, which every config saved by 0.8.6 or before says unless another was chosen, becomes the default, and a system's own is taken out: that decoder is gone, and `"standard"` is the nearest to it.) What each sounds like: [How digital voice sounds](../guides/recordings.md#how-digital-voice-sounds) |
@@ -171,7 +172,7 @@ above. A rule left out follows the global `recording`.
 |---|---|
 | `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `quietDb`, `denoiseDb`, `toneSteadyDb` | number |
 | `conversationMode`, `recordUnknown`, `recordEncrypted`, `recordUnitToUnit`, `keepSilentCalls`, `keepNoiseCalls`, `normalizeAudio`, `archiveWav`, `archiveM4a`, `callLog`, `archiveFilesOnFailure`, `dataOnly` | bool |
-| `filenameFormat`, `vocoder`, `ambeVocoder` | string |
+| `filenameFormat`, `normalizeBy`, `vocoder`, `ambeVocoder` | string |
 
 Other keys in a system's `recording` (`captureDir`, `maxRecorders` and the like) are recorder-wide only;
 they're ignored there and dropped on save.

@@ -664,6 +664,11 @@ export interface RecordingRules {
   minTransmissionS: number;
   /** Bring every call's speech to the same loudness. */
   normalizeAudio: boolean;
+  /**
+   * What has a gain of its own then: "call" (the default: its talkers keep their levels against each other), or
+   * "transmission" (each transmission in it, and each page or other pattern of tones).
+   */
+  normalizeBy: NormalizeBy;
   /** Then raise or lower digital calls, dB (digitalLevels). */
   digitalLevelDb: number;
   /** Then raise or lower analog calls, dB (analogLevels). */
@@ -699,6 +704,9 @@ export interface RecordingRules {
 }
 
 export type RecordingOverride = Partial<RecordingRules>;
+
+/** What is brought to one loudness by itself ({@link RecordingRules.normalizeBy}). */
+export type NormalizeBy = "call" | "transmission";
 
 /** What can play decoded voice ({@link RecordingRules.vocoder}, {@link RecordingRules.ambeVocoder}). */
 export type VocoderName = "standard" | "radio" | "enhanced" | "mbelib";

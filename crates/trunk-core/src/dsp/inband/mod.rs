@@ -243,6 +243,16 @@ impl ToneSeg {
     }
 }
 
+/// Either side of a tone, what is changed of the audio around it but not of the tone ([`crate::denoise`],
+/// [`crate::loudness`]) leaves this much as the tone is, then fades into the rest over [`TONE_FADE`].
+const TONE_PAD: usize = 160;
+pub const TONE_FADE: usize = 80;
+
+/// The tone at `r` of `len` samples of audio, with what's left as it is either side of it.
+pub fn beside_tone(r: &std::ops::Range<usize>, len: usize) -> std::ops::Range<usize> {
+    r.start.saturating_sub(TONE_PAD)..r.end.saturating_add(TONE_PAD).min(len)
+}
+
 /// A tone frame's level AD as dBm0: 127 is +3.17 dBm0, 0.711 dB a step
 /// (TIA-102.BABA-A §16.2).
 pub fn level_dbm0(ad: u8) -> f64 {

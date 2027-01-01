@@ -165,6 +165,7 @@ Recording.maxRecorders number
 Recording.minCallS number
 Recording.minTransmissionS number
 Recording.normalizeAudio boolean
+Recording.normalizeBy string
 Recording.prerollS number
 Recording.quietDb number
 Recording.ramSpool object
@@ -192,6 +193,7 @@ RecordingOverride.maxCallS number
 RecordingOverride.minCallS number
 RecordingOverride.minTransmissionS number
 RecordingOverride.normalizeAudio boolean
+RecordingOverride.normalizeBy string
 RecordingOverride.quietDb number
 RecordingOverride.recordEncrypted boolean
 RecordingOverride.recordUnitToUnit boolean

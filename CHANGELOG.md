@@ -11,6 +11,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
+- **Loudness can be evened out for each transmission**, so a quiet talker is as loud as a loud one in the same call. It was
+  one gain for the whole call, and a loud page kept the voice after it quiet. Setup → Recording → **Level each**:
+  **Transmission** (`normalizeBy`), for every system or one. Each page or other pattern of tones is levelled too, whole, so its
+  tones keep their levels against each other. Calls are levelled whole unless you change it.
 - **Radio system page: pick which sites to show** (#537), for a system of several: **Sites** on **Active calls**, **Lost calls** and
   the **Control channel log**, one pick for all three. In the log it works on the lines already there too, stopped or playing.
 - **Decode: a system's Channels now shows the site picked on its page**, as the rest of the page does, not every site's channels.

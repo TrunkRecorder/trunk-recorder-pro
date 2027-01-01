@@ -1879,6 +1879,17 @@ impl Vocoder {
 }
 
 choice! {
+    /// What is brought to one loudness by itself ([`trunk_core::loudness`]).
+    pub enum NormalizeBy {
+        /// A call: its talkers keep their levels against each other.
+        #[default]
+        Call = "call",
+        /// Each transmission, and each page or other pattern of tones.
+        Transmission = "transmission",
+    }
+}
+
+choice! {
     /// What encodes M4A: the first found, one of them, or none.
     pub enum M4aEncoder {
         #[default]
@@ -2650,6 +2661,8 @@ recording! {
             /// Bring every call's speech to the same loudness (as Trunk
             /// Recorder's uploads were).
             pub normalize_audio: bool,
+            /// What has a gain of its own then: the whole call, or each transmission in it.
+            pub normalize_by: NormalizeBy,
             /// Then raise or lower digital / analog calls by this much, dB
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
@@ -2970,6 +2983,7 @@ impl Default for Recording {
             min_transmission_s: 0.0,
             taps: Vec::new(),
             normalize_audio: true,
+            normalize_by: NormalizeBy::Call,
             digital_level_db: 0.0,
             analog_level_db: 0.0,
             denoise_db: 0,
@@ -3031,6 +3045,7 @@ impl Recording {
             min_call_s: self.min_call_s,
             min_transmission_s: self.min_transmission_s,
             normalize: self.normalize_audio,
+            normalize_each: self.normalize_by == NormalizeBy::Transmission,
             digital_gain_db: self.digital_level_db as f32,
             analog_gain_db: self.analog_level_db as f32,
             analog_denoise_db: self.denoise_db as f32,
@@ -5493,6 +5508,28 @@ mod tests {
         assert_eq!(Recording::default().denoise_db, 0, "off unless asked");
         let mut far = Config::from_json(r#"{ "recording": { "denoiseDb": 40 } }"#).unwrap();
         assert!(!far.hold_to_limits().is_empty() && far.recording.denoise_db == 30);
+    }
+
+    /// What is levelled by itself: the whole call, as it always was, unless asked for; each system's own wins, and
+    /// whether calls are levelled at all is as it was.
+    #[test]
+    fn calls_are_levelled_whole_unless_asked() {
+        let rules = |recording: &str| {
+            let json = format!(r#"{{ {recording} "systems": [{{ "shortName": "a", "sites": [{{ "controlChannelsHz": [851012500] }}] }}, {{ "shortName": "b", "sites": [{{ "controlChannelsHz": [851512500] }}], "recording": {{ "normalizeBy": "transmission" }} }}],
+                "conventional": [{{ "shortName": "c", "recording": {{ "normalizeBy": "call" }}, "channels": [{{ "freqHz": 155000000 }}] }}] }}"#);
+            let c = Config::from_json(&json).unwrap();
+            c.engine_config(0.0, &Default::default()).systems.iter().map(|s| (s.save.normalize, s.save.normalize_each)).collect::<Vec<_>>()
+        };
+        // Configs from before there was a choice.
+        assert_eq!(rules(""), [(true, false), (true, true), (true, false)]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": true },"#), [(true, false), (true, true), (true, false)]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": false },"#), [(false, false), (false, true), (false, false)]);
+        assert_eq!(rules(r#""recording": { "normalizeBy": "Transmission" },"#), [(true, true), (true, true), (true, false)]);
+        assert!(Config::from_json(r#"{ "recording": { "normalizeBy": "talker" } }"#).is_err());
+        // Saved and read again, a system's own is its own.
+        let c = Config::from_json(r#"{ "systems": [{ "shortName": "a", "recording": { "normalizeBy": "transmission" }, "sites": [{ "controlChannelsHz": [851012500] }] }] }"#).unwrap();
+        let saved = serde_json::to_value(&c).unwrap();
+        assert_eq!((&saved["recording"]["normalizeBy"], &saved["systems"][0]["recording"]["normalizeBy"]), (&"call".into(), &"transmission".into()));
     }
 
     /// How decoded voice sounds is each system's, trunked or conventional: the Recording tab's where it says nothing.
