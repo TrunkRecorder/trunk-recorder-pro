@@ -181,10 +181,11 @@ its card's **Recording** rules.
 
 - **Call** (the default): one gain for the whole call. A quiet talker in a call with a loud one stays quieter, and a loud
   page keeps the voice after it down.
-- **Transmission**: one gain for each transmission, so every talker comes out as loud.
+- **Transmission**: one gain for each transmission, so a quiet talker comes up beside a loud one.
   - A page, DTMF, a warble, Morse or any other pattern of tones the recorder recognises is brought to the same level by one gain
     from its start to its end: its tones keep their levels against each other. None of them counts in how loud the talker is.
-    - A single long tone is brought up no more than the speech around it: it may be a whistle, not a page.
+    - A single long tone is brought up no more than the speech around it: it may be a whistle, not a page. A quiet page
+      of one long tone so stays under speech's level.
     - A lone beep goes with the speech around it.
   - A transmission with too little speech to judge, or only hiss, a squelch's tail or one steady sound (an open microphone), has the
     gain the call's speech as a whole asks for. It isn't brought up to speech's level.
@@ -193,6 +194,8 @@ its card's **Recording** rules.
     gain. On a conventional analog channel, where nobody is named, they share one.
   - On analog calls a quiet transmission's hiss comes up with its voice. [Noise reduction](#noise-reduction) takes it out of the
     `.m4a` first.
+  - The most a transmission is brought up is 24 dB (by the call too), so a very faint talker can still be quieter than the rest.
+  - A transmission has one gain from start to end: it doesn't follow a talker who gets louder or quieter within it.
 
 It changes only how loud saved calls are. Live audio isn't levelled either way.
 
