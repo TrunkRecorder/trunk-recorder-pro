@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use postgres::types::{ToSql, Type};
 use postgres::{Client, GenericClient, NoTls, Statement};
 
-use super::schema::{self, SCHEMA_VERSION};
+use super::schema::{self, Meets, SCHEMA_VERSION};
 use super::sql::{Dialect, Exec, Row, V};
 use super::store::{Backend, Store};
 
@@ -242,24 +242,26 @@ fn take(c: &mut Client) -> Result<(), String> {
 }
 
 /// The tables at this build's schema, in one transaction: kept if they are,
-/// otherwise (nothing migrated while in development) dropped and made afresh.
+/// brought up to it if they can be, otherwise (nothing migrated while in
+/// development) dropped and made afresh. A newer version's are an error, and
+/// left as they are.
 fn prepare(c: &mut Client, location: &str) -> Result<(), String> {
     let mut tx = c.transaction().map_err(said)?;
     tx.batch_execute("create table if not exists schema_version (version integer not null)").map_err(said)?;
     let have: Option<i32> = tx.query_opt("select version from schema_version", &[]).map_err(said)?.map(|r| r.get(0));
     let want = SCHEMA_VERSION as i32;
-    if have == Some(want) {
-        return tx.commit().map_err(said);
-    }
-    // (One that only lacks what this version adds is brought up to it: schema::upgrade.)
-    if let Some(sql) = have.and_then(|v| schema::upgrade(Dialect::Postgres, v as u32)) {
-        tx.batch_execute(&sql).map_err(said)?;
-        tx.execute("update schema_version set version = $1", &[&want]).map_err(said)?;
-        log::info!("Call store: {location} upgraded from schema version {} to {want}", have.unwrap_or_default());
-        return tx.commit().map_err(said);
-    }
     if let Some(v) = have {
-        log::warn!("Call store: {location} has schema version {v}, not this build's {want}; its tables are made afresh");
+        match schema::meets(Dialect::Postgres, v.max(0) as u32) {
+            Meets::Current => return tx.commit().map_err(said),
+            Meets::Newer => return Err(schema::newer(v as u32)),
+            Meets::Upgraded(sql) => {
+                tx.batch_execute(&sql).map_err(said)?;
+                tx.execute("update schema_version set version = $1", &[&want]).map_err(said)?;
+                log::info!("Call store: {location} upgraded from schema version {v} to {want}");
+                return tx.commit().map_err(said);
+            }
+            Meets::Afresh => log::warn!("Call store: {location} has schema version {v}, not this build's {want}; its tables are made afresh"),
+        }
     }
     tx.batch_execute(&format!("drop table if exists {} cascade", schema::tables_to_drop())).map_err(said)?;
     tx.batch_execute(&schema::ddl(Dialect::Postgres)).map_err(said)?;
@@ -301,19 +303,34 @@ mod tests {
     }
 
     /// The database is this recorder's: a second store on it is refused;
-    /// another version's tables are made afresh. (With `TRP_PG_URL`.)
+    /// an older version's tables are made afresh. (With `TRP_PG_URL`.)
     #[test]
-    fn a_second_recorder_is_refused_and_another_version_made_afresh() {
+    fn a_second_recorder_is_refused_and_an_older_version_made_afresh() {
         let Ok(url) = std::env::var("TRP_PG_URL") else { return };
         let first = open_fresh_schema(&url, "t_pg_lock").unwrap();
         let err = PostgresBackend::open_in(&url, Some("t_pg_lock".into())).err().expect("refused");
         assert!(err.contains("another Trunk Recorder Pro"), "{err}");
         first.apply(vec![crate::db::Change::Meta { key: "a".into(), value: "1".into() }]).unwrap();
-        first.batch_for_test("update schema_version set version = 99");
+        first.batch_for_test("update schema_version set version = 3");
         drop(first);
         let again = Store::new(Box::new(PostgresBackend::open_in(&url, Some("t_pg_lock".into())).unwrap()));
         assert_eq!(again.scalar("select max(version)::bigint from schema_version"), i64::from(SCHEMA_VERSION));
         assert_eq!(again.scalar("select count(*) from meta"), 0, "made afresh");
+    }
+
+    /// A newer version's tables are left as they are, and the store refused. (With `TRP_PG_URL`.)
+    #[test]
+    fn a_newer_version_s_tables_are_left_alone() {
+        let Ok(url) = std::env::var("TRP_PG_URL") else { return };
+        let first = open_fresh_schema(&url, "t_pg_newer").unwrap();
+        first.apply(vec![crate::db::Change::Meta { key: "a".into(), value: "1".into() }]).unwrap();
+        first.batch_for_test(&format!("update schema_version set version = {}", SCHEMA_VERSION + 1));
+        drop(first);
+        let err = PostgresBackend::open_in(&url, Some("t_pg_newer".into())).err().expect("refused");
+        assert!(err.contains("a newer Trunk Recorder Pro made it"), "{err}");
+        let mut c = connect(&url, Some("t_pg_newer")).unwrap().client;
+        let one = |c: &mut Client, sql: &str| -> i64 { c.query_one(sql, &[]).unwrap().get(0) };
+        assert_eq!((one(&mut c, "select max(version)::bigint from schema_version"), one(&mut c, "select count(*) from meta where key = 'a'")), (i64::from(SCHEMA_VERSION) + 1, 1));
     }
 
     /// A version 8 store (v0.3.0's) is upgraded in place, its rows kept. (With `TRP_PG_URL`.)

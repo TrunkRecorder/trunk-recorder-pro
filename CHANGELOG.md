@@ -50,6 +50,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   before they name its radio, and the one that talked before it was marked.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
+- **Going back to an older version no longer costs the call store.** A recorder that found a store made by a newer version
+  set it aside and started an empty one, and with PostgreSQL it deleted the tables. Now it leaves the store as it is, records
+  with its store off, and says why. Update again and everything is there. (This protects from this version on: 0.9.1 and
+  before still do what they did.) See [A store from another version](docs/configuration/storage.md#a-store-from-another-version).
 
 ## [0.9.1] — 2026-12-28
 
