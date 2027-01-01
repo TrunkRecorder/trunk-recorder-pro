@@ -61,7 +61,7 @@ that user write access to it. On Windows, keep the config out of Program Files.
 
 1. Open **Setup** and choose the **Plugins** tab, then its **Install** tab.
 2. Under **Find plugins** you'll see the plugins in the registry, each marked **Official**
-   (from the recorder's authors) or **Community** (someone else's, reviewed).
+   (from the recorder's authors) or **Community** (someone else's, reviewed when it was added).
 3. Press **Install** on the one you want. It downloads, checks and installs; the button shows
    *Downloading…*, *Checking it…*, *Installing…* as it goes.
 4. A new plugin is installed **off**. The app takes you to its card on the
@@ -73,6 +73,11 @@ archive for your computer, checks it against that checksum and refuses it if it 
 it, runs the plugin to ask who it is, and only then replaces what was installed. If the registry
 can't be reached, the page says **Registry unreachable** and shows the list fetched last, or the
 copy built into the app. **Check again** fetches it again.
+
+A maintainer reviews a plugin when it's added to the registry. Its later releases are checked by
+machine (that GitHub built them from the plugin's own source, and that they are what they say) and
+listed without anyone reading them; a community plugin's wait 24 hours first. Nothing updates on
+your computer until you press **Update**.
 
 Plugins are built for Linux (x86-64 and 64-bit ARM, including a Raspberry Pi with a 64-bit OS),
 macOS and Windows (x86-64). On anything else a plugin shows **Not built for this computer**.

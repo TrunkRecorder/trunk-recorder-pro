@@ -350,8 +350,8 @@ settings, which the user sees and edits; a plugin's own state goes in its data f
   delete them: other plugins, and the recorder's call history, use them too.
 
 A plugin runs as the same user as the recorder, with the same access to files and the network.
-Plugins in the registry are reviewed before they're listed, and pinned to the exact builds that
-were reviewed. Users choose what they install.
+Plugins are reviewed before they're added to the registry, and each release is pinned to its exact
+builds. Users choose what they install, and when they update it.
 
 ## The Rust SDK
 
@@ -950,8 +950,7 @@ The release builds cross-compile. Pure Rust dependencies make that easy; C libra
 Releasing on GitHub doesn't put your plugin in front of users; the registry does. The plugin store
 (Setup > Plugins > Install, and `trunk-pro plugin search | install | update`) lists the plugins in
 [github.com/TrunkRecorder/plugins](https://github.com/TrunkRecorder/plugins). Each plugin has an
-entry, `plugins/<id>.json`, that pins one release by checksum, so what users get is what was
-reviewed:
+entry, `plugins/<id>.json`, that pins one release by checksum:
 
 ```json
 {
@@ -979,8 +978,8 @@ reviewed:
 ```
 
 `tier` is `official` for plugins maintained with the recorder and `community` for everyone else's;
-the store shows the difference. `commit` is the commit the tag pointed at when the entry was added:
-a tag can be moved, so the commit records which source was reviewed. `index.json` gathers every
+the store shows the difference. `commit` is the commit the tag pointed at when the entry was written:
+a tag can be moved, so the commit records which source it is. `index.json` gathers every
 entry, and is what the recorder fetches.
 
 To get listed (the registry's README has the details):
@@ -994,9 +993,9 @@ To get listed (the registry's README has the details):
    ./check plugins/pager.json
    ```
 
-   `add-release` writes `plugins/<id>.json` from the release's manifest and `SHA256SUMS`, and
-   rebuilds `index.json`; `check` downloads every file and checks it.
-3. Open a pull request with both files.
+   `add-release` writes `plugins/<id>.json` from the release's manifest and `SHA256SUMS`, adds your
+   repository to `approved.json` and rebuilds `index.json`; `check` downloads every file and checks it.
+3. Open a pull request with those three files.
 
 CI on the pull request checks the entry's fields, that every URL is a download from your
 repository at the tag, that the tag still points at the commit, every file's SHA-256 and build
@@ -1012,7 +1011,11 @@ entry. A maintainer then reviews the rest:
 - **It starts with its default settings**, or says in `start` what to set.
 - **The id is fitting**, and not taken.
 
-An update is the same steps with the new tag, and keeps its tier. Users see **Update to vX** on the
+**An update needs no pull request.** Release it, and the registry finds it within about an hour, runs
+the same checks and lists it. A community plugin's release waits 24 hours first; to withdraw one that's
+waiting, delete it or mark it a prerelease. A maintainer looks first if its name or license changed, if the
+repository changed hands, or if a check fails
+([the registry's README](https://github.com/TrunkRecorder/plugins#updates)). Users see **Update to vX** on the
 plugin's card in Setup > Plugins, or run `trunk-pro plugin update`, when they choose; their settings carry over.
 
 How the recorder installs a plugin: it downloads the archive for its platform from the entry's
@@ -1023,7 +1026,7 @@ the entry and that it supports the plugin's `api`. The user then sets it up and 
 The recorder fetches the registry's list when the store first needs it, and uses that copy for 15
 minutes before fetching it again (60 seconds after a fetch that failed). **Check again** on
 Setup > Plugins > Install fetches it at once, as does each `trunk-pro plugin search | install | update`, so a
-new entry, once merged, shows in a running recorder within about 15 minutes (GitHub caches the file
+new version, once listed, shows in a running recorder within about 15 minutes (GitHub caches the file
 for a few minutes too). When the registry can't be reached, the recorder uses the list it fetched
 last, and failing that the copy built into the app at release time, so the store works offline.
 
