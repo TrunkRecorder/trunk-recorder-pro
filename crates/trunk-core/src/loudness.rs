@@ -21,14 +21,17 @@
 //! By transmission, a quiet talker comes up beside a loud one, and a page no longer
 //! holds down the voice after it. A pattern of tones has one gain from end to end, so
 //! its tones keep their levels against each other, and the gain moves only outside it.
-//! What has no speech to judge (too little, or one steady sound: an open microphone,
-//! hiss) has the gain the call's speech as a whole asks for.
+//! ([`Levelled`]: a tone that may be a whistle is brought up no more than the speech is,
+//! and a lone beep goes with it.) No tone counts in the speech's level. What has no speech
+//! to judge (too little, hiss, one steady sound: an open microphone) has the gain the
+//! call's speech as a whole asks for.
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::ops::Range;
 
-use crate::dsp::content::Content;
+use crate::dsp::content::somebody_talking;
+use crate::dsp::inband::pattern::Levelled;
 use crate::dsp::inband::{beside_tone, TONE_FADE};
 
 const FRAME: usize = 160;
@@ -92,62 +95,93 @@ pub enum Normalize {
 pub struct Each {
     /// One after another, the whole call.
     talks: Vec<Talk>,
-    /// In order, apart from each other, [`beside_tone`]'s margin with each.
-    tones: Vec<Range<usize>>,
+    /// The patterns with a gain of their own, in order, apart from each other, [`beside_tone`]'s margin with each.
+    tones: Vec<Tones>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Talk {
     range: Range<usize>,
-    /// Besides its tones, one steady sound: not speech to be brought up.
-    steady: bool,
+    /// What is said in it, besides every tone: none where nobody is talking, which isn't brought up.
+    said: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Tones {
+    range: Range<usize>,
+    /// Brought up no more than the speech around it ([`Levelled::NoMoreThanSpeech`]).
+    capped: bool,
 }
 
 impl Each {
-    /// Of a call's audio as it was received, its transmissions starting at `starts`, with `tones` in it
-    /// (both in order). What is steady is settled here, so that a copy with its noise reduced is
-    /// levelled as the call itself is.
-    pub fn of(x: &[f32], starts: &[usize], tones: impl IntoIterator<Item = Range<usize>>) -> Each {
-        let mut apart: Vec<Range<usize>> = Vec::new();
-        for t in tones.into_iter().filter(|t| t.len() >= MIN_FRAMES * FRAME).map(|t| beside_tone(&t, x.len())).filter(|t| !t.is_empty()) {
-            match apart.last_mut() {
-                Some(l) if t.start <= l.end => l.end = l.end.max(t.end),
-                _ => apart.push(t),
+    /// Of a call's audio as it was received, its transmissions starting at `starts`, with `patterns` of tones in it
+    /// (both in order). Who is talking is settled here, so that a copy with its noise reduced is levelled as the
+    /// call itself is.
+    pub fn of(x: &[f32], starts: &[usize], patterns: impl IntoIterator<Item = (Range<usize>, Levelled)>) -> Each {
+        let (mut heard, mut tones): (Vec<Range<usize>>, Vec<Tones>) = Default::default();
+        for (t, levelled) in patterns {
+            let range = beside_tone(&t, x.len());
+            if range.is_empty() {
+                continue;
+            }
+            heard.push(range.clone());
+            let capped = match levelled {
+                // (Too short to have a level: with the speech.)
+                _ if t.len() < MIN_FRAMES * FRAME => continue,
+                Levelled::AsSpeech => continue,
+                Levelled::NoMoreThanSpeech => true,
+                Levelled::Alone => false,
+            };
+            match tones.last_mut() {
+                Some(l) if range.start <= l.range.end => *l = Tones { range: l.range.start..l.range.end.max(range.end), capped: l.capped && capped },
+                _ => tones.push(Tones { range, capped }),
             }
         }
         let mut cuts = vec![0];
         cuts.extend(starts.iter().copied().filter(|&s| s < x.len()));
         cuts.push(x.len());
         cuts.dedup();
-        let talk = |range: Range<usize>| Talk { steady: Content::of(&besides(x, &range, &apart)).is_some_and(|c| c.steady()), range };
-        Each { talks: cuts.windows(2).map(|w| talk(w[0]..w[1])).collect(), tones: apart }
+        let talk = |range: Range<usize>| {
+            let mut said = outside(&range, heard.iter());
+            if !somebody_talking(&together(x, &said)) {
+                said.clear();
+            }
+            Talk { range, said }
+        };
+        Each { talks: cuts.windows(2).map(|w| talk(w[0]..w[1])).collect(), tones }
     }
 
     /// `x` in pieces, each with the gain that brings it to the target, and `extra_db`: a tone pattern, or
     /// a transmission's audio before, between or after them (by one gain for all of it).
     fn pieces(&self, x: &[f32], extra_db: f64) -> Vec<Piece> {
-        // (A steady one says nothing.)
-        let said: Vec<Cow<[f32]>> = self.talks.iter().map(|t| if t.steady { Cow::default() } else { besides(x, &t.range, &self.tones) }).collect();
-        let call = LazyCell::new(|| speech_level_db(&said.concat()).or_else(|| speech_level_db(x)).map_or(0.0, to_target));
-        let db = |x: &[f32]| speech_level_db(x).map_or_else(|| *call, to_target) + extra_db;
-        let mut out: Vec<Piece> = self.tones.iter().map(|t| Piece { range: t.clone(), db: db(&x[t.clone()]), tone: true }).collect();
-        for (t, said) in self.talks.iter().zip(&said) {
-            let db = db(said);
-            out.extend(outside(&t.range, &self.tones).into_iter().map(|range| Piece { range, db, tone: false }));
+        let call = LazyCell::new(|| {
+            let said: Vec<Range<usize>> = self.talks.iter().flat_map(|t| t.said.iter().cloned()).collect();
+            speech_level_db(&together(x, &said)).or_else(|| speech_level_db(x)).map_or(0.0, to_target)
+        });
+        let speech: Vec<f64> = self.talks.iter().map(|t| speech_level_db(&together(x, &t.said)).map_or_else(|| *call, to_target)).collect();
+        let mut out: Vec<Piece> = Vec::new();
+        for (t, db) in self.talks.iter().zip(&speech) {
+            out.extend(outside(&t.range, self.tones.iter().map(|t| &t.range)).into_iter().map(|range| Piece { range, db: db + extra_db, tone: false }));
+        }
+        for t in &self.tones {
+            let middle = t.range.start.midpoint(t.range.end);
+            let around = speech[self.talks.partition_point(|t| t.range.end <= middle)];
+            let own = speech_level_db(&x[t.range.clone()]).map_or(around, to_target);
+            out.push(Piece { range: t.range.clone(), db: if t.capped { own.min(around) } else { own } + extra_db, tone: true });
         }
         out.sort_by_key(|p| p.range.start);
         out
     }
 }
 
-/// The parts of `r` outside `tones`, in order.
-fn outside(r: &Range<usize>, tones: &[Range<usize>]) -> Vec<Range<usize>> {
+/// The parts of `r` outside `tones` (in order), in order.
+fn outside<'a>(r: &Range<usize>, tones: impl Iterator<Item = &'a Range<usize>>) -> Vec<Range<usize>> {
     let (mut out, mut at) = (Vec::new(), r.start);
-    for t in tones.iter().filter(|t| t.end > r.start && t.start < r.end) {
+    for t in tones.filter(|t| t.end > r.start && t.start < r.end) {
         if at < t.start {
             out.push(at..t.start);
         }
-        at = t.end;
+        at = at.max(t.end);
     }
     if at < r.end {
         out.push(at..r.end);
@@ -155,9 +189,9 @@ fn outside(r: &Range<usize>, tones: &[Range<usize>]) -> Vec<Range<usize>> {
     out
 }
 
-/// What `x` has in `r` besides `tones`.
-fn besides<'a>(x: &'a [f32], r: &Range<usize>, tones: &[Range<usize>]) -> Cow<'a, [f32]> {
-    match &outside(r, tones)[..] {
+/// `parts` of `x`, one after another.
+fn together<'a>(x: &'a [f32], parts: &[Range<usize>]) -> Cow<'a, [f32]> {
+    match parts {
         [one] => Cow::Borrowed(&x[one.clone()]),
         parts => Cow::Owned(parts.iter().map(|r| &x[r.clone()]).collect::<Vec<_>>().concat()),
     }
@@ -189,6 +223,8 @@ pub fn gain(x: &mut [f32], rate: u32, db: f64) {
 
 /// Raise (or lower) each piece of `x` by its own gain, then the limiter over them all. The gain
 /// moves from one to the next over [`TONE_FADE`] of what isn't a tone: a tone is at its own throughout.
+/// Between two that aren't, it moves in the one with more of it: in the other, loud enough to need less, it would
+/// have the limiter hold down what follows.
 fn gains(x: &mut [f32], rate: u32, pieces: &[Piece]) {
     if pieces.iter().all(|p| p.db == 0.0) {
         return;
@@ -197,7 +233,8 @@ fn gains(x: &mut [f32], rate: u32, pieces: &[Piece]) {
     for (i, p) in pieces.iter().enumerate() {
         let g = linear(p);
         let x = &mut x[p.range.clone()];
-        let (from, to) = if p.tone { (g, g) } else { (i.checked_sub(1).map_or(g, |i| linear(&pieces[i])), pieces.get(i + 1).filter(|n| n.tone).map_or(g, linear)) };
+        let beside = |n: Option<&Piece>| n.filter(|n| !p.tone && (n.tone || n.db < p.db)).map_or(g, linear);
+        let (from, to) = (beside(i.checked_sub(1).map(|i| &pieces[i])), beside(pieces.get(i + 1)));
         let fade = TONE_FADE.min(x.len() / 2);
         let (head, rest) = x.split_at_mut(fade);
         let (held, tail) = rest.split_at_mut(rest.len() - fade);
@@ -301,7 +338,7 @@ mod tests {
         (parts.concat(), starts)
     }
 
-    fn by_transmission(x: &[f32], starts: &[usize], tones: &[Range<usize>]) -> Vec<f32> {
+    fn by_transmission(x: &[f32], starts: &[usize], tones: &[(Range<usize>, Levelled)]) -> Vec<f32> {
         let mut y = x.to_vec();
         Level { normalize: Normalize::Each(Each::of(x, starts, tones.iter().cloned())), gain_db: 0.0 }.apply(&mut y);
         assert!(y.iter().all(|v| v.abs() <= CEILING + 1e-3));
@@ -372,7 +409,7 @@ mod tests {
         let (a, b) = (tone(0.7, 1.0), tone(0.35, 3.0));
         let (x, at) = call(&[talk(0.15, 1.5), a, b, talk(0.15, 3.0)]);
         let page = at[1]..at[3];
-        let y = by_transmission(&x, &[0], std::slice::from_ref(&page));
+        let y = by_transmission(&x, &[0], &[(page.clone(), Levelled::Alone)]);
         // (From 0.25 s in: the limiter lets go of the voice before it over that.)
         let g = one_gain(&x[page.start + 2000..page.end], &y[page.start + 2000..page.end]);
         assert!(g < 1.0, "a loud page comes down: {g}");
@@ -392,8 +429,66 @@ mod tests {
         let (loud, quiet) = (most(&x[4000..8000], &y[4000..8000]), one_gain(&x[at[1] + 400..at[2] - 400], &y[at[1] + 400..at[2] - 400]));
         assert!((quiet / loud - 1.0).abs() < 1e-3, "the speech's gain: {quiet} and {loud}");
         let (x, at) = call(&[tone(0.5, 3.0), hiss(0.02, 3.0)]);
-        let y = by_transmission(&x, &[0], &[0..at[1]]);
+        let y = by_transmission(&x, &[0], &[(0..at[1], Levelled::Alone)]);
         assert!(one_gain(&x[at[1] + 400..], &y[at[1] + 400..]) < 1.0);
+    }
+
+    /// Nor is a burst of it, too short to tell whether it's steady. A quiet reply as short is.
+    #[test]
+    fn a_squelchs_tail_isnt_brought_up_and_a_short_reply_is() {
+        let gain_of = |short: Vec<f32>| {
+            let (x, at) = call(&[talk(0.3, 3.0), short]);
+            let y = by_transmission(&x, &at, &[]);
+            20.0 * (most(&x[at[1] + 400..], &y[at[1] + 400..]) / most(&x[4000..8000], &y[4000..8000])).log10()
+        };
+        let (tail, reply) = (gain_of(hiss(0.02, 0.3)), gain_of(talk(0.03, 0.3)));
+        assert!(tail.abs() < 0.1, "the speech's gain: {tail} dB over it");
+        // (20 dB under the speech, less what the limiter takes off its peaks.)
+        assert!(reply > 9.0, "{reply}");
+    }
+
+    /// A long tone alone may be a whistle: a faint one isn't brought up more than the speech around it, or than the
+    /// call's where there's none. A loud one comes down. A page, somebody sent: it comes up.
+    #[test]
+    fn a_whistle_isnt_brought_up_and_a_page_is() {
+        let around = 0.3;
+        let tone_db = |amp: f32, levelled, starts: fn(&[usize]) -> Vec<usize>| {
+            let (x, at) = call(&[talk(around, 3.0), tone(amp, 1.5), talk(around, 3.0)]);
+            let y = by_transmission(&x, &starts(&at), &[(at[1]..at[2], levelled)]);
+            // (From 0.5 s in: the limiter lets go of the voice before it over that.)
+            20.0 * (one_gain(&x[at[1] + 4000..at[2]], &y[at[1] + 4000..at[2]]) / most(&x[4000..8000], &y[4000..8000])).log10()
+        };
+        for starts in [|_: &[usize]| vec![0], |at: &[usize]| at.to_vec()] {
+            let faint = tone_db(0.02, Levelled::NoMoreThanSpeech, starts);
+            assert!(faint.abs() < 0.3, "the speech's gain: {faint} dB over it");
+            assert!(tone_db(0.9, Levelled::NoMoreThanSpeech, starts) < -3.0);
+            assert!(tone_db(0.02, Levelled::Alone, starts) > 8.0);
+        }
+    }
+
+    /// A loud beep in a quiet talker's transmission has the talker's gain, and no say in it.
+    #[test]
+    fn a_loud_beep_doesnt_hold_the_voice_down() {
+        let (x, at) = call(&[tone(0.7, 0.9), talk(0.07, 3.0)]);
+        let y = by_transmission(&x, &[0], &[(0..at[1], Levelled::AsSpeech)]);
+        let g = 20.0 * most(&x[at[1] + 4000..], &y[at[1] + 4000..]).log10() as f64;
+        let own = to_target(speech_level_db(&x[at[1] + 160..]).unwrap());
+        assert!((g - own).abs() < 0.2, "{g}, its own {own}");
+    }
+
+    /// A loud talker straight after a quiet one isn't held down by the quiet one's gain.
+    #[test]
+    fn a_loud_talker_after_a_quiet_one_starts_as_loud() {
+        // (Loud from its first sample: a late entry, or a carrier held.)
+        let (x, at) = call(&[talk(0.02, 3.0), talk(0.3, 3.0)[1600..].to_vec()]);
+        let loud = &x[at[1]..];
+        let y = by_transmission(&x, &at, &[]);
+        let alone = by_transmission(loud, &[0], &[]);
+        assert!(loud[..80].iter().any(|v| v.abs() > 0.05), "loud at once");
+        for (k, (a, b)) in y[at[1]..].chunks(80).zip(alone.chunks(80)).take(8).enumerate() {
+            let off = 10.0 * (a.iter().map(|v| v * v).sum::<f32>() / b.iter().map(|v| v * v).sum::<f32>()).log10();
+            assert!(off.abs() < 0.5, "{} ms in: {off} dB", k * 10);
+        }
     }
 
     /// From one gain to another there's no step, and a tone has none of the change in it.

@@ -5,7 +5,7 @@
 pub use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
-use crate::dsp::inband::pattern::{info, Pattern};
+use crate::dsp::inband::pattern::info;
 use crate::dsp::inband::signal::{matching, Signal};
 use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
@@ -676,6 +676,20 @@ mod tests {
         assert!((raised(beep.clone()) - own).abs() < 1.0, "the beep by {}, its talker by {own}", raised(beep));
     }
 
+    /// A faint whistle held in a pause, which is heard as a long tone, is as far under the speech as it was.
+    #[test]
+    fn a_whistle_in_a_call_isnt_brought_up() {
+        use crate::dsp::content::tests::{talk, tone};
+        let audio = [talk(0.3, 4.0), vec![0.0; 800], tone(1800.0, 12_000, 0.03), vec![0.0; 800], talk(0.3, 4.0)].concat();
+        let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+        audio.chunks(1440).enumerate().for_each(|(k, a)| _ = rec.push(a, &[], k as f64 * 0.18));
+        let saved = kept(Call { voice: Voice::Fm, ..Default::default() }, rec, SaveRules { normalize_each: true, ..Default::default() });
+        assert_eq!(saved.record.tone_patterns.iter().map(|p| p.pattern).collect::<Vec<_>>(), [trunk_recorder_plugin::PatternKind::Long]);
+        let raised = |r: std::ops::Range<usize>| crate::loudness::speech_level_db(&saved.audio[r.clone()]).unwrap() - crate::loudness::speech_level_db(&audio[r]).unwrap();
+        let (whistle, own) = (raised(37_000..44_000), crate::loudness::TARGET_DB - crate::loudness::speech_level_db(&audio[..32_000]).unwrap());
+        assert!((whistle - own).abs() < 0.5, "{whistle}, the speech {own}");
+    }
+
     #[test]
     fn tones_are_written_with_their_sender() {
         use super::super::calls::CallSource;
@@ -1015,7 +1029,7 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let normalize = match &talks {
         _ if !rules.normalize => Normalize::Off,
         None => Normalize::Call,
-        Some(starts) => Normalize::Each(Each::of(&audio, starts, inband.patterns().iter().filter(|p| info(p.kind).sure).map(Pattern::range))),
+        Some(starts) => Normalize::Each(Each::of(&audio, starts, inband.patterns().iter().map(|p| (p.range(), info(p.kind).levelled)))),
     };
     let level = Level { normalize, gain_db };
     // (Before levelling, so its level is set from the cleaned speech; done off this thread.)

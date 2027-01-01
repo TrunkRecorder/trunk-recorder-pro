@@ -719,10 +719,12 @@ short key-up still settles.
 - it normalises loudness (`loudness.rs`, −12 dBFS speech, about −14 LUFS; gain clamped
   −18..+24 dB; look-ahead limiter at −2.5 dBFS; `normalizeAudio`) and applies the digital /
   analog level. By one gain for the whole call, or with `normalizeBy` "transmission" (`loudness::Each`) by one
-  for each transmission (`Recorded::starts`, which `trim` keeps in the saved audio; on an analog call also where the control channel named
-  another radio, `Held::talks`, as a repeater can hold its carrier between talkers) and each tone pattern but a lone beep; a
-  transmission that is one steady sound (`dsp::content`, judged on the audio as received, so the cleaned copy is levelled
-  alike) or has too little speech has the gain of the call's speech. The gain moves between them over 10 ms, outside the tones;
+  for each transmission (`Recorded::starts`, which `trim` keeps in the saved audio, and where the system named another radio
+  within one: `Held::talks`) and each tone pattern, as its kind says (`inband::pattern::Levelled`: a long tone alone, which may be a
+  whistle, no more than the speech around it; a lone beep as the speech). No tone counts in the speech's level. A transmission with
+  nobody talking (`dsp::content::somebody_talking`, judged on the audio as received, so the cleaned copy is levelled
+  alike) or too little speech has the gain of the call's speech. The gain moves between them over 10 ms, outside the tones and, of
+  two transmissions, in the one with the higher gain;
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
   `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed

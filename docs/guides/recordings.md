@@ -183,11 +183,14 @@ its card's **Recording** rules.
   page keeps the voice after it down.
 - **Transmission**: one gain for each transmission, so every talker comes out as loud.
   - A page, DTMF, a warble, Morse or any other pattern of tones the recorder recognises is brought to the same level by one gain
-    from its start to its end: its tones keep their levels against each other. A lone beep goes with the speech around it.
-  - A transmission with too little speech to judge, or only one steady sound (an open microphone, hiss), has the gain the
-    call's speech as a whole asks for. It isn't brought up to speech's level.
-  - An analog repeater that stays keyed between talkers makes one transmission of them. On a trunked system they're told apart by
-    whose radio the control channel names; on a conventional channel they share a gain.
+    from its start to its end: its tones keep their levels against each other. None of them counts in how loud the talker is.
+    - A single long tone is brought up no more than the speech around it: it may be a whistle, not a page.
+    - A lone beep goes with the speech around it.
+  - A transmission with too little speech to judge, or only hiss, a squelch's tail or one steady sound (an open microphone), has the
+    gain the call's speech as a whole asks for. It isn't brought up to speech's level.
+  - Two talkers in one transmission (an analog repeater that stays keyed between them, or one keying up within half a second of the
+    other) are told apart by whose radio the system names. It can name the second a moment late: until then they have the first's
+    gain. On a conventional analog channel, where nobody is named, they share one.
   - On analog calls a quiet transmission's hiss comes up with its voice. [Noise reduction](#noise-reduction) takes it out of the
     `.m4a` first.
 
