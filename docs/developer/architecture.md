@@ -1184,11 +1184,12 @@ been quiet 0.5 s, whether or not the sites' calls are linked. When the last copy
 if its clean voice is at least 90 % of the best, otherwise the most clean voice, then fewest FEC
 errors, then earliest start. Each is saved unless one saved holds it, of this call or another saved lately (`Recent`: a site whose
 calls begin out of step can have a copy grouped with the wrong call) (`Kept::holds`: another site, the
-same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: first to last audio, not how
-long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
-shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
-(`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. A call's copies wait,
+same talkgroup, every stretch of its voice (`Held::voice`) heard while the saved one was hearing audio, give or take
+0.5 s, and at least as much clean voice, give or take 90 %. `Held::voice` is the pieces of audio with a frame that
+was decoded (`CallFrames::decoded_in`), so not a burst read as voice seconds after the transmission, nor a part too
+weak to make out; and of the audio it will be saved with, so not a transmission shorter than `minTransmissionS`
+that `Held::trim` leaves out. A copy with none is weighed by when it was heard, `Held::heard`, and its talkers,
+`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up); those become `Duplicate` events. A call's copies wait,
 once its last has ended, while a copy of another call could hold one of them or be held by one
 (`SoFar::could_hold`, the one prediction of `Kept::holds` from what's heard so far: begun by the time
 the other was, and the other heard no later than it ended), and while a call of its talkgroup begun
