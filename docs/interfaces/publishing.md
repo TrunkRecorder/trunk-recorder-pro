@@ -110,8 +110,7 @@ A release made this way can be installed before it's listed, with **Install from
 3. Open a pull request with those three files. A maintainer reviews it.
 
 **An update needs no pull request.** Release it, and the registry finds it within about an hour, runs
-the same checks and lists it. A community interface's release waits 24 hours first; to withdraw one
-that's waiting, delete it or mark it a prerelease. A maintainer looks first if its name or license
+the same checks and lists it. Prereleases aren't listed. A maintainer looks first if its name or license
 changed, if it asks for control when it asked to listen, if the repository changed hands, or if a check
 fails ([the registry's README](https://github.com/TrunkRecorder/interfaces#updates)).
 

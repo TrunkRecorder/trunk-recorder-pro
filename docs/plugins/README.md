@@ -76,8 +76,7 @@ copy built into the app. **Check again** fetches it again.
 
 A maintainer reviews a plugin when it's added to the registry. Its later releases are checked by
 machine (that GitHub built them from the plugin's own source, and that they are what they say) and
-listed without anyone reading them; a community plugin's wait 24 hours first. Nothing updates on
-your computer until you press **Update**.
+listed without anyone reading them. Nothing updates on your computer until you press **Update**.
 
 Plugins are built for Linux (x86-64 and 64-bit ARM, including a Raspberry Pi with a 64-bit OS),
 macOS and Windows (x86-64). On anything else a plugin shows **Not built for this computer**.

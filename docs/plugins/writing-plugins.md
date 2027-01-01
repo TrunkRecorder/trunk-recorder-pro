@@ -1012,8 +1012,7 @@ entry. A maintainer then reviews the rest:
 - **The id is fitting**, and not taken.
 
 **An update needs no pull request.** Release it, and the registry finds it within about an hour, runs
-the same checks and lists it. A community plugin's release waits 24 hours first; to withdraw one that's
-waiting, delete it or mark it a prerelease. A maintainer looks first if its name or license changed, if the
+the same checks and lists it. Prereleases aren't listed. A maintainer looks first if its name or license changed, if the
 repository changed hands, or if a check fails
 ([the registry's README](https://github.com/TrunkRecorder/plugins#updates)). Users see **Update to vX** on the
 plugin's card in Setup > Plugins, or run `trunk-pro plugin update`, when they choose; their settings carry over.
