@@ -51,6 +51,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **P25 Phase 1: weak clear calls are marked encrypted less often.** An encryption sync misread from a weak signal can name a
   cipher that doesn't exist, and one was enough to mark the call encrypted and drop its voice. Now it's ignored, as on Phase 2. A
   radio that really uses a cipher the recorder doesn't know is marked from its second sync in a row, on both.
+- **P25 Phase 1: a little more link control and encryption sync from weak signals.** About 1.4 % more of each is read from 3 to
+  10 dB, for about one more misread per 34 gained: the soft Reed–Solomon decoder keeps two parity symbols spare on a try with
+  erasures, not four (the header's stays at six).
 - **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
   stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. Now a transmission that says it's clear is kept: on P25, DMR and NXDN by its own header.
 - **Trunked: a clear transmission is no longer left out because its call was encrypted earlier.** Any news of such a call
