@@ -575,6 +575,25 @@ mod tests {
         assert_eq!((h.cipher.len(), h.voice.len()), (0, clear.voice.len()));
     }
 
+    /// A cipher we don't know: syncs that run on from each other are a radio's, and say encrypted. One, or
+    /// several that don't, are wrong words: clear voice is all played.
+    #[test]
+    fn an_unknown_cipher_is_believed_when_its_syncs_run_on() {
+        let t = tx(Some((es(ALGID_AES_256, 0x370E), vec![7; 32])), 3);
+        let h = hear(&t.frames_as(0, |es| EncryptionSync { algid: 0x48, ..es }), None, 0.0);
+        assert_eq!(h.cipher, [CipherId { algid: 0x48, keyid: 0x370E }]);
+        let clear = tx(None, 4);
+        for wrong in [1, 4] {
+            let n = std::cell::Cell::new(0);
+            let frames = clear.frames_as(0, |c| {
+                n.set(n.get() + 1);
+                if n.get() <= wrong { EncryptionSync { algid: 0x48, ..es(ALGID_AES_256, 1) } } else { c }
+            });
+            let h = hear(&frames, None, 0.0);
+            assert_eq!((h.cipher.len(), h.voice.len()), (0, clear.voice.len()), "{wrong} wrong");
+        }
+    }
+
     /// Syncs that say nothing: the voice itself does. Encrypted, it stops being played; clear, it's
     /// all played, what a gateway fills its gaps with too.
     #[test]

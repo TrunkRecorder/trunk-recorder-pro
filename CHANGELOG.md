@@ -48,6 +48,9 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   transmission encrypted, on Phase 1 and Phase 2. On Phase 1, where no sync says anything, the voice itself does: encrypted
   voice keeps naming pitches no radio sends. Where only the last octet of the message indicator is the radio's own, its voice is
   decrypted too, with the key.
+- **P25 Phase 1: weak clear calls are marked encrypted less often.** An encryption sync misread from a weak signal can name a
+  cipher that doesn't exist, and one was enough to mark the call encrypted and drop its voice. Now it's ignored, as on Phase 2. A
+  radio that really uses a cipher the recorder doesn't know is marked from its second sync in a row, on both.
 - **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
   stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. Now a transmission that says it's clear is kept: on P25, DMR and NXDN by its own header.
 - **Trunked: a clear transmission is no longer left out because its call was encrypted earlier.** Any news of such a call

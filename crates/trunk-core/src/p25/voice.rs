@@ -189,12 +189,13 @@ impl EncryptionSync {
     /// to the wrong word, or the radio sends its own kind, and no voice is
     /// decrypted under it. Clear voice's MI is null (AAAD-B Table 5-1);
     /// encrypted voice's never is (BAAC-C §2.6, AAAD-B §3.1), and is the
-    /// LFSR's 64 bits with 8 zeros after them (AAAD-B §5.2).
+    /// LFSR's 64 bits with 8 zeros after them (AAAD-B §5.2), under a cipher
+    /// there is: most ALGIDs are nobody's, so most wrong words name one.
     pub fn plausible(&self) -> bool {
         if self.algid == ALGID_CLEAR {
             self.mi == [0; 9]
         } else {
-            self.mi[..8] != [0; 8] && self.mi[8] == 0
+            self.names_cipher() && self.mi[..8] != [0; 8] && self.mi[8] == 0
         }
     }
 
@@ -400,6 +401,10 @@ mod tests {
         assert!(es(0x84, [1, 2, 3, 4, 5, 6, 7, 8, 0]).plausible());
         assert!(!es(0x84, [0; 9]).plausible());
         assert!(!es(0x84, [1, 2, 3, 4, 5, 6, 7, 8, 9]).plausible());
+        // ALGIDs wrong words named in a capture of clear voice.
+        for nobodys in [0x06, 0x48] {
+            assert!(!es(nobodys, [1, 2, 3, 4, 5, 6, 7, 8, 0]).plausible());
+        }
         assert!(es(ALGID_CLEAR, [0; 9]).plausible());
         assert!(!es(ALGID_CLEAR, [1, 2, 3, 4, 5, 6, 7, 8, 0]).plausible());
     }
