@@ -83,7 +83,7 @@ function onMessage(m) {
     case "hello":
       $("conn").textContent = `connected · Trunk Recorder Pro ${m.version}`;
       // Listening is per connection: ask again after every (re)connect.
-      if ($("live").checked) send({ type: "listen", on: true, system: null, talkgroup: null });
+      if ($("live").checked) send({ type: "listen", on: true });
       break;
     case "state":
       setPhase(m);
@@ -166,7 +166,7 @@ $("live").onchange = () => {
   const on = $("live").checked;
   if (on && !audio) audio = new AudioContext();
   if (on) audio.resume();
-  send({ type: "listen", on, system: null, talkgroup: null });
+  send({ type: "listen", on });
 };
 function onAudio(buf) {
   if (!audio || !$("live").checked) return;

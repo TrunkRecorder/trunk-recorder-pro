@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::names::{stamp, NameRow, Origin};
+use super::names::{may_name, stamp, NameRow, Origin};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -153,6 +153,99 @@ impl NameRow for TalkgroupRow {
         let tg = |r: &Self| Talkgroup { ignore: false, priority: if r.tg.priority < 0 { 1 } else { r.tg.priority }, ..r.tg.clone() };
         (tg(self), &self.comment, &self.extra) == (tg(other), &other.comment, &other.extra)
     }
+}
+
+/// What [`merge_rows`] did: talkgroups added, rows given new names, rows whose
+/// names were kept though the list had others for them (typed in, loaded from
+/// a file), and rows dropped because the list no longer has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Merged {
+    pub added: usize,
+    pub updated: usize,
+    pub kept: usize,
+    pub removed: usize,
+}
+
+impl Merged {
+    /// How many of each `changes` are.
+    pub fn of(changes: &[RowChange]) -> Merged {
+        let n = |k| changes.iter().filter(|c| c.change == k).count();
+        Merged { added: n(Change::Added), updated: n(Change::Updated), kept: n(Change::Kept), removed: n(Change::Removed) }
+    }
+}
+
+/// What [`merge_rows`] did with a talkgroup (as [`Merged`] counts them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Change {
+    Added,
+    Updated,
+    Kept,
+    Removed,
+}
+
+/// One talkgroup [`merge_rows`] did something with (one that's the same in both isn't one).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowChange {
+    pub change: Change,
+    /// The row as it was (none: added).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Talkgroup>,
+    /// With the list's names (none: removed). Kept: what the list would have named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<Talkgroup>,
+}
+
+/// A list from somewhere else (`new`, all of it from `from`'s kind: a
+/// RadioReference system's talkgroups) taken into `old` without losing what
+/// was there. A row whose names came from that kind ([`may_name`]) takes the list's names
+/// (mode, alpha tag, description, tag, group), keeping what's its own (Ignore,
+/// priority, preferred NAC and site, comment); one typed in or loaded from
+/// elsewhere (or of no known origin) keeps its names. A talkgroup only in
+/// `new` is added at the end; a row of `from`'s kind that `new` no longer has
+/// is dropped, unless it's ignored (Ignore is the user's). Changed rows get
+/// `from` as their origin. The rows, and each that isn't as the other list has it.
+pub fn merge_rows(old: &[TalkgroupRow], new: Vec<TalkgroupRow>, from: &Origin) -> (Vec<TalkgroupRow>, Vec<RowChange>) {
+    let ours = |r: &TalkgroupRow| may_name(true, r.origin.as_ref(), from.kind);
+    let mut by_number: HashMap<u32, TalkgroupRow> = HashMap::new();
+    for r in new {
+        by_number.insert(r.tg.number, r);
+    }
+    let mut changes = Vec::new();
+    let mut change = |change, was: Option<&TalkgroupRow>, theirs: Option<&TalkgroupRow>| changes.push(RowChange { change, was: was.map(|r| r.tg.clone()), theirs: theirs.map(|r| r.tg.clone()) });
+    let mut out: Vec<TalkgroupRow> = Vec::with_capacity(old.len().max(by_number.len()));
+    for r in old {
+        let Some(n) = by_number.remove(&r.tg.number) else {
+            if ours(r) && !r.tg.ignore {
+                change(Change::Removed, Some(r), None);
+            } else {
+                out.push(r.clone());
+            }
+            continue;
+        };
+        let mut next = r.clone();
+        (next.tg.mode, next.tg.alpha_tag, next.tg.description, next.tg.tag, next.tg.group) = (n.tg.mode, n.tg.alpha_tag, n.tg.description, n.tg.tag, n.tg.group);
+        if next.same_names(r) {
+            out.push(r.clone());
+        } else if ours(r) {
+            next.origin = Some(from.clone());
+            change(Change::Updated, Some(r), Some(&next));
+            out.push(next);
+        } else {
+            change(Change::Kept, Some(r), Some(&next));
+            out.push(r.clone());
+        }
+    }
+    // (By number.)
+    let mut added: Vec<TalkgroupRow> = by_number.into_values().collect();
+    added.sort_by_key(|r| r.tg.number);
+    for r in &added {
+        change(Change::Added, None, Some(r));
+    }
+    out.extend(added.into_iter().map(|r| TalkgroupRow { origin: Some(from.clone()), ..r }));
+    (out, changes)
 }
 
 /// A talkgroup file read ([`read_rows`]): its rows, and what in it was
@@ -317,6 +410,26 @@ pub fn rows_csv(rows: &[TalkgroupRow]) -> String {
     out
 }
 
+/// A talkgroup's mode from RadioReference's (`letter`: `D`, `T`, `A`, `M`…, `E` or `e` after it
+/// already, or not) and its encryption (`enc`: 0 none, 1 some, 2 all), which Trunk Recorder tells
+/// apart by the case: `TE` isn't recorded, `Te` is. A lone lower-case letter is the upper-case
+/// one. None: not a mode.
+pub fn radioreference_mode(letter: &str, enc: u32) -> Option<String> {
+    let m = letter.trim();
+    let m = if m.len() == 1 { m.to_ascii_uppercase() } else { m.to_string() };
+    if !["A", "D", "T", "E", "M", "DE", "TE", "De", "Te", "DM", "AE", "Ae"].contains(&m.as_str()) {
+        return None;
+    }
+    if enc == 0 || m.ends_with(['E', 'e']) {
+        return Some(m);
+    }
+    Some(match m.as_str() {
+        "D" | "T" | "A" => format!("{m}{}", if enc >= 2 { "E" } else { "e" }),
+        _ if enc >= 2 => "E".into(),
+        _ => m,
+    })
+}
+
 /// Talkgroup `number`'s row of `rows` with `cells` set, each (column,
 /// value), the column named as Trunk Recorder names it ("Alpha Tag",
 /// "Ignore"…; one it doesn't know is kept as it's given). A talkgroup
@@ -461,6 +574,43 @@ mod tests {
     fn a_spreadsheets_bom_and_header_case_are_fine() {
         let t = parse_csv("\u{feff}DECIMAL,alpha tag,Mode\r\n101,Disp,D\r\n");
         assert_eq!((t[&101].alpha_tag.as_str(), t[&101].mode.as_str()), ("Disp", "D"));
+    }
+
+    /// An update from RadioReference adds what's new and renames what came from it, and keeps
+    /// what the user typed or loaded, and what's their own of every row (#138).
+    #[test]
+    fn a_list_from_elsewhere_merges_without_losing_whats_yours() {
+        use crate::trunk::OriginKind;
+        let at = |kind, at| Some(Origin { kind, name: String::new(), at });
+        let rr = Origin { kind: OriginKind::RadioReference, name: "sid 1".into(), at: 9 };
+        let mut old = parse_rows("Decimal,Mode,Alpha Tag,Priority,Ignore\n101,D,Fire,2,\n102,D,EMS,,\n103,D,Mine,,\n104,D,Gone,,\n105,D,Gone too,,true\n106,D,Same,,\n");
+        for (r, o) in old.iter_mut().zip([at(OriginKind::RadioReference, 1), at(OriginKind::Edited, 2), at(OriginKind::File, 3), at(OriginKind::RadioReference, 4), at(OriginKind::RadioReference, 5), at(OriginKind::Edited, 6)]) {
+            r.origin = o;
+        }
+        old[0].tg.preferred_nac = 0x293;
+        let new = parse_rows("Decimal,Mode,Alpha Tag,Description\n101,DE,Fire Dispatch,Main\n102,D,Medic,\n103,D,Theirs,\n106,D,Same,\n107,T,New,\n");
+        let (rows, m) = merge_rows(&old, new, &rr);
+        assert_eq!(Merged::of(&m), Merged { added: 1, updated: 1, kept: 2, removed: 1 });
+        for c in &m {
+            assert_eq!((c.was.is_none(), c.theirs.is_none()), (c.change == Change::Added, c.change == Change::Removed), "{c:?}");
+            let row = |n: u32| rows.iter().find(|r| r.tg.number == n).map(|r| &r.tg);
+            match c.change {
+                Change::Added | Change::Updated => assert_eq!(row(c.theirs.as_ref().unwrap().number), c.theirs.as_ref()),
+                Change::Kept => assert_eq!(row(c.was.as_ref().unwrap().number), c.was.as_ref()),
+                Change::Removed => assert_eq!(row(c.was.as_ref().unwrap().number), None),
+            }
+        }
+        let tg = |n: u32| rows.iter().find(|r| r.tg.number == n);
+        let fire = tg(101).unwrap();
+        assert_eq!((fire.tg.alpha_tag.as_str(), fire.tg.description.as_str(), fire.tg.mode.as_str()), ("Fire Dispatch", "Main", "DE"));
+        assert_eq!((fire.tg.priority, fire.tg.preferred_nac, fire.origin.as_ref()), (2, 0x293, Some(&rr)), "its own settings kept; RadioReference's names, origin");
+        assert_eq!(tg(102).unwrap().tg.alpha_tag, "EMS", "typed in: kept");
+        assert_eq!(tg(103).unwrap().tg.alpha_tag, "Mine", "loaded from a file: kept");
+        assert!(tg(104).is_none(), "RadioReference's, no longer there: dropped");
+        assert!(tg(105).is_some_and(|r| r.tg.ignore), "but not one you ignore");
+        assert_eq!(tg(106).unwrap().origin, at(OriginKind::Edited, 6), "the same names: as it was");
+        assert_eq!((tg(107).unwrap().tg.alpha_tag.as_str(), tg(107).unwrap().origin.as_ref()), ("New", Some(&rr)));
+        assert_eq!(rows.iter().map(|r| r.tg.number).collect::<Vec<_>>(), [101, 102, 103, 105, 106, 107], "in the list's order, new ones last");
     }
 
     #[test]

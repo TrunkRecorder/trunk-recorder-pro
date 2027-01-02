@@ -7,18 +7,23 @@
 
 import { useEffect, useState } from "react";
 import { Fig, Info } from "./charts.tsx";
+import { putFor, signalKey, takeOut } from "./cards.ts";
 import { editList, systemAt, systemNamed, useApp, useSelect, type SystemRef } from "./controller.ts";
 import { numberList, talkgroupList, type TextCodec } from "./fieldText.ts";
 import { DraftInput, Field, NumberInput, TalkgroupHint, TextInput } from "./inputs.tsx";
+import { PATTERN_KINDS } from "./patternKinds.gen.ts";
 import { PlayButton } from "./PlayButton.tsx";
 import { SignalButtons } from "./Plugins.tsx";
-import type { Config, SignalDef } from "./protocol.ts";
+import type { Config, SignalDef, TonePatternKind } from "./protocol.ts";
 import { signalId, signalNote, signalProblem, signalText } from "./rules.ts";
 import type { ToneSpec } from "./tonePlayer.ts";
 import { TableWrap } from "./scrollRow.tsx";
 
+/** A signal's pattern, as the recorder knows it: one it doesn't (a newer version's, kept as written) is "other". */
+export const patternOf = (d: SignalDef): TonePatternKind => (Object.hasOwn(PATTERN_KINDS, d.pattern) ? (d.pattern as TonePatternKind) : "other");
+
 /** What ▶ plays for a signal. */
-export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: d.pattern, tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
+export const defSpec = (d: SignalDef): ToneSpec => ({ pattern: patternOf(d), tones: d.tonesHz ?? [], lengths: d.lengthsS ?? [], digits: d.digits, knox: d.knox });
 
 /** The kinds a signal can be typed in as: its pattern, with digit strings told apart by their keypad (`knox`). */
 type Kind = SignalDef["pattern"] | "dtmf" | "knox";
@@ -99,8 +104,11 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
       <NumberInput label={label} narrow value={d.tonesHz?.[i] || undefined} onChange={(v) => set((x) => void (x.tonesHz![i] = v ?? 0))} />
     </Field>
   );
-  const length = (i: number, label: string, usual: number) => (
-    <Field label={label} hint={`For ▶ (${usual} s if empty)`}>
+  // (What ▶ plays when it's left empty: the recorder's usual for the kind.)
+  const usualS: readonly number[] = PATTERN_KINDS[patternOf(d)].usualS;
+  const usual = (i: number) => usualS[i] ?? usualS.at(-1);
+  const length = (i: number, label: string) => (
+    <Field label={label} hint={usual(i) === undefined ? "For ▶" : `For ▶ (${usual(i)} s if empty)`}>
       <NumberInput label={label} narrow value={d.lengthsS?.[i] || undefined} onChange={(v) => set((x) => void (x.lengthsS![i] = v ?? 0))} />
     </Field>
   );
@@ -143,28 +151,28 @@ export function SignalFields(props: { d: SignalDef; taken: (id: string) => boole
           <>
             {tone(0, "Tone A, Hz")}
             {tone(1, "Tone B, Hz")}
-            {length(0, "A lasts, s", 1)}
-            {length(1, "B lasts, s", 3)}
+            {length(0, "A lasts, s")}
+            {length(1, "B lasts, s")}
           </>
         )}
         {(k === "long" || k === "beep") && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "Lasts, s", k === "long" ? 3 : 0.2)}
+            {length(0, "Lasts, s")}
           </>
         )}
         {k === "hi_low" && (
           <>
             {tone(0, "Low tone, Hz")}
             {tone(1, "High tone, Hz")}
-            {length(0, "Each lasts, s", 0.25)}
+            {length(0, "Each lasts, s")}
           </>
         )}
         {k === "pulsed" && (
           <>
             {tone(0, "Tone, Hz")}
-            {length(0, "On, s", 0.3)}
-            {length(1, "Off, s", 0.2)}
+            {length(0, "On, s")}
+            {length(1, "Off, s")}
           </>
         )}
         {k === "sequence" && (
@@ -203,9 +211,13 @@ const WHAT =
   "The tones this system sends that you want named: a page's two tones, an alert, a DTMF or KNOX string, a Morse ID. Calls carrying one list its id (the call JSON's signals), plugins hear it named, and the dashboard's Tones card marks it; Add there makes one from tones heard.";
 
 /** A system's signals (its card's Plugins group): a row each, opened to edit; a new one is added once it's complete. */
+/** The anchor of system `shortName`'s signals in Setup (at `at`: trunked or conventional), what [`showTodo`] goes to. */
+export const signalsAnchor = (at: SystemRef, shortName: string) => (typeof at === "number" ? `signals-${shortName}` : `convsignals-${shortName}`);
+
 export function SystemSignals(props: { system: SystemRef }) {
   const c = useApp().config;
-  const [editing, setEditing] = useState<number | null>(null);
+  /** The one open, by card key (cards.ts). */
+  const [editing, setEditing] = useState<string | null>(null);
   // (A pattern the Tones card's Add sent here: the new signal, to look over before adding.)
   const [draft, setDraft] = useState<SignalDef | null>(() => {
     const d = heard && sameRef(heard.at, props.system) ? heard.d : null;
@@ -219,17 +231,13 @@ export function SystemSignals(props: { system: SystemRef }) {
   const defs = sys.signals ?? [];
   const edit = (fn: (all: SignalDef[]) => SignalDef[]) => editList(props.system, "signals", fn);
   const taken = (i: number | null) => (id: string) => defs.some((x, j) => j !== i && x.id === id);
-  const remove = (i: number) => {
-    edit((all) => all.filter((_, j) => j !== i));
-    // (The one open stays open: it moves up a row if this was above it.)
-    setEditing((e) => (e === null || e === i ? null : e > i ? e - 1 : e));
-  };
+  const remove = (key: string) => edit((all) => (takeOut(all, key), all));
   const add = () => {
     if (!draft || signalProblem(draft) || taken(null)(draft.id)) return;
     edit((all) => [...all, draft]);
     setDraft(null);
   };
-  const anchor = typeof props.system === "number" ? `signals-${sys.shortName}` : `convsignals-${sys.shortName}`;
+  const anchor = signalsAnchor(props.system, sys.shortName);
   return (
     <details className="help override" id={`need-${anchor}`}>
       <summary>
@@ -253,8 +261,9 @@ export function SystemSignals(props: { system: SystemRef }) {
             <tbody>
               {defs.flatMap((d, i) => {
                 const bad = signalProblem(d);
+                const key = signalKey(d, i, defs);
                 return [
-                  <tr key={i}>
+                  <tr key={key}>
                     <td>
                       <span className="mono">{d.id || "—"}</span>
                       {d.name && <div className="muted small">{d.name}</div>}
@@ -266,19 +275,19 @@ export function SystemSignals(props: { system: SystemRef }) {
                     <td className="nowrap">
                       <SignalButtons system={sys.shortName} d={d} />
                       <PlayButton spec={defSpec(d)} />
-                      <button type="button" className="btn ghost small" onClick={() => setEditing(editing === i ? null : i)}>
-                        {editing === i ? "Done" : "Edit"}
+                      <button type="button" className="btn ghost small" onClick={() => setEditing(editing === key ? null : key)}>
+                        {editing === key ? "Done" : "Edit"}
                       </button>
-                      <button type="button" className="btn ghost small danger" aria-label={`Remove signal ${d.id || i + 1}`} onClick={() => remove(i)}>
+                      <button type="button" className="btn ghost small danger" aria-label={`Remove signal ${d.id || i + 1}`} onClick={() => remove(key)}>
                         Remove
                       </button>
                     </td>
                   </tr>,
-                  ...(editing === i
+                  ...(editing === key
                     ? [
-                        <tr key={`${i}+`} className="rule-edit">
+                        <tr key={`${key}+`} className="rule-edit">
                           <td colSpan={5}>
-                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => all.map((o, j) => (j === i ? x : o)))} />
+                            <SignalFields d={d} taken={taken(i)} onChange={(x) => edit((all) => (putFor(all, key, x), all))} />
                           </td>
                         </tr>,
                       ]

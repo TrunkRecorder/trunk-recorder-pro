@@ -1,7 +1,8 @@
 // Where a talkgroup's or radio's names came from (protocol.ts Origin): the
 // last change to its row, as the recorder keeps it (crates/trunk-core/src/trunk/names.rs).
+// A site's name has one too, and a neighbour's.
 
-import type { Origin, OriginFrom } from "./protocol.ts";
+import type { Origin, OriginFrom, Site } from "./protocol.ts";
 
 /** Typed in now. */
 export function editedNow(): Origin {
@@ -11,6 +12,23 @@ export function editedNow(): Origin {
 /** `from` now: what the recorder makes of a list sent from it. */
 export function fromNow(from: OriginFrom | undefined): Origin | undefined {
   return from && { ...from, at: Math.floor(Date.now() / 1000) };
+}
+
+/** The directory at `address`, as an origin: named by its host. */
+export function directoryOrigin(address: string): OriginFrom {
+  try {
+    return { kind: "directory", name: new URL(address).host };
+  } catch {
+    return { kind: "directory", name: address };
+  }
+}
+
+/** Name `site` (`name` empty: no longer named), by `origin`: the one way the page names a recorded site. A name it has already stays whose it was. Changes `site`. */
+export function nameSite(site: Site, name: string, origin: Origin | undefined): void {
+  if (name === (site.name ?? "")) return;
+  delete site.name;
+  delete site.nameOrigin;
+  if (name) Object.assign(site, { name, ...(origin ? { nameOrigin: origin } : {}) });
 }
 
 /** What each kind is called, said of a row's names. */

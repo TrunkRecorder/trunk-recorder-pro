@@ -19,8 +19,8 @@ The same engine also runs in the browser with nothing to install. On a Raspberry
 - **Trunked DMR**: Capacity Plus (and Linked Capacity Plus), Capacity Max, Connect Plus, Tier III
 - **NXDN**: NXDN48 and NXDN96, Type-C and Type-D. Tested on recordings and synthesized signals;
   not yet on a live trunked system.
-- **EDACS**: Standard and Networked sites, analog and ProVoice voice. Analog calls tested live on
-  a three-site networked system; ProVoice on synthesized signals.
+- **EDACS**: Standard, Networked and Extended Addressing sites, analog and ProVoice voice. Analog calls tested live on
+  a three-site networked system; Extended Addressing and its ProVoice on a recording of a real site.
 - **TETRA**: trunked mode, voice on all four slots (the speech codec's tables aren't included). Tested on
   recordings and synthesized signals; not yet on a live system.
 - **Conventional channels**: analog FM and AM (airband), P25, DMR and NXDN, split by CTCSS / DCS tone, NAC, colour
@@ -57,7 +57,7 @@ trunk-pro          # opens http://localhost:8080
 
 1. The setup guide opens the first time. Pick your radios (or import an existing Trunk Recorder
    `config.json` instead).
-2. Let **Find my system** scan for a control channel, or enter the system by hand.
+2. Let **Scan for systems** scan for a control channel, or enter the system by hand.
 3. Press **Start**. Calls are saved to `~/TrunkRecorderPro/<system>/<year>/<month>/<day>/`.
 
 > **Don't expose the web interface to the internet.** The app listens only on this computer unless
@@ -75,7 +75,7 @@ research a system on RadioReference and set gain and frequency correction.
 
 | | |
 |---|---|
-| **Setting up** | [Getting started](docs/getting-started.md) · [Radios](docs/guides/radios.md) · [Find my system](docs/guides/find-my-system.md) |
+| **Setting up** | [Getting started](docs/getting-started.md) · [Radios](docs/guides/radios.md) · [Scan for systems](docs/guides/find-my-system.md) |
 | **Radio systems** | [P25](docs/guides/p25.md) · [SmartNet](docs/guides/smartnet.md) · [DMR](docs/guides/dmr.md) · [NXDN](docs/guides/nxdn.md) · [TETRA](docs/guides/tetra.md) · [Several systems and sites](docs/guides/multi-site.md) · [Talkgroups and units](docs/guides/talkgroups-and-units.md) |
 | **Conventional** | [Conventional channels](docs/guides/conventional.md) · [Tones, NACs and colour codes](docs/guides/tones.md) |
 | **Using it** | [The interface](docs/guides/interface.md) · [The dashboard](docs/guides/dashboard.md) · [Recordings](docs/guides/recordings.md) · [Troubleshooting](docs/troubleshooting.md) |

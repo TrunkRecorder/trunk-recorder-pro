@@ -15,7 +15,6 @@
 
 use std::collections::VecDeque;
 
-use super::crypt::algid_name;
 use super::fec::{hexbit_rel, rs_decode_soft};
 use super::mac::MacPdu;
 use super::voice::{hexbits_to_bytes, EncryptionSync};
@@ -233,8 +232,8 @@ pub fn read_ess_a(x: &[u8], rel: Option<&[f32]>) -> ([u8; 28], [f32; 28]) {
 /// The ESS (BBAC §5.6.2, RS(44,16,29): 19 symbols shortened): the 4V
 /// bursts' ESS-B segments (16 information hexbits; a segment not heard: its
 /// four erased), the 2V's ESS-A (28 parity), and each's reliabilities. Taken
-/// if it decodes, names an ALGID there is (§5.6.2.1 step 3), and is a sync
-/// that can have been sent ([`EncryptionSync::plausible`]).
+/// if it decodes and names an ALGID there is (§5.6.2.1 step 3):
+/// [`EncryptionSync::plausible`] or not.
 pub fn decode_ess(ess_b: &[Option<([u8; 4], [f32; 4])>; 4], ess_a: &[u8; 28], ess_a_rel: &[f32; 28]) -> Option<EncryptionSync> {
     let (mut cw, mut rel) = ([0u8; 63], [f32::INFINITY; 63]);
     let mut erasures = Vec::new();
@@ -255,13 +254,12 @@ pub fn decode_ess(ess_b: &[Option<([u8; 4], [f32; 4])>; 4], ess_a: &[u8; 28], es
         return None;
     }
     let b = &cw[19..35];
-    let es = EncryptionSync {
+    Some(EncryptionSync {
         algid: ((b[0] as u16) << 2 | (b[1] as u16) >> 4) as u8,
         keyid: ((b[1] as u16 & 15) << 12) | (b[2] as u16) << 6 | b[3] as u16,
         // Hexbits 4..16.
         mi: hexbits_to_bytes(&cw, 23),
-    };
-    (algid_name(es.algid) != "unknown" && es.plausible()).then_some(es)
+    })
 }
 
 // ── Framer (p25p2_framer.cc + p25p2_sync.cc) ─────────────────────────────────

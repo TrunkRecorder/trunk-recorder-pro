@@ -14,7 +14,7 @@ thread_local! {
 /// How many times a part is reset after a panic before it's left off (a voice channel closed,
 /// a call's tone detection or a site stopped): a bug that every block's air sets off would
 /// otherwise be told every block.
-pub const RESETS: u32 = 3;
+const RESETS: u32 = 3;
 
 /// A part reset after it panicked: of which system and site, when it knows.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,10 +25,38 @@ pub struct Reset {
     pub text: String,
 }
 
-/// `what` (of `system` and `site`) panicked with `why` and was reset: told by the engine on the
-/// thread it happened on ([`take_resets`]).
-pub fn reset(system: Option<u16>, site: Option<u16>, what: &str, why: &str) {
-    DONE.with(|r| r.borrow_mut().push(Reset { system, site, text: format!("{what} reset after a panic: {why}") }));
+/// How many times one part panicked: made afresh each time until the [`RESETS`]th, then left
+/// off until recording starts again. The one count every part that catches its panics keeps (a
+/// site's control channel, a voice channel's frequency, a conventional channel, a call's tone
+/// detectors).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Resets(u32);
+
+impl Resets {
+    /// It panicked [`RESETS`] times: left off.
+    pub fn left_off(self) -> bool {
+        self.0 >= RESETS
+    }
+
+    /// `what` (of `system` and `site`) panicked with `why`: counted, and told on the thread it
+    /// happened on ([`take_resets`]). Whether it may be made afresh (false: it's left off now).
+    pub fn panicked(&mut self, system: Option<u16>, site: Option<u16>, what: &str, why: &str) -> bool {
+        self.0 += 1;
+        let text = if self.left_off() { format!("{what} left off after {} panics, till recording starts again: {why}", self.0) } else { format!("{what} reset after a panic: {why}") };
+        DONE.with(|r| r.borrow_mut().push(Reset { system, site, text }));
+        !self.left_off()
+    }
+
+    /// One panic short of left off.
+    #[cfg(test)]
+    pub(crate) fn last_chance() -> Resets {
+        Resets(RESETS - 1)
+    }
+}
+
+/// What a channel on `hz` is called where its panics are told.
+pub fn channel(hz: f64) -> String {
+    format!("Channel {:.5} MHz", hz / 1e6)
 }
 
 /// The resets on this thread since the last time.
@@ -64,5 +92,18 @@ mod tests {
         let v: Vec<u8> = Vec::new();
         let e = caught(|| v[3]).unwrap_err();
         assert!(e.contains("index out of bounds"), "{e}");
+    }
+
+    /// A part is made afresh after each panic, then left off at the third, and each is told.
+    #[test]
+    fn a_part_is_left_off_at_its_third_panic() {
+        take_resets();
+        let mut r = Resets::default();
+        assert_eq!([r.panicked(None, Some(1), "Thing", "a"), r.panicked(None, Some(1), "Thing", "b")], [true, true]);
+        assert!(!r.left_off());
+        assert!(!r.panicked(None, Some(1), "Thing", "c"));
+        assert!(r.left_off());
+        let told: Vec<String> = take_resets().into_iter().map(|r| r.text).collect();
+        assert_eq!(told, ["Thing reset after a panic: a", "Thing reset after a panic: b", "Thing left off after 3 panics, till recording starts again: c"]);
     }
 }

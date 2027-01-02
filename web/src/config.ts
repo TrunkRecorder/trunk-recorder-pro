@@ -1,10 +1,11 @@
 // Config helpers for the setup form (the recorder validates again).
 
-import { formatMhz } from "./fmt.ts";
-import type { AdjacentSite, Channel, Config, Conventional, Device, DirectoryLink, FccLicense, FccLicenses, FoundRadio, LogSettings, NetworkRadio, Radios, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
+import { ago, formatMhz, hex } from "./fmt.ts";
+import type { Channel, Config, Conventional, DirectoryLink, Drivers, RadioReferenceLink, FccLicense, FccLicenses, FoundRadio, LogSettings, RadioCaps, RecordingOverride, Site, SiteIdentity, Source, SourceStatus, System, SystemStatus, Talkgroup, UnitName, UnitNames, Origin } from "./protocol.ts";
 import { readTalkgroupFile, splitCsvLine } from "./talkgroups.ts";
 import { SYSTEM_KINDS, type SystemKind } from "./systemKinds.gen.ts";
 import { SOURCE_INFO, type SourceType } from "./sourceKinds.gen.ts";
+import { SAME_SIGNAL_HZ } from "./signals.gen.ts";
 
 export { SYSTEM_KINDS };
 
@@ -20,11 +21,12 @@ void sameSourceKinds;
 /** What a kind of system is called ("SmartNet"; P25 when none is said). */
 export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type ?? "p25"].label;
 import { readUnitNamesFile } from "./units.ts";
-import { fromNow } from "./origins.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSourceId, sourceNames, usableHalfWidth, hzOf, type RadioPick } from "./rules.ts";
+import { fromNow, nameSite } from "./origins.ts";
+import { hostOf } from "./pluginSettings.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSiteName, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, siteAgrees, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
-export { receivers, sourceInputs, sourceNames, bandplanProblem, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
+export { receivers, sourceInputs, sourceNames, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, numberSystems, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
 export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */
@@ -106,8 +108,10 @@ export interface SourceInfo {
   label: string;
   /** The field that names its device ("" = the first found); none: a capture file, a stream. */
   device: "serial" | "args" | "address" | undefined;
-  /** Its radios' ids are hex, in any case. */
+  /** Its radios' ids are hex: compared as numbers (`idForm`). */
   hexId: boolean;
+  /** A radio may be named by the start of its id (a bladeRF's serial). */
+  idPrefix: boolean;
   /** Sample rates offered, the usual first; `freeRate`: any other can be typed too. */
   rates: readonly number[];
   freeRate: boolean;
@@ -129,6 +133,8 @@ export interface SourceInfo {
   liveAgc: boolean;
   /** It powers an LNA through the antenna cable when `biasTee` is on (switched as the radio opens). */
   biasT: boolean;
+  /** The range of its gain in dB (`gainDb`), as Setup's slider spans it; none: set some other way, or it has none. */
+  gainDb: readonly [number, number] | undefined;
   /** Its ppm is set in whole numbers. */
   wholePpm: boolean;
   /** A radio may be named by its place among those of its kind plugged in (an RTL-SDR's `deviceIndex`). */
@@ -185,8 +191,8 @@ const SOURCE_COPY: Record<Source["type"], SourceCopy> = {
 
 export const SOURCE_KINDS = Object.fromEntries((Object.keys(SOURCE_INFO_BY_TYPE) as Source["type"][]).map((k) => [k, { ...SOURCE_INFO_BY_TYPE[k], ...SOURCE_COPY[k] }])) as Record<Source["type"], SourceKind>;
 
-/** The kinds of source with a driver (installed, or built in) and so the desktop app: the recorder reports each in `radios`. */
-export type DriverKind = Exclude<keyof Radios, "network">;
+/** The kinds of source with a driver (installed, or built in) and so the desktop app: the recorder reports each's state in `radios`' `drivers`. */
+export type DriverKind = keyof Drivers;
 /** A kind of source whose radios a driver of the desktop app opens: a library loaded at run time, or one of its own. */
 export const kindNeedsDriver = (k: Source["type"]): k is DriverKind => !SOURCE_KINDS[k].network && (SOURCE_KINDS[k].library || SOURCE_KINDS[k].native);
 export const DRIVER_KINDS = (Object.keys(SOURCE_KINDS) as Source["type"][]).filter(kindNeedsDriver);
@@ -214,9 +220,9 @@ export function deviceId(x: Source): string {
  * Set a USB RTL-SDR source to found dongle `d` as its pick says to name it (Config::radio_picks: by its index, `at`,
  * else by its serial), or with none to First available.
  */
-export function nameDongle(x: Source, d?: Device, pick?: RadioPick): void {
+export function nameDongle(x: Source, d?: FoundRadio, pick?: RadioPick): void {
   if (x.type !== "rtlsdr") return;
-  x.serial = d && pick?.at == null ? d.serial : "";
+  x.serial = d && pick?.at == null ? d.id : "";
   if (d && pick?.at != null) x.deviceIndex = pick.at;
   else delete x.deviceIndex;
 }
@@ -225,54 +231,86 @@ export function nameDongle(x: Source, d?: Device, pick?: RadioPick): void {
 export const deviceKey = (type: Source["type"], id: string) => `${type}:${id}`;
 export const sourceKey = (x: Source) => deviceKey(x.type, deviceId(x));
 
-/** A new source of `type` for device `id` (`found`: as its driver listed it — it starts at a rate the radio runs at). */
-export function sourceFor(type: Source["type"], id: string, found?: FoundRadio): Source {
+/** A new source of `type` for device `id` (`caps`: what the radio said it is — it starts at a rate the radio runs at). */
+export function sourceFor(type: Source["type"], id: string, caps?: RadioCaps): Source {
   const k = SOURCE_KINDS[type];
   const s = (k.device ? { ...k.fresh(), [k.device]: id } : k.fresh()) as Source;
-  s.rateHz = rateFor(s.rateHz, found);
+  s.rateHz = rateFor(s.rateHz, caps);
   return s;
 }
 
-/**
- * The radio a source names ("" = the first found), as its driver listed it; undefined when
- * it isn't listed (not attached, not searched for, or not a driver's).
- */
-export function foundRadio(radios: Radios | null | undefined, x: Source): FoundRadio | undefined {
-  const net = networkAddress(x);
-  if (net !== undefined) return networkRadio(radios, x);
-  if (!needsDriver(x) || !radios) return undefined;
-  const devices: FoundRadio[] = radios[x.type]?.devices ?? [];
-  const id = deviceId(x).trim();
-  // (A bladeRF may be named by the start of its serial.)
-  const found = id ? devices.find((d) => (x.type === "bladerf" ? !!d.serial?.toLowerCase().startsWith(id.toLowerCase()) : (d.serial ?? d.args) === id)) : devices[0];
-  // An oversampling bladeRF runs at its oversampling rates.
-  return x.type === "bladerf" && x.oversample && found?.oversampleRange ? { ...found, rateRange: found.oversampleRange } : found;
+/** The radios of kind `kind` its driver found (not those on the network), in its order: an RTL-SDR's place among them is its index. */
+export function radiosOf(found: FoundRadio[], kind: Source["type"]): FoundRadio[] {
+  return found.filter((f) => f.kind === kind && f.by !== "address");
 }
 
-
-/** The radio on the network a source names, as the recorder last heard from it (or why it couldn't: `error`). */
-export function networkRadio(radios: Radios | null | undefined, x: Source): NetworkRadio | undefined {
+/**
+ * The radio a source names, as found: its driver's ("" = the first found; an RTL-SDR by its index), or the one on the
+ * network at its address; undefined when it isn't found (not plugged in, not searched for, a capture file).
+ */
+export function foundRadio(found: FoundRadio[], x: Source): FoundRadio | undefined {
   const net = networkAddress(x);
-  return net === undefined ? undefined : radios?.network?.devices.find((d) => d.kind === x.type && d.address === net);
+  if (net !== undefined) return found.find((f) => f.by === "address" && f.kind === x.type && f.id === net);
+  const mine = radiosOf(found, x.type);
+  if (x.type === "rtlsdr" && x.deviceIndex != null) return mine[x.deviceIndex];
+  if (!SOURCE_KINDS[x.type].device) return undefined;
+  const id = idForm(x.type, deviceId(x));
+  if (!id) return mine[0];
+  const prefix = SOURCE_KINDS[x.type].idPrefix;
+  return mine.find((d) => {
+    const found = idForm(x.type, d.id);
+    return found === id || (prefix && (found.startsWith(id) || id.startsWith(found)));
+  });
+}
+
+/**
+ * An id as radios of kind `kind` are compared, as the recorder compares them (`SourceInfo::id_form`): a hex id is
+ * a number, so a leading `0x`, its case and its leading zeros don't tell two apart; any other id is itself. The
+ * recorder's naming cases (`radioNaming.gen.ts`) hold `foundRadio` to its rule.
+ */
+export function idForm(kind: Source["type"], id: string): string {
+  const t = id.trim();
+  if (!SOURCE_KINDS[kind].hexId) return t;
+  const hex = t.replace(/^0x/i, "").toLowerCase();
+  return hex.replace(/^0+/, "") || (hex ? "0" : "");
+}
+
+/** What the radio a source names said it is (the rates it runs at, for the source's): an oversampling bladeRF's rates are its oversampling ones. */
+export function sourceCaps(found: FoundRadio[], x: Source): RadioCaps | undefined {
+  const caps = foundRadio(found, x)?.caps;
+  return x.type === "bladerf" && x.oversample && caps?.oversampleRange ? { ...caps, rateRange: caps.oversampleRange } : caps;
+}
+
+/**
+ * Whether a found radio is in use, in a few words: open in a source of this recorder's (`openBy`: so while it is), or
+ * something else had it when the recorder last tried to open it (`taken`: a past observation, said with its age, which
+ * may no longer hold); null when neither. Said, never a reason not to pick it.
+ */
+export function radioInUse(c: Config | null | undefined, f: FoundRadio | undefined, now = Date.now() / 1000): string | null {
+  if (f?.openBy != null) {
+    const i = c ? sourceIndex(c, f.openBy) : -1;
+    return `open in ${c && i >= 0 ? sourceTitle(c, i) : "this recorder"}`;
+  }
+  return f?.taken ? `in use by another program, as of ${ago(f.taken.at, now)}` : null;
 }
 
 /** The highest rate a radio said it runs at (a SpyServer's), Hz; undefined when it listed none. */
-export function highestRate(found: FoundRadio | undefined): number | undefined {
-  return found?.rates?.length ? Math.max(...found.rates) : undefined;
+export function highestRate(caps: RadioCaps | undefined): number | undefined {
+  return caps?.rates?.length ? Math.max(...caps.rates) : undefined;
 }
 
 /** What the radio runs at, MSPS ("10 or 2.5", "0.521–61.44"; to the kHz, as the recorder says it), when it said; null when not. */
-export function ratesText(found: FoundRadio | undefined): string | null {
+export function ratesText(caps: RadioCaps | undefined): string | null {
   const m = (hz: number) => Math.round(hz / 1e3) / 1e3;
-  if (found?.rates?.length) return found.rates.map(m).join(" or ");
-  if (found?.rateRange) return `${m(found.rateRange[0])}–${m(found.rateRange[1])}`;
+  if (caps?.rates?.length) return caps.rates.map(m).join(" or ");
+  if (caps?.rateRange) return `${m(caps.rateRange[0])}–${m(caps.rateRange[1])}`;
   return null;
 }
 
-/** "Airspy R2", "bladeRF 2.0": the kind with the model its driver found, if it said. */
-export function radioName(type: Source["type"], found: FoundRadio | undefined): string {
+/** "Airspy R2", "bladeRF 2.0": the kind with the model the radio said, if it did. */
+export function radioName(type: Source["type"], caps: RadioCaps | undefined): string {
   const kind = SOURCE_KINDS[type].label;
-  const model = found?.model;
+  const model = caps?.model;
   return !model ? kind : model.toLowerCase().startsWith(kind.toLowerCase()) ? model : `${kind} ${model}`;
 }
 
@@ -282,57 +320,45 @@ export interface Detected {
   name: string;
   detail: string;
   source: Source;
-  /** Why it can't be used now (another program has it), or null. */
-  busy: string | null;
-  /** Its place among foundRadios' (its pick's, in pickable). */
+  /** Why it can't be a source's: it can't be told apart from one before it (Config::radio_picks); null when it can. */
+  cant: string | null;
+  /** Whether it's in use (radioInUse): said, not a reason it can't be picked. */
+  inUse: string | null;
+  /** Its place among the radios found (its pick's, in pickable). */
   at: number;
-}
-
-/** A radio the recorder can see, as a source names it (`id`: its serial or device arguments), with its driver's entry for it. */
-export type Found = { kind: "rtlsdr"; id: string; device: Device } | { kind: Exclude<Source["type"], "rtlsdr">; id: string; device: FoundRadio & { driver?: string } };
-
-/** Every radio the recorder can see: its RTL-SDRs, then what each driver found, SoapySDR's among them (all: some are another driver's too). */
-export function foundRadios(devices: Device[], r: Radios | null): Found[] {
-  const out: Found[] = devices.map((d) => ({ kind: "rtlsdr", id: d.serial, device: d }));
-  for (const kind of DRIVER_KINDS) {
-    const k = SOURCE_KINDS[kind];
-    // (A recorder that predates a kind doesn't report it.)
-    for (const d of (r?.[kind]?.devices ?? []) as FoundRadio[]) out.push({ kind, id: (k.device === "serial" ? d.serial : d.args) ?? "", device: d });
-  }
-  return out;
 }
 
 /**
  * The radios found, as source `i` (null: a new one, or one to scan with) may be set to them
- * (Config::radio_picks, through radioPicks): `of(kind)` a kind's, in its driver's order; `at(n)`
- * foundRadios' `n`th; `own`: the one source `i` opens (none plugged in, or its driver picks).
+ * (Config::radio_picks, through radioPicks): `of(kind)` a kind's its driver found, in its order; `at(n)`
+ * the `n`th found's; `own`: the one source `i` opens (none plugged in, or its driver picks).
  */
-export function pickable(c: Config, i: number | null, devices: Device[], r: Radios | null): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string; own?: Found } {
-  const found = foundRadios(devices, r);
-  const picks = radioPicks(c, i, found.map((f) => ({ kind: f.kind, id: f.id })));
-  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial, own: picks.own == null ? undefined : found[picks.own] };
+export function pickable(c: Config, i: number | null, found: FoundRadio[]): { of: (kind: Source["type"]) => RadioPick[]; at: (n: number) => RadioPick; freeSerial?: string; own?: FoundRadio } {
+  const picks = radioPicks(c, i, found);
+  return { of: (kind) => picks.radios.filter((_, n) => found[n].kind === kind && found[n].by !== "address"), at: (n) => picks.radios[n] ?? {}, freeSerial: picks.freeSerial, own: picks.own == null ? undefined : found[picks.own] };
 }
 
 /**
- * Every radio the recorder can see (its RTL-SDRs, what the drivers found), as a source each; `picks` (pickable's):
- * a dongle that can't be told apart by its serial is named by its index.
+ * Every radio a driver found (not those on the network), as a source each; `picks` (pickable's): a dongle that can't
+ * be told apart by its serial is named by its index. `c`: the config, for which source has one open.
  */
-export function detectRadios(devices: Device[], r: Radios | null, picks?: ReturnType<typeof pickable>): Detected[] {
-  const found = foundRadios(devices, r);
+export function detectRadios(found: FoundRadio[], c: Config | null, picks?: ReturnType<typeof pickable>): Detected[] {
   // SoapySDR also lists radios with a driver of their own here; those are shown once, natively.
-  const native = new Set(found.map((f) => (f.kind === "rtlsdr" ? "rtlsdr" : f.kind === "soapy" ? undefined : SOURCE_KINDS[f.kind].soapyDriver)));
+  const native = new Set(found.map((f) => (f.kind === "soapy" ? undefined : SOURCE_KINDS[f.kind].soapyDriver)));
   return found.flatMap((f, at): Detected[] => {
+    if (f.by === "address") return [];
+    const pick = picks?.at(at);
+    const u = pick?.unpickable;
+    const cant = u && u.why !== "source" && u.twin != null ? `can't be told apart from another: ${u.why === "noSerial" ? "no serial" : "the same serial"}` : null;
+    const inUse = radioInUse(c, f);
     if (f.kind === "rtlsdr") {
-      const d = f.device;
-      const pick = picks?.at(at);
       const source = newDongle();
-      nameDongle(source, d, pick);
-      const detail = pick?.at != null ? `Index ${pick.at}${d.serial ? ` · serial ${d.serial}, as another's` : " · no serial"}` : d.serial ? `Serial ${d.serial}` : "RTL-SDR";
-      return [{ key: sourceKey(source), kind: "rtlsdr", name: d.product || "RTL-SDR", detail, source, busy: d.busy ?? null, at }];
+      nameDongle(source, f, pick);
+      const detail = pick?.at != null ? `Index ${pick.at} · ${f.label}${f.id ? ", its serial another's" : ""}` : f.label;
+      return [{ key: sourceKey(source), kind: "rtlsdr", name: SOURCE_KINDS.rtlsdr.label, detail, source, cant, inUse, at }];
     }
-    const d = f.device;
-    if (f.kind === "soapy") return native.has(d.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: d.label || d.driver || "SoapySDR", detail: `SoapySDR · ${d.driver}`, source: sourceFor("soapy", f.id), busy: null, at }];
-    return [{ key: deviceKey(f.kind, f.id), kind: f.kind, name: SOURCE_KINDS[f.kind].label, detail: d.label, source: sourceFor(f.kind, f.id, d), busy: null, at }];
+    if (f.kind === "soapy") return f.driver && native.has(f.driver) ? [] : [{ key: deviceKey("soapy", f.id), kind: "soapy", name: f.label || f.driver || "SoapySDR", detail: `SoapySDR · ${f.driver ?? ""}`, source: sourceFor("soapy", f.id), cant, inUse, at }];
+    return [{ key: deviceKey(f.kind, f.id), kind: f.kind, name: SOURCE_KINDS[f.kind].label, detail: f.label, source: sourceFor(f.kind, f.id, f.caps), cant, inUse, at }];
   });
 }
 
@@ -386,6 +412,9 @@ export function siteLockFields(sys: Pick<System, "type" | "nxdnType">): (keyof S
   return SYSTEM_KINDS[sys.type].siteLock.map((f) => f.key);
 }
 
+/** The fields of a site's address that say whose network it is on (P25: WACN and System ID; TETRA: MCC and network), of those a neighbour's states. */
+export const networkFields = (type: SystemKind): (keyof SiteIdentity)[] => SYSTEM_KINDS[type].siteLock.map((f) => f.key as keyof SiteIdentity).filter((k) => k === "wacn" || k === "sysId" || k === "mcc" || k === "network");
+
 /** A system's type as written: "p25" for one this version doesn't know. */
 export function systemType(t: unknown): System["type"] {
   return typeof t === "string" && Object.hasOwn(SYSTEM_KINDS, t) ? (t as System["type"]) : "p25";
@@ -401,19 +430,16 @@ export function watchedChannels(sys: Pick<System, "type">, x: Site): number[] {
 /** A site's fields in an older config's system (before sites, each system was one, its fields at the top). */
 const SITE_KEYS = [
   "controlChannelsHz", "modulation", "expect", "voiceChannelsHz", "bandplan", "bandplanBaseHz", "bandplanSpacingHz", "bandplanOffset", "bandplanHighHz",
-  "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk",
+  "lcnTableHz", "dmrChannelsHz", "colorCode", "nxdnRate", "nxdnChannelsHz", "ran", "esk", "extendedAddressing",
 ] as const satisfies readonly (keyof Site)[];
 
 /** Every key of System this version knows (the rest are kept as they are: a newer version's, a hand edit's). */
 const SYSTEM_KEYS: (keyof System)[] = [
-  "shortName", "name", "fcc", "share", "directory", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
+  "shortName", "name", "fcc", "share", "shareSiteNames", "shareTalkgroups", "siteNames", "directory", "radioReference", "type", "nxdnType", "defaultMode", "enabled", "recording", "unitNames", "keys", "plugins", "pluginDelays", "signals", "sites",
 ];
 
 /** Every key of Site this version knows. */
-export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "enabled", ...SITE_KEYS];
-
-/** A frequency's key in FccLicenses: Hz on the 6.25 kHz raster. */
-export const fccKey = (hz: number) => String(Math.round(hz / 6250) * 6250);
+export const SITE_FIELDS: readonly string[] = ["name", "directoryId", "nameOrigin", "enabled", ...SITE_KEYS];
 
 /** FCC licenses as the config keeps them: keys on the raster, call signs upper case, empty ones and names left out; absent when there are none. */
 function fccMap(x: unknown): { fcc?: FccLicenses } {
@@ -466,6 +492,7 @@ export function normalizeSite(x: Partial<Site>, sys: Pick<System, "type">): Site
     ...unknownKeys(x, SITE_FIELDS),
     ...(x.name?.trim() ? { name: x.name } : {}),
     ...(x.directoryId ? { directoryId: x.directoryId } : {}),
+    ...(x.name?.trim() && plain(x.nameOrigin) ? { nameOrigin: x.nameOrigin } : {}),
     enabled: x.enabled ?? true,
     controlChannelsHz: Array.isArray(x.controlChannelsHz) ? x.controlChannelsHz : [],
     modulation: x.modulation ?? "auto",
@@ -490,6 +517,7 @@ export function normalizeSite(x: Partial<Site>, sys: Pick<System, "type">): Site
       ? {
           ...(x.lcnTableHz && Object.keys(x.lcnTableHz).length ? { lcnTableHz: x.lcnTableHz } : {}),
           ...(x.esk ? { esk: true } : {}),
+          ...(x.extendedAddressing ? { extendedAddressing: true } : {}),
         }
       : {}),
     ...(type === "ltr" && x.lcnTableHz && Object.keys(x.lcnTableHz).length ? { lcnTableHz: x.lcnTableHz } : {}),
@@ -521,7 +549,11 @@ export function normalizeSystem(x: SystemInput): System {
     ...(x.name?.trim() ? { name: x.name } : {}),
     ...fccMap(x.fcc),
     ...(x.share ? { share: true } : {}),
+    ...(x.shareSiteNames === false ? { shareSiteNames: false } : {}),
+    ...(x.shareTalkgroups === false ? { shareTalkgroups: false } : {}),
+    ...(Array.isArray(x.siteNames) && x.siteNames.length ? { siteNames: x.siteNames.filter((r) => plain(r?.site)) } : {}),
     ...(plain<DirectoryLink>(x.directory)?.id ? { directory: { id: x.directory!.id } } : {}),
+    ...(plain<RadioReferenceLink>(x.radioReference)?.sid ? { radioReference: { sid: x.radioReference!.sid, ...(x.radioReference!.keepUpdated ? { keepUpdated: true } : {}) } } : {}),
     type,
     ...(type === "nxdn" && x.nxdnType === "typeD" ? { nxdnType: "typeD" as const } : {}),
     ...(type === "smartnet" && x.defaultMode === "analog" ? { defaultMode: "analog" as const } : {}),
@@ -560,12 +592,9 @@ export function activeSites(c: Config): { sys: System; site: Site }[] {
 /** A site's name: its own, else its system's short name. */
 export const siteNameOf = (sys: System, x: Site) => x.name?.trim() || sys.shortName;
 
-/** A name for a new site of `sys` none of its sites has: from what its control channel says ("dcfd-1-3"), else "dcfd-2"…. */
-export function newSiteName(sys: System, id: SiteIdentity = {}): string {
-  const taken = new Set(sys.sites.map((x) => siteNameOf(sys, x)));
-  const base = id.site != null ? `${sys.shortName}-${id.rfss != null ? `${id.rfss}-` : ""}${id.site}` : `${sys.shortName}-${sys.sites.length + 1}`;
-  if (!taken.has(base)) return base;
-  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+/** A name for a new site of `sys` that Start takes: from what its control channel says ("dcfd-1-3"), else "dcfd-2"…. */
+export function newSiteName(c: Config, sys: System, id: SiteIdentity = {}): string {
+  return freeSiteName(c, sys, id.site != null ? `${sys.shortName}-${id.rfss != null ? `${id.rfss}-` : ""}${id.site}` : `${sys.shortName}-${sys.sites.length + 1}`, "-");
 }
 
 /**
@@ -625,34 +654,34 @@ export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
   return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
 }
 
-/** One site: the same System ID (TETRA: network) and site, and no WACN or RFSS that both state and disagree on. */
+/** Whether two carriers, Hz, are one signal: the recorder's rule (identify.rs, same_signal). */
+export const sameSignal = (a: number, b: number): boolean => Math.abs(a - b) < SAME_SIGNAL_HZ;
+
+/** One site, whatever its system: both state the same System ID (TETRA, DMR: network), and they agree on the rest (`siteAgrees`). */
 export function sameSite(a: SiteIdentity, b: SiteIdentity): boolean {
-  const agree = (x: number | null | undefined, y: number | null | undefined) => x == null || y == null || x === y;
-  const of = (x: SiteIdentity) => (x.sysId != null ? `system ${x.sysId}` : x.network != null ? `network ${x.network}` : null);
-  return of(a) !== null && a.site != null && of(a) === of(b) && a.site === b.site && agree(a.wacn, b.wacn) && agree(a.rfss, b.rfss);
+  const both = (k: "sysId" | "network") => a[k] != null && b[k] != null;
+  return (both("sysId") || both("network")) && siteAgrees(a, b);
 }
 
-/** A neighbouring site's identity, in the fields a site of `type` states: P25 all four, NXDN its System ID and site, TETRA its network and location area. */
-export function adjacentIdentity(a: AdjacentSite, type: System["type"] = "p25"): SiteIdentity {
-  if (type === "tetra") return { network: a.sysId, site: a.site };
-  return type === "p25" ? { wacn: a.wacn, sysId: a.sysId, rfss: a.rfss, site: a.site } : { sysId: a.sysId, site: a.site };
-}
-
-/** A site by its address: P25's WACN:System:RFSS-site (WACN and System ID in hex, as on the air); TETRA's network and location area; else its System ID and site. */
-export function siteAddress(id: SiteIdentity): string {
-  if (id.sysId == null && id.network != null) return `net ${id.network} · site ${id.site ?? "?"}`;
-  const h = (v: number | null | undefined, n: number) => (v ?? 0).toString(16).toUpperCase().padStart(n, "0");
-  return id.wacn != null ? `${h(id.wacn, 5)}:${h(id.sysId, 3)}:${id.rfss ?? 0}-${id.site ?? "?"}` : `SysID ${h(id.sysId, 1)} · site ${id.site ?? "?"}`;
+/** A site by its address: each field a site of `type` states that `id` has, as the recorder's table names it ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7"). */
+export function siteAddress(id: SiteIdentity, type: SystemKind): string {
+  const shown = SYSTEM_KINDS[type].siteFields.flatMap((f) => {
+    const v = id[f.key];
+    return v == null ? [] : [`${f.label} ${f.hex ? hex(v) : v}`];
+  });
+  return shown.length ? shown.join(" · ") : "?";
 }
 
 /**
  * What a radio of `from` crosses to reach site `to`, in TIA-102's roaming
  * terms: another site or RFSS of its own system (intra-system), another
- * system of its WACN (inter-system), or another WACN (inter-WACN).
+ * system of its WACN (inter-system), or another WACN (inter-WACN). A TETRA
+ * or DMR site of another network (MCC or network) is another system.
  */
 export function roaming(from: SiteIdentity, to: SiteIdentity): "intra-system" | "inter-system" | "inter-WACN" {
   if (from.wacn != null && to.wacn != null && from.wacn !== to.wacn) return "inter-WACN";
-  return from.sysId !== to.sysId || (to.network != null && from.network !== to.network) ? "inter-system" : "intra-system";
+  const differs = (x: number | null | undefined, y: number | null | undefined) => y != null && x !== y;
+  return from.sysId !== to.sysId || differs(from.network, to.network) || differs(from.mcc, to.mcc) ? "inter-system" : "intra-system";
 }
 
 /**
@@ -675,8 +704,6 @@ export function sameOnTheAir(c: Config, live: SystemStatus[]): [System, System][
   return out;
 }
 
-const hexText = (v: number | null | undefined) => (v === null || v === undefined ? "?" : v.toString(16).toUpperCase());
-
 /** A site's number as its protocol states it: P25's RFSS-site ("1-3"), else the site alone; null: not known. */
 export function siteNumber(id: SiteIdentity): string | null {
   if (id.site == null) return null;
@@ -688,23 +715,6 @@ export function siteLabel(id: SiteIdentity): string | null {
   const n = siteNumber(id);
   if (n === null) return null;
   return id.network != null && id.rfss == null ? `net ${id.network} · site ${n}` : `site ${n}`;
-}
-
-/** "WACN BEE00 · SysID 445 · site 1-3" from what is known. */
-export function siteText(id: SiteIdentity): string {
-  const parts: string[] = [];
-  if (id.wacn != null) parts.push(`WACN ${hexText(id.wacn)}`);
-  if (id.sysId != null) parts.push(`SysID ${hexText(id.sysId)}`);
-  if (id.nac != null) parts.push(`NAC ${hexText(id.nac)}`);
-  const site = siteLabel(id);
-  if (site !== null) parts.push(site);
-  else if (id.rfss != null) parts.push(`RFSS ${id.rfss}`);
-  return parts.join(" · ");
-}
-
-/** The system (and its site) a control channel is already configured on, if any. */
-export function systemWithChannel(c: Config, hz: number): System | undefined {
-  return c.systems.find((sys) => sys.sites.some((x) => [...x.controlChannelsHz, ...watchedChannels(sys, x)].some((f) => Math.abs(f - hz) < 6_000)));
 }
 
 /** Whether its calls and control channels correct its frequency error (Trunk Recorder's autoTune). */
@@ -843,10 +853,14 @@ export type ImportTodo =
   /** No source covers any of the system's control channels. */
   | { kind: "coverage"; system: string };
 
-/** A plugin's settings brought over from Trunk Recorder, by plugin id: for the whole recorder, and for each system by short name. */
+/** A copy of a plugin brought over from Trunk Recorder: its settings, and its settings for each system by short name. Several
+ * may share an `id` (Trunk Recorder took several blocks of a plugin; each server, or Rdio Scanner API key, is a copy here):
+ * then each has a `copyName`. */
 export interface PluginImport {
   id: string;
   name: string;
+  /** What the copy is called, when the plugin has several. */
+  copyName?: string;
   config: Record<string, unknown>;
   /** By short name, as imported. */
   systems: Record<string, Record<string, unknown>>;
@@ -863,9 +877,17 @@ export interface PluginImport {
  * Plugins with nothing like them here come back in `other`.
  */
 function trPlugins(j: Record<string, unknown>, names: Map<string, string>, imported: Map<unknown, string>): { plugins: PluginImport[]; other: string[] } {
-  const out = new Map<string, PluginImport>();
+  const out: PluginImport[] = [];
   const other: string[] = [];
-  const plugin = (id: string, name: string) => out.get(id) ?? out.set(id, { id, name, config: {}, systems: {} }).get(id)!;
+  /** A copy of its own (a `plugins` block). */
+  const copy = (id: string, name: string) => {
+    const p: PluginImport = { id, name, config: {}, systems: {} };
+    out.push(p);
+    return p;
+  };
+  /** The copy the keys on Trunk Recorder's systems go to (its built-in uploaders). */
+  const builtIn = new Map<string, PluginImport>();
+  const plugin = (id: string, name: string) => builtIn.get(id) ?? builtIn.set(id, copy(id, name)).get(id)!;
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
   const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : undefined);
   const short = (v: unknown) => names.get(str(v)) ?? str(v);
@@ -904,8 +926,8 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
       );
     if (str(sys.uploadScript)) forSystem(plugin("upload-script", "Upload script"), null, { script: str(sys.uploadScript) }, here);
   }
-  if (out.has("openmhz") && str(j.uploadServer)) plugin("openmhz", "OpenMHz").config.server = str(j.uploadServer);
-  if (out.has("broadcastify")) {
+  if (builtIn.has("openmhz") && str(j.uploadServer)) plugin("openmhz", "OpenMHz").config.server = str(j.uploadServer);
+  if (builtIn.has("broadcastify")) {
     const b = plugin("broadcastify", "Broadcastify Calls");
     if (str(j.broadcastifyCallsServer)) b.config.server = str(j.broadcastifyCallsServer);
     if (j.broadcastifySslVerifyDisable === true) b.config.skipCertificateCheck = true;
@@ -916,15 +938,25 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
     if (pl.enabled === false) continue;
     const systems = list<Record<string, unknown>>(pl.systems);
     if (/rdio/.test(what)) {
-      const p = plugin("rdioscanner", "Rdio Scanner");
-      if (str(pl.server)) p.config.server = str(pl.server);
-      for (const x of systems) forSystem(p, x.shortName, { apiKey: str(x.apiKey), systemId: num(x.systemId), ...talkgroups(patterns(x.talkgroupAllow), patterns(x.talkgroupDeny)) });
+      // The API key is a copy's: the one most of the block's systems use; systems with another go to a copy of their own.
+      const keys = new Map<string, Record<string, unknown>[]>();
+      for (const x of systems) keys.set(str(x.apiKey), [...(keys.get(str(x.apiKey)) ?? []), x]);
+      const unkeyed = keys.get("") ?? [];
+      keys.delete("");
+      const byUse = [...keys.entries()].sort((a, b) => b[1].length - a[1].length);
+      const groups = byUse.length ? byUse.map(([k, xs], i) => [k, i === 0 ? [...xs, ...unkeyed] : xs] as const) : [["", unkeyed] as const];
+      for (const [key, xs] of groups) {
+        const p = copy("rdioscanner", "Rdio Scanner");
+        if (str(pl.server)) p.config.server = str(pl.server);
+        if (key) p.config.apiKey = key;
+        for (const x of xs) forSystem(p, x.shortName, { systemId: num(x.systemId), ...talkgroups(patterns(x.talkgroupAllow), patterns(x.talkgroupDeny)) });
+      }
     } else if (/openmhz/.test(what)) {
-      const p = plugin("openmhz", "OpenMHz");
+      const p = copy("openmhz", "OpenMHz");
       if (str(pl.server ?? pl.uploadServer)) p.config.server = str(pl.server ?? pl.uploadServer);
       for (const x of systems) forSystem(p, x.shortName, { apiKey: str(x.apiKey), systemName: str(x.openmhzSystemId) });
     } else if (/broadcastify/.test(what)) {
-      const p = plugin("broadcastify", "Broadcastify Calls");
+      const p = copy("broadcastify", "Broadcastify Calls");
       if (str(pl.broadcastifyCallsServer ?? pl.server)) p.config.server = str(pl.broadcastifyCallsServer ?? pl.server);
       if (pl.broadcastifySslVerifyDisable === true) p.config.skipCertificateCheck = true;
       if (typeof pl.broadcastifyOTA === "boolean") p.config.talkerAliases = pl.broadcastifyOTA;
@@ -940,10 +972,23 @@ function trPlugins(j: Record<string, unknown>, names: Map<string, string>, impor
         sendCallStart: st.sendCallStart === true,
         sendCallEnd: st.sendCallEnd === true,
       }));
-      if (streams.length) plugin("simplestream", "simplestream").config.streams = streams;
+      if (streams.length) copy("simplestream", "simplestream").config.streams = streams;
     } else other.push(str(pl.name) || str(pl.library).replace(/^lib|\.(so|dylib|dll)$/g, "") || "plugin");
   }
-  return { plugins: [...out.values()], other };
+  // A plugin with several copies names each: by its server's host ("rdio.example.com", "rdio.example.com 2").
+  for (const id of new Set(out.map((p) => p.id))) {
+    const copies = out.filter((p) => p.id === id);
+    if (copies.length < 2) continue;
+    const taken = new Set<string>();
+    for (const p of copies) {
+      const base = hostOf(p.config.server) || p.name;
+      let name = base;
+      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+      taken.add(name.toLowerCase());
+      p.copyName = name;
+    }
+  }
+  return { plugins: out, other };
 }
 
 /** A Trunk Recorder system's unitTagsMode (for the config), and its unitTagsFile's names (from `files`, else a to-do; kept beside the config: setUnitNames). */
@@ -975,6 +1020,7 @@ function trRecording(sys: Record<string, unknown>): RecordingOverride {
   const set = <K extends keyof RecordingOverride>(k: K, v: RecordingOverride[K] | undefined) => {
     if (v !== undefined) o[k] = v;
   };
+  set("conversationMode", bool("conversationMode"));
   set("recordUnknown", bool("recordUnknown"));
   set("minCallS", num("minDuration"));
   set("maxCallS", num("maxDuration"));
@@ -1280,7 +1326,7 @@ export function importTrunkRecorderConfig(
         ...(sys.type === "smartnet" && j.defaultMode === "analog" ? { defaultMode: "analog" as const } : {}),
         ...(sys.type === "dmr" ? dmrImport(sys) : {}),
       });
-      if (group && ownName) one.sites[0].name = ownName.replace(/[^\w.-]/g, "");
+      if (group && ownName) nameSite(one.sites[0], ownName.replace(/[^\w.-]/g, ""), fromNow({ kind: "trunkRecorder" }));
       // A later site of a system already made here joins it.
       const x = (group && made.get(group)) || one;
       if (x === one) {
@@ -1348,7 +1394,6 @@ export function importTrunkRecorderConfig(
     }
     for (const o of owners) if (o.recording && !Object.keys(o.recording).length) delete o.recording;
   }
-  if (systems.some((x) => x.conversationMode === false)) notes.push("conversationMode off (one file per transmission) isn't supported: each call is one file.");
   const { plugins, other } = trPlugins(j, names, systemNames);
   if (other.length) todo.push({ kind: "plugins", names: other });
   const added = { sources: addedSources, systems: mine.map((o) => (o as System | Conventional).shortName) };

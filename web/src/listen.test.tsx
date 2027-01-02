@@ -4,10 +4,11 @@ import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
-import { defaultConfig, newSystem } from "./config.ts";
+import { defaultConfig, newSystem, sourceTitle } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
+import { RADIO_GONE } from "./dash/CallQuality.tsx";
 import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
-import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
+import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setSites, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
 import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus, ToRecorder } from "./protocol.ts";
 import { radiosNamed } from "./units.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
@@ -19,8 +20,9 @@ const call = (site: string, talkgroup: number, tag = "", at = Date.now()): CallE
 test("readSelection: what this browser kept, or none", () => {
   const kept = { offSystems: ["other"], offTalkgroups: ["dcfd:200", 7], hold: { system: "dcfd", talkgroup: 9 }, avoid: { "dcfd:4": 0 } };
   const sel = readSelection(kept);
-  assert.deepEqual(sel, { offSystems: ["other"], offTalkgroups: ["dcfd:200"], hold: { system: "dcfd", talkgroup: 9 }, avoid: { "dcfd:4": 0 } });
-  assert.deepEqual(readSelection(null), { offSystems: [], offTalkgroups: [], hold: null, avoid: {} });
+  assert.deepEqual(sel, { offSystems: ["other"], offTalkgroups: ["dcfd:200"], onlySites: {}, hold: { system: "dcfd", talkgroup: 9 }, avoid: { "dcfd:4": 0 } });
+  assert.deepEqual(readSelection({ onlySites: { dcfd: [2, "x"], other: [], bad: 7 } }).onlySites, { dcfd: [2] }, "a system with no site picked isn't kept");
+  assert.deepEqual(readSelection(null), { offSystems: [], offTalkgroups: [], onlySites: {}, hold: null, avoid: {} });
   assert.ok(!wanted({ ...sel, hold: null }, call("south", 200)), "kept from either site, the system's choice");
 });
 
@@ -42,8 +44,8 @@ function twoSites(): void {
   transport.onMessage({ type: "talkgroups", system: "dcfd", talkgroups: CSV("100,64,Fire Dispatch,D,Fire,,\n200,c8,EMS,D,EMS,,\n300,12c,Tac 3,D,Tac,,") });
   const id = (site: number): SiteIdentity => ({ nac: null, wacn: 0xbee00, sysId: 0x1a2, rfss: 1, site });
   const site = (index: number, name: string): SiteStatus =>
-    ({ index, name, nowS: 1, controlChannelHz: 851_000_000 + index * 500_000, source: 0, identity: id(index + 1), good: 1, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent: [] });
-  const systems = [{ index: 0, shortName: "dcfd", activeCalls: 0, recording: 0, callsConcluded: 0, sites: [site(0, "dcfd"), site(1, "south")] }];
+    ({ index, siteId: index + 1, key: index ? `sys/dcfd/site/${name}` : "sys/dcfd", name, nowS: 1, controlChannelHz: 851_000_000 + index * 500_000, source: 0, identity: id(index + 1), good: 1, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent: [] });
+  const systems = [{ index: 0, id: 1, key: "sys/dcfd", shortName: "dcfd", activeCalls: 0, recording: 0, callsConcluded: 0, sites: [site(0, "dcfd"), site(1, "south")] }];
   transport.onMessage({ type: "status", status: { systems, recording: 0 } as unknown as EngineStatus, sources: [], load: 0, calls: [] });
 }
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -76,6 +78,54 @@ test("Listen: a system of sites has one talkgroup list, and a talkgroup switched
   concluded(call("dcfd", 100, "Fire Dispatch", 4));
   assert.match(showing(), /Fire Dispatch .*TGID 100/);
   setFeed(false);
+});
+
+test("Listen: with a site picked, the calls it heard play, whichever site's copy was kept (#524)", () => {
+  twoSites();
+  const c = structuredClone(snapshot().config!);
+  c.systems[0].sites.forEach((x, i) => (x.id = i + 1));
+  const configIs = (config: typeof c, version: number) => transport.onMessage({ type: "config", config, version });
+  configIs(c, 2);
+  setAll(true, [], []);
+  const sel = () => {
+    let at!: ReturnType<typeof readSelection>;
+    const Read = () => ((at = useListen((x) => x.sel)), null);
+    renderToString(<Read />);
+    return at;
+  };
+  type Copies = NonNullable<CallEntry["record"]["copies"]>;
+  const kept = (site_id: number, copies: Partial<Copies[number]>[] = []) => {
+    const e = call(site_id === 1 ? "dcfd" : "south", 100, "Fire Dispatch", 20);
+    return { ...e, record: { ...e.record, site_id, copies: copies as Copies } };
+  };
+  const both = kept(1, [{ site_id: 1, fate: "mostAudio" }, { site_id: 2, fate: "duplicate" }]);
+  const short = kept(1, [{ site_id: 1, fate: "only" }, { site_id: 2, fate: "ownAudio", not_saved: "short" }]);
+  const apart = [{ site_id: 1, fate: "mostAudio" }, { site_id: 2, fate: "ownAudio" }] as const;
+  assert.ok(wanted(sel(), kept(1)) && wanted(sel(), kept(2)), "every site's, none picked");
+  assert.match(renderToString(<ListenPage tab="talkgroups" />), /aria-pressed="true">All<.*aria-pressed="false">south</);
+
+  setSites("dcfd", [2]);
+  assert.match(renderToString(<ListenPage tab="talkgroups" />), /aria-pressed="false">All<.*aria-pressed="true">south</);
+  assert.match(tgList(), /some off/);
+  assert.ok(wanted(sel(), kept(2)) && !wanted(sel(), kept(1)), "only south's");
+  assert.ok(wanted(sel(), both), "south heard it too: the best copy, dcfd's, plays");
+  assert.ok(wanted(sel(), short), "south's copy wasn't saved: dcfd's stands for it");
+  assert.ok(!wanted(sel(), kept(1, [...apart])) && wanted(sel(), kept(2, [...apart])), "both copies saved: south's own plays, once");
+  assert.ok(!wanted({ ...sel(), hold: { system: "dcfd", talkgroup: 100 } }, kept(1)), "a hold is of the sites picked");
+  const elsewhere = { ...kept(1), record: { ...kept(1).record, short_name: "other" } };
+  assert.ok(wanted(sel(), elsewhere), "another system's calls aren't touched");
+
+  // The site renamed, it's still picked; gone from Setup, every site's calls are heard again.
+  c.systems[0].sites[1].name = "southside";
+  configIs(structuredClone(c), 3);
+  assert.deepEqual(sel().onlySites, { dcfd: [2] });
+  c.systems[0].sites[1] = { ...c.systems[0].sites[1], id: 3, name: "west" };
+  configIs(structuredClone(c), 4);
+  assert.deepEqual(sel().onlySites, {});
+  // All on: every site's too.
+  setSites("dcfd", [3]);
+  setAll(true, [], []);
+  assert.deepEqual(sel().onlySites, {});
 });
 
 test("Listen: a system whose audio isn't kept has no talkgroups to pick, and says why", () => {
@@ -116,6 +166,9 @@ test("Listen: a data call is listed for what was decoded from it, as it comes", 
 test("Listen: a call heard on two sites shows each site's copy, and why the one kept was kept", () => {
   twoSites();
   setAll(true, ["dcfd"], ["dcfd:100", "dcfd:200", "dcfd:300"]);
+  // Each copy names its radio by id: one in Setup, one removed since.
+  const cfg = snapshot().config!;
+  const radio = cfg.sources[0].id;
   const c = call("dcfd", 300, "Fire Ops", 11);
   c.record = {
     ...c.record,
@@ -124,8 +177,8 @@ test("Listen: a call heard on two sites shows each site's copy, and why the one 
     snr: 21,
     end_reason: "terminator",
     copies: [
-      { site_id: 1, site: "dcfd", source: 0, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
-      { site_id: 2, site: "south", source: 1, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
+      { site_id: 1, site: "dcfd", source_id: radio, fate: "mostAudio", audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: -62.4, snr: 21 },
+      { site_id: 2, site: "south", source_id: 99, fate: "duplicate", preferred: true, audio_ms: 4300, clean_ms: 2700, frames: 215, bad_frames: 80, error_count: 300, signal: -79, snr: 6 },
     ],
   };
   concluded(c);
@@ -133,8 +186,9 @@ test("Listen: a call heard on two sites shows each site's copy, and why the one 
   assert.match(page, /Fire Ops .*95 % clean 2 sites Kept · Most clean audio/);
   assert.match(page, /Signal -62 dB SNR 21 dB Ended Terminator/);
   assert.match(page, /dcfd .*4\.1 s 12 -62 21 Kept · Most clean audio south Preferred .*2\.7 s 300 -79 6 Duplicate/);
+  assert.ok(page.includes(`dcfd ${sourceTitle(cfg, 0)} `) && page.includes(`south Preferred ${RADIO_GONE} `), "each copy's radio by its id, a radio no longer in Setup said so");
   // One site: how clean, and no table of sites.
-  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", source: 0, fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
+  concluded({ ...call("dcfd", 300, "Fire Ops 2", 12), record: { ...call("dcfd", 300, "Fire Ops 2", 12).record, clean_voice_pct: 60, copies: [{ site: "dcfd", fate: "only", audio_ms: 1000, clean_ms: 600, frames: 50, bad_frames: 20, error_count: 9, signal: null, snr: null }] } });
   assert.match(showing(), /Fire Ops 2 .*60 % clean Signal/);
 });
 

@@ -8,12 +8,13 @@ import { addPasskey, passkeyName, removeApp, signOut, signOutEverywhere, useSele
 import { Field } from "./inputs.tsx";
 import type { ApiAccess, AuthPasskey } from "./protocol.ts";
 import { confirmed } from "./asking.ts";
+import { dateAt } from "./fmt.ts";
 
 /** What a role is called here. */
 const role = (a: ApiAccess) => (a === "control" ? "Admin" : "View");
 
 /** A day from a Unix time, as this browser writes dates ("—": none). */
-export const day = (t?: number) => (t ? new Date(t * 1000).toLocaleDateString() : "—");
+export const day = (t?: number) => (t ? dateAt(t, false, true) : "—");
 
 /** A passkey: its name and the day it was added. `children`: what goes beside them (Remove). */
 export function PasskeyChip(props: { p: Pick<AuthPasskey, "name" | "created">; children?: ReactNode }) {

@@ -39,7 +39,7 @@ Unless the user asks otherwise, deliver an interface the recorder serves:
     trunk-pro --ui /path/to/folder
       Serves it on the next free port for this run (with control) and
       opens it.
-    The Interfaces page → Add a folder… (or trunk-pro interface add <folder>),
+    Setup → Interfaces → Install → Add a folder… (or trunk-pro interface add <folder>),
       then Open. It keeps being served, on a port of its own.
   The recorder serves the files as they are on disk: edit, then reload.
 - Make it work at phone width as well as on a desktop.
@@ -177,7 +177,7 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
   version     the recorder's version
   config      the whole config (Config)
   phase       { phase: "idle" | "starting" | "running" | "stopping", error: string|null, ended: boolean }
-  status      the latest EngineStatus (null until the first one; kept after a stop: check phase.phase): { nowS, activeCalls, recording, callsConcluded, systemNames, systems: SystemStatus[] }
+  status      the latest EngineStatus (null until the first one; kept after a stop: check phase.phase): { nowS, activeCalls, recording, callsConcluded, systemNames, systemIds, systems: SystemStatus[] }
   sources     SourceStatus[]: each radio (centerHz, rateHz, dropped, errors, errorPpm…)
   calls       CallView[]: the calls on the air now; [] when not running
   configVersion  the config's version (setConfig sends it)
@@ -203,10 +203,11 @@ new TrunkClient({ server?, secure?, historyLimit?, token? })
  Methods:
   rec.start() / rec.stop()           start / stop recording
   rec.releaseRadio(i) / rec.resumeRadio(i)  close radio i while recording (swap it), open it again
-  rec.setSystemEnabled(name, enabled)  a system's switch (enabled): acts at once while recording
+  rec.setSystemEnabled(id, enabled)  a system's switch (enabled): acts at once while recording
+  rec.shareNow(id)                   try a system's share with the directory, which failed, again now
   rec.listen()                       live audio of every call
   rec.listen({ talkgroup })          one talkgroup's
-  rec.listen({ system, talkgroup })  one system's (its short name) talkgroup's
+  rec.listen({ system, talkgroup })  one system's (its config id, a number) talkgroup's
   rec.listen(false)                  none
   rec.listen({ voice: true, audio: false })  vocoder frames ("voice" messages) without the PCM; mixes with the above
                                      (kept across reconnects; one filter per connection)
@@ -251,6 +252,7 @@ audioOut()                the page's one AudioContext, shared by every player; m
   onNowPlaying(null); or per talkgroup), each with its pan. examples/wall.html?stereo.
 Helpers: escapeHtml(s), duration(seconds) → "1:05", mhz(hz) → "155.2000 MHz",
   decodeAudioFrame(arrayBuffer), systemName(status, system) (status.systemNames[system]),
+  systemId(status, system) (status.systemIds[system]: what listen takes),
   parseUnitAliases(csv): a units message's CSV → { unit: alias }.
 
 
@@ -258,7 +260,8 @@ Helpers: escapeHtml(s), duration(seconds) → "1:05", mhz(hz) → "155.2000 MHz"
 
 CallView: a call on the air (rec.calls, from the "status" message)
   id, system (number), systemName (short name), site? (its site's name), talkgroup, alphaTag ("" if
-  not in the talkgroup file), talkgroupOta? (conventional: the talkgroup the air named), freqHz,
+  not in the talkgroup file), talkgroupOta? (conventional: the talkgroup the air named),
+  unitToUnit (true: talkgroup is a radio, called privately or by telephone), freqHz,
   slot, analog, nxdn ("nxdn48" | "nxdn96" | null), ran (NXDN's RAN or null), tone, encrypted, decrypted, emergency, startS (engine seconds), sources (unit numbers that talked,
   in order), state ("recording" | "monitoring"), reason (why it's only
   monitored: "ignored" | "unknown_tg" | "encrypted" | "no_source" |
@@ -270,7 +273,8 @@ CallEntry: a recorded call (rec.history, the "concluded" message)
   { path, record }. path has no extension; the files are
   /calls/<path>.wav and .json (rec.callUrl(entry)).
   record is Trunk Recorder's call JSON (snake_case):
-    talkgroup, talkgroup_ota? (conventional P25/DMR/NXDN: the talkgroup the air named), talkgroup_tag,
+    talkgroup, talkgroup_ota? (conventional P25/DMR/NXDN: the talkgroup the air named),
+    unit_to_unit? (true: talkgroup is a radio, called privately or by telephone), talkgroup_tag,
     talkgroup_description, talkgroup_group,
     short_name (the system), site? (the site its copy was kept from), system_id? / site_id?
     (its system's and site's ids: the same across renames and runs), sites? ([{ id, name }]:
@@ -281,7 +285,7 @@ CallEntry: a recorded call (rec.history, the "concluded" message)
     "ltr" | "tetra" | "conventional"), voice_mode? ("p25" | "p25_phase2" | "dmr" | "nxdn48" |
     "nxdn96" | "provoice" | "tetra" | "fm" | "am"), nac? (P25's NAC in hex, "293"; "" none), srcList [{ src (unit), tag (its name or ""), tag_ota,
     time (Unix s), pos (s into the audio), emergency, lat? lon? (GPS) }], signal / noise
-    (dBFS) / snr (dB) (or null), clean_voice_pct (null for analog), tone_detected, patched_talkgroups?,
+    (dBFS) / snr (dB) (or null), clean_voice_pct (null for analog), lost_frames? (voice frames that never arrived; absent: not known), tone_detected, patched_talkgroups?,
     transmission_id (the same on every copy of one transmission saved from a system's sites),
     end_reason? (terminator | squelch | next_transmission | timeout | too_long | reassigned | released | stopped),
     decrypted / algid / key_id, color_code / ran (-1 none), clock_off,
@@ -317,7 +321,8 @@ Systems and numbering
     a system is recorded on each and the best copy saved.
   config.conventional[k]: conventional systems. Systems are numbered
     from 0, the trunked ones being recorded then the conventional ones;
-    status.systemNames[n] is system n's short name.
+    status.systemNames[n] is system n's short name, status.systemIds[n]
+    its config id.
   Calls and audio carry `system` as a number (a system, never a site:
   a call's site is CallView.site, by name). Match systems by short name
   (CallView.systemName, record.short_name, SystemStatus.shortName), not by
@@ -335,18 +340,22 @@ Times
 Connect to ws://<host>/api/ws. Text messages are JSON with a "type".
 Binary messages are live audio:
   [u8 2][u16 system][u32 callId][u32 talkgroup][i16 samples…], little-endian, 8000/s.
+With ?deflate=1 (for a recorder on another computer), text over 1 KB comes binary instead:
+  [u8 4] then the JSON as raw deflate, each message by itself (client.js's Inbox inflates in order).
 From the recorder:
   On connecting you get how things are now as ordinary messages, then hello last
   ("caught up": draw the first screen then, and don't treat anything missing as
   missing before it):
-  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, radios, survey, tune (the
+  state, config, talkgroups, unitNames, units, mdcUnits, heard, history, survey, tune (the
   last one, if any), monitorEvent, host
-  (with control access also devices, keys, plugins, interfaces), then
-  hello        { version, platform, api, configPath?, surveyBands, capabilities, access, user? }
+  (with control access also radios, keys, plugins, interfaces), then
+  hello        { version, platform, computer?, startedAt?, api, configPath?, surveyBands, capabilities, access, user? }
+               computer: this computer's name; startedAt: when the recorder's process started, Unix s
+               (Stop and Start don't change it; absent in the browser build)
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
-               "tuneGain", "releaseRadio", "calls" (the call store: callsQuery), "history" (statsQuery further back than a
+               "tuneGain", "releaseRadio", "audioOpus", "deflateText" (?deflate=1, below), "calls" (the call store: callsQuery), "history" (statsQuery further back than a
                week: 30d, 90d, 1y). The desktop app has all ("calls" and "history" while its
                call store is open); the browser build none. Show only what works.
   config       { config, version }: on connecting, and when someone changes it
@@ -364,7 +373,7 @@ From the recorder:
   decodeDetail topic decode:<shortName>: { system, channels, sites: [{ index, name, watched: { kind, facts, number, slots,
                carriers, channels, unknown, sysCode } | null }],
                patches: [{ supergroup, members }] }
-  state        { phase, error, ended, restartNeeded }: recording started / stopped
+  state        { phase, error, ended, restartNeeded, appRestart? }: recording started / stopped; appRestart: storage settings waiting for the app's next start
   status       ~2/s while running: { status, sources, load, calls }
   spectrum     ~7/s per radio: { source, centerHz, rateHz, bins: 512 dBFS levels }
   concluded    { entry }: a call was recorded
@@ -374,21 +383,34 @@ From the recorder:
                frames: [{ codec "imbe"|"ambe"|"acelp", bits (hex), e0, errs, erased, kind, tone? }] }
   log          { lines }: topic log (warnings and errors always); { timeS, kind, text, time?, level?, system?, site? }
   callsResult  { id, entries, next?, error? }: answers callsQuery; next is there only when more remain: send it back as cursor
-  monitorEvent { t, level ("info" | "ok" | "warn" | "bad"), kind, … }: something notable (a control
-               channel lost / regained, a talkgroup or radio first seen, a radio dropping samples, a disk or
-               the RAM spool filling, a tone pattern heard, the clock off…): the kinds are MonitorEvent in
-               protocol.ts
+  monitorEvent { t, level ("info" | "warning" | "error"), kind, … }: something notable. A problem's
+               start or end, once it has lasted 10 s: kind "problem" | "problemGone" with problem { about,
+               level, what, since } (as the problems list has it), the names then (system?, site?, title?,
+               device?), episode, sinceS, times?, ends?; else a one-off: tgFirstSeen, unitFirstSeen,
+               tonePattern, spoolFull, clockStep, alert, watchers. The kinds are MonitorEvent in protocol.ts
   host         every 2 s (desktop app): { t, values (series → value now), platform (os, cores, disks[],
                probes[], clock, …) }
   keys         { sources: [{ name, systems, unlocked }] }: key containers waiting for a password (control access)
+  radios       { radios: FoundRadio[], drivers }: the radios found (control access). Each { kind, by ("serial" |
+               "args" | "address"), id, label, bus?, driver?, caps?, error?, taken?: { at, why }, openBy? }: taken is
+               a past observation (another program had it when this recorder last tried, at Unix seconds; say its
+               age, don't refuse the radio for it); openBy is the id of the source here that has it open now.
+               drivers: each driver's { available, detail, searched } (null in the browser build)
   unitAlias    { system (short name), unit, alias }
   error / notice  { message }: about your command
-  quit         the recorder is exiting; keep reconnecting, slowly, in case it's restarted
   (more in protocol.ts; ignore types you don't use)
+When the recorder closes the connection, the close code says why (CloseEvent.code):
+  4000 quit (it's exiting: keep reconnecting, slowly, in case it's restarted), 4001 behind (you missed
+  messages) and 4002 access (what you may do changed, or your sign-in expired): reconnect, you're greeted
+  afresh; 4003 refused; 4004 unserved (your interface isn't on that port any more). Any other: the
+  connection was lost. One refused for not being signed in never opens (HTTP 401), which a browser also
+  sees as lost: GET /api/session says whether to sign in.
 To the recorder:
   { type: "start" }, { type: "stop" }
-  { type: "listen", on: true, system: null, talkgroup: null }   ("on" and both fields are always required;
-                                                                 optional voice: true, audio: false)
+  { type: "listen", on: true, filters: [] }   (filters: [{ system, talkgroup }, …], a call is heard when any
+                                              matches, either part left out for any; system: its id;
+                                              [] or none: every call;
+                                              optional voice: true, audio: false, codec: "opus" with audioOpus)
   { type: "setConfig", config: <the whole config>, version: <the last config message's> }
   { type: "setTalkgroups", system: <short name>, talkgroups: <Talkgroup rows, [] for none> }   all of them
     (a number twice: the later row); CSV is only for files: read one yourself and send its rows
@@ -402,7 +424,9 @@ To the recorder:
     recorder has heard (→ radioResult; listen may send it)
   { type: "subscribe", topics: ["log", "spectrum:0", "rf:0", "decode:<shortName>", "platform", "unit"] }
   A command it can't read (unknown type, a missing field) is answered with an error message.
-  (more in protocol.ts: devices, survey, plugins, …)
+  { type: "listRadios" } / { type: "findRadios" }   the radios found (→ radios, control access; findRadios also
+    searches USRP and SoapySDR and asks radios on the network: a few seconds)
+  (more in protocol.ts: survey, plugins, …)
 Listening is per connection. Send listen again after every hello (each reconnect).
 system is a system's short name; you get its audio from whichever of its sites carries the call.
 

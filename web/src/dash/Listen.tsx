@@ -2,8 +2,9 @@
 // (live feed, hold, avoid, pause, replay, skip), the recent calls to pick
 // from, and which systems and talkgroups to hear. See listen.ts.
 
-import { useEffect, useMemo, useState } from "react";
-import { formatMhz, systemColor } from "../config.ts";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { formatMhz, siteNameOf, systemColor } from "../config.ts";
+import { clockAt, formatter, num } from "../fmt.ts";
 import { Info } from "../charts.tsx";
 import { downloadCall, useSelect, web, type AppState } from "../controller.ts";
 import {
@@ -15,14 +16,13 @@ import {
   letGo,
   loadOlder,
   loadRadios,
-  merge,
   playable,
   playNow,
-  radioKey,
   replay,
   seek,
   setAll,
   setFeed,
+  setSites,
   setSystemOn,
   setTalkgroupsOn,
   skip,
@@ -34,11 +34,13 @@ import {
   selected,
   type Selection,
 } from "../listen.ts";
+import { merge } from "../callPages.ts";
 import type { CallEntry, Config, RecordingOverride } from "../protocol.ts";
-import { radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
+import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts";
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
-import { aliasOf, AirTg, unitIdOf } from "./Calls.tsx";
+import { SitePick } from "../SitePick.tsx";
+import { aliasOf, AirTg, Unit, unitIdOf } from "./Calls.tsx";
 import { CallQuality } from "./CallQuality.tsx";
 import { Products } from "./Products.tsx";
 import { productsText } from "../products.ts";
@@ -107,14 +109,14 @@ function catalog(s: Pick<AppState, "config" | "talkgroups">, calls: CallEntry[])
 }
 
 const labelOf = (c: CallEntry) => c.record.talkgroup_tag || `TG ${c.record.talkgroup}`;
-const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const timeOf = (ms: number) => clockAt(ms / 1000, true);
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** The radio that spoke first, by name when known. */
-function unitOf(s: ListenState, c: CallEntry): string {
+function unitOf(s: ListenState, c: CallEntry): ReactNode {
   const u = c.record.srcList?.find((x) => x.src > 0);
-  if (!u) return "";
-  return aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota) ?? unitIdOf(s, systemOf(c), u.src);
+  if (!u) return null;
+  return <Unit id={unitIdOf(s, systemOf(c), u.src)} alias={aliasOf(s, systemOf(c), u.src, u.tag || u.tag_ota)} />;
 }
 
 /**
@@ -353,9 +355,9 @@ function CallList({ s }: { s: ListenState }) {
     <>
       <div className="row listen-tools">
         <input className="search" placeholder="Filter talkgroup, radio or text…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <label className="toggle">
+        <label className="toggle" title="Only the calls Live feed would play: of the systems, sites and talkgroups picked">
           <input type="checkbox" checked={onlySelected} onChange={(e) => setOnlySelected(e.target.checked)} />
-          <span>Selected talkgroups only</span>
+          <span>Selected only</span>
         </label>
         {signals && (
           <label className="toggle" title="Only the calls that carried one of a system's signals (a page, an alert tone)">
@@ -393,7 +395,7 @@ function CallList({ s }: { s: ListenState }) {
                       {unitOf(s, c) || `TG ${c.record.talkgroup}`}
                     </span>
                   </span>
-                  <span className="mono small muted">{(c.record.call_length_ms / 1000).toFixed(0)} s</span>
+                  <span className="mono small muted">{num(c.record.call_length_ms / 1000, 0)} s</span>
                   <span className="lc-state small">{playing ? "▶ playing" : queued.has(c.path) ? "queued" : ""}</span>
                 </button>
                 <Products call={c} />
@@ -420,7 +422,7 @@ function CallList({ s }: { s: ListenState }) {
             {l.loadingOlder ? "Loading…" : "Load older"}
           </button>
         )}
-        {oldest !== undefined && <span className="muted small">Back to <b>{new Date(oldest).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</b></span>}
+        {oldest !== undefined && <span className="muted small">Back to <b>{formatter({ weekday: "short", hour: "2-digit", minute: "2-digit" }).format(oldest)}</b></span>}
       </footer>
     </>
   );
@@ -506,7 +508,7 @@ export function Talkgroups({ s }: { s: ListenState }) {
             {avoids.map(([k, until]) => (
               <button key={k} className="btn ghost small" onClick={() => letGo(k)} title="Play it again">
                 {name(k)}
-                <span className="muted"> {until ? `until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""} ✕</span>
+                <span className="muted"> {until ? `until ${clockAt(until / 1000)}` : ""} ✕</span>
               </button>
             ))}
           </div>
@@ -517,7 +519,8 @@ export function Talkgroups({ s }: { s: ListenState }) {
       {[...cat].map(([system, tgs]) => {
         const sysOn = !sel.offSystems.includes(system);
         const shown = tgs.filter(match);
-        const sites = s.config?.systems.find((x) => x.shortName === system)?.sites.length ?? 0;
+        const sys = s.config?.systems.find((x) => x.shortName === system);
+        const sites = sys?.sites.length ?? 0;
         if (f && !shown.length) return null;
         return (
           <div key={system} className="tg-system">
@@ -530,6 +533,11 @@ export function Talkgroups({ s }: { s: ListenState }) {
                 <b>{sysOn ? tgs.filter((t) => !sel.offTalkgroups.includes(t.key)).length : 0}</b> of {tgs.length} talkgroups
               </span>
             </label>
+            {sys && sites > 1 && (
+              <SitePick sites={sys.sites.map((x) => ({ id: x.id, name: siteNameOf(sys, x) }))} picked={sel.onlySites[system] ?? []} onPick={(ids) => setSites(system, ids)} label={`Sites of ${system} to hear`}>
+                Pick one or more to hear only the calls they heard. A call several sites heard plays its best copy, whichever site that came from.
+              </SitePick>
+            )}
             <div className="tg-grid">
               {shown.map((t) => {
                 // (Ticked: heard. A system that's off has none; ticking one brings it back.)
@@ -554,7 +562,7 @@ export function Talkgroups({ s }: { s: ListenState }) {
 export function ListenPage({ tab: first = "calls" }: { tab?: "calls" | "talkgroups" } = {}) {
   const s: ListenState = useSelect((x) => ({ connected: x.connected, config: x.config, units: x.units, mdcUnits: x.mdcUnits, unitNames: x.unitNames, talkgroups: x.talkgroups }));
   const [tab, setTab] = useState<"calls" | "talkgroups">(first);
-  const off = useListen((x) => x.sel.offSystems.length + x.sel.offTalkgroups.length);
+  const off = useListen((x) => x.sel.offSystems.length + x.sel.offTalkgroups.length + Object.keys(x.sel.onlySites).length);
   return (
     <div className="listen">
       <Scanner s={s} />

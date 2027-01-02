@@ -33,7 +33,7 @@ message, and the developer pages cover the internals. Other pages link to them.
 - [Radios](guides/radios.md): center frequency, sample rate, gain, frequency correction, more than
   one SDR
 - [Adding a system from the directory](guides/from-the-directory.md): a system other users share
-- [Find my system](guides/find-my-system.md): let the recorder scan for control channels
+- [Scan for systems](guides/find-my-system.md): let the recorder scan for control channels
 - [Talkgroups and unit names](guides/talkgroups-and-units.md): the talkgroup file and its format
 - [Several systems and sites](guides/multi-site.md): multi-site calls and site lock
 - [A radio on another machine](guides/soapyremote.md): an Airspy behind SoapyRemote, its network,
@@ -48,7 +48,7 @@ message, and the developer pages cover the internals. Other pages link to them.
 - EDACS: [its keys](configuration/systems.md#edacs) (no guide yet)
 - LTR: [its keys](configuration/systems.md#ltr) (no guide yet)
 - [TETRA](guides/tetra.md)
-- [Conventional channels](guides/conventional.md)
+- [Conventional channels](guides/conventional.md), and [choosing a noise reduction value](guides/denoise.md)
 - [Tones, NACs and colour codes](guides/tones.md): splitting a shared frequency
 
 ### Using it
@@ -101,6 +101,7 @@ message, and the developer pages cover the internals. Other pages link to them.
   [illustrated version](developer/architecture.html) has diagrams, and may lag the text.
 - [Testing](developer/testing.md): the test suites, regression captures and the IQ corpus
 - [Developer tools](developer/tools.md): the `tool` subcommands for measuring and synthesizing
+- [macOS signing](developer/macos-signing.md): the Developer ID certificate and notarization secrets for CI
 - [Performance](developer/performance.md): CPU use measured against Trunk Recorder
 - [Interface style](developer/ui-style.md)
 - Protocol notes: [Hytera XPT](developer/protocols/xpt.md), [DMR GPS and data](developer/protocols/dmr-gps.md)

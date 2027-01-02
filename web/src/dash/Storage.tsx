@@ -5,8 +5,8 @@
 // card or eMMC. Settings for it are in Setup → Data.
 
 import { Fragment, useState } from "react";
-import type { PlatformInfo, StoreSizes } from "../protocol.ts";
-import { mayEdit, setSetupTab, setView, type StatsRange } from "../controller.ts";
+import type { PlatformInfo, StatsRange, StoreSizes } from "../protocol.ts";
+import { mayEdit, setSetupTab, setView } from "../controller.ts";
 import { Card, Choice, Fig, Figs, Info, Stat, TimeSeries } from "../charts.tsx";
 import { bytes, num } from "../fmt.ts";
 import { total, useHistory, useRanges } from "./data.ts";

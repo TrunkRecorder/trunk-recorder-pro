@@ -38,18 +38,25 @@ that filter rolls off and signals from outside the band fold back in. Trunk Reco
 **guard band** unused at each edge (75 kHz by default, see [Guard band](#guard-band-and-roll-off)).
 At 2.4 MSPS that leaves 2.25 MHz you can record from.
 
+Under the fields, the card draws that band with what's in it: a thick mark for each control
+channel and a thin one for each voice channel, in the system's colour. A P25 or SmartNet system's
+voice channels aren't in the config (the system grants them on the air), so the marks are the
+frequencies its calls were heard on in the last 7 days, brighter for the busier ones, and the
+figure beside the system's name says how many of them this source's band holds ("14/16 voice
+channels"). Pick a rate that holds them all, and no wider.
+
 The sample rates offered for each kind:
 
 | Kind | Offered | Notes |
 |---|---|---|
 | RTL-SDR | 2.4, 2.048, 2.56, 3.2, 1.92, 1.024, 0.256 MSPS | 2.4 MSPS is the default; above 2.4 the card says *May drop samples · 2.4 is dependable*; 0.256 is for a single channel or a few neighbours (see [Guard band](#guard-band-and-roll-off)), and only by hand: Setup's suggestions never pick it |
 | HackRF | 1 to 20 MSPS | |
-| SpyServer | 2.5, 3, 2.4, 5, 6, 10, 1.25 MSPS, or any rate typed in | one the server offers: its top rate halved, to the nearest whole Hz (an R2's usually starts at 2.5, then 1.25…); another is refused, with the ones it offers (the recorder asks the server at the address, and Setup lists those) |
-| USRP | 2.4 to 20 MSPS, or any rate typed in | any rate its master clock divides to; default 8 MSPS |
+| SpyServer | 2.5, 3, 2.4, 5, 6, 10, 1.25 MSPS, or any rate (**Other…** in the menu) | one the server offers: its top rate halved, to the nearest whole Hz (an R2's usually starts at 2.5, then 1.25…); another is refused, with the ones it offers (the recorder asks the server at the address, and Setup lists those) |
+| USRP | 2.4 to 20 MSPS, or any rate (**Other…** in the menu) | any rate its master clock divides to; default 8 MSPS |
 | Airspy | 10, 6, 3, 2.5 MSPS | R2: 10 or 2.5; Mini: 6 or 3 |
 | HydraSDR | 10, 5, 2.5 MSPS | |
 | bladeRF | any rate typed in, 0.52 to 61.44 MSPS; 6.25 to 122.88 oversampling (bladeRF 2.0) | over ~40 MSPS needs USB 3 and a fast CPU |
-| SoapySDR | 2 to 10 MSPS, or any rate typed in | one the device supports |
+| SoapySDR | 2 to 10 MSPS, or any rate (**Other…** in the menu) | one the device supports |
 
 Wider costs more CPU, but not by much: see [CPU](#cpu). A system whose frequencies spread wider
 than one radio can cover needs a wider radio or several radios.
@@ -73,7 +80,7 @@ placed automatically*. Then type a center yourself.
 
 Auto is a good choice for a single radio on a single system. With several radios, or when you
 want a radio over the busiest voice channels rather than in the middle, set the centers yourself;
-Find my system and the setup guide both do this for you.
+The scan and the setup guide both do this for you.
 
 ### The coverage bar
 
@@ -150,15 +157,15 @@ usually works better for trunked systems, so the default is AGC off (except on S
 
 | Kind | Gain setting | Default |
 |---|---|---|
-| RTL-SDR | **Gain, dB**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
-| rtl_tcp | as an RTL-SDR: **Gain, dB** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
-| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain, dB** (blank: automatic) | step 14, automatic |
+| RTL-SDR | **Gain**, 0 to 49.6 on most dongles, or **AGC** | 25.4 dB, AGC off |
+| rtl_tcp | as an RTL-SDR: **Gain** or **AGC** (taken by the far end), and **Bias-T** | 25.4 dB, AGC off |
+| SpyServer | **Gain step**, the server's own (R2: 0 to 21), and **Digital gain** (blank: automatic) | step 14, automatic |
 | HackRF | **LNA (IF) gain** 0 to 40 dB in steps of 8, **VGA (baseband) gain** 0 to 62 dB in steps of 2, and the **Amp** (+14 dB, overloads near strong signals) | LNA 16, VGA 20, amp off |
-| USRP | **Gain, dB** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
+| USRP | **Gain** (B200/B210: 0 to 76), or **AGC** (B200 / B210 and E3xx only) | 40 dB, AGC off |
 | Airspy | **Gain**: **Linearity** or **Sensitivity**, a step 0 to 21; or **Each stage**: **LNA** 0 to 14, **Mixer** and **VGA (IF)** 0 to 15, with **AGC** for the LNA and mixer | Linearity, step 14 |
 | HydraSDR | as an Airspy (below); an **Input** setting picks ANT, CABLE1 or CABLE2, with the Bias-T on the first | Linearity, step 14 |
-| bladeRF | **Gain, dB** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
-| SoapySDR | **Gain, dB** overall (blank leaves it as the device has it), then **Gain stages, dB** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
+| bladeRF | **Gain** overall (bladeRF 2.0: about −15 to 60), or **AGC** | 30 dB, AGC off |
+| SoapySDR | **Gain** overall (blank leaves it as the device has it), then **Gain stages** one by one (SDRplay IFGR / RFGR...), or **AGC** | AGC on |
 
 On an Airspy, **Linearity** is best near transmitters and **Sensitivity** for weak signals.
 
@@ -172,9 +179,9 @@ Anything else about a radio applies when recording starts next: Stop, then Start
 
 How to set it:
 
-- **Let the survey do it.** On an RTL-SDR, Find my system tries gains from 19.7 to 49.6 dB while
+- **Let the survey do it.** On an RTL-SDR, the scan tries gains from 19.7 to 49.6 dB while
   listening to the control channel and keeps the lowest one within 1 dB of the best signal that
-  doesn't clip. See [Find my system](find-my-system.md#gain).
+  doesn't clip. See [Scan for systems](find-my-system.md#gain).
 - **Let `trunk-pro tune` do it.** While recording, `trunk-pro tune` tries gains on the radio,
   following a plan for its kind (an Airspy along its linearity table, here or through SoapySDR,
   an RTL-SDR along its tuner's gains, a HackRF's LNA before its VGA and its amp last, another
@@ -184,8 +191,8 @@ How to set it:
 - **Watch the dashboard.** While recording, a source's line warns *Gain too high · 2.1% clipping*
   when more than 0.5 % of samples are at full scale, or *Gain too high · peaks at full scale*, and
   suggests *Gain may be low · peaks −40 dBFS* when its peaks stay a few steps tall for a minute
-  and it carried no call in the last day (only a suggestion: its light stays green, since a source
-  on rarely used voice channels can be that quiet at a working gain). Each ends with the way out:
+  and in the last day it carried no call and no control channel that decoded well (only a suggestion:
+  its light stays green, since a source on rarely used channels can be that quiet at a working gain). Each ends with the way out:
   **Tune gain** where you can run it, else *lower it in Setup* or *raise it in Setup*. The **RF**
   page has a **Tune gain** button for each source, which tries gains while recording and keeps the
   best (unlike `trunk-pro tune`, it applies the result), and shows each radio's headroom and noise
@@ -208,7 +215,7 @@ decimals.
 
 There are three ways to find the number:
 
-- **Find my system** measures it: the control channel announces its own frequency, and base
+- **Scan for systems** measures it: the control channel announces its own frequency, and base
   stations are locked to GPS, so the difference between where your radio hears it and where it
   says it is is your radio's error. **Add this system** sets it.
 - **While recording, Setup measures it.** Under the ppm field, a source card shows *Measured
@@ -250,7 +257,8 @@ from their calls instead. See [Conventional channels: frequency correction](conv
 
 When the calls heard (weighted by how many) show that a source could be set better, Setup →
 **Radios** shows a **Suggested settings** banner above the sources. Its figures say what taking the
-advice does: **Systems missed**, **Channels reached**, **Radios needed** and **Sample rate**.
+advice does: **Systems missed**, **Channels reached**, **Radios needed** and **Total sample rate** (every source's rate added up, before → after: lower
+takes less CPU and USB).
 **Apply all** takes all of it. Each card shows its own change as **Suggested**, with the center
 and sample rate, and a **Use** button, or **Suggested Remove** when the other sources reach
 everything it does. The **RF** page shows the same banner with **Review in Setup**.
@@ -328,9 +336,13 @@ of another (clones can) is greyed out as *(same serial as another)*. Their seria
 their makers, so **First available** is the way to use one of them. A HydraSDR RFOne isn't counted
 with the Airspys: an Airspy source on **First available** never opens an RFOne.
 
-Airspys, HydraSDRs and bladeRFs are picked by serial the same way. USRPs and SoapySDR devices are picked by their device
-arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); **Find** lists what's
-connected.
+Airspys, HydraSDRs, HackRFs and bladeRFs are picked by serial the same way, **First available** too: with
+several sources on it, each takes the next radio of its kind no other source names, one another program has is
+passed over, and the hint says which (*Source 2 on First available takes #2 listed*, in the list's order). A
+bladeRF named by a libbladeRF device identifier (`libusb:instance=1`) opens that. USRPs and SoapySDR devices
+are picked by their device arguments (`serial=...`, `addr=192.168.10.2`, `driver=sdrplay,serial=...`); a
+source on **First available** opens whichever its driver finds first, and the hint says it may be any of
+them. **Find** lists what's connected.
 
 `trunk-pro devices` lists the RTL-SDRs with their serials from a terminal.
 
@@ -365,7 +377,7 @@ testing, for reporting a problem, or for trying settings on the same air again a
   right; the file doesn't say.
 - **Real-time pace**: on, it plays back at the speed it was recorded; off, as fast as it decodes.
 
-A capture can't be retuned, so Find my system looks at it once, at its center frequency.
+A capture can't be retuned, so the scan looks at it once, at its center frequency.
 
 To make a capture with an RTL-SDR:
 

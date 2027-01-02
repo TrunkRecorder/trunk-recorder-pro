@@ -12,7 +12,8 @@
 
 use super::burst::{cach, Burst, SyncKind};
 use super::fec::{self, bptc196_decode_soft, embedded_lc_decode, pack, rs129_decode, Bptc};
-use crate::ambe::{decode_vcw, AmbeFrame};
+use crate::ambe::{air_bits, decode_vcw, AmbeFrame};
+use crate::trunk::frames::AirBits;
 
 /// Data types of a data burst's slot type (TS 102 361-1 §9.3.6).
 pub const DT_PI_HEADER: u8 = 0;
@@ -150,7 +151,7 @@ impl Csbk {
 pub enum SlotEvent {
     /// A voice codeword (AMBE+2), the burst's place in its superframe (0 = A … 5 = F; None:
     /// joined late) and which of the burst's three it is.
-    Voice { frame: AmbeFrame, pos: Option<u8>, k: u8 },
+    Voice { frame: AmbeFrame, air: AirBits, pos: Option<u8>, k: u8 },
     Lc { lc: Lc, from: LcFrom },
     /// A CSBK, or an MBC header's first block (the rest follow as continuations).
     Csbk { csbk: Csbk, mbc: bool },
@@ -232,7 +233,7 @@ impl SlotDecoder {
                 }
                 if self.pos.is_none() {
                     // Joining late on nothing but the EMB: the voice has to look like voice too.
-                    let frames: Vec<AmbeFrame> = (0..3).map(|k| self.frame(b, k)).collect();
+                    let frames: Vec<AmbeFrame> = (0..3).map(|k| self.frame(b, k).0).collect();
                     if frames.iter().any(|f| f.errs > 2) {
                         return;
                     }
@@ -246,15 +247,17 @@ impl SlotDecoder {
         }
     }
 
-    fn frame(&self, b: &Burst, k: usize) -> AmbeFrame {
+    fn frame(&self, b: &Burst, k: usize) -> (AmbeFrame, AirBits) {
         let (d, rel) = b.voice_frame(k);
-        decode_vcw(&d, Some(&rel))
+        let f = decode_vcw(&d, Some(&rel));
+        (f, air_bits(&d, Some(&rel), &f))
     }
 
     fn voice(&mut self, b: &Burst, out: &mut Vec<SlotEvent>) {
         for k in 0..3 {
             self.voice_frames += 1;
-            out.push(SlotEvent::Voice { frame: self.frame(b, k), pos: self.pos, k: k as u8 });
+            let (frame, air) = self.frame(b, k);
+            out.push(SlotEvent::Voice { frame, air, pos: self.pos, k: k as u8 });
         }
     }
 

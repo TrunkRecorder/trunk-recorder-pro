@@ -12,6 +12,7 @@ import { asType, ImportDialog, miles, sitesFileBundle } from "./directoryImport.
 import { lookForBundle, lookForMessage, lookForSystem } from "./lookFor.ts";
 import type { Config, FromRecorder, Source, SurveyBand, ToRecorder } from "./protocol.ts";
 import { SurveyPanel } from "./Survey.tsx";
+import { dongle, radiosMessage } from "./testRadios.ts";
 
 /** A RadioReference sites export, as it comes (a site a row, its frequencies to the row's end). */
 const CSV = [
@@ -32,7 +33,7 @@ function connected(c: Config, phase: "idle" | "running" = "idle", serials: strin
   transport.onConnection(true);
   transport.onMessage({ type: "config", config: c, version: 1 });
   transport.onMessage({ type: "hello", version: "test", platform: "test", api: 1, access: "control", surveyBands: BANDS, capabilities: ["drivers"] });
-  transport.onMessage({ type: "devices", devices: serials.map((serial, index) => ({ index, serial, product: "RTL2838UHIDIR", busy: null })) });
+  transport.onMessage(radiosMessage(serials.map((serial) => dongle(serial))));
   transport.onMessage({ type: "state", phase, error: null, ended: false, restartNeeded: false });
   if (survey) transport.onMessage(survey);
   return sent;

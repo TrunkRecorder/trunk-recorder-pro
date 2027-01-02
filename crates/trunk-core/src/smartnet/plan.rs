@@ -225,6 +225,28 @@ pub struct PlanConfig {
     pub error_hz: f64,
 }
 
+/// The fixed plans, as the config names them.
+const FIXED: [(&str, Bandplan); 4] = [
+    ("800_reband", Bandplan::B800 { rebanded: true, splinter: false }),
+    ("800_standard", Bandplan::B800 { rebanded: false, splinter: false }),
+    ("800_splinter", Bandplan::B800 { rebanded: false, splinter: true }),
+    ("900", Bandplan::B900),
+];
+
+/// The fixed plan of a site on control channels `ccs_hz`, said to be rebanded or a splinter one (as RadioReference
+/// says it of an 800 MHz site): its name. None: on another band, whose plan is its own (the survey learns it).
+pub fn fixed_plan(ccs_hz: &[f64], rebanded: bool, splinter: bool) -> Option<&'static str> {
+    let on = |lo: f64, hi: f64| ccs_hz.iter().any(|f| (lo..hi).contains(f));
+    let plan = if on(851e6, 870e6) {
+        Bandplan::B800 { rebanded, splinter: splinter && !rebanded }
+    } else if on(935e6, 941e6) {
+        Bandplan::B900
+    } else {
+        return None;
+    };
+    FIXED.into_iter().find(|(_, p)| *p == plan).map(|(name, _)| name)
+}
+
 /// Turn a fit into a plan: one of the fixed 800 / 900 plans when every
 /// channel seen lands on it (allowing a common radio error), else an OBT plan
 /// snapped to the channel raster. `cc` is the control channel's number (its
@@ -232,13 +254,7 @@ pub struct PlanConfig {
 pub fn plan_for(fit: &Fit, cc: Option<u16>, chans: &[u16]) -> PlanConfig {
     let anchor = cc.or_else(|| chans.first().copied()).unwrap_or(0);
     let heard = fit.hz(anchor);
-    let fixed: [(&'static str, Bandplan); 4] = [
-        ("800_reband", Bandplan::B800 { rebanded: true, splinter: false }),
-        ("800_standard", Bandplan::B800 { rebanded: false, splinter: false }),
-        ("800_splinter", Bandplan::B800 { rebanded: false, splinter: true }),
-        ("900", Bandplan::B900),
-    ];
-    for (name, plan) in fixed {
+    for (name, plan) in FIXED {
         let Some(f_cc) = plan.rx_hz(anchor) else { continue };
         let err = heard - f_cc as f64;
         // A radio error of up to ~25 ppm, and every channel on the same plan.
@@ -269,6 +285,16 @@ mod tests {
 
     fn wmata_hz(n: u16) -> f64 {
         489_087_500.0 + 25_000.0 * (n as f64 - 380.0)
+    }
+
+    #[test]
+    fn a_fixed_plan_by_its_band() {
+        assert_eq!([(false, false), (true, false), (false, true), (true, true)].map(|(r, s)| fixed_plan(&[855_462_500.0], r, s)), [Some("800_standard"), Some("800_reband"), Some("800_splinter"), Some("800_reband")]);
+        assert_eq!(fixed_plan(&[935_500_000.0], false, false), Some("900"));
+        assert_eq!([fixed_plan(&[460e6], true, false), fixed_plan(&[], false, false)], [None, None]);
+        for (name, plan) in FIXED {
+            assert_eq!(Bandplan::from_config(name, 0.0, 0.0, 0, 0.0), Ok(plan), "the config reads {name} as it");
+        }
     }
 
     #[test]

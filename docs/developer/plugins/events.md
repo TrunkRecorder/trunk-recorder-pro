@@ -62,12 +62,13 @@ archivers.
   "system": 0,
   "call": {
     "call_num": 412, "short_name": "county", "system_id": 1, "site": "county", "site_id": 1,
-    "sites": [{ "id": 1, "name": "county" }], "talkgroup": 101,
+    "talkgroup": 101,
     "talkgroup_tag": "Fire Dispatch", "talkgroup_description": "", "talkgroup_group": "Fire", "talkgroup_group_tag": "Fire Dispatch",
     "freq": 857587500, "start_time": 1790771550, "stop_time": 1790771554, "call_length": 4, "call_length_ms": 4180,
     "emergency": 0, "encrypted": 0, "priority": 0, "phase2_tdma": 0, "tdma_slot": 0, "audio_type": "digital",
     "freqList": [{ "freq": 857587500, "time": 1790771550, "pos": 0, "len": 4, "error_count": 0, "spike_count": 0 }],
-    "srcList": [{ "src": 1116707, "time": 1790771550, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "E14" }]
+    "srcList": [{ "src": 1116707, "time": 1790771550, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "E14" }],
+    "copies": [{ "site_id": 1, "site": "county", "source_id": 2, "fate": "only", "audio_ms": 4180, "clean_ms": 4100, "frames": 209, "bad_frames": 1, "error_count": 4, "signal": -61.5, "snr": 22.0 }]
   },
   "files": {
     "json": "/home/me/TrunkRecorderPro/county/2026/9/30/101-1790771550_857587500.json",
@@ -84,6 +85,7 @@ archivers.
 | `call` | The call's JSON file (`CallRecord`), in Trunk Recorder's format so existing tools and services understand it. Every field is in [The call JSON](../../guides/recordings.md#the-call-json). `CallRecord` names every field the recorder writes; fields it doesn't know (from another recorder's file) are in `call.extra` |
 | `files.json`, `files.wav` | Full paths. The WAV is 16-bit mono, 8 kHz. A call without an M4A always has it; with an M4A it may not have been written ([Audio](../../plugins/writing-plugins.md#audio)) |
 | `files.m4a` | There only when the plugin asked for M4A and the recorder could make it |
+| `files.frames` | A digital call's [vocoder frames](#a-calls-vocoder-frames). There only when a plugin asked for them; never on an analog call. Since SDK 0.26.0 |
 
 What the SDK adds to `CallRecord`:
 
@@ -100,18 +102,92 @@ Fields worth knowing:
   the call: every talkgroup in the patch, its own included, ascending (empty when absent). A
   patched call is usually recorded on the patch's supergroup, which is often not in the talkgroup
   list, so this is how to tell what it carried.
-- **`site`** is the site the call was kept from, and **`sites`** every site of its system it was
-  recorded on (`id` and `name`), the kept copy's first. A copy the saved one doesn't hold all of
+- **`site`** is the site the call was kept from, and **`copies`** every copy of the call
+  (`CallCopy`), the best first: one per site of its system that recorded it (a conventional call:
+  its one). Each has `site_id` and `site` (absent on a conventional call), `source_id` (the radio
+  it was recorded on, by its id, `SourceScope::id`; absent when not known), `fate` (`CopyFate`:
+  `only`; the kept copy's why, `preferred`, `mostAudio`, `fewestErrors` or `earliest`; `ownAudio`,
+  kept too for audio no kept copy had; or `duplicate`; none for a name newer than the plugin's
+  SDK), `not_saved` (kept, then not saved: `short`, say), `preferred` (its site is the one
+  preferred), `audio_ms` and `clean_ms` (copies are ranked by the clean audio), `frames`,
+  `bad_frames`, `error_count`, `signal` and `snr` (dB). A copy the saved one doesn't hold all of
   is saved too (better a duplicate than a transmission lost), and copies of one transmission share
-  **`transmission_id`**. A system with `conversationMode` off makes each transmission a call of its
-  own.
+  **`transmission_id`**; every saved copy of a call has the same `copies`. A system with
+  `conversationMode` off makes each transmission a call of its own. (`copies` since SDK 0.22.0,
+  replacing `sites`; `source_id` since SDK 0.23.0.)
 - **`end_reason`** says why it ended: `terminator` (its voice channel's, with conversations off),
   `squelch` (analog, with conversations off), `nextTransmission`, `timeout`, `tooLong`,
-  `reassigned`, `released` (the control channel said it's over: TETRA; since SDK 0.21.0) or `stopped`; absent when
-  not said (a recorder before it, or a name newer than the plugin's SDK). (Since SDK 0.16.1.)
+  `reassigned`, `moved` (the site moved it to a channel it couldn't follow; since SDK 0.23.0), `released` (the
+  control channel said it's over: TETRA; since SDK 0.21.0), `stopped` or `decoderFailed` (its decoding panicked and
+  was made afresh; since SDK 0.23.0); absent when not said (a recorder before it, or a name newer than the
+  plugin's SDK). (Since SDK 0.16.1.)
 
 Only recorded calls conclude. Calls the recorder didn't record (encrypted, no free recorder, an
 unknown talkgroup when those aren't recorded) have no files.
+
+### A call's vocoder frames
+
+With `"frames"` in its manifest's `audio_formats` (`format::FRAMES`), a plugin gets `files.frames`
+with each digital call: a file, `<path>.frames.jsonl`, of the vocoder frames the call's WAV was made
+from. For a plugin that needs the coded voice and the audio side by side (a speech dataset, say).
+Since SDK 0.26.0.
+
+It is JSON lines, one frame a line, with no header:
+
+```json
+{"pos_ms":0,"unit":1116707,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}
+{"pos_ms":20,"unit":1116707,"codec":"imbe","bits":"8421084210842108421084","e0":0,"errs":0,"erased":false,"kind":"voice"}
+```
+
+| Field | |
+|---|---|
+| `pos_ms` | Where the frame's audio starts in the WAV, ms: 0, 20, 40, … (`acelp`: 0, 30, 60, …). At the WAV's 8 kHz, sample `pos_ms * 8` |
+| `unit` | Who was talking, as the call's `srcList` places its radios in the audio; 0 when not known. A radio named late is placed where it was named, so the first frames of its transmission can carry the talker before it, or 0 |
+| `codec`, `bits`, `errs`, `e0`, `erased`, `kind`, `tone`, `lost` | As in the [`voice`](#voice) topic's frames |
+| `air` | The frame as it was received, below. Left out for `acelp`, and by recorders before 0.8.6 (SDK 0.27.0) |
+
+`air` is what error correction was given, for software that wants to do better than hard bits (a speech recognizer
+trained on the vocoder's frames, say):
+
+| Field | |
+|---|---|
+| `bits` | The bits as received, as hex, the last byte padded: the codewords one after another, deinterleaved, each its highest bit first. The vocoder's whitening is still on, and encryption if it was sent encrypted |
+| `conf` | How sure the receiver was of each bit, a hex digit a bit: `8` is the frame's mean, `0` nothing heard, `f` nearly twice the mean or more |
+| `level` | That mean, in the receiver's own units: it compares frames of one call, not of two receivers |
+| `errs` | The bit errors corrected in each coded word, in order (4: more than its code corrects). They add up to the frame's `errs` |
+
+| Voice | Bits | Codewords |
+|---|---|---|
+| P25 Phase 1 | 144 | Four of 23 (Golay), three of 15 (Hamming), 7 uncoded |
+| P25 Phase 2, DMR, NXDN | 72 | 24 and 23 (Golay), 11 and 14 uncoded |
+| ProVoice | 142 | 19, 24, 23 and 23 (Golay), 15 and 15 (Hamming), 23 uncoded |
+
+With several receivers on a channel it is of the one whose copy of the frame was used. It makes the frames file about
+three times as big.
+
+- **It matches the WAV frame for frame.** Every frame of the saved audio has a line, in order and with
+  no gaps, bad ones too. What the recorder left out of the audio (short transmissions, encrypted ones
+  it couldn't decrypt, the filler after a radio unkeys) is left out here too. So the lines times the
+  length of a frame is exactly the WAV's length. As in the WAV, the silence between transmissions isn't
+  there: `pos_ms` is a place in the audio, not a time on the air.
+- **The bits are the vocoder's, after error correction** (and decryption): 88 for IMBE, 49 for
+  AMBE+2, 137 for ACELP, the hex padded with zeros to a whole byte. They aren't the codewords sent over
+  the air; those can't be had back from them.
+- **A bad frame** is one with `erased` set, or a `kind` other than `voice` and `tone`
+  (`VoiceFrame::bad()`): the vocoder repeated the frame before it, or was silent. Its `bits` are what
+  was received, not what is heard at that place in the WAV.
+- **The WAV isn't the bits' exact decode**: its level is set after the vocoder (**Normalize**, the
+  gain), and the vocoder's own profile is a setting.
+- `files.frames` is missing on an analog call, a call with no audio, one that began before the plugin
+  was running or on for its system, and when the file couldn't be written: handle a call without it.
+- It's shared by every plugin the call goes to, so one that didn't ask can see it when another did. It
+  is deleted once they're all done with the call, whatever the user keeps (but for a failure, with
+  **Keep when a plugin fails** on): copy what you need before you report on the call. If the recorder
+  itself crashes first, the file is deleted when it next starts, so a call in a queue you saved can
+  name one that's gone.
+
+`CallFrame::from_jsonl` reads it in Rust, each line a `CallFrame`: `pos_ms`, `unit` and `frame` (the
+`VoiceFrame`). `setup.has_format(format::FRAMES)` is `false` on a recorder too old to send them.
 
 ## `call.start`, `call.update` and `call.end`
 
@@ -147,6 +223,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `system`, `system_id`, `short_name`, `site`, `site_id` | [Its system and site](#systems-and-sites-in-events) |
 | `talkgroup`, `talkgroup_tag` | The talkgroup and its alpha tag, when known |
 | `talkgroup_ota` | On a conventional P25, DMR or NXDN channel: the talkgroup the air named, when a channel row files the call under another `talkgroup` |
+| `unit_to_unit` | `true` when `talkgroup` is a radio, not a group: a private call to it, or its telephone call. Left out otherwise |
 | `freq_hz` | The voice frequency |
 | `tdma_slot` | 0 or 1 on a two-slot channel (P25 Phase 2, DMR); else `null` |
 | `analog`, `encrypted`, `emergency` | Flags |
@@ -154,7 +231,7 @@ ends; its files, if it was recorded, come later in `call.concluded`.
 | `decrypted` | Some of its voice was decrypted with the system's keys |
 | `duplex`, `packet`, `priority` | The grant's service options. Priority 1 is lowest, 4 the default, 7 highest; 0 not given |
 | `recording` | Whether it's recorded |
-| `reason` | Why not: `encrypted`, `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `noRecorder` (all in use), `noSource` (no radio covers its frequency). More may be added |
+| `reason` | Why not (`NotRecorded`): `ignored` (marked Ignore in the talkgroup file), `notPicked` (not among the talkgroups its system records), `unknownTg` (not in the talkgroup list, and unknown talkgroups aren't recorded), `encrypted`, `noRecorder` (all in use), `noSource` (no radio covers its frequency), `noDecoder` (the codec its voice needs isn't set up), `decoderFailed` (its channel's decoding panicked as it opened, or is left off after its panics; since SDK 0.23.0). More may be added: a name newer than the plugin's SDK reads as none |
 | `start_time` | Unix s |
 | `units` | Radios heard on the call so far. At `call.end`, all of them |
 | `sources` | The same radios, in order, each with its name (`tag`, as the call JSON's `srcList` will have it), when it was first heard (`time`), and what its own transmission said of itself: `emergency`, `encrypted`, `duplex`, `packet`, `priority` |
@@ -196,7 +273,7 @@ A position, which no one site tells, and the radio's alias:
 | `location` | It reported its location | the talkgroup |
 | `data_grant` | It was granted a data channel | none |
 | `answer_request` | Another radio asked to call it | the radio called |
-| `private_call` | It was granted a call to another radio, or a telephone call | the radio called |
+| `private_call` | It was granted a call to another radio, or a telephone call | the radio called (its own ID on a telephone call) |
 | `call_alert` | It was paged | the talkgroup |
 | `emergency_alarm` | It sent an emergency alarm | the talkgroup |
 | `position` | It sent its position in a call's voice or a data message (`lat`, `lon`, decimal degrees) | the call's talkgroup |
@@ -262,6 +339,17 @@ Each frame:
 | `erased` | The frame was lost; `errs` then means nothing |
 | `kind` | What the vocoder made of it: `voice`, `repeat`, `muted`, `erasure` or `tone` |
 | `tone` | AMBE+2: the tone it played, `[id, level]`: a tone frame's, or the one a damaged frame repeated. Left out otherwise |
+| `lost` | How many frames sent just before this one never arrived (a fade), so are in neither the audio nor the frames. 0: none are known to be missing. Left out: not known (recorders before 0.8.6, SDK 0.27.0; for voice other than P25, 0.8.6 too) |
+
+`lost` is worked out from when the voice before and after came: nine frames for each Phase 1 LDU missed; four or
+two for each Phase 2 burst; three for each DMR burst of the slot's; four for each NXDN or ProVoice frame; two for
+each TETRA slot's (its 18th frames carry none). What it would have been isn't known, so voice a missed burst had given up
+to signalling is counted too. It is only of gaps inside a transmission: voice missed at its start or its end isn't
+counted, nor is a gap over a second. DMR's isn't counted across a data burst (a header, a terminator, signalling), nor
+where the superframe doesn't go on from the last burst heard. A call's record adds them up as `lost_frames`; its `errorList`'s
+other counts and `clean_voice_pct` are of the frames that came.
+
+What was received of each frame (`air`) is only in a call's [frames file](#a-calls-vocoder-frames).
 
 Voice goes where live audio goes: not to a plugin delayed for the call, decrypted only to plugins
 allowed decrypted calls, and encrypted voice the recorder can't decrypt not at all. This topic is as
@@ -345,8 +433,8 @@ place in the stream.
 
 NXDN full-rate voice (EFR) is another codeword and isn't tapped.
 
-`FrameErrors` (`voice.frames`, `voice.errors`): `codec`, `errs`, `e0`, `erased`, `kind` and
-`tone`, as a `voice` frame's. With its frame's bits it is that frame: `chunk.voice_frames()` gives
+`FrameErrors` (`voice.frames`, `voice.errors`): `codec`, `errs`, `e0`, `erased`, `kind`, `tone`
+and `lost`, as a `voice` frame's. With its frame's bits it is that frame: `chunk.voice_frames()` gives
 a `voice.frames` chunk's as `VoiceFrame`s, each with its place in the stream.
 
 `voice.frames` carries what the [`voice`](#voice) topic does, from the channel instead of the
@@ -430,10 +518,10 @@ And what's wrong now (`problems`), as the recorder judges it.
 | `protocol` | Its system's `kind`: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs`, `ltr` or `tetra` |
 | `control_channel_hz` | The control channel being decoded; `null` while it searches |
 | `source` | The radio it's heard on (`SourceScope::index`) |
-| `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; each call's `copies[].source`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
+| `voice_sources` | The radios its calls' copies have been recorded on since recording started (`SourceScope::index`; a saved call's `copies[].source_id` names the radio by its `id`): a site whose voice channels are beyond its control channel's radio is heard on these too. Left out until its first recorded call ends |
 | `symbol_rate` | The control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`) |
-| `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site` |
-| `decode_rate` | Control channel messages decoded per second. A healthy P25 control channel gives about 40 |
+| `identity` | What the site's control channel says it is, each field once it has: P25 `nac`, `wacn`, `sysId`, `rfss`, `site`; SmartNet `sysId` and `site` (when OBT sends it); DMR `colorCode`, Tier III also `network` and `site`; NXDN `ran`, Type-C also `sysId` and `site`; TETRA `mcc`, `network` (its MNC), `colorCode` and `site` (its location area) |
+| `decode_rate` | Control channel messages decoded a second it was on the air, as the recorder last judged it (over 10 s or more, once it was on the air 5 s of them, so a quiet Capacity Plus or LTR site isn't read as decoding nothing; 0 until judged, and 0 again once the site's radio has sent nothing for 10 s: unplugged or hung, its control channel is lost). The same figure as the dashboard's and the log's. A healthy P25 control channel gives about 40 |
 | `active_calls`, `recording` | Calls going on, and those being recorded |
 
 `problems` is the list the dashboard shows and `GET /api/v1/problems` answers
@@ -442,7 +530,7 @@ recording's sources, sites and systems while it records, then the computer's, it
 and clock's, the call store's and the plugins'. Each is `about` something by its id (a source's,
 site's or system's config `id`, as `hello` and `systems[]` have them), at a `level` (`info`, a
 suggestion; `warning`; `error`), with its `what` (`kind` and figures) and `since` (Unix s). Those of
-a system or a site the plugin is off for are left out; empty or missing, nothing is wrong. A plugin
+a system or a site the plugin is off for, or that the run doesn't have, are left out; empty or missing, nothing is wrong. A plugin
 that tells of the recorder's health keeps the last list and compares: a problem is the same one
 while its `about` and `kind` are (`Problem::same`). A kind or a thing a newer recorder adds reads as
 `What::Other` or `About::Other`.
@@ -495,7 +583,7 @@ its sites' and channels'.
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
 | `<site>/cc/onAirMs` | Milliseconds the control channel was on the air: all of them for one that always sends; for a Capacity Plus or XPT rest channel or an LTR repeater, those it sent blocks in (and a second after). `good` over it is the rate a second on the air |
 | `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0; a Capacity Plus, XPT or LTR site that has decoded is 1 while it's quiet), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `notPicked`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder`, `decoderFailed` |
 | `<site>/notSaved`, `<site>/notSaved/why/<why>` | Calls recorded there and not kept, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`, `noise`. Counted once, where the call was heard: a system's is their sum |
 | `<site>/voice/<imbe\|ambe\|acelp>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |
@@ -514,8 +602,8 @@ series appears once it has counted something.
 
 A call's in-band tones made a pattern, as the call JSON's `tone_patterns` will list it, sent as
 soon as it's over (a second after its last tone), whether or not it's one of the system's
-[signals](../../configuration/systems.md#signals). The pattern's fields are in the event itself,
-beside the call's.
+[signals](../../configuration/systems.md#signals); a lone `beep` only when it is one. The pattern's
+fields are in the event itself, beside the call's.
 
 ```json
 {
@@ -544,7 +632,8 @@ beside the call's.
 | `text` | The pattern for a person |
 | `signals` | The ids of the system's signals it is |
 
-The SDK has the pattern's fields in `TonePatternEvent::pattern`.
+The SDK has the pattern's fields in `TonePatternEvent::pattern`; its kind is `PatternKind` (since SDK 0.23.0), and
+one a newer recorder has reads as `PatternKind::Other`.
 
 ## `log`
 

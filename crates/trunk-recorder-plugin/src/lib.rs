@@ -7,7 +7,7 @@
 //! can be written in anything; this crate is the Rust side of it.
 //!
 //! ```no_run
-//! use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Setup, Topic};
+//! use trunk_recorder_plugin::{ConcludedCall, Host, Manifest, NoConfig, Plugin, Report, Setup, Topic};
 //!
 //! struct Hello { host: Host }
 //!
@@ -20,8 +20,9 @@
 //!     fn start(host: Host, _: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
 //!         Ok(Hello { host })
 //!     }
-//!     fn call_concluded(&mut self, call: ConcludedCall) {
+//!     fn call_concluded(&mut self, call: ConcludedCall) -> Report {
 //!         self.host.info(format!("TG {} for {} ms", call.call.talkgroup, call.call.audio_ms()));
+//!         Report::ok()
 //!     }
 //! }
 //!
@@ -50,13 +51,13 @@ pub mod schema;
 mod sdk;
 #[cfg(feature = "sdk")]
 pub mod testing;
-pub use fate::{fates, CallEnd, CallLoss, CopyFate, FateInfo, Fates, NotRecorded, NotSaved};
+pub use fate::{fates, CallEnd, CallLoss, CopyFate, CopyFateInfo, FateInfo, Fates, NotRecorded, NotSaved};
 pub use filter::{TalkgroupFilter, Talkgroups};
 #[cfg(feature = "sdk")]
 pub use queue::{Attempt, CallQueue, QueueOptions};
 
 pub use multipart::Multipart;
-pub use problem::{About, Problem, What};
+pub use problem::{About, Problem, Service, What};
 pub use product::{AcarsMessage, Page, PageFormat, Product, ProductCall, ProductData, Segment, Transcript, PRODUCT_KINDS, PRODUCT_TOPIC};
 pub use protocol::*;
 pub use topic::Topic;

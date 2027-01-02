@@ -4,15 +4,16 @@
 
 import { formatMhz } from "../config.ts";
 import { can, mayEdit, pluginOn, radioQuery, setSystemEnabled, statsSince, setView, start, usePolled, useApp, web, type AppState } from "../controller.ts";
-import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend } from "../charts.tsx";
+import { Card, Fig, Figs, HeatStrip, LiveSpark, Light, Meter, Sparkline, Stat, SystemTag, Trend, levelOf } from "../charts.tsx";
 import { bytes, compact, hmm, num, pct } from "../fmt.ts";
 import type { FreqRow, RadioSummary } from "../protocol.ts";
-import { change, connections, connectionsSummary, goTo, highest, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, type DashSystem, type Usual } from "./data.ts";
+import { change, connections, connectionsSummary, goTo, highest, rateOver, dashSystems, K, KIND_LABEL, METER_ZONES, pluginHealth, platformHealth, scoped, recentAvg, running, systemOverallHealth, total, useHistory, usualOf, useUsual, val, ZONES, type DashSystem, type Usual } from "./data.ts";
 import { SourceCard } from "./Rf.tsx";
 import { EventFeed } from "./Events.tsx";
 import { SiteRows } from "./Systems.tsx";
-import { BAD_MAX, badLevel, voiceBadPct } from "./Decode.tsx";
+import { BAD_MAX, voiceBadPct } from "./Decode.tsx";
 import { callsCounted, pluginCounted, sinceLabel } from "./counts.ts";
+import { OnAirChips } from "./Calls.tsx";
 
 // ── today ────────────────────────────────────────────────────────────────────
 
@@ -107,7 +108,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const h = systemOverallHealth(s, x);
   // Its (first) site's control channel; with several, each in a row of its own too.
   const site = x.sites[0];
-  const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x.name, `cc/${k}`));
+  const cc = (k: string) => (site ? K.cc(site, k) : K.sys(x, `cc/${k}`));
   const st = site?.status;
   const usual = usuals[cc("good")] ?? null;
   const several = x.sites.length > 1;
@@ -115,16 +116,16 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
   const good = recentAvg(cc("good"), 60) ?? 0;
   const bad = recentAvg(cc("bad"), 60) ?? 0;
   const decoded = good + bad > 0 ? (100 * good) / (good + bad) : null;
-  const callsMin = (recentAvg(K.sys(x.name, "calls"), 600) ?? 0) * 60;
+  const callsMin = (recentAvg(K.sys(x, "calls"), 600) ?? 0) * 60;
   const onAir = s.calls.filter((c) => c.systemName === x.name);
-  const tgs = [...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 4);
   const lost = voiceBadPct(x.scopes);
+  const lostLevel = levelOf(lost, ZONES.voiceLost);
   const snr = val(s, cc("snr"));
   // Not recording: the last day from the history instead.
-  const day = useHistory([cc("good"), K.sys(x.name, "calls")], "24h", 48);
+  const day = useHistory([cc("good"), K.sys(x, "calls")], "24h", 48);
   const live = running(s);
   const dayRate = usualOf(day?.[cc("good")]);
-  const dayCalls = total(day?.[K.sys(x.name, "calls")]);
+  const dayCalls = total(day?.[K.sys(x, "calls")]);
   // A conventional system: its calls this run, and its channels (open: a signal on them now).
   const channels = x.kind === "conventional" ? (s.config?.conventional.find((v) => v.shortName === x.name)?.channels.filter((ch) => ch.enabled).length ?? 0) : 0;
   return (
@@ -141,10 +142,10 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
         <>
           <span className="badge-kind">{st?.modulation ? `${KIND_LABEL[x.kind]} · ${st.modulation}` : KIND_LABEL[x.kind]}</span>
           {/* (The desktop recorder takes the switch at once; the browser build at the next Start.) */}
-          {live && mayEdit() && !web && (
+          {live && mayEdit() && !web && x.id !== undefined && (
             <button
               className="btn ghost small"
-              onClick={() => setSystemEnabled(x.name, !x.enabled)}
+              onClick={() => setSystemEnabled(x.id!, !x.enabled)}
               title={x.enabled ? "Stop recording this system alone: the others record on (its radios stay open; Release one on the RF page to free it)" : "Record this system again"}
             >
               {x.enabled ? "Stop" : "Start"}
@@ -182,9 +183,9 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
               <Figs
                 inline
                 items={[
-                  { k: "Decoded", v: decoded === null ? "…" : num(decoded, 0), u: decoded === null ? undefined : "%", level: decoded === null ? undefined : decoded < 70 ? "bad" : decoded < 90 ? "warn" : undefined },
+                  { k: "Decoded", v: decoded === null ? "…" : num(decoded, 0), u: decoded === null ? undefined : "%", level: levelOf(decoded, ZONES.decoded) },
                   st?.controlChannelHz ? { k: "CC", v: formatMhz(st.controlChannelHz), u: "MHz", title: "Control channel" } : { k: "CC", v: "hunting", level: "warn" },
-                  snr !== null && { k: "SNR", v: num(snr, 0), u: "dB", level: snr < 8 ? "bad" : snr < 15 ? "warn" : undefined },
+                  snr !== null && { k: "SNR", v: num(snr, 0), u: "dB", level: levelOf(snr, ZONES.snr) },
                 ]}
               />
             }
@@ -195,7 +196,7 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <Stat
             label={`Calls ${sinceLabel(s).toLowerCase()}`}
             value={x.status ? compact(callsCounted(s, x.status)) : "—"}
-            spark={<LiveSpark k={K.sys(x.name, "calls")} mul={60} lo={0} title="Calls a minute, 10 min" />}
+            spark={<LiveSpark k={K.sys(x, "calls")} mul={60} lo={0} title="Calls a minute, 10 min" />}
             sub={<Figs inline items={[{ k: "24 h", v: dayCalls === null ? "—" : compact(dayCalls) }, { k: "Channels", v: channels }, !!x.status?.conventionalOpen && { k: "Open", v: x.status.conventionalOpen, title: "A signal on them now" }]} />}
           />
         </div>
@@ -209,8 +210,8 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <b>{onAir.length}</b>
           <span>on the air</span>
         </div>
-        <div title="Unusable voice frames, 10 min (under 2% is clean)">
-          <b className={badLevel(lost) === "ok" ? "" : badLevel(lost)}>{lost === null ? "—" : `${num(lost, 1)}%`}</b>
+        <div title={`Unusable voice frames, 10 min (under ${ZONES.voiceLost[0]}% is clean)`}>
+          <b className={lostLevel === "ok" ? "" : lostLevel}>{lost === null ? "—" : `${num(lost, 1)}%`}</b>
           <span>voice lost</span>
         </div>
         <div title="First heard in the last 24 h">
@@ -218,23 +219,14 @@ function SystemCard({ s, x, usuals, summary, freqs }: { s: AppState; x: DashSyst
           <span>new TGs</span>
         </div>
       </div>}
-      {tgs.length > 0 && (
-        <div className="row tg-chips">
-          {tgs.map((c) => (
-            <button key={c.talkgroup} className="chip" onClick={() => setView("radio", x.name, "tg", c.talkgroup)} title={`TG ${c.talkgroup}`}>
-              <span className={`dot dot-${c.state}`} />
-              {c.alphaTag || c.talkgroup}
-            </button>
-          ))}
-        </div>
-      )}
+      {live && <OnAirChips s={s} system={x.name} />}
       {freqs && freqs.length > 0 && (
         <div className="freq-strip">
           <HeatStrip
             v={freqs.map((f) => f.badPct)}
             ramp="hot"
             max={BAD_MAX}
-            titles={freqs.map((f) => `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`)}
+            title={(i) => { const f = freqs[i]; return `${formatMhz(f.freqHz)} MHz · ${f.calls} calls · ${f.badPct ?? "—"}% voice lost${f.snr !== null ? ` · SNR ${num(f.snr)} dB` : ""}`; }}
             onCell={() => setView("decode", x.name)}
             label="voice lost per frequency"
           />

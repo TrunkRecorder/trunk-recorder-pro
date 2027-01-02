@@ -33,6 +33,13 @@ pub struct Osw {
     pub cmd: u16,
 }
 
+impl Osw {
+    /// The channel a "this control channel" broadcast names; the OSW before it is its System ID.
+    pub fn this_channel(&self) -> Option<u16> {
+        (self.cmd == 0x30b && self.grp && self.addr & 0xfc00 == 0x2800).then_some(self.addr & 0x3ff)
+    }
+}
+
 /// What the framer puts out for each OSW it finds or expected.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Word {

@@ -4,6 +4,7 @@
 // Longer spans come from the recorder's history (statsQuery).
 
 import { useSyncExternalStore } from "react";
+import { nextFrame } from "./frame.ts";
 
 /** Points kept per series: ten minutes of seconds. */
 const CAP = 600;
@@ -18,19 +19,14 @@ interface Ring {
 const rings = new Map<string, Ring>();
 let version = 0;
 const listeners = new Set<() => void>();
-let scheduled = false;
 
-function notify(): void {
-  if (scheduled) return;
-  scheduled = true;
-  const run = () => {
-    scheduled = false;
-    version++;
-    for (const l of listeners) l();
-  };
-  if (typeof requestAnimationFrame === "function" && document.visibilityState === "visible") requestAnimationFrame(run);
-  else setTimeout(run, 0);
+function told(): void {
+  version++;
+  for (const l of listeners) l();
 }
+
+/** (At most once a frame: frame.ts.) */
+const notify = () => nextFrame(told);
 
 /** Forget every series (a test starting from nothing). */
 export function clearSeries(): void {

@@ -18,7 +18,7 @@ opens `http://localhost:8080` in your browser, and you set everything up from th
 | You have | Use | Page |
 |---|---|---|
 | A Mac (macOS 11 or newer, Apple silicon or Intel) | The app in a DMG | [macOS](macos.md) |
-| A Windows 10/11 PC (64-bit, x86-64) | A zip with `trunk-pro.exe` | [Windows](windows.md) |
+| A Windows 10/11 PC (64-bit, x86-64) | A zip with `trunk-pro-launcher.exe` and `trunk-pro.exe` | [Windows](windows.md) |
 | A Linux PC or server (x86-64 or ARM64) | A tarball with an installer | [Linux](linux.md) |
 | A Raspberry Pi | The Linux ARM64 tarball | [Raspberry Pi](raspberry-pi.md) |
 | A Linux machine that runs everything in Docker | The Docker image | [Docker](docker.md) |
@@ -97,7 +97,7 @@ dongles into ports or a powered hub that can carry them, and use good cables.
 ## After installing
 
 Go to [Getting started](../getting-started.md): it walks through finding your system's
-frequencies, adding the system (or letting **Find my system** find it), setting gain and
+frequencies, adding the system (or letting **Scan for systems** find it), setting gain and
 frequency correction, and pressing **Start**.
 
 ## Building from source

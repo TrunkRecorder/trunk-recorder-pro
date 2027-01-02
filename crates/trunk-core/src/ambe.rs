@@ -3,6 +3,7 @@
 //! whitened by a PN sequence seeded from c0's data, c2 and c3 uncoded. After
 //! op25 p25p2_vf.cc; the vocoder itself is [`crate::mbe`].
 
+use crate::trunk::frames::AirBits;
 use crate::p25::fec::{golay23_decode, golay23_decode_soft, golay23_encode, golay24_decode, golay24_encode};
 
 /// extract_vcw: vf bit k ← (which of c0..c3, bit index).
@@ -50,6 +51,8 @@ pub struct AmbeFrame {
     pub bits: [u8; 49],
     /// Bits corrected in c0 + c1 (uncorrectable c0 counts 4).
     pub errs: u32,
+    /// Those in c0, and in c1.
+    pub word_errs: [u8; 2],
 }
 
 /// op25 process_vcw: FEC-decode one 36-dibit voice codeword. With `rel`
@@ -70,7 +73,24 @@ pub fn decode_vcw(d: &[u8], rel: Option<&[f32]>) -> AmbeFrame {
             p += 1;
         }
     }
-    AmbeFrame { bits, errs: (if r0.errs < 0 { 4 } else { r0.errs as u32 }) + r1.errs.max(0) as u32 }
+    let word_errs = [if r0.errs < 0 { 4 } else { r0.errs as u8 }, r1.errs.max(0) as u8];
+    AmbeFrame { bits, errs: word_errs.iter().map(|&e| e as u32).sum(), word_errs }
+}
+
+/// A codeword as it was received (what [`decode_vcw`] was given, and made `f` of): c0 to c3 in turn.
+pub fn air_bits(d: &[u8], rel: Option<&[f32]>, f: &AmbeFrame) -> AirBits {
+    /// Where each word starts, and its bits.
+    const WORDS: [(usize, usize); 4] = [(0, 24), (24, 23), (47, 11), (58, 14)];
+    let (mut bits, mut r) = (vec![0u8; 72], [0f32; 72]);
+    for (k, &(w, i)) in VCW_MAP.iter().enumerate() {
+        let (at, n) = WORDS[w as usize];
+        let to = at + n - 1 - i as usize;
+        bits[to] = d[k >> 1] >> (1 - (k & 1)) & 1;
+        if let Some(rel) = rel {
+            r[to] = rel[k];
+        }
+    }
+    AirBits::new(bits, if rel.is_some() { &r } else { &[] }, f.word_errs.to_vec())
 }
 
 /// 49 AMBE bits → the 36 dibits of a 72-bit codeword (the inverse of
@@ -89,6 +109,26 @@ pub fn encode_vcw(u: &[u8; 49]) -> [u8; 36] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The received bits, word by word: a clean codeword's are its words, and an error is where it was.
+    #[test]
+    fn air_bits_are_the_words_in_turn() {
+        let u: [u8; 49] = std::array::from_fn(|i| (i * 7 % 5 < 2) as u8);
+        let word = |a: usize, n: usize| u[a..a + n].iter().fold(0u32, |v, &b| v << 1 | b as u32);
+        let sent = [(golay24_encode(word(0, 12)), 24), (golay23_encode(word(12, 12)) ^ ambe_pn23(word(0, 12)), 23), (word(24, 11), 11), (word(35, 14), 14)];
+        let want: Vec<u8> = sent.iter().flat_map(|&(v, n)| (0..n).rev().map(move |b| (v >> b & 1) as u8)).collect();
+        let mut d = encode_vcw(&u);
+        assert_eq!(air_bits(&d, None, &decode_vcw(&d, None)).bits, want);
+        // Bit k = 2 is c1's bit 10, whose place is 24 + 12: wrong, and doubted.
+        d[1] ^= 2;
+        let mut rel = [1f32; 72];
+        rel[2] = 0.1;
+        let f = decode_vcw(&d, Some(&rel));
+        let a = air_bits(&d, Some(&rel), &f);
+        assert_eq!((f.bits, f.errs, a.errs.clone()), (u, 1, vec![0, 1]));
+        assert_eq!((0..72).filter(|&i| a.bits[i] != want[i]).collect::<Vec<_>>(), [36]);
+        assert_eq!((0..72).filter(|&i| a.conf[i] < 8).collect::<Vec<_>>(), [36]);
+    }
 
     #[test]
     fn pn_first_bit() {

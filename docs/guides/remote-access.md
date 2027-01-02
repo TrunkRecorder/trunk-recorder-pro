@@ -34,7 +34,9 @@ Tailscale Serve, Funnel and Cloudflare Tunnel reach the recorder on localhost, s
 Tailscale and cloudflared are asked once a minute; a cloudflared started with `--metrics`
 elsewhere isn't found. In Docker the container's own addresses aren't listed: other devices
 use the Docker host's address, at the port it publishes, and the recorder must listen on every
-address inside the container for that to reach it.
+address inside the container for that to reach it. On a computer that runs containers or virtual
+machines, their networks' addresses (Docker's `docker0` and `br-…` bridges and `veth`s, libvirt's,
+VirtualBox's, LXD's, Podman's) aren't listed either: only that computer reaches them.
 
 Then browse to `http://<that machine's address>:8080`. The other interfaces are reachable the
 same way, each at its own port (`:8081`, …), which the firewall must let through too. For a
@@ -92,7 +94,7 @@ can't drive the recorder behind your back:
   names **Reachable at** lists. Reached by another name in a public domain (`radio.example.com`)? Put
   it in `server.hostname`.
 
-To allow a page, add its origin to **Pages served elsewhere** on the Interfaces page
+To allow a page, add its origin to **Pages served elsewhere** in Setup > Interfaces
 (`server.allowedOrigins`), one per line, as the browser sends it
 (`http://192.168.1.50:3000`). `null` allows pages opened from a file, and `*` allows any page:
 only on a private network. Programs that aren't browsers (scripts, `curl`) aren't affected by any
@@ -371,6 +373,17 @@ proxy that serves HTTPS), the recorder stays on plain HTTP and the proxy serves 
 
 In Docker, mount the certificate's folder into the container: see
 [Docker](../install/docker.md#https).
+
+## Listening over a cellular link
+
+Live audio is 8 kHz PCM unless the page asks for Opus: 128 kbit/s for each call you hear, about 1 MB a
+minute. A page that does (the built-in interface's **Listen**, and an interface made with
+[client.js](../api/README.md#opus-to-save-bandwidth), ask by themselves) gets about a tenth of that, from a recorder that has the `audioOpus` capability, and
+no more than the talkgroups it listens to. Opus needs a secure page, which is what
+this section's HTTPS is for: a browser keeps its decoder (WebCodecs) to `https:` and `localhost`, so a
+page opened over plain HTTP from another device is sent PCM, as it is by a recorder or a browser without
+Opus. There's nothing to turn on, and nothing to lose by it: the recorder encodes only while someone asks
+for Opus, and a call it can't encode is sent as PCM.
 
 ## Behind a proxy that signs people in
 

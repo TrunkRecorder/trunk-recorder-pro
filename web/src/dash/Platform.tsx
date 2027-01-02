@@ -6,11 +6,11 @@
 // tell is listed, greyed, with why.
 
 import { useState } from "react";
-import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData } from "../protocol.ts";
-import { mayEdit, updateConfig, useApp, useTopic, type StatsRange } from "../controller.ts";
-import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, type Level } from "../charts.tsx";
-import { ago, bytes, clockAt, dur, ms, num, pct } from "../fmt.ts";
-import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges } from "./data.ts";
+import type { ClockInfo, FolderRow, MonitorSettings, PlatformInfo, SeriesData, StatsRange } from "../protocol.ts";
+import { mayEdit, updateConfig, useApp, useTopic } from "../controller.ts";
+import { Card, Choice, Fig, Figs, HeatStrip, Info, LiveSpark, Meter, Ribbon, Stat, TimeSeries, levelOf, type Level } from "../charts.tsx";
+import { ago, bytes, clockAt, dateAt, dur, ms, num, pct } from "../fmt.ts";
+import { FOLDER_LABEL, METER_ZONES, PROBLEM_LIGHT, connections, connectionsSummary, folderWhy, platformHealth, problemsOf, total, useHistory, useRanges, ZONES } from "./data.ts";
 import { Field, NumberInput, TextArea, TextInput, Toggle } from "../inputs.tsx";
 import { Switch } from "../SetupLayout.tsx";
 import { StorageView } from "./Storage.tsx";
@@ -156,7 +156,7 @@ export function PlatformPage() {
           />
           {p.perCore && (
             <div className="cores">
-              <HeatStrip v={p.perCore} max={100} titles={p.perCore.map((c, i) => `core ${i}: ${c}%`)} h={16} label="each core" />
+              <HeatStrip v={p.perCore} max={100} title={(i) => `core ${i}: ${p.perCore?.[i]}%`} h={16} label="each core" />
               <span className="muted small">each core now</span>
             </div>
           )}
@@ -212,7 +212,7 @@ export function PlatformPage() {
                         { k: "Size", v: bytes(d.totalBytes) },
                         !spool && !!d.mount && { k: "Mount", v: d.mount },
                         spool && { k: "Kind", v: d.kind === "RAM disk" ? "RAM disk" : d.kind === "tmpfs" ? "/dev/shm" : d.kind === "service" ? "service folder" : "your folder" },
-                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: days < 7 ? "warn" : undefined, title: "At last week's average, before M4A or clean-up" },
+                        days !== null && { k: "Room for", v: days > 365 ? "1 y+" : dur(days * 86400), level: levelOf(days, ZONES.diskDays), title: "At last week's average, before M4A or clean-up" },
                         days !== null && { k: "Per day", v: bytes(audioPerDay) },
                         spool && !!d.overflowed && { k: "Overflowed", v: num(d.overflowed, 0), u: d.overflowed === 1 ? "call" : "calls", level: "warn", title: "Calls that didn't fit and went to disk" },
                         spool && !!d.removed && { k: "Deleted", v: num(d.removed, 0), u: d.removed === 1 ? "time" : "times", level: "warn", title: "Deleted while running" },
@@ -243,7 +243,7 @@ export function PlatformPage() {
           <p className="empty" title="monitor.networkChecks">Checks off: no hosts, no time server</p>
         ) : upCells.length > 0 ? (
           <>
-            <Ribbon cells={upCells} titles={(up?.v ?? []).map((x, i) => `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round((x ?? 0) * 100)}% of checks answered`}`)} h={18} label="the hosts checked, answering" />
+            <Ribbon cells={upCells} title={(i) => { const x = up?.v[i] ?? null; return `${clockAt(up!.t0 + i * up!.stepS)}: ${x === null ? "no data" : x >= 1 ? "up" : `${Math.round(x * 100)}% of checks answered`}`; }} h={18} label="the hosts checked, answering" />
             <Figs inline items={[{ k: "Stretches with failures", v: downSteps, level: downSteps ? "warn" : undefined }]} />
           </>
         ) : (
@@ -295,31 +295,43 @@ export function PlatformPage() {
         {s.config?.monitor && mayEdit() && <NetworkSettings m={s.config.monitor} />}
       </Card>
       <ClockCard c={p.clock} offsets={hist?.["clock/offsetMs"] ?? null} osMissing={missing("clockSynced")} checksOff={!checks} />
-      <Card title="This computer">
-        <div className="kv">
-          <span>
-            <b>{p.os}</b> · {p.arch}
-          </span>
-          {p.host && <span>{p.host}</span>}
-          <span>{p.cores} cores</span>
-          <span>up {dur(p.uptimeS)}</span>
-          {p.container && (
-            <span className="badge-kind">
-              in {p.container}
-              {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+      {/* (Side by side, stacked when the window is narrow.) */}
+      <div className={s.startedAt !== null ? "columns" : undefined}>
+        <Card title="This computer">
+          <div className="kv">
+            <span>
+              <b>{p.os}</b> · {p.arch}
             </span>
+            {p.host && <span>{p.host}</span>}
+            <span>{p.cores} cores</span>
+            <span>up {dur(p.uptimeS)}</span>
+            {p.container && (
+              <span className="badge-kind">
+                in {p.container}
+                {p.cpuLimitCores ? ` · ${num(p.cpuLimitCores, 1)} CPU limit` : ""}
+              </span>
+            )}
+          </div>
+          {p.unavailable.length > 0 && (
+            <ul className="unavailable small">
+              {p.unavailable.map((u) => (
+                <li key={u.field}>
+                  <b>{u.field}</b>: {u.why}
+                </li>
+              ))}
+            </ul>
           )}
-        </div>
-        {p.unavailable.length > 0 && (
-          <ul className="unavailable small">
-            {p.unavailable.map((u) => (
-              <li key={u.field}>
-                <b>{u.field}</b>: {u.why}
-              </li>
-            ))}
-          </ul>
+        </Card>
+        {s.startedAt !== null && (
+          <Card title="This recorder">
+            <div className="kv">
+              {s.config?.server.name?.trim() && <b>{s.config.server.name.trim()}</b>}
+              <span>Started {dateAt(s.startedAt)}</span>
+              <span>up {dur(h.t - s.startedAt)}</span>
+            </div>
+          </Card>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

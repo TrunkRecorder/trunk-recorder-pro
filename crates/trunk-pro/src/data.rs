@@ -234,8 +234,9 @@ pub fn summary(ctx: &Ctx, id: u64) -> ToClient {
 
 /// `deleteData`: `kinds` of system `system`'s data (none: every system's),
 /// from what the recorder holds (first, so none of it is saved again), then
-/// the store, then the live list and what the interfaces were told. A system gone from the config that has all of its data
-/// deleted is forgotten by the store too.
+/// the store, then the live list and what the interfaces were told. A system
+/// gone from the config with nothing left is forgotten by the store too
+/// ([`crate::db::Db::delete`]), whichever kinds went.
 pub fn delete(ctx: &Ctx, id: u64, kinds: &[DataKind], system: Option<u32>) -> ToClient {
     let answer = |deleted: DataCounts, error: Option<String>| ToClient::DataDeleted { id, deleted, error };
     if ctx.db.is_disabled() {
@@ -272,14 +273,18 @@ pub fn delete(ctx: &Ctx, id: u64, kinds: &[DataKind], system: Option<u32>) -> To
         n.heard_talkgroups += tgs as i64;
     }
     if has(DataKind::DashboardHistory) {
-        let patterns = match &name {
-            Some(s) => vec![system_key(s), format!("{}/*", system_key(s))],
-            None => vec!["*".to_string()],
+        // (Kept by name: a removed system named as another has none of its own.)
+        let ids: Vec<i64> = config.iter().map(|(i, _)| *i).collect();
+        let patterns = match (&name, system_id) {
+            (Some(s), Some(sid)) if crate::db::store::history_owner(&names, &ids, s) == Some(sid) => vec![system_key(s), format!("{}/*", system_key(s))],
+            (Some(_), _) => Vec::new(),
+            (None, _) => vec!["*".to_string()],
         };
-        ctx.series.lock().unwrap().forget(&patterns);
+        if !patterns.is_empty() {
+            ctx.series.lock().unwrap().forget(&patterns);
+        }
     }
-    let forget = system_id.is_some() && !in_config && DataKind::ALL.iter().all(|k| has(*k));
-    let stored = ctx.db.delete(kinds, system_id, forget, crate::clock::unix_ms() as i64);
+    let stored = ctx.db.delete(kinds, system_id, crate::clock::unix_ms() as i64);
     // (People make talkgroups and radio names, the recording never: told to the recording and the interfaces once the store's are gone.)
     let held: Vec<SystemId> = ctx.names.lock().unwrap().keys().copied().filter(|k| mine(*k)).collect();
     for s in held {
@@ -311,9 +316,15 @@ pub fn delete(ctx: &Ctx, id: u64, kinds: &[DataKind], system: Option<u32>) -> To
     }
 }
 
-/// `compactData`: the store given back the space deleted rows left.
+/// `compactData`: the systems gone from the config with nothing left
+/// forgotten, then the store given back the space deleted rows left.
 pub fn compact(ctx: &Ctx, id: u64) -> ToClient {
     let t = std::time::Instant::now();
+    match ctx.db.forget_removed() {
+        Ok(gone) if !gone.is_empty() => log::info!("Call store: forgot {} removed system(s) with nothing kept", gone.len()),
+        Ok(_) => {}
+        Err(e) => log::warn!("Call store: forgetting removed systems: {e}"),
+    }
     match ctx.db.compact() {
         Ok((before_bytes, after_bytes)) => {
             log::info!("Call store: compacted from {} to {} MB in {:.1} s", before_bytes / 1_000_000, after_bytes / 1_000_000, t.elapsed().as_secs_f64());

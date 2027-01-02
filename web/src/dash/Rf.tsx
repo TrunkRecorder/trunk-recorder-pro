@@ -5,22 +5,21 @@
 // time.
 
 import { useState } from "react";
-import { autoTuneOn, formatGain, formatMhz, placeText, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
-import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState, type StatsRange } from "../controller.ts";
-import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, type Line } from "../charts.tsx";
+import { autoTuneOn, formatGain, formatMhz, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
+import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState } from "../controller.ts";
+import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, levelOf, type Line } from "../charts.tsx";
 import { compact, dur, num, signed } from "../fmt.ts";
-import type { ChannelSnapshot, GainSetting, Source, SourceStatus } from "../protocol.ts";
+import type { ChannelSnapshot, GainSetting, Source, SourceStatus, StatsRange } from "../protocol.ts";
 import { lossKinds } from "../rules.ts";
 import { Waterfall, type CcMark } from "../Waterfall.tsx";
-import { AdviceNote, useSourceAdvice } from "../sourceAdvice.tsx";
+import { AdviceNote, useHeard, useSourceAdvice } from "../sourceAdvice.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { deliveredRate, gainOff, K, onRadio, openedSerial, recentAvg, running, runningSites, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val } from "./data.ts";
+import { deliveredRate, gainOff, K, onRadio, openedSerial, PROBLEM_LIGHT, problemsOf, recentAvg, running, runningSites, siteTitle, sourceHealth, sourceHover, sourceName, UNUSED_SOURCE_WHY, useHistory, useRanges, val, ZONES } from "./data.ts";
 import { adjacentCcMarks, ccMarks } from "./Systems.tsx";
 import { systemChoices } from "./Calls.tsx";
-import { channelWhat, quality } from "./Decode.tsx";
+import { ChannelTable } from "./Channels.tsx";
 import { IqCaptureCard } from "./IqCapture.tsx";
 import { sinceLabel, sourceCounts } from "./counts.ts";
-import { TableWrap } from "../scrollRow.tsx";
 
 /** A radio's gain as Setup has it, and what the radio is set to when that differs (`set`). */
 export function gainLine(c: Source | undefined, set?: string | null): string {
@@ -70,6 +69,8 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
   // A stream: audio, demodulated already — no band, gain, crystal or ADC to show.
   const audio = !!SOURCE_KINDS[src.settings.type]?.audio;
   const rate = deliveredRate(src.rateMeasured, src.rateHz);
+  // Its rate off: the recorder's problem, at its level.
+  const rateOff = problemsOf(s, "source", src.id).find((p) => p.what.kind === "rateOff");
   // Called by its title and kind ("Source 2 (roof) · SoapySDR"); its label, the radio (a SoapySDR's whole device arguments), on hover.
   const name = sourceName(s, src);
   const sn = openedSerial(src);
@@ -164,12 +165,15 @@ export function SourceCard({ s, src, i, compact: small }: { s: AppState; src: So
             inline
             items={[
               !audio && { k: "Gain", v: gainLine(k >= 0 ? s.config!.sources[k] : src.settings, src.gainSet) },
-              { k: "Rate", v: rate.v, u: rate.u, level: rate.off ? "warn" : undefined },
+              { k: "Rate", v: rate.v, u: rate.u, level: rateOff && PROBLEM_LIGHT[rateOff.level] },
               // How its decoding keeps up: busy nearly all the time, it can't; with its queue full, blocks are dropped.
-              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: src.decodingPct >= 95 ? "bad" : src.decodingPct >= 80 ? "warn" : undefined, title: "The share of the time its decoding thread was busy, last few seconds" },
-              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: src.queuePct >= 100 ? "bad" : src.queuePct >= 50 ? "warn" : undefined, title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
+              src.decodingPct != null && { k: "Decoding", v: num(src.decodingPct, 0), u: "% busy", level: levelOf(src.decodingPct, ZONES.decoding), title: "The share of the time its decoding thread was busy, last few seconds" },
+              src.queuePct != null && { k: "Queue", v: num(src.queuePct, 0), u: "% full", level: levelOf(src.queuePct, ZONES.queue), title: "Its queue to the decoder at its fullest, last few seconds: full, and blocks are dropped" },
               src.waitedMs != null && { k: "Waited", v: num(src.waitedMs, 0), u: "ms", title: "The longest a block took from its driver to its decoder, last few seconds" },
               n.errors > 0 && { k: "Errors", v: n.errors, level: "bad", title: src.lastError ?? undefined },
+              // Failed, no samples since: for how long, and when it's tried again.
+              src.downS != null && { k: "Down", v: dur(Date.now() / 1000 - src.downS), level: "bad" },
+              src.downS != null && src.retryS != null && { k: "Retry in", v: dur(src.retryS - Date.now() / 1000) },
             ]}
           />
           {n.errors > 0 && src.lastError && <span className="muted small">{src.lastError}</span>}
@@ -256,7 +260,7 @@ function TuneGain({ s, id, off }: { s: AppState; id: number; off: "low" | "high"
   );
 }
 
-// ── the band ─────────────────────────────────────────────────────────────────
+// ── coverage: the band ─────────────────────────────────────────────────────────────────
 
 /** The radio bands, by their edges (Hz); anything between them gets a row per 100 MHz. */
 const BANDS: { lo: number; hi: number; label: string }[] = [
@@ -354,7 +358,7 @@ function BandOverview({ s }: { s: AppState }) {
   }
   const bands = [...lows.keys()].sort((a, b) => lows.get(a)! - lows.get(b)!);
   return (
-    <Card title="The band" className="band">
+    <Card title="Coverage" className="band">
       {bands.map((b) => (
         <BandRow
           key={b}
@@ -418,10 +422,10 @@ function ChannelPlot({ profile, channels, src, color }: { profile: number[]; cha
         </rect>
       ))}
       {channels.map((c) => (
-        <g key={`${c.system}${c.freqHz}`}>
+        <g key={`${c.system}/${c.site ?? ""}/${c.freqHz}`}>
           <line x1={x(c.freqHz)} x2={x(c.freqHz)} y1={y(c.noiseDb)} y2={y(c.powerDb)} stroke={color(c.system)} strokeWidth={2} vectorEffect="non-scaling-stroke" />
           <circle cx={x(c.freqHz)} cy={y(c.powerDb)} r={c.kind === "control" ? 6 : 4} fill={color(c.system)} className="ring" />
-          <title>{`${c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
+          <title>{`${c.site ? siteTitle(c.system, c.site) : c.system} ${c.kind} · ${formatMhz(c.freqHz)} MHz · ${num(c.snrDb)} dB above the floor${c.offsetHz !== null ? ` · ${signed(c.offsetHz, 0)} Hz off` : ""}`}</title>
         </g>
       ))}
       <text x={4} y={H - 4} className="axis">
@@ -512,50 +516,15 @@ function SourceDetail({ s, i }: { s: AppState; i: number }) {
         {d ? <ChannelPlot profile={d.profile} channels={d.channels} src={src} color={color} /> : <div className="chart-empty">Measuring…</div>}
         <Hint>Bars: noise floor · Stems: channels (10+ dB above: clean)</Hint>
       </Card>
-      {d && d.channels.length > 0 && (
-        <Card title="Channels on this source">
-          <TableWrap>
-            <table className="calls">
-              <thead>
-                <tr>
-                  <th>MHz</th>
-                  <th>System</th>
-                  <th>What</th>
-                  <th>Power</th>
-                  <th>Floor</th>
-                  <th title="Power above the floor">SNR</th>
-                  <th title="Carrier offset from nominal">Offset</th>
-                  <th title="Eye opening (10+ clean) or phase error (under 10° clean)">Quality</th>
-                </tr>
-              </thead>
-              <tbody>
-                {d.channels.map((c) => (
-                  <tr key={`${c.system}${c.freqHz}`}>
-                    <td className="mono">{placeText(c.freqHz)}</td>
-                    <td className="sys-name">
-                      <span className="sys-dot" style={{ background: color(c.system) }} />
-                      {c.system}
-                    </td>
-                    <td>{channelWhat(c)}</td>
-                    <td className="mono">{num(c.powerDb)}</td>
-                    <td className="mono">{num(c.noiseDb)}</td>
-                    <td className="mono">
-                      <span className={`snr ${c.snrDb >= 15 ? "ok" : c.snrDb >= 8 ? "warn" : "bad"}`}>{num(c.snrDb, 0)} dB</span>
-                    </td>
-                    <td className="mono">{c.offsetHz !== null ? `${signed(c.offsetHz, 0)} Hz` : "—"}</td>
-                    <td className="mono">{quality(c)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
-          {meanOffset !== null && Math.abs(meanOffset * 1e6) > 1 && (
+      <Card title="Channels on this source">
+        <ChannelTable s={s} channels={d?.channels} of="source">
+          {meanOffset !== null && Math.abs(meanOffset * 1e6) > THRESHOLDS.ppmOff && (
             <p className="why why-warn">
               All carriers <Fig v={signed(meanOffset * 1e6, 1)} u="ppm" level="warn" /> off — set ppm or turn on AutoTune
             </p>
           )}
-        </Card>
-      )}
+        </ChannelTable>
+      </Card>
       <div className="row">
         <h2 className="section-title">Over time</h2>
         <span className="spacer" />
@@ -590,7 +559,8 @@ export function RfPage() {
   const s = useApp();
   const i = s.path[0] !== undefined ? Number(s.path[0]) : null;
   // (Suggested settings for the sources: said here, taken in Setup.)
-  const advice = useSourceAdvice(running(s) && i === null ? s.config : null);
+  const adviceFor = running(s) && i === null ? s.config : null;
+  const advice = useSourceAdvice(adviceFor, useHeard(adviceFor));
   if (!running(s) || !s.sources.length) {
     return (
       <div className="page">

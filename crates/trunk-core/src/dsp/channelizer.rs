@@ -12,9 +12,18 @@
 //! pre-roll replays them first (only M-point work per block), so a voice
 //! channel opened by a grant starts before the grant arrived.
 //!
-//! Use: [`Channelizer::feed_u8`] / [`Channelizer::feed`] until they report a
+//! Use: [`Channelizer::feed`] until it reports a
 //! block ran, then read each head's [`Channelizer::output`]; heads may be added
 //! or removed between blocks.
+//!
+//! Gaps: samples that never came are filled with a fixed faint noise
+//! ([`Channelizer::feed_gap`]) whose blocks' spectra are worked out once, so a whole
+//! block of gap runs neither the forward FFT nor the heads: it is skipped
+//! ([`Channelizer::skipped`]), its heads' output empty, and what reads the heads moves its
+//! time on instead. Filling for lost samples must cost far less than the samples did, or a
+//! source whose decoding fell behind loses more for each loss it fills. What measures the air
+//! (the spectrum, band power, noise floor) reads the latest block that had air in it, not the
+//! gap's noise.
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -24,6 +33,7 @@ use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::filters::blackman_sinc;
+use super::iq_slice::IqSlice;
 #[cfg(target_arch = "x86_64")]
 use super::simd;
 
@@ -59,7 +69,7 @@ pub struct Channelizer {
     scratch_inv: Vec<Complex32>,
     x: Vec<Complex32>,
     fft_out: Vec<Complex32>,
-    /// Fed real samples ([`Channelizer::feed_real16`]): `x` holds them in pairs, and a block's
+    /// Fed real samples ([`Channelizer::feed`]): `x` holds them in pairs, and a block's
     /// N-point FFT is half of a 2N-point real FFT. Its twiddles, e^{−jπk/N} for k < N/2.
     real: Option<Vec<Complex32>>,
     hist: Vec<Complex32>,
@@ -72,11 +82,42 @@ pub struct Channelizer {
     /// By cutoff (Hz, rounded) and M.
     filters: Vec<((i64, usize), Vec<Complex32>)>,
     next_id: HeadId,
+    /// The gap noise and its blocks' spectra ([`Channelizer::feed_gap`]), from the first gap on.
+    gap: Option<Box<GapFill>>,
+    /// Where in the block being filled its gap samples began: none since the last real ones.
+    gap_from: Option<usize>,
+    /// `hist` is the gap noise just before this block (the last P−1 samples were gap), whether
+    /// or not it has been written out: whole gap blocks don't need it.
+    hist_gap: bool,
+    /// Each ring slot's spectrum: 0, in `spectra`; j + 1, the gap noise's block j.
+    slot_gap: Vec<u32>,
+    /// The latest block was a whole block of gap: no FFT, and its heads didn't run.
+    skipped: bool,
+    /// Real samples went into the block being filled.
+    aired: bool,
+    /// The latest block real samples went into, whose spectrum is still in its ring slot:
+    /// what the meters read ([`Channelizer::latest`]).
+    air_block: Option<u64>,
+    /// Forward FFTs run, for the tests.
+    #[cfg(test)]
+    ffts: u64,
 }
 
-/// Narrowest noise-floor slice ([`floor_slices`]), Hz: a 12.5 kHz channel
-/// fills under half of one, so a slice's median stays on the noise.
-const MIN_FLOOR_SLICE_HZ: f64 = 30_000.0;
+/// The noise that fills a gap: sample s of any gap is `w[s mod W]`, W = k·L, so a gap block
+/// starting at block b holds the same samples as any other with the same b mod k, and its
+/// spectrum is one of k, worked out once.
+struct GapFill {
+    k: usize,
+    w: Vec<Complex32>,
+    spectra: Vec<Complex32>,
+}
+
+/// The shortest period of the gap noise, samples ([`GapFill`]): its blocks repeat no sooner
+/// than this, as a gap's noise always has.
+const GAP_PERIOD_MIN: usize = 32768;
+
+/// Lowest rate a channel's head puts out that every 12.5 kHz channel's receiver can take, Hz.
+pub const MIN_CHANNEL_RATE: f64 = 24_000.0;
 
 /// What a channel's head is made to: its filter's one-sided cutoff, Hz, and the lowest rate it
 /// may put out (0: the channelizer's own, which is enough for every 12.5 kHz channel's receiver).
@@ -93,31 +134,11 @@ impl ChannelWidth {
     }
 
     /// Half its width, when that may fill a noise-floor slice: more than half the narrowest
-    /// ([`MIN_FLOOR_SLICE_HZ`]), so the slice would read it as the floor (a 25 kHz channel; no
+    /// ([`super::floor::MIN_SLICE_HZ`]), so the slice would read it as the floor (a 25 kHz channel; no
     /// 12.5 kHz one). None: the slice under it is its floor.
     pub fn wide(self) -> Option<f64> {
-        (2.0 * self.cutoff_hz > MIN_FLOOR_SLICE_HZ / 2.0).then_some(self.cutoff_hz)
+        (2.0 * self.cutoff_hz > super::floor::MIN_SLICE_HZ / 2.0).then_some(self.cutoff_hz)
     }
-}
-
-/// How many slices to measure the noise floor of a band `fs` wide in
-/// ([`Channelizer::noise_profile`]): 64, or fewer (a power of two) where 64
-/// would make them narrower than [`MIN_FLOOR_SLICE_HZ`]. A slice filled by a
-/// signal reads the signal as the floor (64 slices at 480 kS/s are 7.5 kHz:
-/// no conventional channel ever opened).
-pub fn floor_slices(fs: f64) -> usize {
-    let mut n = 64;
-    while n > 1 && fs / (n as f64) < MIN_FLOOR_SLICE_HZ {
-        n /= 2;
-    }
-    n
-}
-
-/// Which of an `n`-slice noise profile's slices ([`Channelizer::noise_profile`],
-/// the first at −fs/2) a frequency `off_hz` from the centre falls in: the
-/// noise floor under it.
-pub fn floor_slice(n: usize, fs: f64, off_hz: f64) -> usize {
-    ((off_hz + fs / 2.0) / fs * n as f64).floor().clamp(0.0, n as f64 - 1.0) as usize
 }
 
 /// The most wideband rate per tap of the channel filter, Hz ([`filter_taps`]).
@@ -189,6 +210,15 @@ impl Channelizer {
             heads: BTreeMap::new(),
             filters: Vec::new(),
             next_id: 1,
+            gap: None,
+            gap_from: None,
+            hist_gap: false,
+            slot_gap: vec![0; hist_cap],
+            skipped: false,
+            aired: false,
+            air_block: None,
+            #[cfg(test)]
+            ffts: 0,
         }
     }
 
@@ -214,9 +244,27 @@ impl Channelizer {
     pub fn fft_size(&self) -> usize {
         self.n
     }
-    /// A head's output for the block that just ran (empty before the first).
+    /// A head's output for the block that just ran (empty before the first, and for a block
+    /// [`Channelizer::skipped`]).
     pub fn output(&self, id: HeadId) -> Option<&[Complex32]> {
-        self.heads.get(&id).map(|h| h.out.as_slice())
+        self.heads.get(&id).map(|h| if self.skipped { &[][..] } else { h.out.as_slice() })
+    }
+
+    /// The block that just ran was a whole block of gap ([`Channelizer::feed_gap`]): its heads
+    /// didn't run, and their output is empty. Each head's reader moves its time on by the
+    /// samples it would have had ([`Channelizer::head_block`]) instead.
+    pub fn skipped(&self) -> bool {
+        self.skipped
+    }
+
+    /// Input samples a block takes (L).
+    pub fn block_len(&self) -> usize {
+        self.l
+    }
+
+    /// The samples a head puts out each block.
+    pub fn head_block(&self, id: HeadId) -> Option<usize> {
+        self.heads.get(&id).map(|h| self.l / h.decim)
     }
 
     /// Start a channel at `offset_hz` from the tuned centre. Replays up to
@@ -296,76 +344,150 @@ impl Channelizer {
         self.heads.remove(&id);
     }
 
-    /// RTL-SDR native unsigned 8-bit interleaved IQ. Consumes until a block
-    /// completes (and runs it) or the input runs out; returns (bytes consumed,
-    /// whether a block ran).
-    pub fn feed_u8(&mut self, u8: &[u8]) -> (usize, bool) {
-        let total = u8.len() / 2;
-        let take = (self.l - self.fill).min(total);
+    /// A radio's samples in any format ([`IqSlice`]). Consumes until a block completes (and runs
+    /// it) or the input runs out; returns (values consumed, as [`IqSlice::values`] counts them,
+    /// and whether a block ran).
+    ///
+    /// Real samples (an Airspy's or HydraSDR's `Int16Real`: a real IF at twice the IQ rate,
+    /// centered at a quarter of it, inverted) are turned into I/Q by this block's FFT, an even
+    /// number of them at a time; a channelizer is fed real samples or I/Q, not both. Each pair
+    /// fills one I/Q slot, the second negated: z[n] = x[2n] − j·x[2n+1]. Negating every other
+    /// sample moves the spectrum by half the real rate, which puts the inverted IF into upright,
+    /// centered order; the block's FFT, with a split step, is then the 2N-point real FFT of the
+    /// real samples, its bin N/2 at the IF's center. The spectrum is kept as the I/Q one would be
+    /// (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
+    pub fn feed<'a>(&mut self, s: impl Into<IqSlice<'a>>) -> (usize, bool) {
+        let s = s.into();
+        if let IqSlice::Real16(x) = s {
+            assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
+            self.take_real();
+        }
+        let take = (self.l - self.fill).min(s.len());
         let base = self.p - 1 + self.fill;
-        u8_to_iq(&u8[..2 * take], &mut self.x[base..base + take]);
+        let x = &mut self.x[base..base + take];
+        match s {
+            IqSlice::Real16(v) => {
+                for (z, r) in x.iter_mut().zip(v.chunks_exact(2)) {
+                    *z = Complex32::new(r[0] as f32 * REAL_SCALE, -(r[1] as f32) * REAL_SCALE);
+                }
+            }
+            IqSlice::U8(b) => u8_to_iq(&b[..2 * take], x),
+            IqSlice::I16(v, scale) => super::iq16::to_iq(&v[..2 * take], scale, x),
+            IqSlice::Iq(v) => x.copy_from_slice(&v[..take]),
+        }
         self.fill += take;
+        self.gap_from = None;
+        self.aired |= take > 0;
         let ran = self.fill == self.l;
         if ran {
             self.run_block();
         }
-        (2 * take, ran)
+        (if matches!(s, IqSlice::Iq(_)) { take } else { 2 * take }, ran)
     }
 
-    /// 16-bit interleaved IQ read as `scale` says ([`super::iq16`]); as [`Channelizer::feed_u8`],
-    /// counting values.
-    pub fn feed_i16(&mut self, v: &[i16], scale: super::iq16::I16Scale) -> (usize, bool) {
-        let take = (self.l - self.fill).min(v.len() / 2);
-        let base = self.p - 1 + self.fill;
-        super::iq16::to_iq(&v[..2 * take], scale, &mut self.x[base..base + take]);
-        self.fill += take;
-        let ran = self.fill == self.l;
-        if ran {
-            self.run_block();
+    /// Up to `n` I/Q samples that never came, filled with the gap noise ([`GapFill`]): a faint
+    /// noise, about −80 dBFS, as receivers' gain control and equalisers idle on. As
+    /// [`Channelizer::feed`] would (the same blocks, positions and spectra as feeding that noise,
+    /// so pre-roll replays it), but a whole block of it after one already in the gap is
+    /// [`Channelizer::skipped`]: no FFT (its spectrum is the noise's, worked out once), and no
+    /// head runs. The blocks where a gap starts or ends run as any block. Returns (samples
+    /// consumed, whether a block ran). Real samples' gaps ([`Channelizer::take_real`]) are their
+    /// noise too.
+    pub fn feed_gap(&mut self, n: usize) -> (usize, bool) {
+        if n == 0 {
+            return (0, false);
         }
-        (2 * take, ran)
-    }
-
-    /// Float IQ; as [`Channelizer::feed_u8`] but counting complex samples.
-    pub fn feed(&mut self, iq: &[Complex32]) -> (usize, bool) {
-        let take = (self.l - self.fill).min(iq.len());
+        if self.gap.is_none() {
+            self.gap = Some(Box::new(self.gap_fill()));
+        }
+        let l = self.l;
+        let gap = self.gap.as_ref().expect("built above");
+        let j = (self.block % gap.k as u64) as usize;
+        if self.fill == 0 && n >= l && self.hist_gap {
+            let slot = self.block as usize % self.hist_cap;
+            self.slot_gap[slot] = j as u32 + 1;
+            if self.history_count < self.hist_cap {
+                self.history_count += 1;
+            }
+            self.skipped = true;
+            self.block += 1;
+            return (l, true);
+        }
+        let take = (l - self.fill).min(n);
         let base = self.p - 1 + self.fill;
-        self.x[base..base + take].copy_from_slice(&iq[..take]);
+        self.x[base..base + take].copy_from_slice(&gap.w[j * l + self.fill..j * l + self.fill + take]);
+        self.gap_from.get_or_insert(self.fill);
         self.fill += take;
-        let ran = self.fill == self.l;
+        let ran = self.fill == l;
         if ran {
             self.run_block();
         }
         (take, ran)
     }
 
-    /// An Airspy's or HydraSDR's real samples (`Int16Real`: a real IF at twice the IQ rate,
-    /// centered at a quarter of it, inverted), turned into I/Q by this block's FFT; as
-    /// [`Channelizer::feed`] but counting real samples, an even number of them. A channelizer is
-    /// fed real samples or I/Q, not both.
-    ///
-    /// Each pair fills one I/Q slot, the second negated: z[n] = x[2n] − j·x[2n+1]. Negating every
-    /// other sample moves the spectrum by half the real rate, which puts the inverted IF into
-    /// upright, centered order; the block's FFT, with a split step, is then the 2N-point real FFT
-    /// of the real samples, its bin N/2 at the IF's center. The spectrum is kept as the I/Q one
-    /// would be (bin 0 at the center), so heads, pre-roll and the spectrum read it the same.
-    pub fn feed_real16(&mut self, x: &[i16]) -> (usize, bool) {
-        assert!(x.len() % 2 == 0, "channelizer: an odd number of real samples");
-        self.take_real();
-        let take = (self.l - self.fill).min(x.len() / 2);
-        let base = self.p - 1 + self.fill;
-        for (z, s) in self.x[base..base + take].iter_mut().zip(x.chunks_exact(2)) {
-            *z = Complex32::new(s[0] as f32 * REAL_SCALE, -(s[1] as f32) * REAL_SCALE);
+    /// The gap noise and its k blocks' spectra ([`GapFill`]), as this channelizer's FFT gives them
+    /// (real samples': their split one).
+    fn gap_fill(&mut self) -> GapFill {
+        let (n, l, p1) = (self.n, self.l, self.p - 1);
+        let k = GAP_PERIOD_MIN.div_ceil(l).max(1);
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let w: Vec<Complex32> = (0..k * l)
+            .map(|_| match self.real {
+                None => Complex32::new(rnd(), rnd()) * 2e-4,
+                // (As feed puts a pair of the radio's real samples: the same faint noise in the heads.)
+                Some(_) => {
+                    let mut r = || (rnd() * 2e-4 * 2.0 * 32768.0).round() as i16;
+                    let (a, b) = (r(), r());
+                    Complex32::new(a as f32 * REAL_SCALE, -(b as f32) * REAL_SCALE)
+                }
+            })
+            .collect();
+        let mut spectra = vec![Complex32::default(); k * n];
+        let mut input = vec![Complex32::default(); n];
+        for j in 0..k {
+            for (i, v) in input.iter_mut().enumerate() {
+                *v = w[(j * l + k * l - p1 + i) % (k * l)];
+            }
+            // (Out of place may write over its input: a copy of the block each time.)
+            self.fwd.process_outofplace_with_scratch(&mut input, &mut self.fft_out, &mut self.scratch_fwd);
+            let out = &mut spectra[j * n..(j + 1) * n];
+            match &self.real {
+                None => out.copy_from_slice(&self.fft_out),
+                Some(t) => real_split(&self.fft_out, t, out),
+            }
         }
-        self.fill += take;
-        let ran = self.fill == self.l;
-        if ran {
-            self.run_block();
-        }
-        (2 * take, ran)
+        GapFill { k, w, spectra }
     }
 
-    /// It is fed real samples ([`Channelizer::feed_real16`]) from now on, before anything is fed:
+    /// Block `b`'s spectrum, from the ring or, for a gap block, the gap noise's.
+    fn spectrum(&self, b: u64) -> &[Complex32] {
+        let slot = b as usize % self.hist_cap;
+        match (self.slot_gap[slot], &self.gap) {
+            (0, _) | (_, None) => &self.spectra[slot * self.n..(slot + 1) * self.n],
+            (j, Some(g)) => &g.spectra[(j as usize - 1) * self.n..j as usize * self.n],
+        }
+    }
+
+    /// The spectrum the meters read: the latest block real samples went into, still in its ring
+    /// slot through any gap after it (whole gap blocks only tag their slots). A gap with no air
+    /// before it, or one whose blocks' FFTs wrote over that slot: the latest block's.
+    fn latest(&self) -> &[Complex32] {
+        match self.air_block {
+            Some(b) => {
+                let slot = b as usize % self.hist_cap;
+                &self.spectra[slot * self.n..(slot + 1) * self.n]
+            }
+            None => self.spectrum(self.block - 1),
+        }
+    }
+
+    /// It is fed real samples ([`Channelizer::feed`]) from now on, before anything is fed:
     /// what fills a gap is then real samples too. Said again, nothing changes.
     pub fn take_real(&mut self) {
         if self.real.is_some() {
@@ -376,6 +498,8 @@ impl Channelizer {
         assert!(self.l % 2 == 0, "channelizer: real samples need an even L");
         let n = self.n;
         self.real = Some((0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect());
+        // (No block has run: the gap noise is made again as real samples.)
+        self.gap = None;
     }
 
     /// Fed real samples ([`Channelizer::take_real`]).
@@ -392,14 +516,14 @@ impl Channelizer {
             return out;
         }
         let n = self.n;
-        let slot = ((self.block - 1) as usize % self.hist_cap) * n;
+        let s = self.latest();
         let per = n / bins;
         let norm = 1.0 / (n as f64 * n as f64);
         for (b, o) in out.iter_mut().enumerate() {
             let mut acc = 0.0f64;
             for k in 0..per {
                 let i = (b * per + k + n / 2) % n;
-                acc += self.spectra[slot + i].norm_sqr() as f64;
+                acc += s[i].norm_sqr() as f64;
             }
             *o = (10.0 * ((acc / per as f64) * norm + 1e-14).log10()) as f32;
         }
@@ -415,14 +539,13 @@ impl Channelizer {
             return;
         }
         let n = self.n;
-        let slot = ((self.block - 1) as usize % self.hist_cap) * n;
+        let s = self.latest();
         let per = n / out.len();
         for (c, o) in out.iter_mut().enumerate() {
-            let mut acc = 0.0f32;
-            for k in 0..per {
-                acc += self.spectra[slot + (c * per + k + n / 2) % n].norm_sqr();
-            }
-            *o = acc / per as f32;
+            // (Its bins, on past the end from the start: only one cell of the whole band does.)
+            let from = (c * per + n / 2) % n;
+            let (a, b) = (&s[from..(from + per).min(n)], &s[..(from + per).saturating_sub(n)]);
+            *o = a.iter().chain(b).map(|x| x.norm_sqr()).sum::<f32>() / per as f32;
         }
     }
 
@@ -435,12 +558,12 @@ impl Channelizer {
             return 0.0;
         }
         let n = self.n as i64;
-        let slot = ((self.block - 1) as usize % self.hist_cap) * self.n;
+        let s = self.latest();
         let c = (offset_hz / self.fs * self.n as f64).round() as i64;
         let hw = ((half_width_hz / self.fs * self.n as f64).round() as i64).max(0);
         let mut acc = 0.0f64;
         for k in c - hw..=c + hw {
-            acc += self.spectra[slot + k.rem_euclid(n) as usize].norm_sqr() as f64;
+            acc += s[k.rem_euclid(n) as usize].norm_sqr() as f64;
         }
         acc / (2 * hw + 1) as f64
     }
@@ -455,10 +578,10 @@ impl Channelizer {
             return 0.0;
         }
         let n = self.n as i64;
-        let slot = ((self.block - 1) as usize % self.hist_cap) * self.n;
+        let s = self.latest();
         let c = (offset_hz / self.fs * self.n as f64).round() as i64;
         let hw = ((half_width_hz / self.fs * self.n as f64).round() as i64).max(1);
-        out.extend((c - hw..=c + hw).map(|k| self.spectra[slot + k.rem_euclid(n) as usize].norm_sqr() as f64));
+        out.extend((c - hw..=c + hw).map(|k| s[k.rem_euclid(n) as usize].norm_sqr() as f64));
         (c - hw) as f64 * self.fs / self.n as f64 - offset_hz
     }
 
@@ -478,12 +601,12 @@ impl Channelizer {
             return;
         }
         let n = self.n;
-        let slot = ((self.block - 1) as usize % self.hist_cap) * n;
+        let spec = self.latest();
         let per = n / out.len();
         let mut seg = vec![0.0f32; per];
         for (s, o) in out.iter_mut().enumerate() {
             for (k, v) in seg.iter_mut().enumerate() {
-                *v = self.spectra[slot + (s * per + k + n / 2) % n].norm_sqr();
+                *v = spec[(s * per + k + n / 2) % n].norm_sqr();
             }
             let (_, m, _) = seg.select_nth_unstable_by(per / 2, |a, b| a.total_cmp(b));
             *o = *m as f64 / std::f64::consts::LN_2;
@@ -535,14 +658,36 @@ impl Channelizer {
 
     fn run_block(&mut self) {
         let (n, p1) = (self.n, self.p - 1);
+        if self.hist_gap {
+            // (Whole gap blocks left `hist` as it was: the gap noise before this block, written out now.)
+            let g = self.gap.as_ref().expect("a gap block ran");
+            let w = g.w.len();
+            let from = (self.block as usize % g.k) * self.l + w - p1;
+            for (i, v) in self.hist.iter_mut().enumerate() {
+                *v = g.w[(from + i) % w];
+            }
+        }
         // Overlap-save: the first P−1 samples are the previous block's tail.
         self.x[..p1].copy_from_slice(&self.hist);
         self.hist.copy_from_slice(&self.x[n - p1..]);
+        self.hist_gap = self.gap_from.take().is_some_and(|f| f + p1 <= self.l);
+        #[cfg(test)]
+        {
+            self.ffts += 1;
+        }
         // Out of place (x is refilled before the next block), then one
         // sequential copy into the history ring: the FFT's scattered writes
         // stay in cache, the ring (megabytes) is only streamed to.
         self.fwd.process_outofplace_with_scratch(&mut self.x, &mut self.fft_out, &mut self.scratch_fwd);
-        let slot = (self.block as usize % self.hist_cap) * n;
+        let slot = self.block as usize % self.hist_cap;
+        self.slot_gap[slot] = 0;
+        if std::mem::take(&mut self.aired) {
+            self.air_block = Some(self.block);
+        } else if self.air_block.is_some_and(|b| b as usize % self.hist_cap == slot) {
+            self.air_block = None;
+        }
+        self.skipped = false;
+        let slot = slot * n;
         match &self.real {
             None => self.spectra[slot..slot + n].copy_from_slice(&self.fft_out),
             Some(w) => real_split(&self.fft_out, w, &mut self.spectra[slot..slot + n]),
@@ -550,20 +695,24 @@ impl Channelizer {
         if self.history_count < self.hist_cap {
             self.history_count += 1;
         }
+        self.run_heads();
+        self.block += 1;
+        self.fill = 0;
+    }
+
+    /// Every head's output for the block whose spectrum was just stored.
+    fn run_heads(&mut self) {
         let b = self.block;
         let mut heads = std::mem::take(&mut self.heads);
         for h in heads.values_mut() {
             self.run_head(h, b);
         }
         self.heads = heads;
-        self.block += 1;
-        self.fill = 0;
     }
 
     fn run_head(&mut self, h: &mut Head, b: u64) {
         let (n, m, l, decim) = (self.n, h.m, self.l, h.decim);
-        let slot = (b as usize % self.hist_cap) * n;
-        let s = &self.spectra[slot..slot + n];
+        let s = self.spectrum(b);
         let f = &self.filters[h.filter].1;
         let half = m / 2;
         for k in 0..m {
@@ -588,7 +737,7 @@ impl Channelizer {
     }
 }
 
-/// [`Channelizer::feed_real16`]'s scale: a real tone of amplitude A (16-bit full scale) is
+/// [`Channelizer::feed`]'s scale: a real tone of amplitude A (16-bit full scale) is
 /// A/2 in the heads, as in [`super::real_iq::RealToIq`]'s I/Q (and libairspy's).
 const REAL_SCALE: f32 = 0.5 / 32768.0;
 
@@ -616,8 +765,8 @@ fn real_split(z: &[Complex32], w: &[Complex32], out: &mut [Complex32]) {
 }
 
 /// RTL-SDR bytes (I, Q, I, Q…) into `x`, one sample per pair, centred and scaled
-/// to ±1.
-fn u8_to_iq(u8: &[u8], x: &mut [Complex32]) {
+/// to ±1: the one 8-bit conversion ([`IqSlice::to_iq`]).
+pub(crate) fn u8_to_iq(u8: &[u8], x: &mut [Complex32]) {
     #[cfg(target_arch = "x86_64")]
     if simd::avx2() {
         // SAFETY: the CPU has AVX2 and FMA.
@@ -655,13 +804,6 @@ mod tests {
         };
         let Some((p, a)) = crate::dsp::simd::both(run) else { return };
         assert!(p.iter().zip(&a).all(|(p, a)| p.re.to_bits() == a.re.to_bits() && p.im.to_bits() == a.im.to_bits()));
-    }
-
-    #[test]
-    fn floor_slices_stay_wide_enough() {
-        for (fs, n) in [(3_200_000.0, 64), (2_400_000.0, 64), (2_048_000.0, 64), (1_024_000.0, 32), (960_000.0, 32), (480_000.0, 16), (240_000.0, 8), (20_000.0, 1)] {
-            assert_eq!(floor_slices(fs), n, "{fs}");
-        }
     }
 
     /// The filter is as sharp at any rate as at 2.4 MS/s: its taps double with the rate above 2.56 MS/s
@@ -862,7 +1004,7 @@ mod tests {
         let want = 2.0 * PI * 50.0 / rate;
         let mut i = 0;
         while i < x.len() {
-            let (used, ran) = b.feed_real16(&x[i..]);
+            let (used, ran) = b.feed(IqSlice::Real16(&x[i..]));
             i += used;
             if ran && b.block > 4 {
                 let y = b.output(hb).unwrap();
@@ -899,7 +1041,7 @@ mod tests {
         let mut i = 0;
         let mut p = 0.0f64;
         while i < x.len() {
-            let (used, ran) = c.feed_real16(&x[i..]);
+            let (used, ran) = c.feed(IqSlice::Real16(&x[i..]));
             i += used;
             // (The first block starts from zeros: the samples are a constant from the second on.)
             if ran && c.block > 2 {
@@ -907,6 +1049,134 @@ mod tests {
             }
         }
         assert!(p < 1e-12, "power {p} at the band edge");
+    }
+
+    /// The gap noise from sample `from` on, `n` of it ([`GapFill`]): what `feed_gap` stands for.
+    fn gap_noise(c: &Channelizer, from: u64, n: usize) -> Vec<Complex32> {
+        let w = &c.gap.as_ref().expect("a gap was fed").w;
+        (0..n).map(|i| w[(from as usize + i) % w.len()]).collect()
+    }
+
+    fn same(a: &[Complex32], b: &[Complex32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.re.to_bits() == y.re.to_bits() && x.im.to_bits() == y.im.to_bits())
+    }
+
+    /// A gap fed as such ([`Channelizer::feed_gap`]) gives, bit for bit, what feeding its noise
+    /// does: the same blocks, positions, spectra and pre-roll, and the same heads' output on each
+    /// block that runs, wherever the gap starts and ends (mid-block, inside one block, on block
+    /// boundaries, shorter than the overlap at a block's end before whole gap blocks, in pieces), for
+    /// I/Q and real samples. A whole gap block is skipped instead: no FFT, its heads' output empty,
+    /// each head's samples counted ([`Channelizer::head_block`]); and the meters (spectrum, noise
+    /// floor, band power) read the latest block real samples went into, not the gap's noise.
+    #[test]
+    fn a_gap_is_its_noise_fed() {
+        for real in [false, true] {
+            let fs = 2_400_000.0;
+            let mut a = Channelizer::new(fs, 24_000.0, 1.0);
+            let mut b = Channelizer::new(fs, 24_000.0, 1.0);
+            if real {
+                a.take_real();
+                b.take_real();
+            }
+            let (l, p1) = (a.l, a.p - 1);
+            let mut heads = Vec::new();
+            for (off, cut, rate) in [(150_000.0, 6000.0, 0.0), (-400_000.0, 40_000.0, 100_000.0)] {
+                let (ha, _, _) = a.add_wide_head(off, cut, 0.0, rate);
+                let (hb, _, _) = b.add_wide_head(off, cut, 0.0, rate);
+                heads.push((ha, hb));
+            }
+            let air = gauss_noise(40 * l, 0.05);
+            let mut used_air = 0;
+            // (real samples, or a gap in pieces): mid-block to mid-block across blocks, inside one
+            // block, block-aligned, shorter than the overlap at a block's end then whole blocks.
+            let plan: Vec<(bool, Vec<usize>)> = vec![
+                (false, vec![5000]),
+                (true, vec![3 * l + 777]),
+                (false, vec![2 * l - 777 - 5000]),
+                (true, vec![100]),
+                (false, vec![l - 100]),
+                (true, vec![2 * l]),
+                (false, vec![l - p1 / 2]),
+                (true, vec![p1 / 2 + 3 * l]),
+                (true, vec![1000, 2000, l, 5 * l + 3]),
+                (false, vec![2 * l + 11]),
+                (true, vec![7 * l]),
+            ];
+            // What the meters read: (spectrum, noise floor, band power).
+            let meters = |c: &Channelizer| {
+                let mut f = vec![0.0; 16];
+                c.noise_profile(&mut f);
+                (c.power_spectrum(64), f, c.band_power(150_000.0, 6000.0).to_bits())
+            };
+            let (mut skipped, mut aired, mut last_air) = (0u64, false, None);
+            for (gap, pieces) in plan {
+                for n in pieces {
+                    let mut done = 0;
+                    while done < n {
+                        let (ua, ran_a) = if gap {
+                            a.feed_gap(n - done)
+                        } else {
+                            a.feed(&air[used_air + done..used_air + n])
+                        };
+                        let from = b.sample_position();
+                        let feed: Vec<Complex32> = if gap { gap_noise(&a, from, ua) } else { air[used_air + done..used_air + done + ua].to_vec() };
+                        let (ub, ran_b) = b.feed(&feed[..]);
+                        aired |= !gap && ua > 0;
+                        assert_eq!((ua, ran_a), (ub, ran_b), "real {real}: consumed differently");
+                        assert_eq!(a.sample_position(), b.sample_position());
+                        if ran_a {
+                            assert!(!a.skipped() || gap, "real {real}: a block with samples in it skipped");
+                            for (ha, hb) in &heads {
+                                let (oa, ob) = (a.output(*ha).unwrap(), b.output(*hb).unwrap());
+                                if a.skipped() {
+                                    assert!(oa.is_empty() && a.head_block(*ha) == Some(ob.len()), "real {real}: a skipped block's head");
+                                } else {
+                                    assert!(same(oa, ob), "real {real}: a head's output differs at block {}", a.block);
+                                }
+                            }
+                            skipped += a.skipped() as u64;
+                            if std::mem::take(&mut aired) {
+                                last_air = Some(meters(&b));
+                            }
+                            let want = last_air.clone().unwrap_or_else(|| meters(&b));
+                            assert_eq!(meters(&a), want, "real {real}: the meters at block {}", a.block);
+                        }
+                        done += ua;
+                    }
+                    if !gap {
+                        used_air += n;
+                    }
+                }
+            }
+            // (Each of the five runs of gap computes its first block or two, where real samples or
+            // the overlap meet it; the others are skipped.)
+            let saved = b.ffts - a.ffts;
+            assert!(saved == skipped && skipped > 10, "real {real}: {saved} FFTs saved, {skipped} blocks skipped");
+            let (_, pre_a, start_a) = a.add_head(-150_000.0, 6000.0, 1.0);
+            let (_, pre_b, start_b) = b.add_head(-150_000.0, 6000.0, 1.0);
+            assert_eq!(start_a, start_b);
+            assert!(same(&pre_a, &pre_b), "real {real}: pre-roll differs");
+        }
+    }
+
+    /// Ten seconds of gap at 2.4 MS/s run an FFT and the heads for its first block alone (the last
+    /// before it ended mid-way), not for each of its 1,950 blocks.
+    #[test]
+    fn a_long_gap_runs_no_ffts() {
+        let mut c = Channelizer::new(2_400_000.0, 24_000.0, 1.0);
+        c.add_head(100_000.0, 6000.0, 0.0);
+        let air = gauss_noise(5000, 0.05);
+        c.feed(&air[..]);
+        let before = c.ffts;
+        let mut left = 24_000_000usize;
+        let mut ran = 0;
+        while left > 0 {
+            let (used, block) = c.feed_gap(left);
+            left -= used;
+            ran += (block && !c.skipped()) as u64;
+        }
+        assert!(c.ffts - before <= 2 && ran <= 2, "{} FFTs, heads run {ran} times for a 10 s gap", c.ffts - before);
+        assert_eq!(c.sample_position(), 5000 + 24_000_000);
     }
 }
 
@@ -916,7 +1186,7 @@ mod speed {
 
     /// ns per I/Q sample, from an Airspy's real samples to `heads` channels at 10 MS/s: through
     /// [`super::super::real_iq::RealToIq`] and [`Channelizer::feed`], and straight in through
-    /// [`Channelizer::feed_real16`]
+    /// [`Channelizer::feed`]
     /// (`cargo test --release -p trunk-core channelizer::speed -- --ignored --nocapture`).
     #[test]
     #[ignore]
@@ -950,11 +1220,50 @@ mod speed {
             for _ in 0..passes {
                 let mut i = 0;
                 while i < x.len() {
-                    i += c.feed_real16(&x[i..]).0;
+                    i += c.feed(IqSlice::Real16(&x[i..])).0;
                 }
             }
             let real = t.elapsed().as_nanos() as f64 / (passes * x.len() / 2) as f64;
-            println!("{heads:>3} heads: RealToIq + feed {via_iq:.2} ns, feed_real16 {real:.2} ns per I/Q sample; saved {:.1} % of a core at 10 MS/s", (via_iq - real) * 1.0);
+            println!("{heads:>3} heads: RealToIq + feed {via_iq:.2} ns, feed (real) {real:.2} ns per I/Q sample; saved {:.1} % of a core at 10 MS/s", (via_iq - real) * 1.0);
         }
+    }
+    /// ns per I/Q sample at 61.44 MS/s with 4 channels: a radio's 16-bit samples
+    /// ([`Channelizer::feed`]) against a gap ([`Channelizer::feed_gap`])
+    /// (`cargo test --release -p trunk-core channelizer::speed -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn gap_cost() {
+        let fs = 61_440_000.0;
+        let setup = || {
+            let mut c = Channelizer::new(fs, 24_000.0, 0.1);
+            for h in 0..4 {
+                c.add_head(-20_000_000.0 + h as f64 * 10_000_000.0, 7000.0, 0.0);
+            }
+            c
+        };
+        let v: Vec<i16> = (0..2 * 1_000_000).map(|i| ((i * 7919) % 4096 - 2048) as i16).collect();
+        let secs = 2.0;
+        let total = (secs * fs) as usize;
+        let mut c = setup();
+        let t = std::time::Instant::now();
+        let mut done = 0;
+        while done < total {
+            let k = (total - done).min(v.len() / 2);
+            let mut i = 0;
+            while i < 2 * k {
+                i += c.feed(IqSlice::I16(&v[i..2 * k], crate::dsp::iq16::I16Scale::BITS12)).0;
+            }
+            done += k;
+        }
+        let samples = t.elapsed().as_nanos() as f64 / total as f64;
+        let mut c = setup();
+        c.feed_gap(1);
+        let t = std::time::Instant::now();
+        let mut left = total;
+        while left > 0 {
+            left -= c.feed_gap(left).0;
+        }
+        let gap = t.elapsed().as_nanos() as f64 / total as f64;
+        println!("61.44 MS/s, 4 heads: samples {samples:.3} ns, gap {gap:.3} ns per sample: a second of gap costs {:.1} % of a second of samples", 100.0 * gap / samples);
     }
 }

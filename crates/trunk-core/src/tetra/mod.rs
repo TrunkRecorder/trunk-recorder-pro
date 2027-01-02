@@ -30,6 +30,8 @@ use crate::dsp::cqpsk::{Cqpsk, Options};
 use crate::dsp::ChannelWidth;
 
 pub const BAUD: f64 = 18_000.0;
+/// Its modulation, as the dashboard and the survey name it.
+pub const MODULATION: &str = "π/4-DQPSK";
 /// One-sided channel filter cutoff, Hz: 25 kHz channels, occupied to 18 000 × 1.35 / 2 = 12 150.
 pub const CUTOFF_HZ: f64 = 13_000.0;
 /// The lowest channel rate to receive at: three samples a symbol.

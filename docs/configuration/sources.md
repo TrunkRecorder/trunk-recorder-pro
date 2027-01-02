@@ -190,7 +190,7 @@ one is refused when opened, with a message to update it (`hackrf_spiflash`).
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"hackrf"` |
-| `serial` | | `""` | string | The board's serial. `""` = the first found |
+| `serial` | | `""` | string | The board's serial in hex, as `hackrf_info` prints it, with or without its leading zeros. `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Sample rate, 1 000 000 to 20 000 000 |
 | `lnaDb` | | `16` | integer | IF (LNA) gain, 0–40 dB in 8 dB steps |
@@ -253,7 +253,7 @@ An Airspy R2 or Mini, by the driver built in: nothing to install ([Other radios]
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"airspy"` |
-| `serial` | | `""` | string | Serial number in hex. `""` = the first found |
+| `serial` | | `""` | string | Serial number in hex, in any case, with or without `0x` and its leading zeros (`0x735863DC2F650AE3`, as `airspy_info` prints it). `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | R2: 10 000 000 or 2 500 000. Mini: 6 000 000 or 3 000 000 (10 000 000 with newer firmware). Setup offers what the radio reports |
 | `gainMode` | | `"linearity"` | string | `"linearity"` (best near transmitters), `"sensitivity"` (best for weak signals) or `"manual"` (each stage set separately). Any other value is refused |
@@ -277,7 +277,7 @@ A HydraSDR RFOne, driven directly over USB by the driver built in (nothing to in
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"hydrasdr"` |
-| `serial` | | `""` | string | Serial number in hex. `""` = the first found |
+| `serial` | | `""` | string | Serial number in hex, in any case, with or without `0x` and its leading zeros (`0x735863DC2F650AE3`, as `airspy_info` prints it). `""` = the first found |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | 10 000 000, 5 000 000 or 2 500 000 |
 | `gainMode` | | `"linearity"` | string | `"linearity"`, `"sensitivity"` or `"manual"`, as an Airspy's |
@@ -302,7 +302,7 @@ libbladeRF and the board's FPGA image must be installed separately (Debian / Ubu
 | Key | Required | Default | Type | Description |
 |---|:---:|---|---|---|
 | `type` | ✓ | | string | `"bladerf"` |
-| `serial` | | `""` | string | The board's serial (32 hex digits). `""` = the first found. Set it whenever another program has a bladeRF open |
+| `serial` | | `""` | string | The board's serial (32 hex digits; its start is enough, and `0x`, case and leading zeros don't matter). `""` = the first found. Set it whenever another program has a bladeRF open |
 | `centerHz` | ✓ | | number | Center frequency, Hz. `0` = Auto |
 | `rateHz` | ✓ | | number | Any rate from 520 834 to 61 440 000, or 6 250 000 to 122 880 000 with `oversample`. Over ~40 MSPS needs USB 3 and a fast CPU |
 | `bandwidthHz` | | `0` | number | The analog low-pass filter, Hz. `0` = the sample rate. Must be `0` with `oversample`, which sets the filters itself |
@@ -401,8 +401,15 @@ channel's audio is). What it records are the [conventional rows with no frequenc
 each takes its left channel, its right, or both mixed. Setup's **Add a stream** (in a conventional system's
 channel table) adds the stream and a row for it at once.
 
-A stream is a source like a radio: it connects when recording starts, connects again 2 s after it drops (or
-when nothing has come for 10 s), and its errors show on the RF page and in the log. Its clock is its audio, as
+Give the feed's permanent address, not the one it redirects to: the recorder follows redirects, each time it
+connects. Some services send each listener to one of several servers, and an address copied from a player or a
+playlist can name just one of them, which fails when that server is down or no longer has the feed.
+
+A stream is a source like a radio: it connects when recording starts, and its errors show on the RF page and in
+the log. When it drops, can't be reached, or sends nothing for 10 s, it connects again after 2 s, then 4 s, 8 s,
+16 s and every 30 s for as long as it fails; once it has played for a minute, the next wait is 2 s again (as for
+any source on the network: rtl_tcp, SpyServer, SoapyRemote). The log says how long it waits, the RF page how long
+it has been down, and the log when it's connected again ([Internet stream errors](../troubleshooting.md#internet-stream-errors)). Its clock is its audio, as
 a radio's is its samples: the time it was away goes by as silence, so a call in progress then ends. A feed's
 server sends its audio in bursts, a second or so apart: a pause is only that once it passes 5 s, and its rate
 on the RF page (in kS/s) is measured over 30 s. The RF page shows its **quiet floor** (its audio's level between

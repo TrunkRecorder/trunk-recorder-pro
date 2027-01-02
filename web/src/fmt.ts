@@ -79,25 +79,49 @@ export function formatMhz(hz: number, digits = 5): string {
   return (hz / 1e6).toFixed(digits);
 }
 
+/** An id written in hex, as the air's are (WACN, System ID, NAC): BEE00, at least `digits` digits; "—" for none. */
+export function hex(v: number | null | undefined, digits = 0): string {
+  return v === null || v === undefined ? "—" : v.toString(16).toUpperCase().padStart(digits, "0");
+}
+
 /** +1.25 (a signed number). */
 export function signed(v: number | null | undefined, d = 1): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
   return `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}`;
 }
 
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * A formatter for `opts` in the browser's language and zone, made once: `formatter(opts).format(ms)`. Use it for
+ * every date or time shown. `toLocaleTimeString([], opts)` and its kin make a new one on every call (about half a
+ * millisecond in Chrome), and a page that labels a few thousand cells (a table's hourly strips) spent most of a
+ * second at it each time it was drawn.
+ */
+export function formatter(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify(opts);
+  let f = formats.get(key);
+  if (!f) formats.set(key, (f = new Intl.DateTimeFormat([], opts)));
+  return f;
+}
+
 /** A clock time from Unix seconds: 14:05 (with the day when not today). */
 export function clockAt(t: number, withSeconds = false): string {
   const d = new Date(t * 1000);
   const today = new Date().toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) });
-  return today ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  const time = formatter({ hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) }).format(d);
+  return today ? time : `${formatter({ weekday: "short" }).format(d)} ${time}`;
+}
+
+/** A date from Unix seconds, in the browser's zone and locale: 15 Dec, with the time (15 Dec, 14:05) unless `withTime` is false, and the year for `withYear`. */
+export function dateAt(t: number, withTime = true, withYear = false): string {
+  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(withYear ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
+  return formatter(opts).format(t * 1000);
 }
 
 /** A time on a chart spanning `span` seconds: the clock (`clockAt`) within a week, else the date (12 Oct), with the hour for `withTime`. */
 export function axisAt(t: number, span: number, withTime = false): string {
-  if (span <= 8 * 86400) return clockAt(t);
-  const opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", ...(span > 300 * 86400 ? { year: "2-digit" } : {}), ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}) };
-  return new Date(t * 1000).toLocaleString([], opts);
+  return span <= 8 * 86400 ? clockAt(t) : dateAt(t, withTime, span > 300 * 86400);
 }
 
 /** Round "nice" tick values covering [lo, hi]. */
@@ -118,7 +142,11 @@ export function keyPart(s: string): string {
   return s.trim().replaceAll("/", "_");
 }
 
-/** One CSV line: each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
-export function csvLine(cells: (string | number)[]): string {
-  return cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
+/** A CSV file: its heading and a line a row, each cell quoted when it holds a comma, a quote or a line break (RFC 4180). */
+export function csvFile(head: string[], rows: (string | number)[][]): string {
+  const line = (cells: (string | number)[]) => cells.map((c) => (/[",\r\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : String(c))).join(",");
+  return [head, ...rows].map((cells) => `${line(cells)}\n`).join("");
 }
+
+/** A time from Unix seconds as a file has it, in UTC: 2027-01-15T08:00:00.000Z. */
+export const isoAt = (t: number) => new Date(t * 1000).toISOString();

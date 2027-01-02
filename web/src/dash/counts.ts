@@ -21,7 +21,7 @@ const K = {
   plg: (id: string, what: string) => `plg/${id}/${what}`,
   spool: (what: "overflowed" | "removed") => `spool/${what}`,
 };
-const PLUGIN_COUNTS = ["ok", "skipped", "failed", "dropped", "restarts"] as const;
+const PLUGIN_COUNTS = ["ok", "skipped", "declined", "failed", "unreported", "dropped", "restarts"] as const;
 
 /** Counted by a run (Start begins them again): all but the RAM spool's, which last as long as the app. */
 export function runCounted(key: string): boolean {
@@ -38,7 +38,7 @@ export function countTotals(s: AppState): Record<string, number> {
   }
   if (s.status) {
     t[K.calls] = s.status.callsConcluded;
-    for (const v of s.status.systems) t[K.sys(v.shortName)] = v.callsConcluded;
+    for (const v of s.status.systems) t[v.key] = v.callsConcluded;
   }
   for (const p of s.plugins?.plugins ?? []) {
     const r = p.runtime;
@@ -72,7 +72,7 @@ export function sourceCounts(s: AppState, src: SourceStatus): { dropped: number;
 
 /** The calls concluded since the reset: every system's, or one's. */
 export function callsCounted(s: AppState, sys?: SystemStatus): number {
-  if (sys) return since(s, K.sys(sys.shortName), sys.callsConcluded);
+  if (sys) return since(s, sys.key, sys.callsConcluded);
   return s.status ? since(s, K.calls, s.status.callsConcluded) : 0;
 }
 

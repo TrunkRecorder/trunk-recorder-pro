@@ -5,7 +5,7 @@
 
 import { pluginOn, updateConfig, useApp } from "./controller.ts";
 import { Info } from "./charts.tsx";
-import { systemsOf } from "./Plugins.tsx";
+import { systemsOf } from "./pluginSettings.ts";
 import { signalTaps } from "./rules.ts";
 import { Group } from "./SetupLayout.tsx";
 import type { TapInfo, TapRoute } from "./protocol.ts";

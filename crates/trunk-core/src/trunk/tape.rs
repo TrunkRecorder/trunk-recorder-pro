@@ -93,7 +93,7 @@ pub struct VoiceTape {
     pub first: usize,
     pub block: usize,
     /// A trunked channel's pre-roll, s: how long a slot's outputs with no call on it were kept
-    /// for a call put on it later ([`super::voice::Unclaimed`]). None: a conventional channel,
+    /// for a call put on it later ([`super::voice::Slots`]). None: a conventional channel,
     /// which keeps none and isn't told of calls. (A tape from before it was written: the
     /// default pre-roll.)
     #[serde(default = "default_preroll_s")]

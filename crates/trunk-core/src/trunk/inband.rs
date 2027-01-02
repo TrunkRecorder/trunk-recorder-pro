@@ -63,8 +63,8 @@ pub struct InBand {
     /// The vocoder's tone being played: its ID, and the clean frames since.
     open: Option<(u8, u32)>,
     detectors: Vec<Box<dyn Detector>>,
-    /// How many times its detectors panicked and were made afresh ([`crate::panics::RESETS`]).
-    resets: u32,
+    /// How many times its detectors panicked and were made afresh.
+    resets: crate::panics::Resets,
     code: Option<ToneHeard>,
     /// Tones starting before this sample have been made into patterns.
     settled_to: usize,
@@ -99,7 +99,7 @@ impl InBand {
         if spec.subaudible {
             detectors.push(Box::<ToneDetector>::default());
         }
-        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: 0, code: None, settled_to: 0, finished: false }
+        InBand { spec, segs: Vec::new(), patterns: Vec::new(), open: None, detectors, resets: Default::default(), code: None, settled_to: 0, finished: false }
     }
 
     /// Its tones so far, in the call's audio (doubtful ones not yet settled among them: none once
@@ -122,10 +122,8 @@ impl InBand {
     /// the tones found so far kept: the call records on.
     fn safely<T: Default>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         crate::panics::caught(|| f(self)).unwrap_or_else(|why| {
-            crate::panics::reset(None, None, "A call's tone detectors", &why);
-            self.resets += 1;
-            // (Past RESETS times, none: the call records on without them.)
-            self.detectors = if self.resets < crate::panics::RESETS { InBand::new(self.spec).detectors } else { Vec::new() };
+            // (Left off: none, the call records on without them.)
+            self.detectors = if self.resets.panicked(None, None, "A call's tone detectors", &why) { InBand::new(self.spec).detectors } else { Vec::new() };
             self.open = None;
             T::default()
         })
@@ -177,7 +175,7 @@ impl InBand {
     }
 
     fn detect(&mut self, tap: Tap, samples: &[f32], at: usize) -> News {
-        let named: Vec<Range<usize>> = self.segs.iter().filter(|s| s.origin == Origin::Frame).map(|s| s.start..s.start + s.len).collect();
+        let named: Vec<Range<usize>> = self.segs.iter().filter(|s| s.origin == Origin::Frame).map(ToneSeg::range).collect();
         let chunk = Chunk { audio: samples, at, named: &named };
         let mut found = Vec::new();
         for d in self.detectors.iter_mut().filter(|d| d.tap() == tap) {
@@ -236,7 +234,7 @@ impl InBand {
         let tones: Vec<&ToneSeg> = v.iter().filter(|s| !s.doubtful).collect();
         let (mut end, mut cut) = (0, None);
         for (i, s) in tones.iter().enumerate() {
-            end = end.max(s.start + s.len);
+            end = end.max(s.range().end);
             let next = tones.get(i + 1).map_or(barrier, |n| n.start.min(barrier));
             if end.saturating_add(SETTLE) <= next {
                 cut = Some(end.saturating_add(SETTLE));
@@ -316,7 +314,7 @@ mod tests {
         let mut buf = [0f32; FRAME_SAMPLES];
         for (k, (bits, errs)) in frames.iter().enumerate() {
             let kind = dec.ambe(bits, *errs, &mut buf);
-            let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: *errs, erased: false, kind, tone: dec.tone_played(kind) };
+            let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: *errs, erased: false, kind, tone: dec.tone_played(kind), lost: None, air: None };
             t.frame(&f, k);
         }
         t
@@ -363,7 +361,7 @@ mod tests {
         let mut buf = [0f32; FRAME_SAMPLES];
         let bits = tone_bits(133, 100);
         let kind = dec.ambe(&bits, 0, &mut buf);
-        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind) };
+        let f = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs: 0, erased: false, kind, tone: dec.tone_played(kind), lost: None, air: None };
         let mut t = InBand::default();
         t.frame(&f, 0);
         let heard = ToneSeg { kind: ToneKind::Single(1000.0), start: 0, len: 80, level: None, origin: Origin::Audio, doubtful: false };
@@ -402,7 +400,7 @@ mod tests {
 
     #[test]
     fn imbe_frames_carry_no_tones() {
-        let f = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None };
+        let f = VoiceFrame { codec: Codec::Imbe, bits: vec![1; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None };
         let mut t = InBand::default();
         t.frame(&f, 0);
         t.frame(&f, 1);

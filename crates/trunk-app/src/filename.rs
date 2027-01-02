@@ -66,6 +66,20 @@ pub fn day_folder(format: &str, short_name: &str, site: &str, start_s: i64, utc_
     (!path.is_empty()).then(|| path.join("/"))
 }
 
+/// The folder every call of `format` goes in, relative to the recordings
+/// folder: its leading folders made only of text (`p25/` of
+/// `p25/{short_name}/…`). "" for the recordings folder itself: the default
+/// layout (`""`), and any format that names a folder by a token first.
+pub fn fixed_folder(format: &str) -> String {
+    let format = format.trim();
+    let text = &format[..format.find('{').unwrap_or(format.len())];
+    let Some(cut) = text.rfind(['/', '\\']) else {
+        return String::new();
+    };
+    let path: Vec<&str> = text[..cut].split(['/', '\\']).map(str::trim).filter(|p| !p.is_empty() && *p != "." && *p != "..").collect();
+    path.join("/")
+}
+
 /// Whether strftime format `f` gives a date and nothing finer.
 fn date_only(f: &str) -> bool {
     if matches!(f, "iso" | "iso_ms") {
@@ -513,6 +527,18 @@ mod tests {
         let f = "{short_name}/{time:%Y}/{time:%-m}/{time:%-d}/{talkgroup}-{epoch}_{freq}";
         assert_eq!(render(f, &c, 0, 0), format!("{}-call_7", default_path("x", "101-1709164800_851012500", 1709164800, 0)));
         assert_eq!(render("{time:%-H}{time:%-M}{time:%-S}{time:%-q}", &c, 0, 0), "000%-q-call_7");
+    }
+
+    /// Every call of a format goes in its leading folders of plain text (#447: `p25/…` on a share, the root not written).
+    #[test]
+    fn a_formats_fixed_folder() {
+        assert_eq!(fixed_folder(""), "");
+        assert_eq!(fixed_folder("{short_name}/{time:%F}/{talkgroup}"), "");
+        assert_eq!(fixed_folder("p25/{short_name}/{time:%F}/{talkgroup}"), "p25");
+        assert_eq!(fixed_folder(" /dmr//cap+/ {talkgroup}"), "dmr/cap+");
+        assert_eq!(fixed_folder("calls/p25-{short_name}/{talkgroup}"), "calls", "a folder named partly by a token isn't fixed");
+        assert_eq!(fixed_folder("../p25\\./x"), "p25", "nothing climbs out");
+        assert_eq!(fixed_folder("all-in-one"), "", "a name with no folder");
     }
 
     #[test]

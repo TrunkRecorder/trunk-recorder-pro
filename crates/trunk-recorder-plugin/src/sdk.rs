@@ -39,7 +39,16 @@ pub trait Plugin: Sized {
     /// [`Topic::CallUpdate`](crate::Topic::CallUpdate)): the call as it is now.
     fn call_update(&mut self, _call: CallInfo) {}
     fn call_end(&mut self, _call: CallInfo) {}
-    fn call_concluded(&mut self, _call: ConcludedCall) {}
+    /// A call is over and its files are written (subscribe to
+    /// [`Topic::CallConcluded`](crate::Topic::CallConcluded)). What became of it: done with it
+    /// now ([`Report::ok`], [`Report::skipped`] for one it doesn't want, …), sent for it; or
+    /// [`Report::Later`], when the plugin reports itself with [`Host::call_result`] once its
+    /// work is done ([`crate::CallQueue::push`] does, and says so). The recorder keeps the
+    /// call's files until each plugin it went to has reported; one not reported on within the
+    /// hour is counted on the plugin's card as unreported.
+    fn call_concluded(&mut self, _call: ConcludedCall) -> Report {
+        Report::skipped("")
+    }
     fn unit(&mut self, _event: UnitEvent) {}
     fn audio(&mut self, _chunk: AudioChunk) {}
     /// Live voice as vocoder frames (subscribe to `voice`).
@@ -102,6 +111,8 @@ pub struct Setup<C, S> {
     pub audio_formats: Vec<String>,
     /// The radios the recorder receives with, in Setup's order ([`Setup::source`]).
     pub sources: Vec<SourceScope>,
+    /// Which copy of the plugin this is (most plugins needn't care: [`CopyInfo`]).
+    pub copy: CopyInfo,
 }
 
 impl<C, S> Setup<C, S> {
@@ -229,8 +240,8 @@ impl Host {
 
     /// Save some of its own settings, as if typed in on its form ([`PluginMessage::SettingsSave`]):
     /// each top-level key of `settings` replaces that setting, the others stay. Refused when it
-    /// would restart the plugin (it needs [`Manifest::live_settings`], one copy, no per-system
-    /// settings, and what it requires set). They come back to [`Plugin::settings`], and the answer to
+    /// would restart the plugin (it needs [`Manifest::live_settings`], no system with settings of
+    /// its own for it, and what it requires set); with several copies, it's this copy's settings. They come back to [`Plugin::settings`], and the answer to
     /// [`Plugin::settings_saved`] with the request number this gives. (Its `Config` type, whole,
     /// is fine; a value that isn't an object is answered as refused.)
     pub fn save_settings(&self, settings: &impl serde::Serialize) -> u64 {
@@ -315,6 +326,43 @@ impl Host {
     pub fn call_result_took(&self, path: &str, outcome: Outcome, message: impl Into<String>, url: impl Into<String>, took: std::time::Duration) {
         let took_ms = Some(took.as_millis() as u64);
         self.send(&PluginMessage::CallResult { path: path.to_string(), outcome, message: message.into(), url: url.into(), took_ms });
+    }
+}
+
+/// What became of a concluded call, as [`Plugin::call_concluded`] returns it.
+#[must_use = "the recorder keeps a call's files until each plugin reports on it"]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    /// Its result, sent for it: `message` is the reason (short and the same every time: the
+    /// card counts calls by it), `url` where it went, if it's anywhere.
+    Now { outcome: Outcome, message: String, url: String },
+    /// The plugin reports on it itself, with [`Host::call_result`], once its work is done.
+    Later,
+}
+
+impl Report {
+    /// Done with it (uploaded, sent, stored).
+    pub fn ok() -> Report {
+        Report::Now { outcome: Outcome::Ok, message: String::new(), url: String::new() }
+    }
+    /// Not for this plugin (a talkgroup it filters, a system it isn't set up for): why.
+    pub fn skipped(reason: impl Into<String>) -> Report {
+        Report::Now { outcome: Outcome::Skipped, message: reason.into(), url: String::new() }
+    }
+    /// The service turned it away, as it means to: why.
+    pub fn declined(reason: impl Into<String>) -> Report {
+        Report::Now { outcome: Outcome::Declined, message: reason.into(), url: String::new() }
+    }
+    /// Gave up on it: why.
+    pub fn failed(reason: impl Into<String>) -> Report {
+        Report::Now { outcome: Outcome::Failed, message: reason.into(), url: String::new() }
+    }
+    /// The same, where it went.
+    pub fn at(self, url: impl Into<String>) -> Report {
+        match self {
+            Report::Now { outcome, message, .. } => Report::Now { outcome, message, url: url.into() },
+            Report::Later => Report::Later,
+        }
     }
 }
 
@@ -444,7 +492,12 @@ pub fn serve<P: Plugin>(input: impl BufRead, host: Host) -> i32 {
             HostMessage::CallStart(c) => p.call_start(c),
             HostMessage::CallUpdate(c) => p.call_update(c),
             HostMessage::CallEnd(c) => p.call_end(c),
-            HostMessage::CallConcluded(c) => p.call_concluded(c),
+            HostMessage::CallConcluded(c) => {
+                let path = c.path.clone();
+                if let Report::Now { outcome, message, url } = p.call_concluded(c) {
+                    host.call_result(&path, outcome, message, url);
+                }
+            }
             HostMessage::Unit(u) => p.unit(u),
             HostMessage::Audio(a) => p.audio(a),
             HostMessage::Voice(v) => p.voice(v),
@@ -507,7 +560,7 @@ fn setup<P: Plugin>(hello: Hello) -> Result<Setup<P::Config, P::SystemConfig>, S
         }
         systems.push(System { index: s.index, id: s.id, short_name: s.short_name, kind: s.kind, name: s.name, fcc: s.fcc, fcc_call_sign: s.fcc_call_sign, fcc_name: s.fcc_name, sites, config, settings });
     }
-    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats, sources: hello.sources })
+    Ok(Setup { config, systems, host: hello.host, capture_dir: hello.capture_dir, data_dir: hello.data_dir, audio_formats: hello.audio_formats, sources: hello.sources, copy: hello.copy })
 }
 
 /// Settings left out entirely count as `{}`, so `#[serde(default)]` applies.
@@ -611,6 +664,75 @@ mod tests {
         assert!(out.ready());
         let said: Vec<String> = out.logs().into_iter().map(|(_, t)| t).collect();
         assert_eq!(said, ["sys1 https://a 3", "sys2 https://b 3"]);
+    }
+
+    /// Alerts on every call, naming its system by the call's `system_id`.
+    struct Alerter(Host);
+
+    impl Plugin for Alerter {
+        type Config = NoConfig;
+        type SystemConfig = NoConfig;
+        fn manifest() -> Manifest {
+            Manifest { id: "alerter".into(), ..Default::default() }
+        }
+        fn start(host: Host, _setup: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
+            Ok(Alerter(host))
+        }
+        fn call_concluded(&mut self, c: ConcludedCall) -> Report {
+            let a = crate::Alert { title: "Heard".into(), system_id: c.call.system_id, talkgroup: Some(c.call.talkgroup), transmission_id: "t1".into(), path: c.path, ..Default::default() };
+            self.0.alert(a);
+            Report::ok()
+        }
+    }
+
+    /// An alert names its system by id (the testing hello's "sys1" is 1, as its calls say), in
+    /// camelCase as the recorder's feed has it.
+    #[test]
+    fn an_alert_names_its_system_by_id() {
+        let dir = testing::temp_dir("sdk-alert");
+        let call = testing::call(&dir, "sys1", 101);
+        let out = testing::run::<Alerter>([HostMessage::Hello(testing::hello(&dir, json!({}))), HostMessage::CallConcluded(call)]);
+        let a = out.alerts();
+        assert_eq!((a.len(), a[0].system_id, a[0].talkgroup), (1, 1, Some(101)));
+        let line = serde_json::to_value(PluginMessage::Alert(a[0].clone())).unwrap();
+        assert_eq!((&line["systemId"], &line["transmissionId"]), (&json!(1), &json!("t1")), "{line}");
+    }
+
+    /// Reports by talkgroup: 1 done (with where it went), 2 skipped, 3 later (itself, at once).
+    struct Reporter(Host);
+
+    impl Plugin for Reporter {
+        type Config = NoConfig;
+        type SystemConfig = NoConfig;
+        fn manifest() -> Manifest {
+            Manifest { id: "reporter".into(), ..Default::default() }
+        }
+        fn start(host: Host, _setup: Setup<NoConfig, NoConfig>) -> Result<Self, String> {
+            Ok(Reporter(host))
+        }
+        fn call_concluded(&mut self, c: ConcludedCall) -> Report {
+            match c.call.talkgroup {
+                1 => Report::ok().at("https://example.test/1"),
+                2 => Report::skipped("talkgroup filtered"),
+                _ => {
+                    self.0.call_result(&c.path, Outcome::Failed, "itself", "");
+                    Report::Later
+                }
+            }
+        }
+    }
+
+    /// What `call_concluded` returns is sent as the call's result, once; `Later` sends nothing,
+    /// the plugin's own report being the one.
+    #[test]
+    fn a_call_is_reported_as_call_concluded_returns() {
+        let dir = testing::temp_dir("sdk-report");
+        let calls = [1, 2, 3].map(|tg| testing::call(&dir, "sys1", tg));
+        let paths: Vec<String> = calls.iter().map(|c| c.path.clone()).collect();
+        let msgs = std::iter::once(HostMessage::Hello(testing::hello(&dir, json!({})))).chain(calls.into_iter().map(HostMessage::CallConcluded));
+        let r = testing::run::<Reporter>(msgs).results();
+        let says = |i: usize, o: Outcome, m: &str, u: &str| (paths[i].clone(), o, m.to_string(), u.to_string());
+        assert_eq!(r, [says(0, Outcome::Ok, "", "https://example.test/1"), says(1, Outcome::Skipped, "talkgroup filtered", ""), says(2, Outcome::Failed, "itself", "")]);
     }
 
     /// Asks for a talkgroup's calls as it starts, and says what came back.

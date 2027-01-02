@@ -84,15 +84,15 @@ export function modeInfo(m: Mode): ModeInfo {
 
 /**
  * A channel's settings that are its mode's: its bandwidth (AM's and FM's mean
- * different channels), its code (AM has none), Match TG (digital modes') and
- * its slot (DMR's). Another mode reads them as its own, so they are set aside
+ * different channels), its code (AM has none), Match TG (digital modes'), its
+ * slot (DMR's) and its noise reduction (analog modes'). Another mode reads them as its own, so they are set aside
  * when the mode changes (setAside.ts's `setChannelMode`).
  */
-export const MODE_OWN = ["bandwidthKhz", "code", "matchTalkgroup", "slot"] as const satisfies readonly (keyof Channel)[];
+export const MODE_OWN = ["bandwidthKhz", "code", "matchTalkgroup", "slot", "denoiseDb"] as const satisfies readonly (keyof Channel)[];
 export type ModeOwn = Pick<Channel, (typeof MODE_OWN)[number]>;
 
-/** What mode `m` takes of another mode's settings (`own`), on a channel never on `m`: its code if `m` takes one, Match TG if `m` matches talkgroups, the slot if `m` is slotted; never the bandwidth. */
+/** What mode `m` takes of another mode's settings (`own`), on a channel never on `m`: its code if `m` takes one, Match TG if `m` matches talkgroups, the slot if `m` is slotted, noise reduction if `m` has an analog receiver; never the bandwidth. */
 export function modeCarries(own: ModeOwn, m: Mode): ModeOwn {
   const i = modeInfo(m);
-  return { ...(i.takesCode && own.code !== undefined ? { code: own.code } : {}), ...(i.matchesTalkgroup && own.matchTalkgroup !== undefined ? { matchTalkgroup: own.matchTalkgroup } : {}), ...(i.slotted && own.slot !== undefined ? { slot: own.slot } : {}) };
+  return { ...(i.takesCode && own.code !== undefined ? { code: own.code } : {}), ...(i.matchesTalkgroup && own.matchTalkgroup !== undefined ? { matchTalkgroup: own.matchTalkgroup } : {}), ...(i.slotted && own.slot !== undefined ? { slot: own.slot } : {}), ...(i.analogReceiver && own.denoiseDb !== undefined ? { denoiseDb: own.denoiseDb } : {}) };
 }

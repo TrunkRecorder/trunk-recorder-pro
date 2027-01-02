@@ -18,7 +18,7 @@ what Trunk Recorder's `uploadScript` setting does, and existing scripts work unc
 
 1. Make your script executable (`chmod +x ~/bin/upload-call.sh`), and try it by hand on a call's
    files first.
-2. On **Plugins** > **Install & settings**, find **Upload script** under **Find plugins** and press
+2. On **Setup** > **Plugins** > **Install**, find **Upload script** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install upload-script`).
 3. In **Setup** > **Plugins**, turn **Upload script** on and fill in **Script** with the script's
    full path and any arguments of your own.

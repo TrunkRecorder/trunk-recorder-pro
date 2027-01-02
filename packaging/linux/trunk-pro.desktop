@@ -5,5 +5,5 @@ Comment=Record P25, SmartNet, DMR and NXDN trunked systems and conventional chan
 Exec=trunk-pro
 Icon=trunk-pro
 Terminal=false
-Categories=HamRadio;Audio;Network;
+Categories=AudioVideo;Audio;HamRadio;
 Keywords=P25;SmartNet;DMR;NXDN;SDR;RTL-SDR;scanner;trunking;

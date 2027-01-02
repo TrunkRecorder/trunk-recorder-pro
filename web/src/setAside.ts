@@ -9,7 +9,7 @@
 // when the config changes elsewhere (another browser, or an edit of this
 // browser's refused), since its entries may not be the ones they were. The
 // controller calls `forgetGone` after each edit and `forgetAll` for those.
-import { CARD, cardsIn, chanKey, srcKey } from "./cards.ts";
+import { cardsIn, chanKey, putFor, srcKey } from "./cards.ts";
 import { SOURCE_KINDS } from "./config.ts";
 import { MODE_OWN, modeCarries, type Mode, type ModeOwn } from "./modes.ts";
 import type { Config, Conventional, Source } from "./protocol.ts";
@@ -35,7 +35,7 @@ export function choose<T>(card: string, choice: Choice, from: string, own: T, to
   return back === undefined ? undefined : (structuredClone(back) as T);
 }
 
-/** After an edit (`c` as edited): what was set aside for entries no longer in it goes with them (one removed, or replaced by an import or the setup guide), as one put in its place may get its card key. */
+/** After an edit (`c` as edited): what was set aside for entries no longer in it goes with them (one removed, or replaced by an import or the setup guide). */
 export function forgetGone(c: Config): void {
   if (!aside.size) return;
   const here = cardsIn(c);
@@ -54,9 +54,7 @@ export function setSourceKind(x: Config, i: number, kind: Source["type"]): void 
   const old = x.sources[i];
   const card = srcKey(old, i, x.sources);
   const was = choose(card, "kind", old.type, old, kind);
-  const next = { ...(was ?? SOURCE_KINDS[kind].fresh()), centerHz: old.centerHz } as Source;
-  (next as unknown as Record<string, unknown>)[CARD] = card;
-  x.sources[i] = next;
+  putFor(x.sources, card, { ...(was ?? SOURCE_KINDS[kind].fresh()), centerHz: old.centerHz } as Source);
 }
 
 /** Channel `i` of conventional system `v` (in an updateConfig) put on `mode`: its mode's settings (MODE_OWN) as it had them on that mode (in this page), else what the mode takes of the ones it has. */

@@ -40,10 +40,6 @@ pub fn run_scan(a: &Args) {
     let (fs, center) = (cap.fs, cap.center);
     let mut chz = Channelizer::new(fs, 24_000.0, 0.1);
     let rate = chz.output_rate();
-    let span = trunk_core::trunk::usable_half_width(fs, a.num("guard", trunk_core::trunk::DEFAULT_GUARD_HZ));
-    let step = a.num("step", 6250.0);
-    let first = ((center - span) / step).ceil() as i64;
-    let last = ((center + span) / step).floor() as i64;
     struct Rx {
         nxdn: Rate,
         head: HeadId,
@@ -57,9 +53,9 @@ pub fn run_scan(a: &Args) {
         hz: f64,
         rxs: Vec<Rx>,
     }
-    let mut chans: Vec<Ch> = (first..=last)
-        .map(|k| {
-            let hz = k as f64 * step;
+    let mut chans: Vec<Ch> = cap
+        .raster(a, a.num("step", 6250.0))
+        .map(|hz| {
             let rxs = [Rate::N48, Rate::N96]
                 .into_iter()
                 .map(|n| {
@@ -161,7 +157,7 @@ pub fn run(a: &Args) {
     }
     let mut rx = C4fm::with_options(rate, opts);
     let mut framer = Framer::new();
-    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), mbe::Profile::Enhanced);
+    let mut vocoder = mbe::Decoder::new(mbe::lcg(1), a.sound());
     let mut audio_out = AudioOut::open(a, "audio");
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());

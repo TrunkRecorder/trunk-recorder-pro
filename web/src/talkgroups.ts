@@ -3,7 +3,7 @@
 // written by the recorder's own code (rules.ts, through wasm): CSV only at
 // Load CSV and Download.
 import type { Origin, Talkgroup, TalkgroupEdit } from "./protocol.ts";
-import { talkgroupsEdit, talkgroupsFromCsv, talkgroupsToCsv, type TalkgroupFileReport } from "./rules.ts";
+import { radioReferenceMode, talkgroupsEdit, talkgroupsFromCsv, talkgroupsToCsv, type TalkgroupFileReport } from "./rules.ts";
 
 export type { Talkgroup };
 
@@ -41,14 +41,6 @@ export function splitCsvLine(line: string, delim = ","): string[] {
 }
 
 /**
- * Mode letters RadioReference's talkgroup tables use (Trunk Recorder's too):
- * A analog, D digital, T TDMA, M mixed, E encrypted; DE / TE always
- * encrypted, De / Te only sometimes — Trunk Recorder records those, so the
- * case is kept.
- */
-const RR_MODE = /^(A|D|T|E|M|DE|TE|De|Te|DM|AE|Ae)$/;
-
-/**
  * A Mode cell: "D", or the letter with RadioReference's encryption badge
  * after it, as its page's key says: "Enc" full encryption ("T Enc": TE,
  * which Trunk Recorder doesn't record), "enc" partial, some clear traffic
@@ -58,14 +50,8 @@ const RR_MODE = /^(A|D|T|E|M|DE|TE|De|Te|DM|AE|Ae)$/;
 function rrMode(cell: string): string | null {
   const c = cell.trim();
   const badge = /\s*(enc)\w*$/i.exec(c);
-  const raw = badge && badge.index > 0 ? c.slice(0, badge.index) : (c.split(/\s+/)[0] ?? "");
-  // A lone lower-case letter ("d") is the upper-case one.
-  const mode = raw.length === 1 ? raw.toUpperCase() : raw;
-  if (!RR_MODE.test(mode)) return null;
-  if (!badge || badge.index === 0 || /e$/i.test(mode)) return mode;
-  const full = badge[1][0] === "E";
-  const letter = mode === "D" || mode === "T" || mode === "A" ? mode : "";
-  return letter ? letter + (full ? "E" : "e") : full ? "E" : mode;
+  const letter = badge && badge.index > 0 ? c.slice(0, badge.index) : (c.split(/\s+/)[0] ?? "");
+  return radioReferenceMode(letter, !badge || badge.index === 0 ? 0 : badge[1][0] === "E" ? 2 : 1);
 }
 
 /**
@@ -74,7 +60,8 @@ function rrMode(cell: string): string | null {
  * some pages Category and the date it was updated — tab separated when copied
  * from a browser, else two or more spaces. A line with no talkgroup number
  * before a run of rows is the category heading they fall under ("Metro County
- * Fire"); a Category cell wins over it. The column header line is skipped.
+ * Fire"), less the page's Copy button after it; a Category cell wins over it.
+ * The column header line is skipped.
  *
  * The page's badges come along: "ONLINE" (a live feed) after a number
  * ("167 ONLINE", or stuck to it: "4407Online"), "Enc" / "enc" after the mode
@@ -103,8 +90,10 @@ export function parseRadioReferencePaste(text: string): Talkgroup[] {
     // A badge in the number's cell ("167 ONLINE").
     const num = /^(\d+)(\s*[A-Za-z].*)?$/.exec(f[0] ?? "");
     if (!num) {
-      // A heading: a category name, not a sentence of help text.
-      if (f.length === 1 && line.length <= 60) category = line;
+      // A heading: a category name, not a sentence of help text. The page's
+      // Copy button is at its end ("Monroe County Copy"), or on a line of its own.
+      const heading = line.replace(/(^|\s+)Copy$/, "");
+      if (heading && heading.length <= 60 && !/\t|\s{2}/.test(heading)) category = heading;
       continue;
     }
     rows.push({ num: Number(num[1]), cells: f.slice(1), category });

@@ -350,6 +350,8 @@ pub fn sdr_frames(bytes: &[u8]) -> Vec<VoiceFrame> {
                     erased,
                     kind: tb.map_or(Kind::Voice, |b| code_kind(b >> 5)),
                     tone: None,
+                    lost: None,
+                    air: None,
                 });
             }
         } else if let Some(v) = P2VchFrame::from_raw(&r) {
@@ -383,6 +385,8 @@ fn ambe_frame(d: &[u8; 36], tail: Option<u8>) -> VoiceFrame {
         kind: tail.map_or(Kind::Voice, |b| code_kind(b >> 5)),
         // (Read back, not vocoded: which tone isn't kept.)
         tone: None,
+        lost: None,
+        air: None,
     }
 }
 
@@ -414,7 +418,7 @@ mod tests {
         }
         u[7] <<= 1;
         let kind = if k % 7 == 3 { Kind::Repeat } else { Kind::Voice };
-        VoiceFrame { codec: Codec::Imbe, bits: imbe_params_to_bits(&u).to_vec(), e0: (k % 3) as u32, errs: (k % 5) as u32, erased: k == 12, kind, tone: None }
+        VoiceFrame { codec: Codec::Imbe, bits: imbe_params_to_bits(&u).to_vec(), e0: (k % 3) as u32, errs: (k % 5) as u32, erased: k == 12, kind, tone: None, lost: None, air: None }
     }
 
     fn ambe_frame_rand(seed: &mut u32, k: usize) -> VoiceFrame {
@@ -425,7 +429,7 @@ mod tests {
             23 => Kind::Muted,
             _ => Kind::Voice,
         };
-        VoiceFrame { codec: Codec::Ambe, bits, e0: 0, errs: (k % 4) as u32, erased: false, kind, tone: None }
+        VoiceFrame { codec: Codec::Ambe, bits, e0: 0, errs: (k % 4) as u32, erased: false, kind, tone: None, lost: None, air: None }
     }
 
     fn info() -> SdrInfo {

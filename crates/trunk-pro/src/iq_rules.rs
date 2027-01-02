@@ -267,17 +267,19 @@ pub fn call_facts(r: &CallRecord) -> Value {
 }
 
 /// A recent event (a `monitorEvent`, [`trunk_app::stats::MonitorEvent::to_json`]) as a fact, if a
-/// rule could be on it. `sources`: the config's, which a source's event names it among by id (an
-/// event of one not among them is no source's: no rule is on it).
+/// rule could be on it: a site's control channel lost (its problem raised) or regained (gone); a
+/// source starting to clip, drop samples or go quiet (its gain low). `sources`: the config's, which
+/// a source's problem names it among by id (one not among them is no source's: no rule is on it).
 fn monitor_fact(e: &Value, sources: &[trunk_app::config::Source]) -> Option<Fact> {
-    let source = |e: &Value| trunk_app::stats::source_place(e, sources).map(|index| json!({ "index": index, "pct": e["pct"], "per_s": e["perS"], "peak_db": e["peakDb"] }));
-    let control = |e: &Value| json!({ "system": e["system"], "site": e["site"].as_str().unwrap_or(""), "freq_hz": e["freqHz"] });
-    Some(match e["kind"].as_str()? {
-        "controlLost" => Fact { on: "control.lost", facts: json!({ "control": control(e) }) },
-        "controlRegained" => Fact { on: "control.regained", facts: json!({ "control": control(e) }) },
-        "sourceClipping" => Fact { on: "source.clipping", facts: json!({ "source": source(e)? }) },
-        "sourceDrops" => Fact { on: "source.drops", facts: json!({ "source": source(e)? }) },
-        "sourceQuiet" => Fact { on: "source.quiet", facts: json!({ "source": source(e)? }) },
+    let (p, what) = (&e["problem"], &e["problem"]["what"]);
+    let source = || trunk_app::stats::source_place(e, sources).map(|index| json!({ "index": index, "pct": what["pct"], "per_s": what["perS"], "peak_db": what["peakDb"] }));
+    let control = || json!({ "control": { "system": e["system"], "site": e["site"].as_str().unwrap_or(""), "freq_hz": what["hz"].as_f64().map(|hz| hz as u64) } });
+    Some(match (e["kind"].as_str()?, p["about"]["of"].as_str()?, what["kind"].as_str()?) {
+        ("problem", "site", "controlLost") => Fact { on: "control.lost", facts: control() },
+        ("problemGone", "site", "controlLost") => Fact { on: "control.regained", facts: control() },
+        ("problem", "source", "clipping") => Fact { on: "source.clipping", facts: json!({ "source": source()? }) },
+        ("problem", "source", "dropping") => Fact { on: "source.drops", facts: json!({ "source": source()? }) },
+        ("problem", "source", "gainLow") => Fact { on: "source.quiet", facts: json!({ "source": source()? }) },
         _ => return None,
     })
 }
@@ -667,20 +669,30 @@ mod tests {
         assert!(seconds("soon").is_err() && seconds("5x").is_err());
     }
 
+    /// A rule on a source's or a control channel's trouble is on its problem's events: a source by
+    /// its number among the config's, a control channel by its system, site and frequency.
     #[test]
     fn a_monitor_event_names_a_radio_by_number() {
-        use trunk_app::stats::MonitorEvent;
+        use trunk_app::problems::{About, Edge, Level, Problem, What};
+        use trunk_app::stats::{MonitorEvent, Named};
         use trunk_core::trunk::SourceId;
         // (Sources 4 and 9, as the config numbers them: the id, not the place.)
         let src = |id| trunk_app::config::Source { id: SourceId(id), ..Config::default().sources[0].clone() };
         let sources = [src(4), src(9)];
+        let problem = |about, what| Problem { about, level: Level::Warning, what, since: 0.0 };
         // (As the monitor has them: `type` monitorEvent, the event's `kind`.)
-        let f = monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(9), title: "Source 1".into(), device: None, pct: 2.5 }.to_json(1.0), &sources).unwrap();
+        let raised = |p: Problem, named| MonitorEvent::edge(Edge::Raised(p), named).to_json(1.0);
+        let f = monitor_fact(&raised(problem(About::Source(9), What::Clipping { pct: 2.5 }), Named::default()), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["pct"]), ("source.clipping", &json!(1), &json!(2.5)));
-        let f = monitor_fact(&MonitorEvent::SourceQuiet { source: SourceId(9), title: "Source 1".into(), device: None, peak_db: -32.0 }.to_json(1.0), &sources).unwrap();
+        let f = monitor_fact(&raised(problem(About::Source(9), What::GainLow { peak_db: -32.0 }), Named::default()), &sources).unwrap();
         assert_eq!((f.on, &f.facts["source"]["index"], &f.facts["source"]["peak_db"]), ("source.quiet", &json!(1), &json!(-32.0)));
         assert!(sample(f.on).is_some(), "a rule can be on it");
-        assert!(monitor_fact(&MonitorEvent::SourceClipping { source: SourceId(7), title: "Source 3".into(), device: None, pct: 2.5 }.to_json(1.0), &sources).is_none(), "a source that isn't one of these is not source 0");
+        assert!(monitor_fact(&raised(problem(About::Source(7), What::Clipping { pct: 2.5 }), Named::default()), &sources).is_none(), "a source that isn't one of these is not source 0");
+        let lost = problem(About::Site(3), What::ControlLost { hz: Some(851_012_500.0) });
+        let named = Named { system: Some("dcfd".into()), site: Some("north".into()), ..Default::default() };
+        let f = monitor_fact(&raised(lost.clone(), named.clone()), &sources).unwrap();
+        assert_eq!((f.on, &f.facts["control"]), ("control.lost", &json!({ "system": "dcfd", "site": "north", "freq_hz": 851_012_500u64 })));
+        assert_eq!(monitor_fact(&MonitorEvent::edge(Edge::Gone(lost), named).to_json(2.0), &sources).unwrap().on, "control.regained");
         assert!(monitor_fact(&MonitorEvent::TgFirstSeen { system: "x".into(), talkgroup: 1, alpha_tag: String::new() }.to_json(1.0), &[]).is_none());
     }
 }

@@ -41,10 +41,16 @@ impl Failure {
     }
 }
 
-/// A `Retry-After` header's wait: seconds (`120`). (A date isn't read: none.)
+/// The longest a `Retry-After` is taken to mean, however long it says: a day. (What acts on one
+/// here waits an hour at most: [`crate::CallQueue`], [`crate::health::Reporter`].)
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// A `Retry-After` header's wait: seconds (`120`), a day at most. (A date isn't read: none, nor is
+/// what's no number of seconds, as `-1` or `inf`.)
 pub fn parse_retry_after(value: &str) -> Option<Duration> {
     let s = value.trim().parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0)?;
-    Some(Duration::from_secs_f64(s))
+    // (The service's number: one too big for a `Duration` is no panic.)
+    Some(Duration::try_from_secs_f64(s).map_or(MAX_RETRY_AFTER, |d| d.min(MAX_RETRY_AFTER)))
 }
 
 #[cfg(test)]
@@ -62,6 +68,9 @@ mod tests {
         assert_eq!(Failure::from_status(503, Some(" 120 ")), Some(Failure::Busy(Some(Duration::from_secs(120)))));
         assert_eq!(Failure::from_status(429, Some("Wed, 21 Oct 2026 07:28:00 GMT")), Some(Failure::Busy(None)));
         assert_eq!(Failure::from_status(429, Some("-5")), Some(Failure::Busy(None)));
+        for (said, wait) in [("1e30", Some(MAX_RETRY_AFTER)), ("99999999", Some(MAX_RETRY_AFTER)), ("0.5", Some(Duration::from_millis(500))), ("-1", None), ("NaN", None), ("inf", None), ("1e999", None), ("", None)] {
+            assert_eq!(Failure::from_status(503, Some(said)), Some(Failure::Busy(wait)), "{said:?}");
+        }
         assert!(of(500).unwrap().retry() && of(429).unwrap().retry() && !of(401).unwrap().retry() && !of(404).unwrap().retry());
     }
 }

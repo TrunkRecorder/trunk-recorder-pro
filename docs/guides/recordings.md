@@ -95,12 +95,12 @@ It is written on a single line.
 |---|---|
 | `call_num` | The call's number |
 | `transmission_id` | The same on every copy of one transmission saved from a system's sites: `<shortName>-<talkgroup>-<radio>-<start ms>` (the first radio heard talking on the best copy, with half a second of its audio, `0` for none; the first copy's start). With conversations on, the call's first transmission names it |
-| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN; EDACS ProVoice's frames stopping for half a second; TETRA's slot no longer carrying its call), `squelch` (analog, with conversations off: its squelch shut for half a second), `nextTransmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `tooLong` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `released` (the control channel said the call is over: TETRA's release, conversations on or off), `stopped` (recording stopped). The log's **Concluding Recorded Call** line ends with it too |
+| `end_reason` | Why it ended: `terminator` (its voice channel's, with conversations off: P25, DMR, NXDN; EDACS ProVoice's frames stopping for half a second; TETRA's slot no longer carrying its call), `squelch` (analog, with conversations off: its squelch shut for half a second), `nextTransmission` (the next one's audio on its channel), `timeout` (nothing heard of it for the call timeout), `tooLong` (it carries on in the next call), `reassigned` (its channel given to another talkgroup, or a conventional channel's to another row), `moved` (the site moved it to a channel it couldn't follow: no radio receives it; the new channel's audio is a call of its own), `released` (the control channel said the call is over: TETRA's release, conversations on or off), `stopped` (recording stopped), `decoderFailed` (its channel's decoding, or its site's control channel's, broke and was made afresh: a bug, see [Troubleshooting](../troubleshooting.md#reset-after-a-panic)). The log's **Concluding Recorded Call** line ends with it too |
 | `freq` | Frequency, Hz |
 | `freq_error` | How far off the channel the voice was, Hz (0 when not measured). Conventional P25, DMR and NXDN calls have it too; conventional analog receivers don't measure one |
 | `signal`, `noise` | The channel's power during the call and the noise floor under it, dBFS, one decimal; `null` if not measured |
 | `snr` | `signal` minus `noise`, dB |
-| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls |
+| `clean_voice_pct` | Share of vocoder frames decoded cleanly, %; `null` for analog calls. On P25 Phase 1, what fills a transmission's last voice block after the radio unkeys isn't voice: it is left out of the audio and every frame count |
 | `source_num` | The radio it was heard on: its position in `sources`, counting from 0 |
 | `recorder_num` | Trunked: the recorder slot. Conventional: the index of the channel (frequency) it came on |
 | `tdma_slot`, `phase2_tdma` | The slot, and `1` for a P25 Phase 2 call |
@@ -125,14 +125,17 @@ It is written on a single line.
 | `audio_type` | `analog`, `digital` or `digital tdma` |
 | `system_type` | The kind of system it came on: `p25`, `smartnet`, `dmr`, `nxdn`, `edacs` or `conventional` (the same words plugins get) |
 | `voice_mode` | What its voice was: `p25`, `p25_phase2`, `dmr`, `nxdn48`, `nxdn96`, `provoice`, `fm` or `am`. With `system_type`, a conventional P25 call is `conventional` / `p25`, a SmartNet analog one `smartnet` / `fm` |
+| `vocoder` | What made its audio of its voice frames: the [voice decoder set](#how-digital-voice-sounds) for its system and kind of voice (`standard`, `radio`, `enhanced` or `mbelib`; up to 0.8.6 `fixed`, a decoder since replaced, and always `enhanced` for P25 Phase 2, DMR and NXDN). Absent for analog and TETRA calls, and those with no voice frames |
 | `short_name` | The system's short name |
 | `site` | The site the kept copy was heard on (a system of one site: its short name). Not on conventional calls. A call heard on several sites is saved once |
 | `site_id` | The `id` of that site in the config: the same across renames. Not on conventional calls |
-| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source` (the radio, its place in `sources`), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, and `signal` and `snr` (dB). Every saved copy of a call has the same list |
+| `copies` | Every copy of the call, the best first: one per site that recorded it (a conventional call: its one). Each has `site_id` and `site` (absent on conventional calls), `source_id` (the radio it was recorded on, by the `id` its source has in the config; absent when not known, as in a call saved before 0.23), `fate` (`only`; the kept copy's why: `preferred`, `mostAudio`, `fewestErrors`, `earliest`; `ownAudio`, kept too for audio no kept copy had; or `duplicate`), `not_saved` (kept but too short, say: `short`), `preferred` (`true` when its site is the one preferred), `audio_ms` and `clean_ms` (audio, and of it decoded cleanly: copies are ranked by it), `frames`, `bad_frames`, `error_count`, `lost_frames` (its own, as below), and `signal` and `snr` (dB). Every saved copy of a call has the same list |
 | `system_id` | The system's `id` in the config: the same across renames |
 | `patched_talkgroups` | Only when the talkgroup was patched with others: all of them |
+| `unit_to_unit` | `true` when `talkgroup` is a radio, not a group: a private call to it, or its telephone call. On a conventional DMR or NXDN channel too, unless its row files the call under a TG Number of its own (`talkgroup_ota` is then the radio called). Absent on every other call, and on those saved before it was told |
 | `freqList` | One entry for the call: `freq`, `time`, `pos` (0), `len` (seconds of audio), `error_count` (FEC errors), `spike_count` (0) |
-| `errorList` | Per 10 s of audio: `pos`, `len`, `frames`, `error_count`, `bad_frames` (repeated, muted or erased), `max_frame_errors` |
+| `errorList` | Per 10 s of audio: `pos`, `len`, `frames`, `error_count`, `bad_frames` (repeated, muted or erased), `max_frame_errors`, and `lost_frames`: those that never arrived just before one of its frames |
+| `lost_frames` | Voice frames that were sent and never arrived (a fade), so are in neither the audio nor any count above: the sum of `errorList`'s. `0`: none known to be missing. Absent: not known (analog calls, and those saved before it was told). Voice missed at a transmission's start or end isn't counted, nor a gap over a second |
 | `srcList` | Each radio heard: `src` (unit ID), `time`, `pos` (seconds into the call), `emergency`, `signal_system` (`MDC1200` or `FLEETSYNC` for an analog radio's ID, else empty), `tag` (its name), `tag_ota` (its talker alias), and `lat` and `lon` when it sent its GPS position (P25, Motorola and L3Harris radios) |
 | `tones` | Only when the voice carried any: each in-band tone in order, `type` (`dtmf`, `knox`, `call_progress`, or `tone` for a single tone), `value` (the digit, `350+440`, or the tone's Hz), `pos` and `len` (seconds), `src` (the radio talking, `0` if not known), `origin` (`frame`: named by a half-rate vocoder's tone frames, so P25 Phase 2, DMR and NXDN; `audio`: found in the audio, so P25 Phase 1, analog FM and AM, and half-rate voice sent without tone frames), and `level` (dBm0, tone frames) |
 | `tone_patterns` | Only when the voice carried any: what the tones make up, in order. `pattern` (`two_tone`, `long`, `hi_low` warble, `pulsed`, `digits` DTMF / KNOX, `morse` (a CW ID), `sequence` of short tones, `beep`), `tones` (Hz: two-tone A then B), `lengths` (seconds; Morse: its dot), `digits` and `knox` for digit strings (Morse: the text), `cycles` (hi-low tones, pulses), `format` (a two-tone page's timing, by Midian's paging timings: `Quick Call II` 1 s + 3 s, `Quick Call II battery save` 2.7 s + 0.8 s, `Quick Call I` 1 s, 0.2 s gap, 1 s, `GE Type 99` 1 s + 1.5 s, `NEC A`, …), `pos`, `len`, `src`, `origin`, `text` (it in words: `two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)`), and `signals` (the ids of the system's [signals](../configuration/systems.md#signals) it is) |
@@ -141,7 +144,7 @@ It is written on a single line.
 Compared with Trunk Recorder's JSON:
 
 - `transmission_id`, `snr`, `clean_voice_pct`, `nac`, `ran`, `talkgroup_ota`, `system_type`,
-  `voice_mode`, `errorList`, `tones`, `tone_patterns`, `signals` and the three tone fields are
+  `voice_mode`, `vocoder`, `errorList`, `lost_frames`, `unit_to_unit`, `tones`, `tone_patterns`, `signals` and the three tone fields are
   additions.
 - `signal` and `noise` are in dBFS with a decimal, not whole numbers.
 - `freqList` has one entry for the whole call rather than one per transmission.
@@ -162,10 +165,46 @@ Before a call is saved:
    limited to between -18 dB and +24 dB, and a limiter keeps peaks below -2.5 dBFS. A call with less
    than 0.2 s of speech (a keyed radio sending silence, a squelch tail) is left alone rather than
    having its hiss brought up.
-3. **Your level adjustment is applied:** **Digital level, dB** or **Analog level, dB** (-20 to +20 in the interface).
+3. **Your level adjustment is applied:** **Digital level** or **Analog level** (-20 to +20 in the interface).
 
 Analog FM audio is also de-emphasised (750 µs) and high-passed at 300 Hz when it is demodulated,
 which removes CTCSS tones from what you hear.
+
+Analog calls can also have steady noise taken out of their `.m4a` files, before step 2: see
+[Noise reduction](#noise-reduction). The `.wav` then sounds different from the `.m4a` of the same call.
+
+## Noise reduction
+
+**Analog noise reduction, dB** (Recording tab, `denoiseDb`; not in the browser version) takes steady
+hiss out of analog calls once they've ended: FM and AM, trunked (SmartNet, EDACS, LTR) and conventional.
+It's 0, off, to begin with. The number is the most the noise is reduced by, a whole number up to 30; 12
+is a good start. More makes pauses quieter, and is likelier to take faint speech with it: see
+[Choosing a noise reduction value](denoise.md).
+
+Like the other recording rules, a system can have its own (its card's **Call rules**). A conventional
+channel can have its own too, in its **Edit**: **Denoise**, where 0 turns it off for that channel and
+empty follows the system. In a channel CSV it's the `Denoise dB` column.
+
+**Only the `.m4a` is cleaned.** The `.wav` stays as it was received, and so does live audio:
+
+| Where | Cleaned |
+|---|---|
+| **Listen** page | Yes, when the system keeps `.m4a` files (**Keep .m4a**); it plays the `.wav` otherwise |
+| **Listen live** | No |
+| Plugins that take M4A (OpenMHz, Broadcastify Calls, Rdio Scanner) | **Yes**, with **Keep .m4a** off too: what they upload is the cleaned call |
+| Plugins that take WAV (MQTT, unless it's set to M4A) | No |
+| Any of them, when no `.m4a` is made ([no encoder](#m4a-files), **Data only**) | No: nothing is cleaned |
+
+- Single tones (a two-tone page's, one after the other) and DTMF digits the recorder recognises are
+  left as they are. Other steady tones, such as two at once, may be quieter in the `.m4a`: 853 + 960 Hz
+  came out about 7 dB quieter against speech at 12 dB. The tones in the call's JSON, and the pages and
+  alerts they make up, are found in the call as it was received.
+- Digital calls are left as they are, an auto channel's too.
+- Noise that comes and goes quickly (ignition noise, static crashes) is hardly reduced.
+- It's done as the `.m4a` is made, beside the encoder, so decoding never waits for it. A one-minute
+  call takes about 10 ms on an Intel N150 and 40 ms on a Raspberry Pi 4.
+- To hear what it does to a call you have, and how long it takes on your computer:
+  [`tool denoise`](../command-line.md#tool-denoise).
 
 ## M4A files
 
@@ -187,7 +226,7 @@ is on and there's no encoder, the log says `No M4A encoder found (install ffmpeg
 as WAV only`. If encoding a call fails, the error is logged and the call keeps its WAV. Either
 way, a call whose M4A is to be kept but couldn't be made keeps its WAV in its place.
 
-The WAV is fed to the encoder from memory. If the call's WAV isn't being kept, it is never written
+The audio is fed to the encoder from memory. If the call's WAV isn't being kept, it is never written
 to disk at all.
 
 ## Tags in the audio files
@@ -235,7 +274,7 @@ and in the call JSON's `srcList`.
 
 Four settings in Setup's **Recording** tab, under **Archive**, decide what of a call stays in the
 recordings folder once the plugins are done with it. Each system can set them again for itself
-(under **Archive** in the **Recording** group of its card).
+(under **Archive** in the **Call rules** group of its card).
 
 | Setting | Key | Default | On | Off |
 |---|---|---|---|---|
@@ -253,7 +292,11 @@ What "the plugins are done" means:
   same**: the plugin is finished with the call. Only a failure matters, and only with **Keep when a
   plugin fails** on.
 - **Nothing is deleted until every one of them has answered.**
-- **A plugin that hasn't answered within an hour counts as having failed.**
+- **A plugin that hasn't answered within an hour counts as having failed**, and its card in the
+  Plugins page counts the call as unreported. The hour stops while nothing is recording.
+- **Closing the recorder doesn't forget them.** Calls a plugin still has when the recorder stops are
+  picked up again at the next start: the plugin has its hour again from the next recording, and what
+  isn't kept is deleted then.
 - **With no plugin taking calls there's nothing to wait for**: the Keep settings alone decide,
   as soon as the call ends. With **Keep .wav** and **Keep .m4a** off and no plugin, a call's audio
   is never saved at all; Setup says so under the settings.
@@ -275,6 +318,9 @@ Some examples:
 Also:
 
 - **An M4A made only for a plugin** (with **Keep .m4a** off) is deleted once the plugins are done.
+- **The vocoder frames some plugins ask for** (`.frames.jsonl`) are deleted once the plugins are done,
+  unless one fails and **Keep when a plugin fails** is on. Any a crash or power cut left are deleted at
+  the next start.
 - **A call's audio is never all lost** when some of it is to be kept: if the M4A is to be kept and
   none could be made, the WAV stays in its place.
 - **Nothing that won't be kept is written** when no plugin takes calls. With plugins, the files
@@ -343,8 +389,9 @@ whose name ends in `.noindex` is never indexed, which is another way to exclude 
 ## Call rules
 
 These are under **Call rules** on the Recording tab. Each system and conventional system can
-override them under **Recording** in the **Recording** group of its card; each one left at
-**Default** follows the Recording tab.
+override them under **Recording** in the **Call rules** group of its card. A rule left alone says
+**from Recording** beside its label (click it to go to the Recording tab); one set on the card has a
+blue dot.
 
 **What is recorded**
 
@@ -352,26 +399,28 @@ override them under **Recording** in the **Recording** group of its card; each o
   talkgroup list. A talkgroup patched with a listed one is recorded anyway.
 - **Unit-to-unit calls** (`recordUnitToUnit`, on): private calls between two radios. With conversations on, the called radio
   calling back on the same channel while the call is up is the same call, filed under the first one called.
-- **Call timeout, s** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
+- **Call timeout** (`callTimeoutS`, 3): a call ends this long after its last grant or audio.
 - **Conversations** (`conversationMode`, on): a call is the talkgroup's whole conversation, until
   it has been quiet for the call timeout. Off, each transmission is a call of its own, ended by its
   voice channel's terminator (P25 Phase 1 and 2, DMR, NXDN; EDACS ProVoice: its frames stopped for
-  half a second; analog: its squelch shut for half a second), or the next transmission's audio on its channel, or the call timeout when neither comes. Trunked systems only. Setup suggests Off for a system with several sites; see
+  half a second; analog: its squelch shut for half a second), or the next transmission's audio on
+  its channel, or the call timeout when neither comes. Conventional channels follow it too, analog
+  ones included: on, a carrier that drops for less than the call timeout (between a page's tones and
+  the voice, say) stays in one call. Setup suggests Off for a system with several sites; see
   [Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
 
-The first two and **Conversations** apply to trunked systems; they have no effect on conventional
-channels. On the Recorder card, **One copy per multi-site call** (`recording.dropDuplicateCalls`,
-on) saves only the best copy of a call heard on several sites; see
-[Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
+**Unit-to-unit calls** has no effect on conventional channels. On the Recorder card, **One copy per
+multi-site call** (`recording.dropDuplicateCalls`, on) saves only the best copy of a call heard on
+several sites; see [Calls heard on several sites](multi-site.md#calls-heard-on-several-sites).
 
 **Which calls are kept**
 
-- **Shortest call, s** (`minCallS`, 0 = keep all): calls with less audio than this are deleted and
+- **Shortest call** (`minCallS`, 0 = keep all): calls with less audio than this are deleted and
   not uploaded. This is measured after short and encrypted transmissions are removed.
-- **Shortest transmission, s** (`minTransmissionS`, 0 = keep all): transmissions shorter than this
+- **Shortest transmission** (`minTransmissionS`, 0 = keep all): transmissions shorter than this
   (key-ups, data bursts) are removed from the call. A pause of more than half a second separates two
   transmissions.
-- **Longest call, s** (`maxCallS`, 0 = no limit): a longer call is saved and a new one started, with
+- **Longest call** (`maxCallS`, 0 = no limit): a longer call is saved and a new one started, with
   nothing lost in between. Even with no limit, a call is split every 600 s, so a stuck carrier
   can't record forever.
 - **Calls with no audio** (`keepSilentCalls`, off): keep calls that ended with no audio, such as
@@ -383,17 +432,45 @@ encrypted audio is still removed.
 
 A call that isn't kept logs `Call not saved - no audio, or shorter than the minimum`.
 
-## Vocoder and frame capture
+## How digital voice sounds
 
-- **P25 voice decoder** (`vocoder`): which IMBE vocoder turns P25 Phase 1 voice into audio.
-  **Fixed-point** (the default) is Pavel Yazev's decoder, Trunk Recorder's `softVocoder: false`, and
-  usually sounds most natural. **Enhanced** is Trunk Recorder's floating-point synthesis. **mbelib**
-  behaves exactly like mbelib.
-- **Signal taps** (`taps`, none; Setup → Recording → Advanced): data from part-way through a
-  channel's receiver, a file for each transmission with a `.jsonl` beside it: the FM discriminator
-  (for pager and data decoders), digital voice frames as they came off the air, each frame's errors.
-  The **Voice frames as vocoded** tap (`voice.frames`) saves each digital transmission's voice
-  still coded, about a tenth the size of the WAV, as an `.sdr` (MimoSDR's call file,
-  [sdr-stream](https://github.com/MimoCAD/sdr-stream)) and a `.jsonl`: MimoSDR's tools read it, and
-  `trunk-pro tool revoice` turns it back into a WAV with a different vocoder, so you can compare
-  them on the same transmission. See [`taps`](../configuration/recording.md#taps).
+Digital radios don't send sound. They send a description of the voice 50 times a second (its pitch, how loud each part
+of the spectrum is, which parts hum and which hiss), and the decoder makes speech of it. Which way is best is a matter
+of taste, and depends on the system: its radios and dispatch consoles. So there's a choice, under Setup → Recording →
+**Advanced** → **Digital voice** for every system, and in a system's own card under **Call rules** → **Digital voice**
+for that one, which shows what applies to it.
+
+There are two kinds of digital voice, and one decoder can suit one and not the other, so each has its own:
+
+| Kind of voice | Key | Default |
+|---|---|---|
+| **P25 Phase 1, ProVoice** | `vocoder` | Radio-like |
+| **P25 Phase 2, DMR, NXDN** | `ambeVocoder` | Enhanced |
+
+A P25 system can carry both: calls on Phase 1 channels go by the first, those on Phase 2 channels by the second.
+
+| Decoder | Value | How it sounds |
+|---|---|---|
+| **Standard** | `standard` | The P25 standard's own way, as Trunk Recorder's `softVocoder: false` does it. Nearest to **Fixed-point**, which played Phase 1 up to 0.8.6 |
+| **Radio-like** | `radio` | Shaped after the decoder in the radios themselves. It follows the voice in steps of 10 ms, not 20 |
+| **Enhanced** | `enhanced` | Trunk Recorder's `softVocoder: true`. Brighter: the high notes are raised by up to 3 dB |
+| **mbelib** | `mbelib` | As DSD and other older programs sound. For comparing |
+
+You can hear them on the same calls, names hidden, in the
+[listening test](https://trunkrecorder.pro/listen/voice-decoders/).
+
+**Quieter pauses** (`quietDb`, 12 dB) turns down the background between words: the hiss of a dispatch console's line,
+say. Radios do it too, by about 12 dB. Raise it for a noisy console; 0 leaves the background as it was sent.
+
+To compare them on a transmission of your own, save its voice frames (the tap below) and play them with each:
+`trunk-pro tool revoice call.sdr radio.wav --profile radio` ([tool revoice](../command-line.md#tool-revoice)).
+
+## Signal taps
+
+`taps` (none; Setup → Recording → **Advanced** → **Signal taps**) saves data from part-way through a
+channel's receiver, a file for each transmission, with a `.jsonl` beside it: the FM discriminator
+(for pager and data decoders), digital voice frames as they came off the air, each frame's errors.
+The **Voice frames as vocoded** tap (`voice.frames`) saves each digital transmission's voice
+still coded, about a tenth the size of the WAV, as an `.sdr` (MimoSDR's call file,
+[sdr-stream](https://github.com/MimoCAD/sdr-stream)) and a `.jsonl`: MimoSDR's tools read it, and
+`trunk-pro tool revoice` turns it back into a WAV with any [voice decoder](#how-digital-voice-sounds). See [`taps`](../configuration/recording.md#taps).

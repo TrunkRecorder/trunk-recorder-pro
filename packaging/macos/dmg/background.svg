@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 420" width="660" height="420">
+  <!-- The DMG window's background, in Finder points. make.py renders it and puts the icons on the two cards:
+       keep the cards and ICONS there in step. Finder writes each icon's name on its card's blue plate; it picks
+       black or white by the Mac's appearance, and both read on that blue. -->
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16233a"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="spectrum" x1="0" y1="310" x2="0" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3fb6ff" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#3fb6ff" stop-opacity=".03"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="330" cy="175" r="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3fb6ff" stop-opacity=".17"/>
+      <stop offset="1" stop-color="#3fb6ff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="left"><rect x="82" y="86" width="176" height="180" rx="22"/></clipPath>
+    <clipPath id="right"><rect x="402" y="86" width="176" height="180" rx="22"/></clipPath>
+  </defs>
+  <rect width="660" height="420" fill="url(#night)"/>
+  <rect width="660" height="420" fill="url(#glow)"/>
+  <path d="M0 409.4 L4 404.3 L8 410.1 L12 406.1 L16 410.4 L20 409.3 L24 404.0 L28 409.5 L32 406.2 L36 404.6 L40 396.7 L44 381.7 L48 373.7 L52 380.4 L56 398.1 L60 406.2 L64 410.5 L68 409.1 L72 408.1 L76 404.7 L80 408.3 L84 410.2 L88 409.2 L92 404.1 L96 410.6 L100 406.7 L104 408.3 L108 405.8 L112 401.7 L116 388.8 L120 389.5 L124 400.5 L128 404.1 L132 406.9 L136 410.0 L140 410.5 L144 404.4 L148 407.6 L152 409.6 L156 404.4 L160 406.9 L164 405.9 L168 404.8 L172 409.0 L176 408.5 L180 404.9 L184 410.1 L188 405.6 L192 410.3 L196 406.2 L200 406.1 L204 404.4 L208 405.1 L212 407.5 L216 409.6 L220 409.9 L224 407.3 L228 407.4 L232 410.5 L236 404.7 L240 407.4 L244 406.1 L248 409.5 L252 409.3 L256 410.9 L260 408.6 L264 409.1 L268 408.0 L272 408.4 L276 405.2 L280 404.8 L284 409.8 L288 408.2 L292 409.8 L296 406.4 L300 404.2 L304 409.6 L308 405.6 L312 408.3 L316 406.8 L320 399.7 L324 393.7 L328 387.1 L332 386.8 L336 393.8 L340 400.2 L344 403.8 L348 407.5 L352 406.8 L356 409.0 L360 410.2 L364 407.3 L368 400.1 L372 395.6 L376 399.7 L380 402.9 L384 407.3 L388 406.0 L392 404.1 L396 410.6 L400 410.9 L404 410.0 L408 408.3 L412 407.0 L416 405.8 L420 408.5 L424 404.2 L428 411.0 L432 405.2 L436 409.5 L440 404.9 L444 410.8 L448 404.2 L452 405.7 L456 404.1 L460 406.9 L464 409.8 L468 404.2 L472 407.9 L476 410.4 L480 406.8 L484 407.5 L488 407.7 L492 409.9 L496 410.1 L500 406.9 L504 407.8 L508 410.1 L512 407.9 L516 405.9 L520 406.0 L524 407.7 L528 408.2 L532 408.5 L536 409.4 L540 409.6 L544 407.8 L548 409.3 L552 399.8 L556 386.3 L560 376.4 L564 389.0 L568 401.2 L572 407.0 L576 410.3 L580 404.2 L584 405.7 L588 407.5 L592 406.1 L596 409.5 L600 408.8 L604 402.8 L608 393.0 L612 373.6 L616 355.7 L620 353.4 L624 372.6 L628 393.0 L632 401.2 L636 403.5 L640 409.4 L644 408.9 L648 407.2 L652 404.2 L656 408.4 L660 404.4 L660 420 L0 420 Z" fill="url(#spectrum)"/>
+  <path d="M0 409.4 L4 404.3 L8 410.1 L12 406.1 L16 410.4 L20 409.3 L24 404.0 L28 409.5 L32 406.2 L36 404.6 L40 396.7 L44 381.7 L48 373.7 L52 380.4 L56 398.1 L60 406.2 L64 410.5 L68 409.1 L72 408.1 L76 404.7 L80 408.3 L84 410.2 L88 409.2 L92 404.1 L96 410.6 L100 406.7 L104 408.3 L108 405.8 L112 401.7 L116 388.8 L120 389.5 L124 400.5 L128 404.1 L132 406.9 L136 410.0 L140 410.5 L144 404.4 L148 407.6 L152 409.6 L156 404.4 L160 406.9 L164 405.9 L168 404.8 L172 409.0 L176 408.5 L180 404.9 L184 410.1 L188 405.6 L192 410.3 L196 406.2 L200 406.1 L204 404.4 L208 405.1 L212 407.5 L216 409.6 L220 409.9 L224 407.3 L228 407.4 L232 410.5 L236 404.7 L240 407.4 L244 406.1 L248 409.5 L252 409.3 L256 410.9 L260 408.6 L264 409.1 L268 408.0 L272 408.4 L276 405.2 L280 404.8 L284 409.8 L288 408.2 L292 409.8 L296 406.4 L300 404.2 L304 409.6 L308 405.6 L312 408.3 L316 406.8 L320 399.7 L324 393.7 L328 387.1 L332 386.8 L336 393.8 L340 400.2 L344 403.8 L348 407.5 L352 406.8 L356 409.0 L360 410.2 L364 407.3 L368 400.1 L372 395.6 L376 399.7 L380 402.9 L384 407.3 L388 406.0 L392 404.1 L396 410.6 L400 410.9 L404 410.0 L408 408.3 L412 407.0 L416 405.8 L420 408.5 L424 404.2 L428 411.0 L432 405.2 L436 409.5 L440 404.9 L444 410.8 L448 404.2 L452 405.7 L456 404.1 L460 406.9 L464 409.8 L468 404.2 L472 407.9 L476 410.4 L480 406.8 L484 407.5 L488 407.7 L492 409.9 L496 410.1 L500 406.9 L504 407.8 L508 410.1 L512 407.9 L516 405.9 L520 406.0 L524 407.7 L528 408.2 L532 408.5 L536 409.4 L540 409.6 L544 407.8 L548 409.3 L552 399.8 L556 386.3 L560 376.4 L564 389.0 L568 401.2 L572 407.0 L576 410.3 L580 404.2 L584 405.7 L588 407.5 L592 406.1 L596 409.5 L600 408.8 L604 402.8 L608 393.0 L612 373.6 L616 355.7 L620 353.4 L624 372.6 L628 393.0 L632 401.2 L636 403.5 L640 409.4 L644 408.9 L648 407.2 L652 404.2 L656 408.4 L660 404.4" fill="none" stroke="#3fb6ff" stroke-opacity=".3" stroke-width="1.2" stroke-linejoin="round"/>
+
+  <g font-family="Avenir Next, Avenir, Helvetica Neue, sans-serif" text-anchor="middle">
+    <text x="330" y="43" font-size="25" font-weight="700" fill="#ffffff">Drag it into Applications</text>
+    <text x="330" y="67" font-size="14" font-weight="500" fill="#8fb4d6">Don’t just scan. Record everything.</text>
+  </g>
+
+  <g clip-path="url(#left)"><rect x="82" y="86" width="176" height="180" fill="#ffffff" fill-opacity=".07"/><rect x="82" y="230" width="176" height="36" fill="#0a7bd6"/></g>
+  <g clip-path="url(#right)"><rect x="402" y="86" width="176" height="180" fill="#ffffff" fill-opacity=".07"/><rect x="402" y="230" width="176" height="36" fill="#0a7bd6"/></g>
+  <rect x="82.5" y="86.5" width="175" height="179" rx="21.5" fill="none" stroke="#ffffff" stroke-opacity=".12"/>
+  <rect x="402.5" y="86.5" width="175" height="179" rx="21.5" fill="none" stroke="#3fb6ff" stroke-opacity=".7" stroke-dasharray="6 5"/>
+
+  <!-- The arrow is the app's mark, on its way over. -->
+  <g fill="none" stroke="#3fb6ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M276 172 H288 L302 146 L316 164 L331 134 L346 172 H380"/>
+    <path d="M369 160 L382 172 L369 184"/>
+  </g>
+
+  <g font-family="Avenir Next, Avenir, Helvetica Neue, sans-serif">
+    <g fill="#0a7bd6"><circle cx="50" cy="313" r="13"/><circle cx="256" cy="313" r="13"/><circle cx="462" cy="313" r="13"/></g>
+    <g font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle"><text x="50" y="318">1</text><text x="256" y="318">2</text><text x="462" y="318">3</text></g>
+    <g font-size="14" font-weight="600" fill="#ffffff"><text x="71" y="311">Open it in Applications</text><text x="277" y="311">Plug in your radio</text><text x="483" y="311">Click Get started</text></g>
+    <g font-size="12" font-weight="500" fill="#a9bfd6"><text x="71" y="328">It opens in your browser</text><text x="277" y="328">An RTL-SDR or other SDR</text><text x="483" y="328">It finds systems near you</text></g>
+    <text x="330" y="370" font-size="13" font-weight="600" fill="#7fcdff" text-anchor="middle">New to this? trunkrecorder.pro/start</text>
+  </g>
+</svg>

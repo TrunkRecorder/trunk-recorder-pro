@@ -12,20 +12,32 @@ use serde_json::{json, Value};
 use sysinfo::{Disks, System};
 use trunk_app::config::{Config, NameLists};
 
-use crate::iq_capture::{keep, Activity, Live, QUEUE, RADIO_KEYS, RECORDING_KEYS};
+use crate::iq_capture::{keep, Activity, Live, QUEUE, RECORDING_KEYS};
 
-/// Of the recent events, the ones and fields that say how the radios and the
-/// clock did. A source's name (it can hold a serial number) becomes its number.
-const EVENT_KINDS: &[&str] = &["controlLost", "controlRegained", "sourceDrops", "sourceClipping", "sourceQuiet", "sourceRecovered", "clockOff", "clockOk", "clockStep", "diskLow", "folderUnwritable", "folderWritable", "linkDown", "linkUp", "spoolLow", "spoolFull", "spoolRecovered", "spoolRemoved"];
-const EVENT_KEYS: &[&str] = &["kind", "t", "level", "perS", "pct", "peakDb", "freePct", "critical", "calls", "bad", "byMs", "remade", "downS"];
+/// Of the recent events, the ones and fields that say how the radios, the clock and the computer
+/// did: the problems of the sources, sites, clock, disks, folders and computer (a source by its
+/// number, as its name can hold a serial number; the problem's kind and figures, not its words,
+/// which can hold a path, nor a frequency), the clock stepping and the spool overflowing.
+const EVENT_KINDS: &[&str] = &["problem", "problemGone", "clockStep", "spoolFull"];
+const EVENT_KEYS: &[&str] = &["kind", "t", "level", "byMs", "calls"];
+const PROBLEMS_OF: &[&str] = &["source", "site", "clock", "disk", "folder", "computer"];
+const PROBLEM_KEYS: &[&str] = &["kind", "perS", "pct", "peakDb", "ppm", "measuredHz", "rateHz", "lostPct", "rate", "usual", "usedPct", "upPct", "times", "lost", "celsius"];
 
-/// `e`, a `monitorEvent` ([`trunk_app::stats::MonitorEvent::to_json`]); `sources`: the config's, which a source event names its radio among by id.
+/// `e`, a `monitorEvent` ([`trunk_app::stats::MonitorEvent::to_json`]); `sources`: the config's, which a source's problem names its radio among by id.
 fn event(e: &Value, sources: &[trunk_app::config::Source]) -> Option<Value> {
     let kind = e["kind"].as_str()?;
     if !EVENT_KINDS.contains(&kind) {
         return None;
     }
     let mut v = keep(e, EVENT_KEYS);
+    if let Some(p) = e.get("problem") {
+        let of = p["about"]["of"].as_str()?;
+        if !PROBLEMS_OF.contains(&of) {
+            return None;
+        }
+        v["about"] = json!(of);
+        v["what"] = keep(&p["what"], PROBLEM_KEYS);
+    }
     if let Some(i) = trunk_app::stats::source_place(e, sources) {
         v["source"] = json!(i);
     }
@@ -152,7 +164,7 @@ fn radios(cfg: &Config, live: &Live) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut v = keep(&serde_json::to_value(s).unwrap_or_default(), RADIO_KEYS);
+            let mut v = s.radio_settings();
             v["index"] = json!(i);
             if let Some(c) = live.sources.get(i) {
                 v["samples"] = json!(c.samples);
@@ -207,16 +219,23 @@ mod tests {
         .unwrap();
         let mut names = NameLists::new();
         names.insert(cfg.id_of("SECRET-SHORT").unwrap(), SystemNames { talkgroups: vec![trunk_core::trunk::TalkgroupRow { tg: trunk_core::trunk::Talkgroup { number: 7, alpha_tag: "SECRET-TG".into(), ..Default::default() }, ..Default::default() }], ..Default::default() });
-        use trunk_app::stats::MonitorEvent as E;
+        use trunk_app::problems::{About, Edge, Level, Problem, What};
+        use trunk_app::stats::{MonitorEvent as E, Named};
         // (As the monitor has them: by the source's id.)
-        let source = cfg.sources[0].id;
+        let source = About::Source(cfg.sources[0].id.0);
+        let raised = |about, level, what, t: f64| {
+            let named = Named { title: Some(cfg.sources[0].title(0)), device: Some(trunk_core::metrics::Device { kind: "usrp".into(), id: trunk_core::metrics::DeviceId::Serial("SECRET-SN".into()) }), system: Some("SECRET-SHORT".into()), site: Some("SECRET-SITE".into()) };
+            E::edge(Edge::Raised(Problem { about, level, what, since: 0.0 }), named).to_json(t)
+        };
         let recent = [
-            E::SourceDrops { source, title: cfg.sources[0].title(0), device: Some(trunk_core::metrics::Device { kind: "usrp".into(), id: trunk_core::metrics::DeviceId::Serial("SECRET-SN".into()) }), per_s: 12.5 }.to_json(1.0),
-            E::DiskLow { path: "/SECRET-DISK".into(), free_pct: 3.0 }.to_json(2.0),
-            E::LinkDown { target: "SECRET.example.com".into() }.to_json(3.0),
-            E::ClockOff { why: "SECRET-WHY".into(), bad: true }.to_json(4.0),
+            raised(source.clone(), Level::Error, What::Dropping { per_s: 12.5 }, 1.0),
+            raised(About::Disk("SECRET-DISK".into()), Level::Error, What::DiskFull { used_pct: 97.0 }, 2.0),
+            raised(About::Computer, Level::Warning, What::HostsDown { up_pct: 50.0, down: vec!["SECRET.example.com:443".into()] }, 3.0),
+            raised(About::Clock, Level::Error, What::ClockOff { why: "SECRET-WHY".into() }, 4.0),
             E::TgFirstSeen { system: "SECRET-SHORT".into(), talkgroup: 7, alpha_tag: "SECRET-FIRST".into() }.to_json(5.0),
-            E::SourceQuiet { source, title: cfg.sources[0].title(0), device: None, peak_db: -32.0 }.to_json(6.0),
+            raised(source, Level::Info, What::GainLow { peak_db: -32.0 }, 6.0),
+            raised(About::Site(1), Level::Error, What::ControlLost { hz: Some(857_987_500.0) }, 7.0),
+            raised(About::Plugin("SECRET-PLUGIN".into()), Level::Error, What::PluginState { message: "SECRET".into() }, 8.0),
         ];
         let live = Live { status: Default::default(), bandplans: vec![], sources: vec![Default::default()] };
         let v = build(&cfg, &names, &live, &recent);
@@ -226,10 +245,12 @@ mod tests {
         assert_eq!(v["radios"][0]["gainDb"], 30.0, "how the radio was set is kept");
         assert_eq!(v["config"]["systems"][0]["talkgroups"], 1, "how many, not which");
         assert_eq!(v["config"]["storage"], "postgres", "which backend is no secret");
+        assert!(!text.contains("857987500") && !text.contains("8579875"), "no frequency: {text}");
         let events = v["events"].as_array().unwrap();
-        assert_eq!(events.len(), 5, "the talkgroup event isn't one of the kinds kept");
-        assert_eq!((&events[0]["kind"], &events[0]["source"], &events[0]["perS"]), (&json!("sourceDrops"), &json!(0), &json!(12.5)), "a radio by its number");
-        assert_eq!((&events[4]["kind"], &events[4]["source"], &events[4]["peakDb"]), (&json!("sourceQuiet"), &json!(0), &json!(-32.0)));
+        assert_eq!(events.len(), 6, "the talkgroup event and the plugin's problem aren't kept");
+        assert_eq!((&events[0]["kind"], &events[0]["source"], &events[0]["what"]), (&json!("problem"), &json!(0), &json!({ "kind": "dropping", "perS": 12.5 })), "a radio by its number");
+        assert_eq!((&events[4]["about"], &events[4]["source"], &events[4]["what"]["peakDb"]), (&json!("source"), &json!(0), &json!(-32.0)));
+        assert_eq!((&events[5]["about"], &events[5]["what"]), (&json!("site"), &json!({ "kind": "controlLost" })));
     }
 
     #[test]

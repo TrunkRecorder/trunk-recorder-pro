@@ -103,11 +103,9 @@ pub fn is_alias_msg(m: &MacMsg) -> bool {
 pub struct LcAliases {
     /// Motorola: the header (0) and data blocks (1..).
     moto: [Option<[u8; 9]>; 10],
-    /// Harris: blocks 1 to 4's text, the talker they came with, and the
-    /// alias last reported from them.
+    /// Harris: blocks 1 to 4's text and the talker they came with.
     harris: [Option<[u8; 7]>; 4],
     harris_talker: Option<u32>,
-    harris_told: Option<String>,
 }
 
 impl LcAliases {
@@ -142,12 +140,12 @@ impl LcAliases {
     /// Harris block `k` (0..4) with its text. The alias is told once it has
     /// visibly ended (its padding, block 4, or a block repeating an earlier
     /// one, as some systems send 0x34 / 0x35 again with 0x32 / 0x33's text),
-    /// so a radio isn't named by the first half of a long one; and only when
-    /// it says something new.
+    /// so a radio isn't named by the first half of a long one. (Told again
+    /// each cycle: the engine's `UnitAliases::learn` says what is news.)
     fn harris(&mut self, k: usize, text: &[u8], talker: Option<u32>, talkgroup: Option<u32>) -> Option<Alias> {
         // Another talker's blocks aren't this one's.
         if talker != self.harris_talker {
-            (self.harris, self.harris_talker, self.harris_told) = (Default::default(), talker, None);
+            (self.harris, self.harris_talker) = (Default::default(), talker);
         }
         self.harris[k] = text.try_into().ok();
         // Blocks 1 and 2 at least, then each next one there is.
@@ -167,10 +165,6 @@ impl LcAliases {
         }
         let alias = ascii(&joined).filter(|_| ended)?;
         let unit = talker.filter(|&u| u != 0)?;
-        if self.harris_told.as_ref() == Some(&alias) {
-            return None;
-        }
-        self.harris_told = Some(alias.clone());
         Some(Alias { unit, alias, source: "HarrisP25_FDMA", talkgroup })
     }
 
@@ -405,8 +399,8 @@ mod tests {
         let pb = [0x33, HARRIS, b'1', b' ', b' ', 0, 0, 0, 0];
         assert!(a.lcw(&pa, Some(77), Some(9)).is_none());
         assert_eq!(a.lcw(&pb, Some(77), Some(9)).map(|x| x.alias), Some("MEDIC 41".into()));
-        // The same alias again says nothing new; no talker: nothing.
-        assert!(a.lcw(&pb, Some(77), Some(9)).is_none());
+        // Heard again, the same alias (the engine's list says it's not news); no talker: nothing.
+        assert_eq!(a.lcw(&pb, Some(77), Some(9)).map(|x| x.alias), Some("MEDIC 41".into()));
         a.lcw(&pa, None, None);
         assert!(a.lcw(&pb, None, None).is_none());
 
@@ -432,8 +426,9 @@ mod tests {
         let mut a = LcAliases::default();
         let got: Vec<_> = blocks.iter().filter_map(|w| a.lcw(w, Some(77), None)).map(|x| x.alias).collect();
         assert_eq!(got, ["STATION 12 BATTALION CHIEF 1"]);
-        // The cycle again says nothing new.
-        assert!(blocks.iter().all(|w| a.lcw(w, Some(77), None).is_none()));
+        // The cycle again names it whole, never by its first blocks.
+        let again: Vec<_> = blocks.iter().filter_map(|w| a.lcw(w, Some(77), None)).map(|x| x.alias).collect();
+        assert!(again.iter().all(|x| x == "STATION 12 BATTALION CHIEF 1"), "{again:?}");
 
         // Three blocks, the third padded: told at the third.
         let mut a = LcAliases::default();
@@ -442,11 +437,12 @@ mod tests {
         assert_eq!(got, [None, None, Some("ENGINE COMPANY 7".into())]);
 
         // Systems that send 0x34 / 0x35 with 0x32 / 0x33's text: a full
-        // 14 characters, told when block 3 repeats block 1, and not doubled.
+        // 14 characters, told when block 3 repeats block 1 (and again at
+        // block 4, the same 14).
         let mut a = LcAliases::default();
         let rep = [harris_block(0x32, "DISPATC"), harris_block(0x33, "H NORTH"), harris_block(0x34, "DISPATC"), harris_block(0x35, "H NORTH")];
         let got: Vec<_> = rep.iter().filter_map(|w| a.lcw(w, Some(5), None)).map(|x| x.alias).collect();
-        assert_eq!(got, ["DISPATCH NORTH"]);
+        assert_eq!(got, ["DISPATCH NORTH", "DISPATCH NORTH"]);
 
         // Another talker's blocks don't finish this one's alias.
         let mut a = LcAliases::default();
@@ -454,8 +450,9 @@ mod tests {
             a.lcw(w, Some(77), None);
         }
         assert!(a.lcw(&blocks[3], Some(88), None).is_none());
+        // (Its block 4 is kept: whole at block 3, and again at block 4.)
         let got: Vec<_> = blocks.iter().filter_map(|w| a.lcw(w, Some(88), None)).map(|x| x.alias).collect();
-        assert_eq!(got, ["STATION 12 BATTALION CHIEF 1"]);
+        assert_eq!(got, ["STATION 12 BATTALION CHIEF 1", "STATION 12 BATTALION CHIEF 1"]);
     }
 
     #[test]

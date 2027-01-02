@@ -21,6 +21,15 @@ How to run the tests, and which ones a change needs. Building comes first: see
 - **Docs are part of the change.** A change to what the recorder does, a setting, a message or a
   command updates the page that documents it in the same pull request (see [docs/](../README.md)).
 - **A UI feature users rely on gets an assertion** in the dashboard render tests (below).
+- **A file kept between runs is still read whole after its format changes.** serde passes over a key it doesn't know,
+  so a field moved or renamed is lost without an error (#497). Each such type (a waiting call, a held call, the
+  sign-in state, a capture's send) has a test that reads what earlier releases wrote with `saved::read_whole`; add the old form as a
+  sample when you change one. The config's are `trunk_app::migrate`'s.
+- **A recording setting retired, renamed or given other values** is upgraded for a system's own `recording` as for the
+  top-level one (#530): add how it was written to `OLD_RECORDING` in `migrate.rs`, whose test reads each in every place.
+- **Work done aside whose answer can be out of date** (a folder checked, a program asked) takes a turn of
+  `newest::Newest`, and a file made for a moment has `files::unique()` in its name (#531). Test it with a second one
+  begun before the first is done.
 - A change that moves decoding results says so: a new reference for `regress.sh`, or
   `--bless next` for the corpus.
 
@@ -73,6 +82,13 @@ what it last built.
 what a user relies on seeing there. A new dashboard feature that users depend on adds an
 assertion here.
 
+To test what happens when something is clicked, picked or typed, import `src/testDom.ts` first: it gives the test a page
+(happy-dom), and `mount`, `click`, `pick`, `type` and `later`. `src/setupEditing.tsx` uses it to change every control on
+each of Setup's tabs in turn and check that the card, fold or row it's in stays open (#510), run by
+`src/setupEditing*.test.tsx`. A new control on a tab is checked without a test of its own; a new kind of list, row or
+fold needs an example in its `everything()` config. In the code: replace a config entry with `putFor` (`cards.ts`), which
+keeps its card key, and give a fold that opens by itself its `open`, which never closes it.
+
 ## The interface protocol
 
 `web/src/protocol.ts` is the source of truth; `docs/api/protocol.schema.json` is generated from it.
@@ -86,7 +102,12 @@ cargo test --release -p trunk-pro protocol_tests
 `crates/trunk-pro/src/protocol_tests.rs` checks the schema against what the recorder really sends
 and handles: the messages of a recording session, a survey and the server's replies, each against
 its type's shape, and protocol.ts's message types against the Rust enums `ToClient` and `Command`,
-both ways. A message or command added on one side and not the other fails here.
+both ways. A message or command added on one side and not the other fails here. So does a close code or a frame
+type in `docs/api/client.js` or the API README that isn't the recorder's, and a kind of problem the README leaves out.
+
+client.js names radios by a copy of the recorder's rule (a page with only that file can't load the rule itself):
+`crates/trunk-core/src/trunk/unit_names.json` is the cases both are tested on, by `units.rs` and
+`web/src/client.test.ts`. A change to the rule starts with a case there.
 
 ## Signing in, in a browser
 

@@ -56,6 +56,12 @@ impl Limit {
         (self.min..=self.max).contains(&v.to_f64())
     }
 
+    /// `v` as the setting's kind of number, if it's one (whole, for a whole number) and in the range.
+    pub fn read<T: Number>(&self, v: f64) -> Option<T> {
+        let t = T::from_f64(v);
+        (self.contains(v) && t.to_f64() == v).then_some(t)
+    }
+
     /// `v` held to the range.
     pub fn clamp<T: Number>(&self, v: T) -> T {
         T::from_f64(v.to_f64().clamp(self.min, self.max))
@@ -88,6 +94,7 @@ pub const MIN_TRANSMISSION_S: Limit = Limit::new("Recording.minTransmissionS", 0
 pub const DIGITAL_LEVEL_DB: Limit = Limit::new("Recording.digitalLevelDb", -20.0, 20.0);
 pub const ANALOG_LEVEL_DB: Limit = Limit::new("Recording.analogLevelDb", -20.0, 20.0);
 pub const TONE_STEADY_DB: Limit = Limit::new("Recording.toneSteadyDb", 6.0, 20.0);
+pub const QUIET_DB: Limit = Limit::new("Recording.quietDb", 0.0, 40.0);
 pub const PREROLL_S: Limit = Limit::new("Recording.prerollS", 0.0, 3.0);
 pub const MAX_RECORDERS: Limit = Limit::new("Recording.maxRecorders", 1.0, 256.0);
 pub const M4A_BITRATE_KBPS: Limit = Limit::new("Recording.m4a.bitrateKbps", 8.0, 320.0);
@@ -95,13 +102,15 @@ pub const RAM_SPOOL_MB: Limit = Limit::new("Recording.ramSpool.sizeMb", 16.0, 81
 pub const SQUELCH_DB: Limit = Limit::new("Conventional.squelchDb", 3.0, 40.0);
 pub const CHANNEL_SQUELCH_DB: Limit = Limit::new("Channel.squelchDb", 3.0, 40.0);
 pub const BANDWIDTH_KHZ: Limit = Limit::new("Channel.bandwidthKhz", 4.0, 20.0);
+pub const DENOISE_DB: Limit = Limit::new("Recording.denoiseDb", 0.0, 30.0);
+pub const CHANNEL_DENOISE_DB: Limit = Limit::new("Channel.denoiseDb", 0.0, 30.0);
 pub const AM_LOW_CUT_HZ: Limit = Limit::new("Demod.amLowCutHz", 0.0, 600.0);
 pub const SQUELCH_OPEN_MS: Limit = Limit::new("Demod.squelchOpenMs", 0.0, 500.0);
 pub const SQUELCH_HANG_MS: Limit = Limit::new("Demod.squelchHangMs", 0.0, 1000.0);
 pub const COMMIT_SECONDS: Limit = Limit::new("StorageSettings.commitSeconds", 10.0, 3600.0);
 
 /// Every range: the web's table is written from it.
-pub const ALL: [Limit; 18] = [
+pub const ALL: [Limit; 21] = [
     CALL_TIMEOUT_S,
     MIN_CALL_S,
     MAX_CALL_S,
@@ -109,6 +118,7 @@ pub const ALL: [Limit; 18] = [
     DIGITAL_LEVEL_DB,
     ANALOG_LEVEL_DB,
     TONE_STEADY_DB,
+    QUIET_DB,
     PREROLL_S,
     MAX_RECORDERS,
     M4A_BITRATE_KBPS,
@@ -116,6 +126,8 @@ pub const ALL: [Limit; 18] = [
     SQUELCH_DB,
     CHANNEL_SQUELCH_DB,
     BANDWIDTH_KHZ,
+    DENOISE_DB,
+    CHANNEL_DENOISE_DB,
     AM_LOW_CUT_HZ,
     SQUELCH_OPEN_MS,
     SQUELCH_HANG_MS,
@@ -161,5 +173,7 @@ mod tests {
         assert_eq!(DIGITAL_LEVEL_DB.hold("", none.as_mut()), None, "none given: nothing");
         assert_eq!((M4A_BITRATE_KBPS.key(), M4A_BITRATE_KBPS.to_string()), ("m4a.bitrateKbps", "8–320".to_string()));
         assert_eq!(COMMIT_SECONDS.clamp(5_u32), 10);
+        assert_eq!([4.0, 0.0, 4.5, 31.0].map(|v| DENOISE_DB.read::<u32>(v)), [Some(4), Some(0), None, None]);
+        assert_eq!(BANDWIDTH_KHZ.read(12.5), Some(12.5_f64));
     }
 }

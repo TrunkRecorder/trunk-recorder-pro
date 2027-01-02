@@ -4,7 +4,8 @@ The interface store lists interfaces from the
 [TrunkRecorder/interfaces](https://github.com/TrunkRecorder/interfaces) registry, as the plugin
 store lists [plugins](../plugins/writing-plugins.md). Each listing pins one release: its version,
 the commit it was built from, and the SHA-256 of its archive. The recorder installs only an
-archive that matches, so what users get is what was reviewed.
+archive that matches. An interface is reviewed when it's added; its later releases are checked and
+listed by themselves.
 
 Your interface lives in your own GitHub repository. The registry only points to its releases.
 
@@ -55,7 +56,7 @@ self-contained. Load nothing from a CDN at run time, because a recorder may have
 | `name` | ✓ | What it's called on the Interfaces page |
 | `version` | ✓ | Semantic version (`1.0.0`, `1.1.0-beta.1`); updates are offered when the store's is newer. Its release's tag is `v<version>` |
 | `description` | ✓ for the store | One sentence |
-| `api` | ✓ | The interface API it's written for: `1`. A recorder speaking an older one won't install it (its `hello.api` and `GET /api/version` say which it speaks) |
+| `api` | ✓ | The interface API it's written for: `1`. A recorder speaking an older one won't install it (its `hello.api` and `GET /api/version` say which it speaks). One whose oldest supported API is newer marks it **Needs an update**: see [API versions](#api-versions) |
 | `access` | | `"listen"` (the default) or `"control"`: what it needs. See below |
 | `license` | ✓ for the store | An SPDX identifier (`MIT`), shown on its card |
 | `homepage`, `repository` | | Web addresses (`https://…`), shown on its card |
@@ -104,11 +105,14 @@ A release made this way can be installed before it's listed, with **Install from
    ./check interfaces/trunkamp.json
    ```
 
-   `add-release` writes `interfaces/<id>.json` from the release and rebuilds `index.json`;
-   `check` downloads the zip and checks it.
-3. Open a pull request. A maintainer reviews it.
+   `add-release` writes `interfaces/<id>.json` from the release, adds your repository to
+   `approved.json` and rebuilds `index.json`; `check` downloads the zip and checks it.
+3. Open a pull request with those three files. A maintainer reviews it.
 
-To release an update, do the same with the new tag. Your entry keeps its tier.
+**An update needs no pull request.** Release it, and the registry finds it within about an hour, runs
+the same checks and lists it. Prereleases aren't listed. A maintainer looks first if its name or license
+changed, if it asks for control when it asked to listen, if the repository changed hands, or if a check
+fails ([the registry's README](https://github.com/TrunkRecorder/interfaces#updates)).
 
 ## An entry
 
@@ -146,6 +150,24 @@ so the page showing the store never reaches GitHub.
 `name`, `description`, `api`, `access`, `license` and `homepage` are what its `interface.json`
 says. `tier` is `official` for interfaces maintained with the recorder (in the TrunkRecorder
 organization) and `community` for everyone else's.
+
+## API versions
+
+`api` is a promise about two things: client.js's calls and the names in `hello.capabilities`. The raw
+WebSocket messages under them can change between releases, and client.js changes with them, so an
+interface that loads the recorder's own `/api/client.js` (never a copy of its own) keeps working. It
+doesn't cover `rec.on("<a message's type>", …)`, which hands you the messages as they are: one that's removed
+stops firing, and `api` stays the same (`quit`'s went when [close codes](../api/README.md#why-a-connection-closed)
+took its place; `rec.exited` is as it was). [Updating](../developer/updating.md) lists every such change.
+
+- **A new feature** is a new capability (`audioOpus`, say). Check for it in `hello.capabilities`
+  (`rec.capabilities`) and do without it when it's missing. `api` doesn't change.
+- **A breaking change** (a client.js call or a capability removed, or its meaning changed) raises the
+  recorder's API version. When it also raises the oldest API it takes, an interface written for an older
+  one is marked **Needs an update** on the Interfaces page (it's served still), and the store doesn't
+  install that release of it. Test against the new version, then release with the new `api`.
+
+The `interfaces` message carries both, as `api` and `apiOldest`.
 
 ## Interfaces written for an older recorder
 
@@ -198,7 +220,8 @@ recorder version it is made for.
 
 ## What review looks at
 
-The checks prove where the files came from. A maintainer reviews the rest:
+The checks prove where the files came from. A maintainer reviews the rest when an
+interface is added:
 
 - **The source is public**, and its license allows it to be listed.
 - **It does what it says**, and sends nothing anywhere the user didn't ask for. In particular, no

@@ -103,12 +103,7 @@ pub fn encode(c: &Coding, info: &[u8], seed: u32) -> Vec<u8> {
     let r = crc16(info);
     bits.extend((0..16).rev().map(|k| (r >> k & 1) as u8));
     bits.extend([0; 4]);
-    let mut st = 0u8;
-    let mut mother = Vec::with_capacity(bits.len() * 4);
-    for &b in &bits {
-        mother.extend(code_bits(st, b));
-        st = (st << 1 | b) & 15;
-    }
+    let mother = crate::bits::conv_encode(&bits, code_bits);
     let mut air = vec![0u8; c.air];
     for j in 0..c.air {
         air[c.a * (j + 1) % c.air] = mother[j / 3 * 8 + KEPT[j % 3]];

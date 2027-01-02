@@ -14,8 +14,8 @@ import { QrCode } from "./qr.ts";
 import { defaultConfig, newSystem } from "./config.ts";
 import { mayEdit, passkeyName, passkeysHere, type OwnPasskey, type SignedInApp, setSetupTab, setView, snapshot, transport, type View } from "./controller.ts";
 import { IgnoreToggle, NameButton } from "./dash/Radio.tsx";
-import { InterfacesPage } from "./Interfaces.tsx";
-import { UserPasskeys } from "./Passkeys.tsx";
+import { InterfaceSetupPanel } from "./Interfaces.tsx";
+import { day, UserPasskeys } from "./Passkeys.tsx";
 import type { ApiAccess, Config, EngineStatus, FromRecorder, Phase, PlatformInfo, Reach, TgRow, ToRecorder } from "./protocol.ts";
 
 const text = (html: string) => html.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
@@ -25,7 +25,7 @@ const nav = (html: string) => text(/<nav class="rail-nav"[\s\S]*?<\/nav>/.exec(h
 function full(): Config {
   const c = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd", controlChannelsHz: [851_000_000] }));
-  c.plugins = { openmhz: { enabled: true, settings: { apiKey: "secret" } } };
+  c.plugins = { openmhz: { nextCopyId: 2, copies: [{ id: 1, enabled: true, settings: { apiKey: "secret" } }] } };
   c.keys = { fleet: { file: "/keys.ekc", passwordFile: "/pw" } };
   c.storage = { backend: "postgres", url: "postgres://u:p@db/trp", retentionDays: 120, commitSeconds: 300 };
   c.server.auth = { enabled: true, users: { luke: { access: "control", token: { hash: "aa", created: 1_763_000_000 } }, kiosk: { access: "listen", token: { hash: "bb", created: 1_763_100_000 } } } };
@@ -58,7 +58,7 @@ function hello(c: Config, access: ApiAccess, user?: string, phase: Phase = "idle
 
 const ROUTES: [View, ...string[]][] = [["overview"], ["listen"], ["rf"], ["decode"], ["decode", "dcfd"], ["radio"], ["radio", "dcfd"], ["radio", "dcfd", "tg", "101"], ["radio", "dcfd", "unit", "5"], ["events"], ["events", "dcfd"], ["plugin", "openmhz"], ["plugins"], ["interfaces"], ["platform"], ["platform", "storage"], ["setup"]];
 const row = { tg: 101, alphaTag: "Fire Dispatch", ignore: false } as TgRow;
-const sys = { name: "dcfd", kind: "p25" as const, status: null, sites: [], scopes: [], enabled: true };
+const sys = { name: "dcfd", key: "sys/dcfd", kind: "p25" as const, status: null, sites: [], scopes: [], enabled: true };
 
 test("View: every page renders on the config it's given, without setup, plugins, interfaces, Start or editors", () => {
   hello(redacted(), "listen", "kiosk");
@@ -176,7 +176,7 @@ test("Access: each user's passkeys by name, to remove; Add passkey for this brow
   const html = renderToString(<AccessSection c={c} />);
   assert.match(text(html), /luke .*Mac Safari .*iPhone .*Add passkey .*kiosk .*Wall tablet/);
   // Each passkey's day beside its name: one added unnoticed (a stolen session's) shows when.
-  const added = (t: number) => new Date(t * 1000).toLocaleDateString();
+  const added = day;
   for (const [name, t] of [["Mac Safari", 1_763_200_000], ["iPhone", 1_763_300_000], ["Wall tablet", 1_763_200_000]] as const) assert.ok(text(html).includes(`${name} ${added(t)}`), `${name}: ${added(t)}`);
   assert.equal(html.match(/>Add passkey</g)?.length, 1, "only for luke, signed in here");
   for (const l of ["Remove luke's passkey Mac Safari", "Remove luke's passkey iPhone", "Remove kiosk's passkey Wall tablet", "Remove luke's token", "Remove kiosk's token"]) assert.match(html, new RegExp(`aria-label="${l.replace("'", "&#x27;")}"`), l);
@@ -217,7 +217,7 @@ const NAME_BUTTON = /<button type="button" class="btn ghost small" title="Signed
 
 test("Top bar: the signed-in name opens their passkeys where passkeys work, any role, and Sign out everywhere; nothing passkey-related elsewhere or signed out", async () => {
   setView("overview");
-  const added = new Date(1_763_200_000_000).toLocaleDateString();
+  const added = day(1_763_200_000);
   // View, signed in, passkeys work here: the name opens them; Sign out beside it.
   await helloSession(redacted(), "listen", "kiosk", true, false, [{ id: "AQID", name: "Wall tablet", created: 1_763_200_000 }]);
   let html = renderToString(<App />);
@@ -399,13 +399,31 @@ test("Access: signing in turns on only after this browser signed in as an Admin"
 
 test("Interfaces: with signing in on, an allowed origin needs an Admin's token too", () => {
   hello(full(), "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(control, with an Admin token\)/);
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(control, with an Admin token\)/);
   const off = full();
   off.server.auth!.enabled = false;
   hello(off, "control");
-  assert.match(text(renderToString(<InterfacesPage />)), /Allowed origins \(with control\)/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Allowed origins \(with control\)/);
   assert.equal(snapshot().user, null);
+});
+
+test("Interfaces: one written for an API this recorder no longer takes says it needs an update; one too new, a newer recorder", () => {
+  const c = full();
+  c.server.interfaces = { old: { port: 8081, enabled: true, access: "listen", path: "" }, next: { port: 8082, enabled: true, access: "listen", path: "" }, ok: { port: 8083, enabled: true, access: "listen", path: "" } };
+  hello(c, "control");
+  const row = (id: string, api: number, apiFit: "fits" | "needsUpdate" | "needsNewer", apiWhy: string | null = null) => ({
+    id, folder: `/i/${id}`, installed: true, dev: false, repository: null, reviewed: false, port: 8081, access: "listen" as const, serving: true, problem: null, apiFit, apiWhy,
+    manifest: { id, name: `Iface ${id}`, version: "1.0.0", description: "", api, access: "listen" as const },
+  });
+  transport.onMessage({ type: "interfaces", interfaces: [row("old", 1, "needsUpdate", "Needs an update from its author (interface API 1)"), row("next", 3, "needsNewer", "Needs a newer Trunk Recorder Pro (interface API 3)"), row("ok", 2, "fits")], api: 2, apiOldest: 2 });
+  const html = renderToString(<InterfaceSetupPanel />);
+  const page = text(html);
+  assert.match(page, /Iface old\s*v1\.0\.0\s*Not reviewed\s*Needs an update/);
+  assert.match(page, /Iface next\s*v1\.0\.0\s*Not reviewed\s*Needs a newer recorder/);
+  assert.doesNotMatch(page, /Iface ok\s*v1\.0\.0\s*Not reviewed\s*Needs/);
+  assert.match(html, /title="Needs an update from its author \(interface API 1\)">Needs an update</, "why, in the recorder's words");
+  assert.match(html, /title="Needs a newer Trunk Recorder Pro \(interface API 3\)">/);
 });
 
 test("Access: each user signed out everywhere from their row, signing in on; Unencrypted over plain HTTP from another computer", () => {
@@ -435,22 +453,22 @@ test("Access: each user signed out everywhere from their row, signing in on; Une
 test("Interfaces: HTTPS's certificate and key, and the host name, beside the ports", () => {
   const c = full();
   hello(c, "control", "luke");
-  transport.onMessage({ type: "interfaces", interfaces: [], api: 1 });
-  assert.match(text(renderToString(<InterfacesPage />)), /HTTPS every port .* Off/);
+  transport.onMessage({ type: "interfaces", interfaces: [], api: 1, apiOldest: 1 });
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HTTPS every port .* Off/);
   c.server.tls = { cert: "/etc/ssl/radiobox.crt", key: "/etc/ssl/radiobox.key" };
   hello(c, "control", "luke");
-  const html = renderToString(<InterfacesPage />);
+  const html = renderToString(<InterfaceSetupPanel />);
   assert.match(html, /aria-label="Certificate" [^>]*value="\/etc\/ssl\/radiobox.crt"/);
   assert.match(html, /aria-label="Key" [^>]*value="\/etc\/ssl\/radiobox.key"/);
   assert.match(text(html), /From next restart/, "served over plain HTTP until then");
   assert.match(text(html), /HSTS a year .* Off/, "HSTS: off unless set");
   c.server.tls.hsts = true;
   hello(c, "control", "luke");
-  assert.match(text(renderToString(<InterfacesPage />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /HSTS a year .* On Once HTTPS/, "sent over HTTPS alone");
   assert.match(text(html), /Host name passkeys .* None/);
   c.server.hostname = "radiobox.tail1234.ts.net";
   hello(c, "control", "luke");
-  assert.match(renderToString(<InterfacesPage />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
+  assert.match(renderToString(<InterfaceSetupPanel />), /aria-label="Host name" [^>]*value="radiobox.tail1234.ts.net"/);
 });
 
 /** The recorder's `host` message (`container`: inside one), and its `reach` message, where it can be reached (to control access alone). */
@@ -515,5 +533,5 @@ test("Access: Direct connections, this computer only or other devices too (serve
   hosted({ ...local, saved: { address: "192.168.1.20", listen: "one" } });
   assert.match(text(renderToString(<AccessSection c={{ ...off, server: { ...off.server, bind: "192.168.1.20" } }} />)), /Devices that reach 192\.168\.1\.20, as the config says/);
   hosted(every);
-  assert.match(text(renderToString(<InterfacesPage />)), /Listening on 0\.0\.0\.0 , every address/);
+  assert.match(text(renderToString(<InterfaceSetupPanel />)), /Listening on 0\.0\.0\.0 , every address/);
 });

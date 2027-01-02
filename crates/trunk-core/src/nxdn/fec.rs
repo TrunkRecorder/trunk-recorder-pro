@@ -72,16 +72,6 @@ fn code_bits(st: u8, b: u8) -> [u8; 2] {
     [b ^ d(3) ^ d(4), b ^ d(1) ^ d(2) ^ d(4)]
 }
 
-/// Convolutional encoder (from state 0): two code bits per input bit, G1 first.
-pub fn conv_encode(bits: &[u8]) -> Vec<u8> {
-    let mut st = 0u8;
-    let mut out = Vec::with_capacity(bits.len() * 2);
-    for &b in bits {
-        out.extend(code_bits(st, b & 1));
-        st = (st << 1 | (b & 1)) & 15;
-    }
-    out
-}
 
 /// A decoded channel: its info bits (without CRC and tail), whether the CRC
 /// passed, and how many air bits the decoder corrected.
@@ -111,8 +101,7 @@ pub fn decode(c: &Coding, air: &[f32]) -> Decoded {
     let crc_rx = all[c.info..n].iter().fold(0u32, |w, &b| w << 1 | b as u32);
     let crc_ok = crc(&all[..c.info], c.crc_bits, c.crc_poly) == crc_rx && all[n..].iter().all(|&b| b == 0);
     // Corrected bits: the re-encoded stream against the hard decisions.
-    let re = conv_encode(&all);
-    let errs = re.iter().zip(&coded).filter(|&(&b, &s)| s != 0.0 && (b != 0) != (s > 0.0)).count() as u32;
+    let errs = crate::bits::corrected(&coded, &crate::bits::conv_encode(&all, code_bits));
     Decoded { bits: all[..c.info].to_vec(), crc_ok, errs }
 }
 
@@ -123,7 +112,7 @@ pub fn encode(c: &Coding, info: &[u8]) -> Vec<u8> {
     let r = crc(info, c.crc_bits, c.crc_poly);
     bits.extend((0..c.crc_bits).rev().map(|k| (r >> k & 1) as u8));
     bits.extend([0u8; 4]);
-    let coded = conv_encode(&bits);
+    let coded = crate::bits::conv_encode(&bits, code_bits);
     let punctured: Vec<u8> = coded.iter().enumerate().filter(|&(i, _)| c.kept(i)).map(|(_, &b)| b).collect();
     let mut air = vec![0u8; c.air()];
     for (i, &b) in punctured.iter().enumerate() {

@@ -110,7 +110,7 @@ fn to_browsers(level: Level, kind: &str, text: &str) {
     if level >= Level::Warning {
         crate::runtime::publish(hub, m);
     } else {
-        let _ = hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: "log".into(), text: m.to_json() }));
+        let _ = hub.send(std::sync::Arc::new(crate::runtime::Out::Topic { topic: "log".into(), text: m.to_json().into() }));
     }
 }
 

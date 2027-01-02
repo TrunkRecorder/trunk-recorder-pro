@@ -222,7 +222,7 @@ mod tests {
     use crate::dsp::Receiver;
     use crate::nxdn::channel::{facch1, sacch, SacchAssembler};
     use crate::nxdn::frame::{Body, Framer};
-    use crate::nxdn::layer3::{Context, Message, CALL_CONFERENCE};
+    use crate::nxdn::layer3::{Context, Message, CALL_CONFERENCE, CALL_INDIVIDUAL};
 
     fn tx(rate: Rate) -> Tx {
         Tx::new(rate, 9, CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: if rate == Rate::N96 { 2 } else { 0 }, source: 1234, destination: 77 }, 2, 5)
@@ -351,7 +351,7 @@ mod tests {
         for rate in [Rate::N48, Rate::N96] {
             let iq = keyed(&conv_tx(rate), fs, freq - center);
             let cfg = EngineConfig {
-                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                 conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(rate))],
                 ..Default::default()
             };
@@ -378,7 +378,7 @@ mod tests {
                 ch.analog.half_bw_hz = hz;
             }
             let cfg = EngineConfig {
-                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                 conventional: vec![ch],
                 ..Default::default()
             };
@@ -400,7 +400,7 @@ mod tests {
                 let mut tx = conv_tx(rate);
                 tx.alias = Some(alias.into());
                 let cfg = EngineConfig {
-                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+                    sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
                     conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(rate))],
                     ..Default::default()
                 };
@@ -412,12 +412,28 @@ mod tests {
         }
         // No alias sent: none made up.
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(Rate::N48))],
             ..Default::default()
         };
         let (done, _) = run_engine(cfg, &keyed(&conv_tx(Rate::N48), fs, freq - center));
         assert!(done[0].record.to_json().contains("\"tag_ota\":\"\""), "{}", done[0].record.to_json());
+    }
+
+    /// A private call on a conventional channel says its number is a radio's.
+    #[test]
+    fn a_conventional_private_call_says_so() {
+        let (fs, center, freq) = (1_200_000.0, 460_000_000.0, 460_056_250.0);
+        for (call_type, private) in [(CALL_CONFERENCE, false), (CALL_INDIVIDUAL, true)] {
+            let t = Tx::new(Rate::N48, 3, CallHead { cc_option: 0, call_type, option: 0, source: 501, destination: 3100 }, 2, 10);
+            let cfg = EngineConfig {
+                sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
+                conventional: vec![ConvChannel::new(freq, ConvMode::Nxdn(Rate::N48))],
+                ..Default::default()
+            };
+            let (done, _) = run_engine(cfg, &keyed(&t, fs, freq - center));
+            assert_eq!(done.iter().map(|k| (k.record.talkgroup, k.record.unit_to_unit)).collect::<Vec<_>>(), [(3100, private)]);
+        }
     }
 
     #[test]
@@ -432,7 +448,7 @@ mod tests {
             ..ConvChannel::new(freq, mode)
         };
         let calls = |rows: Vec<ConvChannel>| {
-            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }], conventional: rows, ..Default::default() };
+            let cfg = EngineConfig { sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }], conventional: rows, ..Default::default() };
             let (done, skipped) = run_engine(cfg, &iq);
             (done.into_iter().map(|k| (k.call.talkgroup, k.call.talkgroup_info.map(|t| t.alpha_tag))).collect::<Vec<_>>(), skipped)
         };
@@ -510,7 +526,7 @@ mod tests {
         let mut nc = NxdnConfig::default();
         nc.channel_table.insert(7, vc as u64);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             systems: vec![SystemConfig::trunked("nx", vec![SiteConfig { control_channels: vec![cc], protocol: Protocol::Nxdn(nc), ..Default::default() }])],
             ..Default::default()
         };
@@ -550,7 +566,7 @@ mod tests {
         }
         let iq = band(&[(r1 - center, r1_frames), (r2 - center, r2_frames)], Rate::N48, fs);
         let cfg = EngineConfig {
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             systems: vec![SystemConfig::trunked("idas", vec![SiteConfig {
                 control_channels: vec![r1, r2],
                 protocol: Protocol::Nxdn(NxdnConfig { kind: Kind::TypeD, ..Default::default() }),
@@ -637,7 +653,7 @@ mod snr_curve {
                         let u8s: Vec<u8> = c.iter().flat_map(|v| [((v.re * 40.0 + 127.5).clamp(0.0, 255.0)) as u8, ((v.im * 40.0 + 127.5).clamp(0.0, 255.0)) as u8]).collect();
                         let mut off = 0;
                         while off < u8s.len() {
-                            let (used, ran) = chz.feed_u8(&u8s[off..]);
+                            let (used, ran) = chz.feed(crate::dsp::iq_slice::IqSlice::U8(&u8s[off..]));
                             off += used;
                             if ran {
                                 buf.clear();

@@ -1,7 +1,9 @@
 //! A system's names for its talkgroups and radios, kept as rows ([`NameRow`]),
 //! and where each row's names came from ([`Origin`]): the last change to it,
 //! not its history. Both kinds of rows are replaced and edited the same way
-//! here, by the desktop recorder and the browser build alike.
+//! here, by the desktop recorder and the browser build alike. A site's name
+//! carries the same [`Origin`], and the same rule says who may change it
+//! ([`may_name`]).
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -104,6 +106,14 @@ pub fn replace_rows<R: NameRow>(old: &[R], new: Vec<R>, from: Option<&Origin>) -
     out
 }
 
+/// Whether a source (`from`: a directory, RadioReference, a file) may give its name to what `was` named: what has no
+/// name (`named` false), or one that kind of source gave it. A name typed in is the user's, and so is one of no known
+/// origin; one another kind of source gave stays too, so two sources never take turns renaming the same thing. The
+/// one rule for talkgroups ([`super::merge_rows`]), the sites recorded and their neighbours.
+pub fn may_name(named: bool, was: Option<&Origin>, from: OriginKind) -> bool {
+    was.map_or(!named, |o| o.kind == from)
+}
+
 /// Stamp `row` with `by` when an edit changed its names (`before`: the row
 /// before it; none: the edit added it).
 pub(crate) fn stamp<R: NameRow>(row: &mut R, before: Option<&R>, by: &Origin) {
@@ -119,6 +129,20 @@ mod tests {
 
     fn origin(r: &TalkgroupRow) -> Option<OriginKind> {
         r.origin.as_ref().map(|o| o.kind)
+    }
+
+    /// Who may rename what, whichever two sources: only the one that named it, and never what the user typed.
+    #[test]
+    fn a_source_renames_only_what_it_named() {
+        let kinds = [OriginKind::File, OriginKind::RadioReference, OriginKind::Directory, OriginKind::TrunkRecorder];
+        for from in kinds {
+            assert!(may_name(false, None, from), "{from:?}: no name yet");
+            assert!(!may_name(true, None, from), "{from:?}: a name of no known origin is the user's");
+            assert!(!may_name(true, Some(&Origin::edited(1)), from), "{from:?}: typed");
+            for was in kinds {
+                assert_eq!(may_name(true, Some(&Origin { kind: was, ..Default::default() }), from), was == from, "{was:?}'s, {from:?}");
+            }
+        }
     }
 
     /// A list loaded over another: the rows it changes or adds are the new

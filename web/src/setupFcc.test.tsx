@@ -35,7 +35,7 @@ test("a conventional system's too", () => {
   assert.ok(renderToString(<ConventionalPanel c={c} k={0} />).includes("<h4>FCC licenses</h4>"));
 });
 
-test("many licenses fold to a line (count and call signs), and open when asked, remembered as cards are", () => {
+test("many licenses fold to a line for each call sign (its licensee, how many frequencies), and open when asked, remembered as cards are", () => {
   const c = defaultConfig();
   c.systems = [normalizeSystem({ shortName: "ipsc", type: "p25", controlChannelsHz: [853_475_000] })];
   // A few: open, the table there.
@@ -48,7 +48,8 @@ test("many licenses fold to a line (count and call signs), and open when asked, 
   connected(c);
   html = renderToString(<SystemCard c={c} i={0} />);
   assert.ok(html.includes('aria-expanded="false"'), "many: folded");
-  assert.match(html, /<b>20<\/b><small>frequencies<\/small><\/span> · <span class="fig"><b>5<\/b><small>call signs<\/small><\/span> <span class="mono">WQEE600, WQEE601, WQEE602, WQEE603…<\/span>/);
+  // A line for each call sign: its licensee (not looked up yet, here) and how many of the frequencies are its.
+  assert.equal((html.match(/<li><span class="mono fcc-call">WQEE60\d<\/span><span class="fcc-name muted">Licensee not looked up<\/span><span class="fig"><b>4<\/b><small>frequencies<\/small><\/span><\/li>/g) ?? []).length, 5);
   assert.match(html, /class="set-group-body cols-1"[^>]*hidden=""/);
   // Opened: kept by its key.
   setCardOpen("fcc:sys:ipsc", true);

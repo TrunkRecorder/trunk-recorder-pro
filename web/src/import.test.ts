@@ -52,6 +52,15 @@ test("replace: a first import takes the config's radios, systems and settings", 
   assert.deepEqual(r.added, { sources: [0], systems: ["county800"] });
 });
 
+test("conversationMode comes across: a system's own, or the Recording tab's when all have the same", () => {
+  const two = (a: boolean, b: boolean) => JSON.stringify({ systems: [p25("a", 851_012_500, { conversationMode: a }), p25("b", 852_012_500, { conversationMode: b })] });
+  const own = importTrunkRecorderConfig(two(false, true), defaultConfig(), {});
+  assert.deepEqual(own.config.systems.map((s) => s.recording?.conversationMode), [false, true]);
+  assert.ok(!own.notes.some((n) => n.includes("conversationMode")), own.notes.join("\n"));
+  const all = importTrunkRecorderConfig(two(false, false), defaultConfig(), {});
+  assert.equal(all.config.recording.conversationMode, false);
+});
+
 test("replace: an import over a setup replaces its radios, systems and settings", () => {
   const before = mergedAll();
   const r = importTrunkRecorderConfig(tr700, before, { "state.csv": csv });

@@ -1,0 +1,45 @@
+{
+  "about": "What a system's unit names (rows of unit, name) call a radio, and what naming one radio does to them: the cases units.rs (UnitTags::user, edit_unit_names) and docs/api/client.js (which can't load the recorder's rules) are both tested on. name null: the rows name it nothing.",
+  "names": [
+    { "why": "a radio's own ID", "rows": [["1234", "Engine 12"]], "units": { "1234": "Engine 12", "12345": null, "123": null } },
+    { "why": "two rows for one ID: the first", "rows": [["7", "First"], ["7", "Second"]], "units": { "7": "First" } },
+    { "why": "its own row wins wherever it is, then the first of many", "rows": [["55*", "Cruiser $1"], ["55000-55999", "Helo"], ["55123", "Colonel"]], "units": { "55123": "Colonel", "55124": "Cruiser 124" } },
+    { "why": "a row with no name is still its own", "rows": [["5*", "Car"], ["55", ""]], "units": { "55": "", "56": "Car" } },
+
+    { "why": "a range, both ends in", "rows": [["47000-47999", "Console"]], "units": { "46999": null, "47000": "Console", "47999": "Console", "48000": null } },
+    { "why": "a range the other way around, with spaces", "rows": [[" 20 - 10 ", "Bus"]], "units": { "10": "Bus", "20": "Bus", "21": null } },
+    { "why": "a range has no groups: its name is as typed", "rows": [["1-9", "Unit $1 \\1"]], "units": { "5": "Unit $1 \\1" } },
+    { "why": "a range past the largest ID (u32) is unreadable", "rows": [["1-4294967296", "All"], ["4294967290-4294967295", "Top"]], "units": { "5": null, "4294967295": "Top" } },
+    { "why": "an ID past the largest is unreadable", "rows": [["4294967296", "Over"], ["*", "Any"]], "units": { "4294967295": "Any", "0": "Any" } },
+    { "why": "not ranges, patterns or IDs", "rows": [["12-", "a"], ["-12", "b"], ["1-2-3", "c"], ["5x*", "d"], ["+12", "e"], ["0x0C", "f"], ["", "g"], ["/", "h"]], "units": { "12": null, "1": null, "2": null, "5": null } },
+
+    { "why": "* any digits, none too", "rows": [["89*", "Truck $1"]], "units": { "89": "Truck ", "89152": "Truck 152", "8": null, "1892": null } },
+    { "why": "a run of ? is one group of that many digits", "rows": [["89??*", "District $1 Truck $2"]], "units": { "8915": "District 15 Truck ", "89152": "District 15 Truck 2", "891": null } },
+
+    { "why": "rows with spaces around them", "rows": [[" 1234 ", "Engine"], ["\t55* ", "Cruiser $1"], [" /^7(\\d)$/ ", "Medic $1"]], "units": { "1234": "Engine", "559": "Cruiser 9", "75": "Medic 5" } },
+
+    { "why": "a regular expression's groups: $1, \\1 and ${1}, a letter after them or not", "rows": [["/^1(\\d)(\\d{2})$/", "E$1 \\2x ${1}y"]], "units": { "1234": "E2 34x 2y", "12345": null } },
+    { "why": "a group that isn't there, or took nothing, is nothing", "rows": [["/^9(\\d)(5)?$/", "[$1|$2|$7]"]], "units": { "91": "[1||]", "915": "[1|5|]" } },
+    { "why": "the longest number after $ is the group's", "rows": [["/^3(\\d)$/", "$10|$1"]], "units": { "34": "|4" } },
+    { "why": "a $ that names no group's number stays", "rows": [["/^4(?<n>\\d)$/", "$ $n ${n} $$1 US$"]], "units": { "42": "$ $n ${n} $2 US$" } },
+    { "why": "anywhere in the ID, unless anchored; the name isn't the ID with the match swapped", "rows": [["/23/", "Has 23"]], "units": { "1234": "Has 23", "1324": null } },
+    { "why": "an empty expression takes every radio", "rows": [["//", "Any"]], "units": { "1": "Any" } },
+    { "why": "named groups, either way they're written", "rows": [["/^6(?P<a>\\d)$/", "P$1"], ["/^7(?<a>\\d)$/", "J$1"]], "units": { "61": "P1", "72": "J2" } },
+    { "why": "punctuation escaped, and in a class", "rows": [["/^5\\-?(\\d+)$/", "Dash $1"], ["/^6[\\d\\-](\\d)$/", "Class $1"]], "units": { "512": "Dash 12", "678": "Class 8" } },
+
+    { "why": "refused: unbalanced", "rows": [["/[/", "a"], ["/(1/", "b"]], "units": { "1": null } },
+    { "why": "refused: looking ahead or behind", "rows": [["/^1(?=2)/", "a"], ["/^1(?!3)/", "b"], ["/(?<=1)2/", "c"], ["/(?<!3)2/", "d"]], "units": { "12": null } },
+    { "why": "refused: a back reference", "rows": [["/^(\\d)\\1$/", "Twin"]], "units": { "11": null, "12": null } },
+    { "why": "refused: an escape that means nothing", "rows": [["/^1\\q?/", "a"], ["/^1\\0?/", "b"]], "units": { "1": null } },
+    { "why": "refused: a brace that isn't a count", "rows": [["/^1{/", "a"]], "units": { "1": null } }
+  ],
+  "edits": [
+    { "why": "a new row goes ahead of the patterns", "rows": [["1", "One"], ["5*", "Car"]], "unit": 55, "name": " Chief ", "after": [["1", "One", null], ["55", "Chief", "by"], ["5*", "Car", null]] },
+    { "why": "no patterns: at the end", "rows": [["1", "One"]], "unit": 55, "name": "Chief", "after": [["1", "One", null], ["55", "Chief", "by"]] },
+    { "why": "its own row is changed where it is", "rows": [["5*", "Car"], ["55", "Old"], ["1", "One"]], "unit": 55, "name": "New", "after": [["5*", "Car", null], ["55", "New", "by"], ["1", "One", null]] },
+    { "why": "the same name again keeps its origin", "rows": [["55", "Chief"]], "unit": 55, "name": "Chief", "after": [["55", "Chief", null]] },
+    { "why": "cleared: its own row goes, the patterns stay", "rows": [["55", "Chief"], ["5*", "Car"]], "unit": 55, "name": " ", "after": [["5*", "Car", null]] },
+    { "why": "nothing to clear", "rows": [["5*", "Car"]], "unit": 55, "name": "", "after": [["5*", "Car", null]] },
+    { "why": "a row with spaces around its ID is its own", "rows": [[" 55 ", "Old"]], "unit": 55, "name": "New", "after": [[" 55 ", "New", "by"]] }
+  ]
+}

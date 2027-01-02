@@ -15,7 +15,7 @@ Node-RED, dashboards) read them unchanged.
 
 ## Setting it up
 
-1. On **Plugins** > **Install & settings**, find **MQTT** under **Find plugins** and press
+1. On **Setup** > **Plugins** > **Install**, find **MQTT** under **Find plugins** and press
    **Install** (or run `trunk-pro plugin install mqtt`). Use version 0.1.7 or later with
    Trunk Recorder Pro 0.2.0 or later: an older one reports a call's signal, noise and frequency error as 0.
 2. In **Setup** > **Plugins**, turn **MQTT** on, and fill in **Broker** (`tcp://host:1883`; `ssl://`,
@@ -24,14 +24,15 @@ Node-RED, dashboards) read them unchanged.
 
 It works over MQTT 3.1.1 or 5. A slow or unreachable broker never holds up recording: messages wait
 in a queue with an age and a size limit, and the oldest are dropped past them. The broker's state, the
-queue and what has been sent are on the plugin's card on the Plugins page's Health tab.
+queue and what has been sent are on the plugin's card on the Plugins page.
 
 ## Settings
 
-All for the whole recorder (Setup > **Plugins**, or `plugins.mqtt.settings` in `config.json`);
-there are no per-system settings. To publish nothing about a system (not its calls, radio activity
-or status, and no Home Assistant entities for it), turn it off under **Systems** on the plugin's
-card (`systemsOff`).
+All for the copy (Setup > **Plugins**, or the copy's `settings` in `config.json`); there are no
+per-system settings. To publish nothing about a system (not its calls, radio activity or status, and
+no Home Assistant entities for it), turn it off under **Systems** on the copy (`systemsOff`; it was
+**Disable system reports**, `disableSystems`, before plugin 0.3.0). A second broker is a second copy
+([Copies](../configuration/plugins.md#copies)).
 
 | Key | Default | Description |
 |---|---|---|
@@ -39,7 +40,7 @@ card (`systemsOff`).
 | `topic` | | **Topic.** Base topic for status messages. Required |
 | `unitTopic` | | **Unit topic.** Base topic for radio activity, followed by the system's short name. Empty turns it off |
 | `username`, `password` | | Broker login |
-| `clientId` | `tr-status-<crc>` | Made from the broker and topic when empty |
+| `clientId` | `tr-status-<crc>` | Made from the broker and topic when empty (copy 2 and on add `-<copy number>`, so copies don't push each other off the broker) |
 | `instanceId` | `trunk-recorder` | Added to every message as `instance_id` |
 | `qos` | `0` | 0, 1 or 2 |
 | `mqttVersion` | `3` | `3` (3.1.1) or `5` |

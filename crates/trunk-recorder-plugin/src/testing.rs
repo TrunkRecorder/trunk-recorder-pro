@@ -69,7 +69,7 @@ impl Output {
             })
             .collect()
     }
-    /// Every metrics report, in order.
+    /// Every alert, in order.
     pub fn alerts(&self) -> Vec<crate::Alert> {
         self.messages
             .iter()
@@ -79,7 +79,7 @@ impl Output {
             })
             .collect()
     }
-
+    /// Every metrics report, in order.
     pub fn metrics(&self) -> Vec<Metrics> {
         self.messages
             .iter()
@@ -169,7 +169,7 @@ pub fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
-/// A hello with `config` and one P25 system, "sys1" (index 0), with no
+/// A hello with `config` and one P25 system, "sys1" (index 0, id 1: what an [`crate::Alert`] names it by), with no
 /// settings of its own — set `systems[0].config` for those — and one radio, "Source 1" (id 1, an
 /// RTL-SDR). Calls are under
 /// `dir`, and the plugin's data folder is `dir/data`. Calls come as WAV and
@@ -179,32 +179,34 @@ pub fn hello(dir: &Path, config: Value) -> Hello {
     let _ = std::fs::create_dir_all(&data_dir);
     Hello {
         api: API_VERSION,
-        host: HostInfo { name: "test".into(), version: "0".into() },
+        host: HostInfo { name: "test".into(), version: "0".into(), ..Default::default() },
         config,
-        systems: vec![SystemInfo { index: 0, short_name: "sys1".into(), kind: SystemKind::P25, config: Value::Null, ..Default::default() }],
+        systems: vec![SystemInfo { index: 0, id: 1, short_name: "sys1".into(), kind: SystemKind::P25, config: Value::Null, ..Default::default() }],
         capture_dir: dir.to_path_buf(),
         data_dir,
         audio_formats: vec!["wav".into(), format::M4A.into()],
         sources: vec![SourceScope { id: 1, index: 0, title: "Source 1".into(), name: "RTL-SDR SN 00000001".into(), driver: "rtlsdr".into(), ..Default::default() }],
+        copy: CopyInfo { number: 1, name: String::new(), label: "test".into() },
     }
 }
 
-/// A 3-second call on talkgroup `tg` of `short_name` (system 0), with its
+/// A 3-second call on talkgroup `tg` of `short_name` (system 0, id 1: [`hello`]'s), with its
 /// files written under `dir`: the JSON, a WAV of silence, and an "M4A"
-/// (placeholder bytes, not real audio) in `files.m4a`.
+/// (placeholder bytes, not real audio) in `files.m4a`. No `files.frames`: write one with
+/// [`crate::CallFrame::to_jsonl`] for a plugin that takes them.
 pub fn call(dir: &Path, short_name: &str, tg: u32) -> ConcludedCall {
     let start = 1_700_000_000 + tg as i64;
     let path = format!("{short_name}/2023/11/14/{tg}-{start}_851012500");
     let base = dir.join(&path);
     std::fs::create_dir_all(base.parent().unwrap()).expect("call dir");
     let record = json!({
-        "call_num": tg, "short_name": short_name, "talkgroup": tg, "talkgroup_tag": format!("TG {tg}"),
+        "call_num": tg, "short_name": short_name, "system_id": 1, "talkgroup": tg, "talkgroup_tag": format!("TG {tg}"),
         "freq": 851012500u64, "start_time": start, "stop_time": start + 3, "call_length": 3, "call_length_ms": 3000,
         "emergency": 0, "encrypted": 0, "audio_type": "digital",
         "freqList": [{ "freq": 851012500u64, "time": start, "pos": 0, "len": 3, "error_count": 2, "spike_count": 0 }],
         "srcList": [{ "src": 1234, "time": start, "pos": 0, "emergency": 0, "signal_system": "", "tag": "", "tag_ota": "" }],
     });
-    let files = CallFiles { json: ext(&base, "json"), wav: ext(&base, "wav"), m4a: Some(ext(&base, "m4a")) };
+    let files = CallFiles { json: ext(&base, "json"), wav: ext(&base, "wav"), m4a: Some(ext(&base, "m4a")), frames: None };
     std::fs::write(&files.json, record.to_string()).expect("json");
     std::fs::write(&files.wav, silent_wav(8000, 3)).expect("wav");
     std::fs::write(files.m4a.as_ref().unwrap(), b"\0\0\0\x18ftypM4A test").expect("m4a");

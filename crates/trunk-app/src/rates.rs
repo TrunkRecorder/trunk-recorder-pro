@@ -29,16 +29,6 @@ impl Rates {
             Rates::Range { min, max } => hz.clamp(*min, *max),
         }
     }
-
-    /// What a found radio's JSON says it runs at (`rates`, or `rateRange`), when it said.
-    pub fn from_found(found: &serde_json::Value) -> Option<Rates> {
-        let hz = |v: &serde_json::Value| v.as_array().map(|a| a.iter().filter_map(|r| r.as_f64()).collect::<Vec<f64>>()).unwrap_or_default();
-        match (hz(&found["rates"]), hz(&found["rateRange"])) {
-            (list, _) if !list.is_empty() => Some(Rates::List(list.iter().map(|&r| r as u32).collect())),
-            (_, range) if range.len() == 2 => Some(Rates::Range { min: range[0], max: range[1] }),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for Rates {
@@ -65,13 +55,11 @@ pub fn offered(kind: &SourceInfo, found: Option<&Rates>) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn what_a_source_may_run_at() {
-        let r2 = Rates::from_found(&json!({ "rates": [10_000_000, 2_500_000] })).unwrap();
-        let blade = Rates::from_found(&json!({ "rateRange": [520_834.0, 61_440_000.0] })).unwrap();
-        assert_eq!(Rates::from_found(&json!({})), None);
+        let r2 = Rates::List(vec![10_000_000, 2_500_000]);
+        let blade = Rates::Range { min: 520_834.0, max: 61_440_000.0 };
         assert_eq!((r2.nearest(6e6), r2.nearest(2.5e6), blade.nearest(80e6)), (10e6, 2.5e6, 61.44e6));
         assert_eq!(offered(&SourceInfo::AIRSPY, Some(&r2)), [10_000_000, 2_500_000], "the radio's own list");
         assert_eq!(offered(&SourceInfo::BLADERF, Some(&Rates::Range { min: 1e6, max: 5e6 })), [2_400_000, 4_000_000, 5_000_000], "its kind's, within its range");

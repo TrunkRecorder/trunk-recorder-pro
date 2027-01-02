@@ -684,7 +684,7 @@ mod tests {
 
     #[test]
     fn the_recorder_goes_by_the_specs_name() {
-        let host = |name: &str| crate::HostInfo { name: name.into(), version: "0.4.1".into() };
+        let host = |name: &str| crate::HostInfo { name: name.into(), version: "0.4.1".into(), ..Default::default() };
         assert_eq!(Recorder::of(&host("trunk-pro")), Recorder::new("trunk-recorder-pro", "0.4.1"));
         assert_eq!(Recorder::of(&host("other")).name, "other");
     }

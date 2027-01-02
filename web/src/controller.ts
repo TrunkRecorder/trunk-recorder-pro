@@ -4,17 +4,21 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
-import { LivePlayer } from "../../docs/api/client.js";
-import { blank, copyOf, copyOverride, copyOwn, copyPerSite, pluginCopies } from "./protocol.ts";
-import { renameSystemRefs } from "./pluginSettings.ts";
-import { configReplaced } from "./rules.ts";
+import { received, tell } from "./frame.ts";
+import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
+import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
+import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
+import { CARD, conventionalHeld, convKey, heldIn, placeOf, sysKey } from "./cards.ts";
+import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetFixedPlan, startProblem, systemLacks, type ChannelsTo } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
+import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
   ApiAccess,
   OwnPasskey,
   SignedInApp,
   Session,
   MonitorEvent,
+  ProblemEvent,
   PlatformInfo,
   Problem,
   Reach,
@@ -29,7 +33,6 @@ import type {
   CaptureWhat,
   Config,
   Conventional,
-  Device,
   DirListing,
   EngineStatus,
   DataKind,
@@ -40,6 +43,9 @@ import type {
   Phase,
   InstallProgress,
   PluginsList,
+  PluginCopy,
+  PluginSetup,
+  SystemPluginValues,
   InterfaceSetup,
   InterfacesList,
   Store,
@@ -51,10 +57,17 @@ import type {
   UnitName,
   PluginValues,
   LockableKeys,
-  Radios,
+  RadioReferenceFoundSystem,
+  RadioReferencePreview,
+  RadioReferenceSystem,
+  RadioReferenceStatus,
+  Drivers,
+  FoundRadio,
   SourceStatus,
+  StatsRange,
   SiteIdentity,
   SourceProfile,
+  StoreSetting,
   TuneReport,
   Spectrum,
   SurveyBand,
@@ -68,6 +81,12 @@ import type {
   Site,
   Source,
   System,
+  Channel,
+  FoundSignal,
+  SignalReading,
+  SurveyCandidate,
+  SurveyKind,
+  ListenFilter,
 } from "./protocol.ts";
 import {
   type ImportTodo,
@@ -75,27 +94,31 @@ import {
   activeSites,
   detectRadios,
   pickable,
-  fccKey,
   fccPrimary,
+  formatMhz,
   newConventional,
+  networkFields,
   newSiteName,
   desktopOnly,
   newSystem,
   normalizeSite,
   resolvedCenters,
   reaches,
-  sameSystem,
+  sameSignal,
+  sameSite,
   shortNameFor,
   siteNameOf,
   receiverOf,
   trpBase,
 } from "./config.ts";
+import { askDirectory, forgetSiteName, siteNamed, takeDirectoryNames } from "./siteNames.ts";
 import { bare, keepCards } from "./cards.ts";
+import type { SystemKind } from "./systemKinds.gen.ts";
 import { forgetAll, forgetGone } from "./setAside.ts";
 import { WsTransport, type CallExt, type Transport } from "./transport.ts";
-import { mdcHeard, parseUnitsCsv, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
+import { mdcHeard, withUnitName, type MdcUnits, type UnitAliases } from "./units.ts";
 import { ignoreEdit, sameEdit, withEdit } from "./talkgroups.ts";
-import { editedNow, fromNow } from "./origins.ts";
+import { editedNow, fromNow, nameSite } from "./origins.ts";
 import { talkgroupsReplace, unitNamesReplace } from "./rules.ts";
 import type { WorkerTransport } from "./web/workerTransport.ts";
 import { lookedFreqs, lookForMessage, type LookingFor } from "./lookFor.ts";
@@ -110,6 +133,8 @@ export interface AppState {
   platform: string;
   /** This computer's name (hello): see [`recorderName`]. */
   computer: string;
+  /** When the recorder's process started, Unix s (hello); null: not said (the browser build). */
+  startedAt: number | null;
   configPath: string;
   phase: Phase;
   error: string | null;
@@ -122,11 +147,14 @@ export interface AppState {
   talkgroups: Record<string, Talkgroup[]>;
   /** Each system's own names for its radios, by short name (none: absent), in their order: kept beside the config, as its talkgroups. */
   unitNames: Record<string, UnitName[]>;
-  devices: Device[];
-  /** Optional drivers (desktop app); null in the web build. */
-  radios: Radios | null;
+  /** Every radio found, of every kind (the `radios` message's; the browser build's: the dongles granted to it). */
+  radios: FoundRadio[];
+  /** Each driver's state (desktop app); null in the browser build. */
+  drivers: Drivers | null;
   /** Key containers waiting for a password, and which are unlocked. */
   lockable: LockableKeys[];
+  /** RadioReference as the recorder has it (whose login, each linked system's last update); null: not told (the browser build, a View user). */
+  radioReference: RadioReferenceStatus | null;
   /** A USRP search is running. */
   findingRadios: boolean;
   status: EngineStatus | null;
@@ -146,14 +174,16 @@ export interface AppState {
   /** The codes each conventional frequency (Hz, as a string) carried. */
   heard: Record<string, HeardCode[]>;
   listen: boolean;
-  /** Only play this system's calls live (its short name; null = any). */
-  listenSystem: string | null;
+  /** Only play this system's calls live (its id; null = any). */
+  listenSystem: number | null;
   /** Only play this talkgroup live (null = any). */
   listenTalkgroup: number | null;
   /** The call playing live; `system` is its system's short name. */
   nowPlaying: { system: string; talkgroup: number; callId: number } | null;
   /** The first-run survey, as the recorder last reported it. */
   survey: SurveyState;
+  /** Every signal found on the air, by frequency. */
+  found: FoundSignal[];
   surveyBands: SurveyBand[];
   /** What the recorder can do beyond recording (hello): see [`can`]. */
   capabilities: Capability[];
@@ -183,6 +213,8 @@ export interface AppState {
   tune: TuneReport | null;
   /** Settings changed since this run started that only apply after a restart: the recorder's verdict (Config::needs_restart), with its phase. */
   restartNeeded: boolean;
+  /** Storage settings saved since the app started that wait for its next start: the recorder's verdict (`state.appRestart`). */
+  appRestart: StoreSetting[];
   /** Plugin settings changes held until Apply, in the order made ([`holdChange`]). */
   held: HeldChange[];
   /** This browser's changes: being saved, all saved, or the last one wasn't (`saveError`: why); idle before any. */
@@ -222,8 +254,15 @@ export interface AppState {
   todo: ImportTodo[];
   /** The setup page's tab. */
   setupTab: SetupTab;
+  /** Which half of Setup's Plugins and Interfaces tabs shows (not remembered: Settings first). */
+  storeTab: Record<"plugins" | "interfaces", StoreTab>;
   /** This browser's Reset counts: the since-start totals as they stood then, counted from (dash/counts.ts); null: since start. */
   countsReset: CountsReset | null;
+  /** Radios' IDs shown beside their names, not only on hover (remembered in this browser). */
+  unitIds: boolean;
+  /** The kinds of event this browser doesn't list (EventType: dash/Events.tsx), and when its Clear was pressed (Unix s, the recorder's; null: nothing cleared). */
+  eventsOff: string[];
+  eventsClearedS: number | null;
 }
 
 /** The since-start totals when Reset counts was pressed, by counts.ts's keys, and when (Unix s). */
@@ -232,7 +271,9 @@ export interface CountsReset {
   base: Record<string, number>;
 }
 
-export type SetupTab = "systems" | "conventional" | "radios" | "recording" | "access" | "data" | "plugins";
+export type SetupTab = "systems" | "radios" | "recording" | "access" | "data" | "plugins" | "interfaces";
+/** The two halves of Setup's Plugins and Interfaces tabs: what's installed (its settings), and the store. */
+export type StoreTab = "settings" | "install";
 
 export type View = "overview" | "listen" | "rf" | "decode" | "radio" | "events" | "plugin" | "plugins" | "interfaces" | "platform" | "setup";
 const VIEWS: View[] = ["overview", "listen", "rf", "decode", "radio", "events", "plugin", "plugins", "interfaces", "platform", "setup"];
@@ -264,6 +305,11 @@ function routeFromHash(): { view: View; path: string[] } {
 const TAB_KEY = "trp.setupTab";
 const TODO_KEY = "trp.importTodo";
 const COUNTS_KEY = "trp.countsReset";
+const UNIT_IDS_KEY = "trp.unitIds";
+const EVENTS_OFF_KEY = "trp.eventsOff";
+const EVENTS_CLEARED_KEY = "trp.eventsCleared";
+/** Events not listed until asked for: a gain maybe low is a suggestion for the source's card, often a quiet band's (#509). */
+const EVENTS_OFF = ["gainLow"];
 
 let state: AppState = {
   connected: false,
@@ -271,6 +317,7 @@ let state: AppState = {
   version: "",
   platform: "",
   computer: "",
+  startedAt: null,
   configPath: "",
   phase: "idle",
   error: null,
@@ -280,9 +327,10 @@ let state: AppState = {
   config: null,
   talkgroups: {},
   unitNames: {},
-  devices: [],
-  radios: null,
+  radios: [],
+  drivers: null,
   lockable: [],
+  radioReference: null,
   findingRadios: false,
   status: null,
   sources: [],
@@ -300,6 +348,7 @@ let state: AppState = {
   listenTalkgroup: null,
   nowPlaying: null,
   survey: { stage: "idle" },
+  found: [],
   surveyBands: [],
   capabilities: [],
   access: null,
@@ -316,6 +365,7 @@ let state: AppState = {
   profiling: null,
   tune: null,
   restartNeeded: false,
+  appRestart: [],
   held: [],
   saveStatus: "idle",
   saveError: null,
@@ -336,7 +386,11 @@ let state: AppState = {
   guide: null,
   todo: loadTodo(),
   setupTab: loadSetupTab(),
+  storeTab: { plugins: "settings", interfaces: "settings" },
   countsReset: loadCountsReset(),
+  unitIds: loadUnitIds(),
+  eventsOff: loadEventsOff(),
+  eventsClearedS: loadEventsCleared(),
 };
 
 /** Recording, or about to be: calls are coming (Starting or Running; not while Stopping). */
@@ -350,6 +404,10 @@ function set(patch: Partial<AppState>): void {
   state = { ...state, ...patch };
   // (Its rules' answers last as long as the config does: rules.ts.)
   if ("config" in patch) configReplaced(state.config);
+  tell(notifyApp);
+}
+
+function notifyApp(): void {
   for (const l of listeners) l();
 }
 
@@ -448,8 +506,14 @@ export function onRecorderMessage(f: (m: FromRecorder) => void): void {
   messageHooks.add(f);
 }
 
-transport.onConnection = (connected) => {
+transport.onConnection = (connected, why) => {
   set({ connected, ...(connected ? {} : { phase: "idle" as Phase }) });
+  // The recorder quit: the close said so, after its last messages. Nothing to reconnect to.
+  if (why === "quit") {
+    player.stop();
+    transport.close?.();
+    return void set({ quit: true });
+  }
   if (!connected) return void signedOut();
   // A new connection's greeting says how things are, from nothing: what
   // collects (events, files by system) starts over, an edit awaiting an
@@ -459,22 +523,38 @@ transport.onConnection = (connected) => {
   set({ events: [], talkgroups: {}, unitNames: {}, units: {}, mdcUnits: {} });
 };
 transport.onAudio = onAudio;
-transport.onMessage = (m: FromRecorder) => {
-  take(m);
-  for (const f of messageHooks) f(m);
-};
+transport.onMessage = (m: FromRecorder) =>
+  received(() => {
+    take(m);
+    for (const f of messageHooks) f(m);
+  });
 
 /** Lines kept of each system's control channel log. */
 export const LOG_KEPT = 2000;
 
-/** Events kept: as many as the recorder keeps (stats/events.rs RECENT + RECENT_AIR). */
-export const EVENTS_KEPT = 1500;
+/** A problem's event (its start or end, `problem` / `problemGone`): none for a one-off. */
+export function problemEvent(e: MonitorEvent): ProblemEvent | undefined {
+  return e.kind === "problem" || e.kind === "problemGone" ? e : undefined;
+}
 
-/** `events` with `e` added: a start of an episode replaces its events, an end its end (stats/events.rs Monitor::emit). */
-export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept = EVENTS_KEPT): MonitorEvent[] {
-  const ep = e.episode;
-  const rest = ep === undefined ? events : events.filter((x) => x.episode !== ep || (e.ends ? !x.ends : false));
-  return [...rest, e].slice(-kept);
+/** What's heard (a talkgroup or radio new, a signal): kept apart, as the recorder keeps it (events.gen.ts). */
+const heardEvent = (e: MonitorEvent) => HEARD_KINDS.includes(e.kind);
+
+/**
+ * `events` with `e` added: a start of an episode replaces its events, an end its end; then each of the recorder's two rings
+ * its newest, what's heard apart from the rest (stats/events.rs Monitor::emit), so a burst of new radios can't push out a
+ * trouble the recorder still keeps.
+ */
+export function withEvent(events: MonitorEvent[], e: MonitorEvent, kept: { heard: number; rest: number } = EVENTS_KEPT): MonitorEvent[] {
+  const p = problemEvent(e);
+  const ep = p?.episode;
+  const others = ep === undefined ? events : events.filter((x) => problemEvent(x)?.episode !== ep || (p?.ends ? !problemEvent(x)?.ends : false));
+  const all = [...others, e];
+  // (How many over each ring holds: the oldest that many go.)
+  const n = all.filter(heardEvent).length;
+  let [heard, rest] = [n - kept.heard, all.length - n - kept.rest];
+  if (heard <= 0 && rest <= 0) return all;
+  return all.filter((x) => (heardEvent(x) ? heard-- <= 0 : rest-- <= 0));
 }
 
 /** `log` with `lines` added: each system's own, the newest LOG_KEPT, so one system's never push out another's.
@@ -491,9 +571,9 @@ function take(m: FromRecorder): void {
   switch (m.type) {
     // The greeting's end: everything before it said how things are now.
     case "hello":
-      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
+      set({ version: m.version, platform: m.platform, computer: m.computer ?? "", startedAt: m.startedAt ?? null, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
-      if (state.listen) transport.send({ type: "listen", on: true, system: state.listenSystem, talkgroup: state.listenTalkgroup });
+      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTalkgroup));
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
@@ -502,7 +582,7 @@ function take(m: FromRecorder): void {
       if (!pendingConfig) sendListsAfterSave(server.config);
       break;
     case "state":
-      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
+      set({ phase: m.phase, runError: m.error, ended: m.ended, restartNeeded: m.restartNeeded, appRestart: m.appRestart ?? [], ...(m.phase === "starting" ? { calls: [], dropped: [], log: {}, status: null, sources: [], spectra: [], rfDetail: {}, decodeDetail: {} } : {}) });
       // A new run counts from nothing: what it counts is all since the reset.
       if (m.phase === "starting") keepCountsReset((k) => !runCounted(k));
       if (m.phase === "idle") set({ nowPlaying: null, stats: null });
@@ -533,7 +613,7 @@ function take(m: FromRecorder): void {
       nameEdited({ list: "unitNames", system: m.system, key: m.unit, name: m.name }, m.origin);
       break;
     case "units":
-      set({ units: { ...state.units, [m.system]: parseUnitsCsv(m.csv) } });
+      set({ units: { ...state.units, [m.system]: parseUnitAliases(m.csv) } });
       break;
     case "mdcUnits":
       set({ mdcUnits: { ...state.mdcUnits, [m.system]: { ...state.mdcUnits[m.system], ...Object.fromEntries(m.units.map((u) => [u, true])) } } });
@@ -569,6 +649,9 @@ function take(m: FromRecorder): void {
     case "heard":
       set({ heard: m.heard });
       break;
+    case "found":
+      set({ found: m.signals });
+      break;
     case "unitAlias":
       set({ units: { ...state.units, [m.system]: { ...state.units[m.system], [m.unit]: m.alias } } });
       break;
@@ -578,28 +661,22 @@ function take(m: FromRecorder): void {
     case "surveySpectrum":
       set({ surveySpectrum: m });
       break;
-    case "licenseResult":
-      licenseWaiting.get(m.id)?.({ results: m.results, error: m.error });
-      licenseWaiting.delete(m.id);
-      break;
-    case "callSignResult":
-      callSignWaiting.get(m.id)?.({ results: m.results, error: m.error });
-      callSignWaiting.delete(m.id);
-      break;
     case "sourceProfile": {
       const { type: _, ...profile } = m;
       set({ profile, profiling: null });
       break;
     }
-    case "devices":
-      set({ devices: m.devices });
-      break;
     case "radios":
-      set({ radios: m.radios, findingRadios: false });
+      set({ radios: m.radios, drivers: m.drivers, findingRadios: false });
       break;
     case "keys":
       set({ lockable: m.sources });
       break;
+    case "radioReference": {
+      const { type: _, ...status } = m;
+      set({ radioReference: status });
+      break;
+    }
     case "trConfig":
       set({ trConfig: m });
       break;
@@ -659,7 +736,13 @@ function take(m: FromRecorder): void {
     case "dataDeleted":
     case "dataCompacted":
     case "tokenCreated":
-    case "pluginActionResult": {
+    case "pluginActionResult":
+    case "licenseResult":
+    case "callSignResult":
+    case "radioReferenceFound":
+    case "radioReferenceDone":
+    case "radioReferencePreview":
+    case "radioReferenceSystem": {
       const r = pending.get(m.id);
       pending.delete(m.id);
       r?.(m);
@@ -694,11 +777,6 @@ function take(m: FromRecorder): void {
       set({ interfaces: list });
       break;
     }
-    case "quit":
-      player.stop();
-      transport.close?.();
-      set({ quit: true, connected: false, phase: "idle" });
-      break;
   }
 }
 
@@ -748,17 +826,25 @@ const pending = new Map<number, (m: FromRecorder) => void>();
 
 function ask<T extends FromRecorder>(msg: ToRecorder & { id: number }, waitMs = 20_000): Promise<T> {
   return new Promise((resolve) => {
-    pending.set(msg.id, (m) => resolve(m as T));
-    transport.send(msg);
     // Never answered (the connection dropped): let it go.
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (pending.delete(msg.id)) resolve({ type: "error", message: "no answer" } as unknown as T);
     }, waitMs);
+    pending.set(msg.id, (m) => {
+      clearTimeout(timer);
+      resolve(m as T);
+    });
+    transport.send(msg);
   });
 }
 
+/** [`ask`], of what's answered with its own `error`: the answer, or `none` (why there's none, with nothing in it). */
+async function askOr<T extends { error: string | null }>(msg: ToRecorder & { id: number }, waitMs: number, none: T): Promise<T> {
+  const { type, id: _, ...got } = await ask<FromRecorder & { id: number }>(msg, waitMs);
+  return type === ("error" as string) ? none : (got as unknown as T);
+}
+
 export type StatsResult = Extract<FromRecorder, { type: "statsResult" }>;
-export type StatsRange = "10m" | "1h" | "6h" | "24h" | "7d" | "30d" | "90d" | "1y";
 
 /** The history of `series` (names or `prefix*`) over `range`. */
 export function statsQuery(series: string[], range: StatsRange, points?: number): Promise<StatsResult> {
@@ -1417,13 +1503,17 @@ export function setChannelFile(index: number, path: string): void {
   transport.send({ type: "channelFile", index, path });
 }
 
-/** A system: a trunked one by its place in `systems`, or conventional system `conv`. */
+/** A system: a trunked one by its place in `systems`, or conventional system `conv`. Only for the config it was read from: held on to (over a question, an answer awaited), it's its card key (cards.ts), from `systemCard`. */
 export type SystemRef = number | { conv: number };
 
-/** The system a ref names. */
-export function systemAt(c: Config, at: SystemRef): System | Conventional | undefined {
+/** The system a ref names, or the one held by its card key, wherever it is now (undefined: gone). */
+export function systemAt(c: Config, at: SystemRef | string): System | Conventional | undefined {
+  if (typeof at === "string") return heldIn(c.systems, at) ?? heldIn(c.conventional, at);
   return typeof at === "number" ? c.systems[at] : c.conventional[at.conv];
 }
+
+/** The card key to hold on to system `at` by. */
+export const systemCard = (c: Config, at: SystemRef): string => (typeof at === "number" ? sysKey(c.systems[at], at, c.systems) : convKey(c.conventional[at.conv], at.conv, c.conventional));
 
 /** The configured system with short name `name` (trunked or conventional), and where it is: the one lookup by name. */
 export function systemNamed(c: Config | null | undefined, name: string): { sys: System | Conventional; at: SystemRef } | null {
@@ -1432,6 +1522,11 @@ export function systemNamed(c: Config | null | undefined, name: string): { sys: 
   if (t >= 0) return { sys: c.systems[t], at: t };
   const v = c.conventional.findIndex((x) => x.shortName === name);
   return v >= 0 ? { sys: c.conventional[v], at: { conv: v } } : null;
+}
+
+/** The configured system with id `id` (trunked or conventional): the one lookup by id. */
+export function systemWithId(c: Config | null | undefined, id: number): System | Conventional | undefined {
+  return c?.systems.find((x) => x.id === id) ?? c?.conventional.find((x) => x.id === id);
 }
 
 /** The lists a system keeps in the config, each edited as a whole (editList). */
@@ -1480,127 +1575,179 @@ export function setView(view: View, ...path: (string | number)[]): void {
 }
 addEventListener("popstate", () => set(routeFromHash()));
 
+/** Setup, on one of its tabs (and a half of Plugins or Interfaces): where the Plugins and Interfaces pages send to change things. */
+export function openSetup(tab: SetupTab, half?: StoreTab): void {
+  setSetupTab(tab, half);
+  setView("setup");
+}
+
 // ── plugins ──────────────────────────────────────────────────────────────────
 
-// Plugins are set up in the config: on or off and their settings for the
-// whole recorder in `plugins`, their settings for each system in the system.
+// Plugins are set up in the config: each copy of a plugin (its own process,
+// its own settings and server) in `plugins[id].copies`, on or off and for
+// which systems; each system's settings for a copy in the system, by copy
+// number.
 
-/** Whether plugin `id` is on (in the config). */
+/** Whether plugin `id` is on (in the config): some copy of it is. */
 export function pluginOn(c: Config | null, id: string): boolean {
-  return !!c?.plugins?.[id]?.enabled;
+  return copiesOf(c, id).some((x) => x.enabled);
 }
 
-export function setPluginEnabled(id: string, enabled: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    all[id] = { ...(all[id] ?? { enabled: false }), enabled };
-  });
-}
-/** Whether a plugin is given calls decrypted with the recorder's keys. */
-/** Plugin `id` on or off for the system with id `system` (`systemsOff`). */
-export function setPluginSystemOn(id: string, system: number, on: boolean): void {
-  setPluginOff(id, "systemsOff", system, !on);
+/** Change plugin `id`'s setup (made, one copy off, if it has none). */
+function editPlugin(x: Config, id: string, fn: (p: PluginSetup) => void): void {
+  const all = (x.plugins ??= {});
+  const p: PluginSetup = all[id] ? { ...all[id], copies: all[id].copies.map((k) => ({ ...k })) } : newPluginSetup();
+  if (!p.copies.length) p.copies = newPluginSetup().copies;
+  fn(p);
+  all[id] = p;
 }
 
-/** Plugin `id` on or off for the site with id `site` (`sitesOff`). */
-export function setPluginSiteOn(id: string, site: number, on: boolean): void {
-  setPluginOff(id, "sitesOff", site, !on);
+/** Change copy `copy` of plugin `id`. */
+function editCopy(id: string, copy: number, fn: (k: PluginCopy) => void): void {
+  updateConfig((x) =>
+    editPlugin(x, id, (p) => {
+      const k = p.copies.find((y) => y.id === copy);
+      if (k) fn(k);
+    }),
+  );
 }
 
-function setPluginOff(id: string, list: "systemsOff" | "sitesOff", which: number, off: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    const ids = (p[list] ?? []).filter((y) => y !== which);
+export function setPluginEnabled(id: string, copy: number, enabled: boolean): void {
+  editCopy(id, copy, (k) => void (k.enabled = enabled));
+}
+
+/** Copy `copy` of plugin `id` on or off for the system with id `system` (`systemsOff`). */
+export function setPluginSystemOn(id: string, copy: number, system: number, on: boolean): void {
+  setPluginOff(id, copy, "systemsOff", system, !on);
+}
+
+/** Copy `copy` of plugin `id` on or off for the site with id `site` (`sitesOff`). */
+export function setPluginSiteOn(id: string, copy: number, site: number, on: boolean): void {
+  setPluginOff(id, copy, "sitesOff", site, !on);
+}
+
+function setPluginOff(id: string, copy: number, list: "systemsOff" | "sitesOff", which: number, off: boolean): void {
+  editCopy(id, copy, (k) => {
+    const ids = (k[list] ?? []).filter((y) => y !== which);
     if (off) ids.push(which);
-    if (ids.length) p[list] = ids.sort((a, b) => a - b);
-    else delete p[list];
-    all[id] = p;
+    if (ids.length) k[list] = ids.sort((a, b) => a - b);
+    else delete k[list];
   });
 }
 
 /** Remove what systems and sites set again of plugin `id`'s settings that it doesn't let them (`offered`: those it does, of
- * its own; `siteOffered`: of its settings for each system): the recorder ignores those. */
+ * a copy's; `siteOffered`: of its settings for each system): the recorder ignores those. */
 export function dropIgnoredOverrides(id: string, offered: string[], siteOffered: string[]): void {
   const keep = (v: PluginValues, keys: string[]) => Object.fromEntries(Object.entries(v).filter(([k]) => keys.includes(k)));
   updateConfig((x) => {
     for (const sys of [...x.systems, ...x.conventional]) {
-      const v = sys.plugins?.[id];
-      if (v === undefined || v === null) continue;
-      const copies = pluginCopies(v).map((c) => {
+      if (!sys.plugins?.[id]) continue;
+      const copies = systemCopies(sys.plugins[id]).map(([n, c]): [number, PluginValues] => {
         const sites = Object.fromEntries(Object.entries(copyPerSite(c)).map(([s, values]) => [s, keep(values, siteOffered)]));
-        return copyOf(copyOwn(c), keep(copyOverride(c), offered), sites);
+        return [n, copyOf(copyOwn(c), keep(copyOverride(c), offered), sites)];
       });
-      if (copies.length === 1 && !Object.keys(copies[0]).length) delete sys.plugins![id];
-      else sys.plugins![id] = copies.length === 1 ? copies[0] : copies;
-      if (!Object.keys(sys.plugins!).length) delete sys.plugins;
+      setSystemPlugin(sys, id, systemPluginValues(copies));
     }
   });
 }
 
-export function setPluginShareDecrypted(id: string, share: boolean): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    if (share) p.shareDecrypted = true;
-    else delete p.shareDecrypted;
-    all[id] = p;
+/** A system's `plugins[id]`, or none. */
+function setSystemPlugin(sys: { plugins?: Record<string, SystemPluginValues> }, id: string, v: SystemPluginValues | undefined): void {
+  const all = { ...(sys.plugins ?? {}) };
+  if (v) all[id] = v;
+  else delete all[id];
+  if (Object.keys(all).length) sys.plugins = all;
+  else delete sys.plugins;
+}
+
+/** Whether copy `copy` of a plugin is given calls decrypted with the recorder's keys. */
+export function setPluginShareDecrypted(id: string, copy: number, share: boolean): void {
+  editCopy(id, copy, (k) => {
+    if (share) k.shareDecrypted = true;
+    else delete k.shareDecrypted;
   });
 }
-/** A plugin's settings for the whole recorder. */
-export function setPluginSettings(id: string, settings: PluginValues): void {
-  updateConfig((x) => {
-    const all = (x.plugins ??= {});
-    const p = { ...(all[id] ?? { enabled: false }) };
-    if (blank(settings)) delete p.settings;
-    else p.settings = settings;
-    all[id] = p;
+
+/** Copy `copy` of a plugin's settings (its server, its key…). */
+export function setPluginSettings(id: string, copy: number, settings: PluginValues): void {
+  editCopy(id, copy, (k) => {
+    if (blank(settings)) delete k.settings;
+    else k.settings = settings;
   });
 }
-/** Change a system's copies of plugin `id` (trunked or conventional): one is
- * kept as an object, several as a list; a lone copy with nothing set, not at all. */
-function editSystemPlugin(system: SystemRef, id: string, f: (copies: PluginValues[]) => PluginValues[]): void {
+
+/**
+ * Another copy of plugin `id`, named `name` (and the first named `firstName`, when it has no name yet: a plugin with
+ * several names each): the next number, off. `systemsOff`: the systems it starts off for (a copy for another server
+ * starts off for all, so the systems for it are picked). Its number.
+ */
+export function addPluginCopy(id: string, name: string, opts: { firstName?: string; systemsOff?: number[] } = {}): number {
+  let n = 0;
+  updateConfig((x) =>
+    editPlugin(x, id, (p) => {
+      const first = p.copies[0];
+      if (opts.firstName?.trim() && first && !first.name?.trim()) first.name = opts.firstName.trim();
+      const off = [...new Set(opts.systemsOff ?? [])].sort((a, b) => a - b);
+      const { setup, copy } = addCopy(p, name);
+      if (off.length) setup.copies[setup.copies.length - 1].systemsOff = off;
+      Object.assign(p, setup);
+      n = copy;
+    }),
+  );
+  return n;
+}
+
+/** Copy `copy` of plugin `id` is called `name`. */
+export function renamePluginCopy(id: string, copy: number, name: string): void {
+  editCopy(id, copy, (k) => {
+    if (name.trim()) k.name = name.trim();
+    else delete k.name;
+  });
+}
+
+/** Remove copy `copy` of plugin `id` (not its last): its settings for each system go, and the delay rules naming it lose
+ * it (a rule that named only it goes, rather than coming to cover every plugin); what's held for it is dropped. */
+export function removePluginCopy(id: string, copy: number): void {
+  if (copiesOf(state.config, id).length <= 1) return;
+  updateConfig((x) => {
+    editPlugin(x, id, (p) => void (p.copies = p.copies.filter((k) => k.id !== copy)));
+    // (As the recorder takes the edit: here at once.)
+    const { systems, conventional, pluginDelays } = dropGoneCopies(x);
+    Object.assign(x, { systems, conventional });
+    if (pluginDelays) x.pluginDelays = pluginDelays;
+    else delete x.pluginDelays;
+  });
+  set({ held: state.held.filter((h) => !(h.form.plugin === id && h.form.copy === copy)) });
+}
+
+/** Change a system's settings for copy `copy` of plugin `id` (trunked or conventional); nothing set: none kept. */
+function editSystemPlugin(system: SystemRef, id: string, copy: number, f: (v: PluginValues | undefined) => PluginValues): void {
   updateConfig((x) => {
     const sys = systemAt(x, system);
     if (!sys) return;
-    const all = { ...(sys.plugins ?? {}) };
-    const copies = f([...pluginCopies(all[id])]);
-    if (copies.length === 0 || (copies.length === 1 && blank(copies[0]))) delete all[id];
-    else all[id] = copies.length === 1 ? copies[0] : copies;
-    if (Object.keys(all).length) sys.plugins = all;
-    else delete sys.plugins;
+    const copies = new Map(systemCopies(sys.plugins?.[id]));
+    copies.set(copy, f(copies.get(copy)));
+    setSystemPlugin(sys, id, systemPluginValues([...copies]));
   });
 }
-/** A plugin's settings for one system: copy `copy` of it (0: the first). */
-export function setSystemPluginSettings(system: SystemRef, id: string, values: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(values), copyOverride(c[copy]), copyPerSite(c[copy]));
-    return c;
-  });
+/** A system's own settings for copy `copy` of a plugin. */
+export function setSystemPluginSettings(system: SystemRef, id: string, copy: number, values: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(values), copyOverride(v), copyPerSite(v)));
 }
-/** The plugin's own settings that a system's copy of it overrides (another server, say); empty: none. */
-export function setSystemPluginOverride(system: SystemRef, id: string, over: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(c[copy]), over, copyPerSite(c[copy]));
-    return c;
-  });
+/** The copy's settings a system sets again for itself; empty: none. */
+export function setSystemPluginOverride(system: SystemRef, id: string, copy: number, over: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(v), over, copyPerSite(v)));
 }
-/** What site `site` (its id) of a system sets again of a copy's settings for a plugin; empty: as the system's. */
-export function setSystemPluginSiteSettings(system: SystemRef, id: string, site: number, values: PluginValues, copy = 0): void {
-  editSystemPlugin(system, id, (c) => {
-    while (c.length <= copy) c.push({});
-    c[copy] = copyOf(copyOwn(c[copy]), copyOverride(c[copy]), { ...copyPerSite(c[copy]), [String(site)]: values });
-    return c;
-  });
+/** What site `site` (its id) of a system sets again of its settings for a copy; empty: as the system's. */
+export function setSystemPluginSiteSettings(system: SystemRef, id: string, copy: number, site: number, values: PluginValues): void {
+  editSystemPlugin(system, id, copy, (v) => copyOf(copyOwn(v), copyOverride(v), { ...copyPerSite(v), [String(site)]: values }));
 }
 /**
  * A plugin settings form (Plugins.tsx `Held`): the plugin's own settings, a system's copy of
  * them, what a copy overrides of the plugin's, or what a site sets again of a copy.
  */
 export type HeldForm =
-  | { kind: "settings"; plugin: string }
+  | { kind: "settings"; plugin: string; copy: number }
   | { kind: "copy" | "override"; plugin: string; system: SystemRef; copy: number }
   | { kind: "site"; plugin: string; system: SystemRef; copy: number; site: number };
 
@@ -1637,13 +1784,13 @@ export function dropHeld(form: HeldForm): void {
 export function savePluginForm(form: HeldForm, values: PluginValues): void {
   switch (form.kind) {
     case "settings":
-      return setPluginSettings(form.plugin, values);
+      return setPluginSettings(form.plugin, form.copy, values);
     case "copy":
-      return setSystemPluginSettings(form.system, form.plugin, values, form.copy);
+      return setSystemPluginSettings(form.system, form.plugin, form.copy, values);
     case "override":
-      return setSystemPluginOverride(form.system, form.plugin, values, form.copy);
+      return setSystemPluginOverride(form.system, form.plugin, form.copy, values);
     case "site":
-      return setSystemPluginSiteSettings(form.system, form.plugin, form.site, values, form.copy);
+      return setSystemPluginSiteSettings(form.system, form.plugin, form.copy, form.site, values);
   }
 }
 
@@ -1657,13 +1804,6 @@ export function applyHeld(forms?: HeldForm[]): void {
   for (const h of go) savePluginForm(h.form, h.values);
 }
 
-/** Another copy of a plugin for one system, to set up: it runs again, with these settings, for this system alone. */
-export function addSystemPluginCopy(system: SystemRef, id: string): void {
-  editSystemPlugin(system, id, (c) => [...(c.length ? c : [{}]), {}]);
-}
-export function removeSystemPluginCopy(system: SystemRef, id: string, copy: number): void {
-  editSystemPlugin(system, id, (c) => c.filter((_, i) => i !== copy));
-}
 export function addPlugin(path: string): void {
   transport.send({ type: "addPlugin", path });
 }
@@ -1734,8 +1874,9 @@ export function setNotice(notice: string | null): void {
 export function forgetHistory(): void {
   set({ history: [] });
 }
-export function refreshDevices(): void {
-  transport.send({ type: "devices" });
+/** List the radios found again (quick: no USRP or SoapySDR search); answered with `radios`. */
+export function listRadios(): void {
+  transport.send({ type: "listRadios" });
 }
 /** Search for USRPs and SoapySDR devices (and re-list Airspys and SoapySDR modules); a search can take seconds. */
 export function findRadios(): void {
@@ -1763,17 +1904,75 @@ export function closeGuide(): void {
 function loadSetupTab(): SetupTab {
   try {
     const t = localStorage.getItem(TAB_KEY);
-    if (t === "systems" || t === "conventional" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins") return t;
+    if (t === "systems" || t === "radios" || t === "recording" || t === "access" || t === "data" || t === "plugins" || t === "interfaces") return t;
   } catch {
     // Not remembered.
   }
   return "systems";
 }
-/** Show a tab of the setup page (remembered in this browser). */
-export function setSetupTab(setupTab: SetupTab): void {
-  set({ setupTab });
+/** Show a tab of the setup page (remembered in this browser); `half`: which half of its Plugins or Interfaces tab. */
+export function setSetupTab(setupTab: SetupTab, half?: StoreTab): void {
+  const storeTab = half && (setupTab === "plugins" || setupTab === "interfaces") ? { ...state.storeTab, [setupTab]: half } : state.storeTab;
+  set({ setupTab, storeTab });
   try {
     localStorage.setItem(TAB_KEY, setupTab);
+  } catch {
+    // Not remembered.
+  }
+}
+
+function loadUnitIds(): boolean {
+  try {
+    return localStorage.getItem(UNIT_IDS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+/** Show radios' IDs beside their names, or only on hover (remembered in this browser). */
+export function setUnitIds(unitIds: boolean): void {
+  set({ unitIds });
+  try {
+    localStorage.setItem(UNIT_IDS_KEY, unitIds ? "1" : "0");
+  } catch {
+    // Not remembered.
+  }
+}
+
+function loadEventsOff(): string[] {
+  try {
+    const off = JSON.parse(localStorage.getItem(EVENTS_OFF_KEY) ?? "null") as unknown;
+    return Array.isArray(off) ? off.filter((k) => typeof k === "string") : EVENTS_OFF;
+  } catch {
+    return EVENTS_OFF;
+  }
+}
+/** List events of `kinds`, or don't (remembered in this browser). */
+export function listEvents(kinds: string[], on: boolean): void {
+  const others = state.eventsOff.filter((k) => !kinds.includes(k));
+  const eventsOff = on ? others : [...others, ...kinds];
+  set({ eventsOff });
+  try {
+    localStorage.setItem(EVENTS_OFF_KEY, JSON.stringify(eventsOff));
+  } catch {
+    // Not remembered.
+  }
+}
+
+function loadEventsCleared(): number | null {
+  try {
+    return Number(localStorage.getItem(EVENTS_CLEARED_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+/** Leave the events so far out of this browser's lists (the recorder keeps them), or, `on` false, list them again. */
+export function clearEvents(on: boolean): void {
+  // (By the recorder's clock, not this browser's: up to its latest event.)
+  const eventsClearedS = on && state.events.length ? Math.max(...state.events.map((e) => e.t)) : null;
+  set({ eventsClearedS });
+  try {
+    if (eventsClearedS !== null) localStorage.setItem(EVENTS_CLEARED_KEY, String(eventsClearedS));
+    else localStorage.removeItem(EVENTS_CLEARED_KEY);
   } catch {
     // Not remembered.
   }
@@ -1842,28 +2041,27 @@ export function listDir(path: string): void {
  * Scan with source `radio` (or a spare radio no source uses, beside the
  * recording): `scan`'s bands and ranges, or, looking for a system
  * (`surveyFor`), just its frequencies, each listened to `listenS` (absent:
- * the recorder's default).
+ * the recorder's default). `repeat`: pass after pass till it's stopped.
  */
-export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: boolean, listenS?: number): void {
+export function startSurvey(radio: number | Source, scan: SurveyScan, findGain: boolean, { listenS, repeat }: { listenS?: number; repeat?: boolean } = {}): void {
   flushConfig();
   set({ error: null, surveySpectrum: null, surveyLicenses: null });
   const lookFor = state.surveyFor ? lookForMessage(state.surveyFor, listenS) : undefined;
   const where = typeof radio === "number" ? { source: radio } : { source: 0, radio };
-  transport.send({ type: "surveyStart", ...where, ...scan, findGain, ...(lookFor ? { lookFor } : {}) });
+  transport.send({ type: "surveyStart", ...where, ...scan, findGain, ...(lookFor ? { lookFor } : {}), ...(repeat ? { repeat } : {}) });
 }
 
 /**
- * The radios the recorder sees that no source uses (and no other program
- * has): spare ones, to scan with while recording. The desktop app's only (the
- * browser version opens its sources' dongles).
+ * The radios the recorder sees that no source uses: spare ones, to scan with while recording, those another program
+ * had when last tried after the rest (it may have let go since). The desktop app's only (the browser version opens its
+ * sources' dongles).
  */
-export function spareRadios(s: Pick<AppState, "devices" | "radios" | "config">): Source[] {
+export function spareRadios(s: Pick<AppState, "radios" | "config">): Source[] {
   if (!can("drivers")) return [];
-  // (None a source names or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
-  const picks = s.config ? pickable(s.config, null, s.devices, s.radios) : null;
-  return detectRadios(s.devices, s.radios, picks ?? undefined)
-    .filter((d) => !d.busy && !picks?.at(d.at).unpickable && !picks?.at(d.at).first)
-    .map((d) => d.source);
+  // (None a source names, has open or may open as "the first found", and none that can't be told apart: Config::radio_picks.)
+  const picks = s.config ? pickable(s.config, null, s.radios) : null;
+  const spare = detectRadios(s.radios, s.config, picks ?? undefined).filter((d) => s.radios[d.at].openBy == null && !picks?.at(d.at).unpickable && !picks?.at(d.at).first);
+  return [...spare.filter((d) => !s.radios[d.at].taken), ...spare.filter((d) => s.radios[d.at].taken)].map((d) => d.source);
 }
 /** The survey's bands that hold any of these frequencies (none: the usual ones). */
 export function bandsHolding(freqs: number[], bands: SurveyBand[]): string[] {
@@ -1938,73 +2136,69 @@ export interface LicenseLookup {
 /** A frequency to look up, and how wide its signal is. */
 export type LicenseSignal = { freqHz: number; widthHz?: number };
 
-/** Answer asker `id` with `none` when nothing came in 30 s (the recorder went away), and forget it. */
-function giveUpOn<T>(waiting: Map<number, (r: T) => void>, id: number, none: T): void {
-  setTimeout(() => {
-    const answer = waiting.get(id);
-    waiting.delete(id);
-    answer?.(none);
-  }, 30_000);
+const NO_ANSWER = "No answer from the recorder.";
+const NO_LOOKUP = "No answer from the license lookup.";
+/** What the recorder asks RadioReference can take minutes (a big system, several requests of it). */
+const RR_WAIT_MS = 300_000;
+
+/** Send a RadioReference command and wait for it to be done: null, or why not. */
+const rrDone = async (msg: ToRecorder & { id: number }): Promise<string | null> => (await askOr(msg, RR_WAIT_MS, { error: NO_ANSWER as string | null })).error;
+
+/** Sign in to RadioReference with your own premium login (and an app key, when the recorder has none): null, or why not. */
+export function radioReferenceSignIn(username: string, password: string, appKey = ""): Promise<string | null> {
+  return rrDone({ type: "radioReferenceSignIn", id: nextId++, username, password, ...(appKey ? { appKey } : {}) });
 }
 
-let licenseIds = 0;
-const licenseWaiting = new Map<number, (r: { results: LicenseResultRow[]; error: string | null }) => void>();
+/** Forget the RadioReference login. */
+export function radioReferenceSignOut(): Promise<string | null> {
+  return rrDone({ type: "radioReferenceSignOut", id: nextId++ });
+}
+
+/** What radioReferenceUpdate would do to system `system` (its id), nothing kept. */
+export function radioReferencePreview(system: number, sid: number): Promise<{ preview: RadioReferencePreview | null; error: string | null }> {
+  return askOr({ type: "radioReferencePreview", id: nextId++, system, sid }, RR_WAIT_MS, { preview: null, error: NO_ANSWER });
+}
+
+/** Link system `system` (its id) to RadioReference system `sid` and take its talkgroups and sites' names now: null, or why not. */
+export function radioReferenceUpdate(system: number, sid: number): Promise<string | null> {
+  return rrDone({ type: "radioReferenceUpdate", id: nextId++, system, sid });
+}
+
+/** Link conventional system `system` (its id) to RadioReference subcategories `subcats` and add their channels now: null, or why not. */
+export function radioReferenceChannels(system: number, subcats: number[]): Promise<string | null> {
+  return rrDone({ type: "radioReferenceChannels", id: nextId++, system, subcats });
+}
+
+/** The RadioReference systems with System ID `sysId`, asked by the recorder. */
+export function radioReferenceFind(sysId: number): Promise<{ systems: RadioReferenceFoundSystem[]; error: string | null }> {
+  return askOr({ type: "radioReferenceFind", id: nextId++, sysId }, 120_000, { systems: [], error: NO_ANSWER });
+}
+
+/** RadioReference system `sid` (its kind, System IDs, sites, talkgroups), asked by the recorder, to add. */
+export function radioReferenceSystem(sid: number): Promise<{ system: RadioReferenceSystem | null; error: string | null }> {
+  return askOr({ type: "radioReferenceSystem", id: nextId++, sid }, RR_WAIT_MS, { system: null, error: NO_ANSWER });
+}
 
 /** Who is licensed on `signals` within `radiusM` of (lat, lon): asked of trunkrecorder.pro, by the recorder. */
 export function lookupLicenses(lat: number, lon: number, radiusM: number, signals: LicenseSignal[]): Promise<{ results: LicenseResultRow[]; error: string | null }> {
-  const id = ++licenseIds;
-  return new Promise((resolve) => {
-    licenseWaiting.set(id, resolve);
-    // No answer (the recorder went away): say so rather than wait for ever.
-    giveUpOn(licenseWaiting, id, { results: [], error: "No answer from the license lookup." });
-    transport.send({ type: "licenseQuery", id, lat, lon, radiusM, signals });
-  });
-}
-
-const callSignWaiting = new Map<number, (r: { results: CallSignHolder[]; error: string | null }) => void>();
-
-/** A place the directory's place search found: a city, or a ZIP code's. */
-export type Place = { name: string; state: string; lat: number; lon: number };
-
-/** Places by name ("Arlington, VA") or ZIP code: the directory's place search, asked by the browser (as its map is). None when it couldn't be reached. */
-export async function findPlaces(q: string): Promise<Place[]> {
-  try {
-    const r = (await (await fetch(`${trpBase(state.config)}/directory/api/v1/search?q=${encodeURIComponent(q)}`)).json()) as { places?: { kind: string; name: string; state: string; lat: number | null; lon: number | null }[] };
-    return (r.places ?? []).filter((x): x is typeof x & Place => x.kind !== "state" && x.lat != null && x.lon != null).map(({ name, state, lat, lon }) => ({ name, state, lat, lon }));
-  } catch {
-    return [];
-  }
+  return askOr({ type: "licenseQuery", id: nextId++, lat, lon, radiusM, signals }, 30_000, { results: [], error: NO_LOOKUP });
 }
 
 /** Who holds these call signs (heard on the air): asked of trunkrecorder.pro, by the recorder; no location. */
 export function lookupCallSigns(callSigns: string[]): Promise<{ results: CallSignHolder[]; error: string | null }> {
-  const id = ++licenseIds;
-  return new Promise((resolve) => {
-    callSignWaiting.set(id, resolve);
-    giveUpOn(callSignWaiting, id, { results: [], error: "No answer from the license lookup." });
-    transport.send({ type: "callSignQuery", id, callSigns });
-  });
+  return askOr({ type: "callSignQuery", id: nextId++, callSigns }, 30_000, { results: [], error: NO_LOOKUP });
 }
 
-/** What the survey heard, to look licenses up for: the monitored system's control channels first, then the signals found, strongest first (not the weak unknown ones). */
-export function surveySignals(sv: SurveyState): LicenseSignal[] {
-  if (sv.stage === "idle") return [];
-  const ccs = sv.monitor ? [sv.monitor.advertisedHz, ...sv.monitor.secondary].filter((f): f is number => !!f).map((freqHz) => ({ freqHz })) : [];
-  const found = sv.candidates
-    .filter((x) => x.kind !== "other" || x.snrDb >= 10)
-    .sort((a, b) => Number(a.kind === "other") - Number(b.kind === "other") || b.snrDb - a.snrDb)
-    .map((x) => ({ freqHz: x.correctedHz ?? x.freqHz, widthHz: Math.min(25_000, Math.max(6_250, x.widthHz)) }));
-  const out: LicenseSignal[] = [];
-  for (const x of [...ccs, ...found]) {
-    const f = Math.round(x.freqHz / 6250) * 6250;
-    if (out.length < 64 && !out.some((y) => y.freqHz === f)) out.push({ ...x, freqHz: f });
-  }
-  return out;
+/** What to look licenses up for: the monitored system's control channels, then the signals found (not those ignored). */
+export function surveySignals(sv: SurveyState, found: FoundSignal[]): LicenseSignal[] {
+  const m = sv.stage === "idle" ? null : sv.monitor;
+  const controls = m ? [m.advertisedHz, ...m.secondary].filter((f): f is number => !!f) : [];
+  return licenseSignals(controls, found.filter((x) => !x.ignored));
 }
 
-/** "Identify surveyed sites": look up the survey's signals near (lat, lon); the answer lands in `surveyLicenses`. */
+/** "Identify surveyed sites": look up the signals found near (lat, lon); the answer lands in `surveyLicenses`. */
 export function identifySurvey(lat: number, lon: number, radiusM: number): void {
-  const signals = surveySignals(state.survey);
+  const signals = surveySignals(state.survey, state.found);
   if (!signals.length) return;
   const asked: LicenseLookup = { stage: "running", lat, lon, radiusM, results: [], error: null };
   set({ surveyLicenses: asked });
@@ -2098,13 +2292,10 @@ export function nameCallSigns(fcc: FccLicenses, holders: CallSignHolder[]): numb
   return n;
 }
 
-/** A system's or a conventional system's licenses, by its place in the config. */
-export type FccTarget = { kind: "system" | "conventional"; index: number };
-
 /** Change a system's FCC licenses with `f` (absent again when it leaves none). */
-export function editFcc(target: FccTarget, f: (fcc: FccLicenses) => void): void {
+export function editFcc(at: SystemRef | string, f: (fcc: FccLicenses) => void): void {
   updateConfig((c) => {
-    const x = target.kind === "system" ? c.systems[target.index] : c.conventional[target.index];
+    const x = systemAt(c, at);
     if (!x) return;
     const fcc = { ...(x.fcc ?? {}) };
     f(fcc);
@@ -2136,13 +2327,15 @@ function withLicenses(sys: System, site: Site, isNew: boolean): void {
 /** The frequencies of some sites (or a conventional system's channels) worth looking licenses up for: control, voice and repeater channels. */
 export function siteFrequencies(sites: Site[]): LicenseSignal[] {
   const all = sites.flatMap((x) => [...x.controlChannelsHz, ...x.voiceChannelsHz, ...(x.dmrChannelsHz ?? []), ...(x.nxdnChannelsHz ?? []), ...Object.values(x.lcnTableHz ?? {})]);
-  return [...new Set(all.filter((f) => f > 0).map((f) => Math.round(f / 6250) * 6250))].slice(0, 64).map((freqHz) => ({ freqHz }));
+  return [...new Set(all.filter((f) => f > 0).map(fccKey))].slice(0, 64).map((k) => ({ freqHz: Number(k) }));
 }
 
 /** What applying a survey result did to source `i`. */
 export interface SurveyApplied {
   /** What it went into: "dcfd", or "dcfd-1-3, a site of dcfd". */
   system: string;
+  /** Its card key. */
+  card: string;
   /** The source's centre moved to cover it (false: other systems rely on where it is). */
   centered: boolean;
 }
@@ -2150,20 +2343,34 @@ export interface SurveyApplied {
 /** Where a survey result goes: a new system, or system `system`'s site `site` (replaced) or a new site of it. */
 export type SurveyTarget = "new" | { system: number; site: number | "new" };
 
-/**
- * The system (index) a site with this identity is of, already set up: one
- * of its sites is locked to the same WACN and System ID, or the running
- * recorder hears one say so. -1: none.
- */
-export function systemOfSite(c: Config, id: SiteIdentity): number {
-  const live = state.status?.systems ?? [];
-  return c.systems.findIndex(
-    (sys) => sys.sites.some((x) => sameSystem(x.expect, id)) || !!live.find((y) => y.shortName === sys.shortName)?.sites.some((x) => sameSystem(x.identity, id)),
-  );
+/** What the running sites say of themselves, by site id (none of one hearing another site). */
+export const heardSites = (): [number, SiteIdentity][] => (state.status?.systems ?? []).flatMap((y) => y.sites).filter((x) => !x.mismatch).map((x) => [x.siteId, x.identity]);
+
+/** Where a site heard belongs in `c`: its system and site, if they're set up (rules.ts, homeOf). The one answer for the scan, its neighbours and the discovered list. */
+export const siteHome = (c: Config, type: SystemKind, id: SiteIdentity, controlChannelsHz: number[] = []) => homeOf(c, heardSites(), type, id, controlChannelsHz);
+
+/** What `sys` says of itself on the air (its first site that's heard), else what its site locks do: the network its own sites are on. */
+export function systemIdentity(sys: System): SiteIdentity {
+  const heard = state.status?.systems.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
+  const fields = networkFields(sys.type);
+  return [...heard, ...sys.sites.map((x) => x.expect)].find((id) => fields.length > 0 && fields.every((f) => id[f] != null)) ?? {};
+}
+
+/** Ask the directory what these sites `shortName` announces are called and where they are, and keep it. How many it knew. Throws when it can't be asked. */
+export async function lookUpSiteNames(shortName: string, sites: { identity: SiteIdentity; freqHz?: number }[]): Promise<number> {
+  const sys = state.config?.systems.find((x) => x.shortName === shortName);
+  if (!sys) return 0;
+  const found = await askDirectory(trpBase(state.config), sites, sys.directory?.id);
+  if (found.length)
+    updateConfig((c) => {
+      const x = c.systems.find((y) => y.shortName === shortName);
+      if (x) takeDirectoryNames(x, found, systemIdentity(x));
+    });
+  return found.length;
 }
 
 /** A new site of `sys` (not yet in it): `patch`, with its first site's modulation, band plan and NXDN rate. */
-export function newSiteOf(sys: System, patch: Partial<Site>): Site {
+export function newSiteOf(c: Config, sys: System, patch: Partial<Site>): Site {
   const first = sys.sites[0];
   const like: Partial<Site> = first
     ? {
@@ -2176,7 +2383,7 @@ export function newSiteOf(sys: System, patch: Partial<Site>): Site {
         ...(first.nxdnRate ? { nxdnRate: first.nxdnRate } : {}),
       }
     : {};
-  return normalizeSite({ ...like, name: newSiteName(sys), ...patch }, sys);
+  return normalizeSite({ ...like, name: newSiteName(c, sys), ...patch }, sys);
 }
 
 /** "dcfd-1-3, a site of dcfd"; a system's only site, the system. */
@@ -2189,7 +2396,7 @@ const siteLabel = (sys: System, site: Site) => (sys.sites.length > 1 ? `${siteNa
  * and its centre — unless another site is covered only where that source is now.
  */
 export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarget): SurveyApplied {
-  let applied: SurveyApplied = { system: "", centered: false };
+  let applied: SurveyApplied = { system: "", card: "", centered: false };
   updateConfig((c) => {
     const expect: SiteIdentity = { ...sug.identity };
     const b = sug.type === "smartnet" ? sug.bandplan : null;
@@ -2212,7 +2419,7 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
       sys.sites[target.site] = site;
       withLicenses(sys, site, false);
     } else {
-      site = newSiteOf(sys, { name: newSiteName(sys, expect), ...fields });
+      site = newSiteOf(c, sys, { name: newSiteName(c, sys, expect), ...fields });
       sys.sites.push(site);
       withLicenses(sys, site, false);
     }
@@ -2238,84 +2445,202 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
         centered = true;
       }
     }
-    applied = { system: siteLabel(sys, site), centered };
+    applied = { system: siteLabel(sys, site), card: systemCard(c, c.systems.indexOf(sys)), centered };
   });
   return applied;
 }
 
+/** Where what was added went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config. */
+export interface Added {
+  name: string;
+  at: { system: number; site: number } | null;
+}
+
 /**
- * Add a site (a neighbour the control channel announced, or a scanned
- * control channel): to the system it is of, if that is set up, else as a new
- * system. What it went into ("dcfd-1-3, a site of dcfd"). TETRA's address
- * doesn't say whose it is: `from`, the system announcing it, and whether it's of that system.
+ * Add a site heard on the air (a neighbour the control channel announced, or
+ * control channels found): to the site it is, if that is set up; else to its
+ * system; else as a new system of its kind, with what `patch` says of it.
+ * `from`: the system announcing it, and whether it's of that system (an
+ * address may not say whose it is: TETRA's).
  */
-export function addSite(controlChannels: number[], expect: SiteIdentity, from?: { shortName: string; same: boolean }): string {
-  let name = "";
+export function addSite(controlChannels: number[], expect: SiteIdentity, type: SystemKind, from?: { shortName: string; same: boolean } | null, patch: SystemInput = {}): Added {
+  let added: Added = { name: "", at: null };
   updateConfig((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
-    const k = from?.same ? by : systemOfSite(c, expect);
+    const home = siteHome(c, type, expect, controlChannels);
+    const k = from?.same ? by : (home?.system ?? -1);
+    // Named already, as a neighbour: the site's own name from now on, whoever gave it.
+    const announcing = c.systems[by >= 0 ? by : k];
+    const own = announcing && systemIdentity(announcing);
+    const named = siteNamed(c, type, expect, announcing && { shortName: announcing.shortName, identity: own! });
+    if (announcing && named?.name) forgetSiteName(announcing, expect, own);
     if (k >= 0) {
       const sys = c.systems[k];
-      const site = newSiteOf(sys, { name: newSiteName(sys, expect), controlChannelsHz: controlChannels, expect });
-      sys.sites.push(site);
-      withLicenses(sys, site, false);
-      name = siteLabel(sys, site);
+      let j = home?.system === k ? home.site : null;
+      if (j === null) {
+        // (Its system's band plan, not the one a new system would start with.)
+        const { shortName: _, bandplan: __, ...its } = patch;
+        const site = newSiteOf(c, sys, { ...(its as Partial<Site>), name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
+        if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
+        j = sys.sites.push(site) - 1;
+      } else {
+        const has = sys.sites[j].controlChannelsHz;
+        has.push(...controlChannels.filter((x) => !has.some((y) => sameSignal(x, y))));
+      }
+      withLicenses(sys, sys.sites[j], false);
+      // (Added to be recorded, as a scan's is.)
+      if (!systemLacks(sys)) sys.enabled = sys.sites[j].enabled = true;
+      added = { name: siteLabel(sys, sys.sites[j]), at: { system: k, site: j } };
       return;
     }
-    const sys = newSystem(c, { shortName: shortNameFor(c, expect), ...(by >= 0 ? { type: c.systems[by].type } : {}), controlChannelsHz: controlChannels, expect });
+    const sys = newSystem(c, { shortName: shortNameFor(c, expect, type === "smartnet"), type, controlChannelsHz: controlChannels, expect, ...patch });
+    // (Start refuses what lacks something, and every system with it: off until it's filled in.)
+    if (systemLacks(sys)) sys.enabled = false;
+    if (named?.name) nameSite(sys.sites[0], freeSiteName(c, sys, named.name), named.origin);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
-    name = sys.shortName;
+    added = { name: sys.shortName, at: { system: c.systems.length - 1, site: 0 } };
   });
-  return name;
+  return added;
 }
 
-/** A site the scan found, as a new system of its kind: its name, control channel and what the scan read of it. The system's name. */
-function addFoundSite(fields: SystemInput): string {
-  let name = "";
-  updateConfig((c) => {
-    const sys = newSystem(c, fields);
-    withLicenses(sys, sys.sites[0], true);
-    c.systems.push(sys);
-    name = sys.shortName;
-  });
-  return name;
+const named = (kind: string, of: string, n: number | null | undefined) => ({ shortName: n == null ? kind : `${kind}-${of}${n}` });
+
+/** What a control channel of each kind says of its system beyond its address. */
+const SAYS: Partial<Record<SurveyKind, (f: SignalReading) => SystemInput>> = {
+  dmrControl: (f) => ({ ...named("dmr", "cc", f.dmr?.colorCode), ...(f.dmr?.colorCode != null ? { colorCode: f.dmr.colorCode } : {}) }),
+  tetra: (f) => ({ ...named("tetra", "", f.identity.site), expect: {} }),
+  nxdnControl: (f) => ({ ...named("nxdn", "ran", f.nxdn?.ran), ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) }),
+  // (Rebanded, as most 800 MHz ones are now: which it is isn't on the air. Off 800 and 900 MHz each has its own plan.)
+  smartnet: (f) => ({ ...(f.identity.sysId == null ? { shortName: "smartnet" } : {}), bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom" }),
+  edacs: () => ({ shortName: "edacs" }),
+};
+
+/** The channel a found signal is set up on: a TETRA carrier's is its cell's main one. */
+export const foundHz = (f: SignalReading): number => f.tetra?.mainHz ?? f.freqHz;
+
+/** Where a scan's candidate is: as heard, corrected once the radio's error is known. */
+export const heardHz = (x: SurveyCandidate): number => x.correctedHz ?? x.freqHz;
+
+/** A trunked system's site found: its control channels, the best heard first, and all they say of it between them. */
+export interface FoundSite {
+  type: SystemKind;
+  signals: FoundSignal[];
+  identity: SiteIdentity;
 }
 
-/** A trunked DMR site the scan found: its control / rest channel and colour code. */
-export function addDmrSite(freqHz: number, colorCode: number | null): string {
-  return addFoundSite({ shortName: colorCode === null ? "dmr" : `dmr-cc${colorCode}`, type: "dmr", controlChannelsHz: [freqHz], ...(colorCode === null ? {} : { colorCode }) });
-}
-
-/** A TETRA site the scan found: its main carrier, and location area. */
-export function addTetraSite(freqHz: number, area: number | null): string {
-  return addFoundSite({ shortName: area === null ? "tetra" : `tetra-${area}`, type: "tetra", controlChannelsHz: [freqHz] });
-}
-
-/** An NXDN Type-C site the scan found: its control channel, rate and RAN. */
-export function addNxdnSite(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  return addFoundSite({
-    shortName: ran === null ? "nxdn" : `nxdn-ran${ran}`,
-    type: "nxdn",
-    controlChannelsHz: [freqHz],
-    ...(rate === "nxdn96" ? { nxdnRate: rate } : {}),
-    ...(ran === null ? {} : { ran }),
-  });
-}
-
-/** A conventional NXDN channel the scan found, with its RAN: into the first conventional system (or a new one). Its name. */
-export function addNxdnChannel(freqHz: number, rate: "nxdn48" | "nxdn96", ran: number | null): string {
-  let name = "";
-  updateConfig((c) => {
-    let conv = c.conventional[0];
-    if (!conv) {
-      conv = newConventional(c);
-      c.conventional.push(conv);
+/** The trunked systems' sites among the found signals `list`, in its order: P25's control channels of one site together, TETRA's carriers of one cell. */
+export function foundSites(list: FoundSignal[]): FoundSite[] {
+  const sites: FoundSite[] = [];
+  for (const f of list) {
+    const of = signalSystem(f.kind);
+    if (!of?.control) continue;
+    const one = sites.find((x) => x.type === of.type && (foundHz(x.signals[0]) === foundHz(f) || sameSite(x.identity, f.identity)));
+    if (!one) sites.push({ type: of.type, signals: [f], identity: { ...f.identity } });
+    else {
+      one.signals = [...one.signals, f].sort((a, b) => b.snrDb - a.snrDb);
+      one.identity = { ...f.identity, ...known(one.identity) };
     }
-    conv.channels.push({ freqHz, mode: rate, name: "", enabled: true, ...(ran ? { code: String(ran) } : {}) });
-    name = conv.shortName;
+  }
+  return sites;
+}
+/** The fields of an address that are known. */
+const known = (id: SiteIdentity): SiteIdentity => Object.fromEntries(Object.entries(id).filter(([, v]) => v != null));
+
+/** The control channels a found site is set up with. */
+export const siteHz = (x: { signals: SignalReading[] }): number[] => [...new Set(x.signals.map(foundHz))];
+
+/** What of the found signals isn't set up, as they're listed: trunked systems, a site each, and the other signals. */
+export function newFound(c: Config, list: FoundSignal[]): { sites: FoundSite[]; channels: number } {
+  const fresh = list.filter((f) => foundPlace(c, f) === "new");
+  const sites = foundSites(fresh);
+  return { sites, channels: fresh.length - sites.flatMap((x) => x.signals).length };
+}
+
+/** Add a trunked site found, with all its control channels (`addSite`). */
+export function addFoundSite(x: Pick<FoundSite, "type" | "identity"> & { signals: SignalReading[] }): Added {
+  return addSite(siteHz(x), known(x.identity), x.type, null, SAYS[x.signals[0].kind]?.(x.signals[0]));
+}
+
+/** The conventional channel a found signal is set up as: with no code, so everyone on it is recorded. */
+export const foundChannel = (f: SignalReading): Channel => ({ freqHz: foundHz(f), mode: f.kind === "nxdn" ? (f.nxdn?.rate ?? "nxdn48") : (f.kind as Channel["mode"]), name: "", enabled: true });
+
+/**
+ * Put `rows` in conventional system `to` of `c` (in an updateConfig), or a new
+ * one: like `like`, the system they come from, when there is one, and with its
+ * Record off if the radios can't take it beside what's on, so what is on still
+ * starts. The one way channels found, or moved, get to a system.
+ */
+function putChannels(c: Config, rows: Channel[], to: ChannelsTo, like?: Conventional): Conventional {
+  if (to !== "new") {
+    c.conventional[to].channels.push(...rows);
+    return c.conventional[to];
+  }
+  // (How it records; not which one it is, nor where its channels came from.)
+  const { id: _i, shortName: _s, name: _n, channels: _c, channelFile: _f, channelFileStatus: _t, radioReference: _r, fcc: _l, ...its } = like ?? ({} as Conventional);
+  const conv = newConventional(c, { ...structuredClone(its), channels: rows });
+  delete (conv as unknown as Record<string, unknown>)[CARD];
+  const k = c.conventional.push(conv) - 1;
+  conv.enabled &&= recordsBeside(c, k);
+  return conv;
+}
+
+/** Channels put in a system (`edit`: which one; undefined: there were none to put), and a line saying so: `what`, where, and what now keeps them from being recorded. Its card key. */
+function channelsPut(what: () => string, edit: (c: Config) => Conventional | undefined): string | undefined {
+  const before = state.config && startProblem(state.config);
+  let conv: Conventional | undefined;
+  updateConfig((c) => void (conv = edit(c)));
+  if (!conv) return undefined;
+  const now = startProblem(state.config!);
+  const but = !conv.enabled ? "Its Record is off." : now !== before ? now : null;
+  setNotice([`${what()} to ${conv.shortName}.`, but].filter(Boolean).join(" "));
+  return convKey(conv, state.config!.conventional.indexOf(conv), state.config!.conventional);
+}
+
+/** Add a signal found that isn't a site's control channel to conventional system `to` (its card key, or "new"; left out, or gone: the one it belongs in). The system's card key. */
+export function addFoundChannel(f: SignalReading, to?: string): string | undefined {
+  const row = foundChannel(f);
+  return channelsPut(() => `Added ${formatMhz(row.freqHz)} MHz`, (c) => putChannels(c, [row], conventionalHeld(c, to) ?? channelHome(c, [row])));
+}
+
+/** The rows of `all` that move with `rows`: every one on their frequencies (a frequency belongs to one system). */
+export const withShared = (all: Channel[], rows: Channel[]): Channel[] => all.filter((x) => rows.some((y) => sameChannel(x, y)));
+
+/** Move conventional system `from`'s rows `picked`, and those sharing their frequencies, to system `to` (left out, or gone: the one they belong in), all by card key: as they are, with their frequencies' licenses. Those gone since aren't moved. */
+export function moveChannels(from: string, picked: string[], to?: string): void {
+  let n = 0;
+  channelsPut(() => `Moved ${n} channel${n === 1 ? "" : "s"}`, (c) => {
+    const k = placeOf(c.conventional, from);
+    const old = c.conventional[k];
+    const rows = old ? withShared(old.channels, picked.flatMap((x) => heldIn(old.channels, x) ?? [])) : [];
+    if (!rows.length) return undefined;
+    n = rows.length;
+    const at = conventionalHeld(c, to) ?? channelHome(c, rows, k);
+    old.channels = old.channels.filter((x) => !rows.includes(x));
+    // (A row's card key is its old table's.)
+    for (const x of rows) delete (x as unknown as Record<string, unknown>)[CARD];
+    const conv = putChannels(c, rows, at, old);
+    const licenses = Object.entries(old.fcc ?? {}).filter(([key]) => rows.some((x) => x.freqHz > 0 && fccKey(x.freqHz) === key));
+    if (licenses.length) {
+      conv.fcc = { ...Object.fromEntries(licenses), ...conv.fcc };
+      const left = Object.entries(old.fcc!).filter(([key]) => !licenses.some(([k]) => k === key) || old.channels.some((x) => x.freqHz > 0 && fccKey(x.freqHz) === key));
+      if (left.length) old.fcc = Object.fromEntries(left);
+      else delete old.fcc;
+    }
+    return conv;
   });
-  return name;
+}
+
+/** Dismiss a found signal, or take that back. */
+export function ignoreFound(f: FoundSignal, ignore: boolean): void {
+  transport.send({ type: "foundIgnore", freqHz: f.freqHz, ignore });
+}
+
+/** Where a found signal stands: set up already, dismissed, not identified, or new (a suggestion). */
+export type FoundPlace = "new" | "setUp" | "ignored" | "other";
+export function foundPlace(c: Config, f: FoundSignal): FoundPlace {
+  if (ownerOf(c, foundHz(f))) return "setUp";
+  return f.ignored ? "ignored" : f.kind === "other" ? "other" : "new";
 }
 
 /** Open key container `source` with its password, or (no password) lock it again. */
@@ -2343,10 +2668,15 @@ export function stop(): void {
   transport.send({ type: "stop" });
 }
 
-/** System `shortName` (trunked or conventional) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
-export function setSystemEnabled(shortName: string, enabled: boolean): void {
+/** System `id` (trunked or conventional: its config id) switched on or off, as Setup's Record switch (the recorder saves it): while recording, it stops or starts at once and the others record on (a system off at Start waits for the next one). Its radios stay open. After this browser's edit not sent yet. */
+export function setSystemEnabled(id: number, enabled: boolean): void {
   flushConfig();
-  transport.send({ type: "setSystemEnabled", system: shortName, enabled });
+  transport.send({ type: "setSystemEnabled", system: id, enabled });
+}
+
+/** Try system `id`'s (its config id) share with the directory, which failed, again now. */
+export function shareNow(id: number): void {
+  transport.send({ type: "shareNow", system: id });
 }
 
 /** Release the run's radio `source` (its id) while recording (closed, to swap or look at it; the others record on), or resume it. Not saved. */
@@ -2361,17 +2691,22 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
-/** Live audio on/off; optionally only one system's (its short name; null = any) and/or one talkgroup's. */
-export function setListen(on: boolean, system: string | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
+/** The `listen` filters the page's one system (its id; null = any) and talkgroup (null = any) make. */
+const listenFilters = (system: number | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
+
+function listenMessage(on: boolean, system: number | null, talkgroup: number | null): ToRecorder {
+  return on ? { type: "listen", on, filters: listenFilters(system, talkgroup) } : { type: "listen", on };
+}
+
+/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's. */
+export function setListen(on: boolean, system: number | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
   set({ listen: on, listenSystem: system, listenTalkgroup: talkgroup });
-  transport.send({ type: "listen", on, system, talkgroup });
+  transport.send(listenMessage(on, system, talkgroup));
   if (on) void player.resume().catch(() => {});
   else player.stop();
 }
 
 function onAudio(a: AudioChunk): void {
-  if (!state.listen) return;
-  if (state.listenSystem !== null && systemNameOf(state, a.system) !== state.listenSystem) return;
-  if (state.listenTalkgroup !== null && a.talkgroup !== state.listenTalkgroup) return;
-  player.play(a);
+  // (What's still on its way after the filters changed: the recorder sends only what they want.)
+  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemId(state.status, a.system), a.talkgroup)) player.play(a);
 }

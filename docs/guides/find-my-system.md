@@ -1,6 +1,6 @@
-# Find my system
+# Scan for systems
 
-Find my system scans the air for trunked control channels, listens to the best one, and sets the
+**Scan for systems** searches the air for trunked control channels, listens to the best one, and sets the
 system up from what it hears. This page explains how the scan works, what it reports, the buttons
 in the interface, and the `trunk-pro survey` command.
 
@@ -11,7 +11,7 @@ channels, and measures your radio's frequency error (and on an RTL-SDR, the best
 
 ## Where to find it
 
-- On **Setup**, **Systems** tab: the **Find my system** panel, below the list of systems. It is open
+- On **Setup**, **Systems** tab: the **Scan for systems** panel, below the list of systems. It is open
   when no systems are set up yet; otherwise press **Show** (and **Hide** to put it away).
 - In the setup guide's **Find a system** step, which runs the same scan with fewer choices. See
   [Getting started](../getting-started.md#first-launch-the-setup-guide).
@@ -37,6 +37,25 @@ Press **Scan**. While it sweeps, the panel shows the band and where it is (*Scan
 the step (*Step 3/44*). Once it has found a control channel and is listening to it, the panel shows a waterfall of
 what the radio hears, a checklist of what it has learned, and the signals it found. **Stop** ends
 it; **Scan again** starts over; **Close** puts the panel away when it's done.
+
+### Keep scanning
+
+A control channel is always on the air, so one scan finds it. A conventional channel is only there while somebody
+talks, and one scan nearly always misses it. **Keep scanning** goes round the bands until you press **Stop**. Leave it
+running on a spare radio beside the recording, or overnight.
+
+- At each step it looks for half a second, and stays up to 10 seconds while there's something new to listen to.
+- It listens, counts and leaves alone as [Find while recording](#find-while-recording) does, but to six signals at once.
+  A signal is counted once a pass, so its count next to the **Pass** number says how busy it is.
+- As it learns what's there it stops listening and passes get quicker: once everything is known, a step takes about
+  half a second and the radio's settling time.
+- It doesn't pick a control channel to listen to, or measure the radio's error. Press **Scan** for that.
+- A range the radio takes in whole isn't stepped: it stays there, and counts each transmission.
+
+What it finds goes on [Discovered](#discovered), and is saved every minute. A check of a system's sites
+can't be kept going.
+
+### Radios that can scan
 
 In the browser only an RTL-SDR (and a capture file) can scan; every other kind of radio needs the
 desktop app. A capture file source can't be retuned, so it is looked at once, at its center
@@ -103,8 +122,8 @@ What each candidate is called, from what decoded:
 | **SmartNet control channel** | at least 3 good SmartNet control words (OSWs) |
 | **DMR control / rest channel** | DMR bursts whose control blocks say which kind of trunking it is |
 | **NXDN control channel** | an NXDN Type-C control channel: at least 2 good control messages (CAC) |
-| **EDACS control channel** | at least 3 good EDACS control messages; it gets no **Listen** or **Add** |
-| **TETRA** | at least 2 good identity blocks (BSCH). **Add** adds the cell's main carrier, which may be another than the one heard |
+| **EDACS control channel** | at least 3 good EDACS control messages; it gets no **Listen** |
+| **TETRA** | at least 2 good identity blocks (BSCH). **Set up** adds the cell's main carrier, which may be another than the one heard |
 | **P25 (voice / data)** | P25 frames, but no control messages: a voice channel or conventional P25 |
 | **DMR (conventional / data)** | DMR bursts with no trunking control blocks |
 | **NXDN (conventional / voice)** | NXDN frames but no control channel |
@@ -120,10 +139,9 @@ identity beyond what the scan saw, no frequency correction, no gain search.
 
 If there's no P25 or SmartNet control channel, the scan ends with one of:
 
-- *Found 1 trunked DMR control / rest channel(s) — add one below. No P25 or SmartNet control
-  channel.*
-- *P25, DMR or NXDN signals were found, but no control channel. Scan again, or add more bands.*
-- *No P25 or SmartNet control channel found. Check the antenna and gain, and add more bands.*
+- *Found 1 DMR control / rest channel. Set up a system from Discovered, below.* (Or an NXDN, EDACS or TETRA one.)
+- *Digital signals were found, but no control channel. Scan again, or add more bands.*
+- *No control channel found. Check the antenna and gain, and add more bands.*
 
 ## What it reports
 
@@ -148,10 +166,7 @@ While listening, the checklist fills in:
   Phase 2 TDMA channels are among them. This list grows as people talk, so listening longer
   catches more.
 
-Under **Signals found** is the list from the sweep: frequency (corrected by the measured ppm once
-known; hover for the uncorrected one), signal strength, what it is, its identity (NAC / System ID
-/ site, DMR colour code, NXDN RAN), and the share of messages decoded. **Show N other signals**
-adds the ones nothing decoded.
+What the sweep found is listed under [Discovered](#discovered), below the scan.
 
 ### Frequency correction
 
@@ -249,22 +264,95 @@ It won't move the radio if that would leave another system with no source coveri
 channel. Then the message says *source 1 unchanged (in use) — needs a source at 852.3000 MHz*,
 and you add a radio there yourself.
 
-### Listen and Add
+### Discovered
 
-In the **Signals found** list:
+Every signal a scan finds, and with **Find while recording** on every one heard as you record, goes on the **Discovered** list, on **Setup → Systems** under the scan (**Add a system → Discovered** goes to it). It stays there
+when the scan ends and when the recorder restarts, and the **Systems** tab counts the new ones (*+3*). Each row has the
+frequency (corrected by the measured ppm once known), signal strength, what it is, what it says of itself (NAC / System
+ID / site, DMR colour code, NXDN RAN; for a conventional channel, the codes it has carried), how many times it was
+heard (once a scan, or once a pass, and each transmission while recording) and, in a column of its own, when it was last heard. Hover over the signal strength for the share of messages decoded.
 
-- **Listen** (P25 and SmartNet control channels) switches to listening to that one instead of the
-  one the scan picked.
-- **Add** on a P25 control channel adds it as a system straight away, with the other control
-  channels the scan found for the same site (same NAC, System ID, RFSS and site) and a site lock.
-  Frequencies are rounded to the 6.25 kHz channel raster. It doesn't set the radio.
-- **Add** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
+Voice and conventional channels you've set up, and the ones your systems use, aren't put on it: only control channels are,
+set up or not. One that was on the list when you added it stays, under **Set up**.
+
+The list has up to four parts:
+
+- **New**: not set up yet.
+- **Set up**: in one of your systems already, which the row names. Take it out of the system and it's new again.
+- **Ignored**: ones you dismissed with **Ignore**. They stay here however often they're heard; **Restore** takes that back.
+- **Not identified**: carriers nothing decoded, and that weren't speech.
+
+Trunked systems that are new come first, under **Systems**: a site a row, with all of its control channels found.
+Everything else is under **Channels**. A long table scrolls in its own box, under its headings.
+
+Click a heading to sort its table by it, and again to turn the order round; the arrow shows which way. The signals of a
+system you're looking for stay on top. While the pointer is on the rows they keep their places, and new ones go at the
+end; they are sorted again when it leaves.
+
+**Download CSV** saves the part you're looking at as a CSV file, in the order its tables are sorted. A line is a signal, so
+each of a site's control channels has its own. It has what the row says, with every code heard, the times in UTC, and the
+nearest licensee once you've [identified](#identify-surveyed-sites) them. Every part's file has the same columns, and
+`status` says which part a signal is in: those of a system you're looking for are listed in all of them.
+
+What each row offers, as icons before it (point at one for its name):
+
+- **Listen** (P25 and SmartNet control channels, while the scan has the radio) switches to listening to that one instead
+  of the one the scan picked. For SmartNet it is the best way in: listening learns the band plan.
+- **Set up**, on a trunked system, adds it and opens its card, for its name, its talkgroups and whatever else it needs. It
+  doesn't set the radio.
+- **Set up** on a P25 system takes the site's control channels (same System ID, RFSS and site) and a site lock. When its
+  system is one you have, it is **Add site**; when the site is too, it gives that site the control channel.
+- **Set up** on a SmartNet system takes the band plan its band usually has (800 MHz: rebanded). That is a guess: check it, or
+  use **Listen**. Off 800 and 900 MHz, fill in the [plan's numbers](smartnet.md#custom-obt-band-plans).
+- A SmartNet system is known by its System ID, and an NXDN one by its system and site codes, so another site of one you
+  have is offered as **Add site**. A scan is too short to hear a SmartNet site's number: two control channels of one site
+  stay two rows.
+- **Set up** on an EDACS system leaves its channel list (LCNs) to fill in.
+- What a system can't be recorded without is named on its card, and its **Record** is off so your other systems can still
+  start. Fill it in, then turn **Record** on.
+- **Set up** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
   Capacity Plus, add the site's other repeaters under **Site frequencies**; for the others, the
   voice channels under **Watched frequencies** or **Voice channels**. See [DMR](dmr.md).
-- **Add** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
-  table or voice frequencies next. On an NXDN conventional signal it adds a conventional channel.
-  See [NXDN](nxdn.md).
-- A signal already in a system shows *in* and that system's name instead.
+- **Set up** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
+  table or voice frequencies next. See [NXDN](nxdn.md).
+- **Set up** on a TETRA carrier adds a TETRA system on its cell's main carrier.
+- **Add** on anything else (P25, DMR or NXDN with no control channel, FM or AM voice) adds a conventional channel with no code, so
+  everyone on it is recorded. It names the system it goes to: see [Which system a channel goes to](#which-system-a-channel-goes-to). It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
+  colour code or RAN, add that instead. One with a code and band of a system you have says *maybe* and its name.
+
+Frequencies are rounded to the channel raster: 2.5 kHz on VHF, 8.33 kHz on the air band, 6.25 kHz elsewhere.
+
+#### Which system a channel goes to
+
+**Add to**, above the channels, says which [conventional system](conventional.md#conventional-systems) **Add** puts them in:
+
+- **Automatic**: the one with a channel nearest it, of those it fits: added, it puts nothing out of your radios' reach. A new
+  system when it fits none. So two bands too far apart for your radio become two systems.
+- **New system**: a new one. The next channels you add go in it too, until you choose something else.
+- **Existing system**: the one you pick. **Add** says so when a channel is too far from its others for your radios.
+
+A new system has its **Record** off when your radios can't receive it beside what's already on, so that can still start.
+To record it instead, turn the other's **Record** off and this one's on. A system read from a
+[channel file](conventional.md#in-a-spreadsheet-desktop-app) isn't offered: add the channel to the file.
+
+#### Find while recording
+
+Turn on **Find while recording**, at the top of the list, to find signals without giving a radio up to a scan. While it
+records, the recorder then also watches the rest of the band each radio receives:
+
+- A transmission on a frequency you haven't set up is listened to for up to 4 seconds, by every kind of receiver, and
+  goes on the list as what it is.
+- Once it's known, its transmissions are counted. A conventional channel is listened to some more, by its own kind of
+  receiver, to collect the codes it carries, until ten listens in a row bring no new one. One that can't be identified is
+  tried three times.
+- Left alone: frequencies in your config, ones your systems grant calls on or announce, and ones you ignored.
+- One signal is listened to at a time on each radio, and none while decoding keeps a processor core over 60 % busy.
+
+It hears only what your radios are tuned to, at least 10 dB over the noise and on for half a second or more. P25 Phase 2
+voice channels, paging and other data, and a channel that only sent its Morse ID, show as not identified.
+
+It uses some CPU, so it is off until you turn it on. Off, none of it runs. It starts and stops at once, while recording.
+In the config it is `findSignals`.
 
 **Add** on a neighbouring site adds it as a system of its own, locked to that site. It needs a
 source that covers its control channel.
@@ -295,7 +383,7 @@ There are three places to ask:
 
 - **The setup guide**: when choosing bands, turn on **Look up FCC license holders** and give the location. When the scan finds a system, the guide shows who it is
   *Licensed to*.
-- **The survey** (Systems tab): **Identify surveyed sites**, under the signals found. The
+- **The survey** (Systems tab): **Identify surveyed sites**, under **Discovered**. The
   **Licensed to** column then shows each signal's nearest licensee, its call sign, radio service and
   how far away and in which direction, plus up to four more. *lapsed* means no active license is
   nearby on that frequency, so these are expired or cancelled ones.
@@ -314,7 +402,7 @@ optional, and plugins are told them.
 ## Which sites can be heard here
 
 A system with many sites (a statewide P25 system, a DMR Connect Plus network, a RadioReference
-sites list with eighty rows) usually has only a few within reach. Find my system can check them on
+sites list with eighty rows) usually has only a few within reach. The scan can check them on
 the air: it listens to each site's control channels and says which it heard. The check scans only
 those frequencies, not the bands.
 
@@ -372,7 +460,7 @@ Rows are edged green, yellow or red by how well the site decoded. Green is a cle
 signal at least 12 dB over the noise. Yellow is a decode with errors, a weak signal, or not as a
 control channel. Red is mostly failures.
 
-When the check is done, Find my system goes on as after a scan: it listens to the best control
+When the check is done, it goes on as after any scan: it listens to the best control
 channel it found among the frequencies checked, so the radio's frequency error, the band plan and
 the rest are measured too.
 

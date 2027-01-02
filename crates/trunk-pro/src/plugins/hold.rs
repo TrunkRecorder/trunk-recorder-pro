@@ -1,12 +1,12 @@
 //! The hold: what plugins are given late, kept until their delay is up
-//! ([`super::delay`] says how long).
+//! ([`trunk_app::delay`] says how long).
 //!
 //! The host hands the hold what a plugin is to have late instead of putting
 //! it in the plugin's queue, and the hold gives it to that plugin (by its
 //! label) when the time comes, to whichever host is running then: plugins
 //! restart when their settings change, and the hold outlives them. A
 //! finished call is also kept on disk until it's given (one file each, in
-//! `<data>/plugin-hold/`), so it's still given after the recorder restarts;
+//! `<data>/plugin-hold/`, gone or emptied once it's given), so it's still given after the recorder restarts;
 //! what's live (a call starting, a unit's event) is kept in memory only.
 //!
 //! Each thing's delay counts from when it came, and is asked again whenever
@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::Level;
 
 use super::archive::{Archive, Ticket};
-use super::delay::{About, Delays};
+use trunk_app::delay::Delays;
+
+use super::subject::Subject;
 use super::host::{Note, Notes};
 
 /// What happened to something offered to a plugin.
@@ -42,7 +44,7 @@ pub enum Offer {
 /// Where held things go when they're due: the running plugins.
 pub trait Outlet: Send + Sync {
     /// Give plugin `label` the line `line`, which is `about` that (Gone: it may not have it).
-    fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer;
+    fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer;
 }
 
 /// Live things held, at most; beyond this they're dropped (counted as the plugin's queue's are).
@@ -82,7 +84,7 @@ impl<'a> Filed<'a> {
 struct Item {
     /// Its plugin's label (`openmhz`, `openmhz#2`).
     plugin: String,
-    about: About,
+    about: Subject,
     /// When it came, Unix ms (its delay counts from then).
     at_ms: u64,
     /// The message, as the plugin is to read it (a JSON line).
@@ -142,6 +144,8 @@ pub struct Hold {
     wake: Condvar,
     /// Where finished calls are kept (None: in memory only).
     dir: Mutex<Option<PathBuf>>,
+    /// The files of calls given or dropped that could be neither deleted nor emptied: tried again ([`Self::done_with`]).
+    spent: Mutex<Vec<PathBuf>>,
     archive: Arc<Archive>,
     notes: Mutex<Option<Notes>>,
 }
@@ -150,7 +154,14 @@ pub struct Hold {
 impl Hold {
     pub fn new(archive: Arc<Archive>) -> Arc<Hold> {
         let state = State { waiting: BTreeMap::new(), delays: Delays::default(), to: To::Nobody, next: 0, calls: BTreeMap::new(), live: 0, started: false };
-        Arc::new(Hold { state: Mutex::new(state), wake: Condvar::new(), dir: Mutex::new(None), archive, notes: Mutex::new(None) })
+        let hold = Arc::new(Hold { state: Mutex::new(state), wake: Condvar::new(), dir: Mutex::new(None), spent: Mutex::default(), archive: archive.clone(), notes: Mutex::new(None) });
+        let me = Arc::downgrade(&hold);
+        archive.on_failed(Box::new(move |rel| {
+            if let Some(h) = me.upgrade() {
+                h.failed(rel);
+            }
+        }));
+        hold
     }
 
     /// Who to tell of what's dropped.
@@ -176,11 +187,15 @@ impl Hold {
             if path.extension().is_none_or(|x| x != "json") {
                 continue;
             }
-            match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Item>(&b).ok()).filter(|i| i.call.is_some()) {
+            let text = std::fs::read(&path);
+            match text.as_ref().ok().and_then(|b| serde_json::from_slice::<Item>(b).ok()).filter(|i| i.call.is_some()) {
                 Some(i) => items.push(Item { file: Some(path), ..i }),
                 None => {
-                    log::warn!("Plugin hold: {} isn't a held call; removed", path.display());
-                    let _ = std::fs::remove_file(&path);
+                    // (An empty one was given, and couldn't be deleted then: [`Self::done_with`].)
+                    if !text.is_ok_and(|b| b.is_empty()) {
+                        log::warn!("Plugin hold: {} isn't a held call; removed", path.display());
+                    }
+                    self.done_with([path]);
                 }
             }
         }
@@ -222,8 +237,8 @@ impl Hold {
     }
 
     /// How long plugin `label` waits for something about `about`.
-    pub fn delay(&self, label: &str, about: &About) -> Duration {
-        self.state.lock().unwrap().delays.delay(label, about)
+    pub fn delay(&self, label: &str, about: &Subject) -> Duration {
+        self.state.lock().unwrap().delays.delay(label, about.system, about.talkgroup)
     }
 
     /// The longest any delay is (how long a held call's files may wait).
@@ -248,11 +263,12 @@ impl Hold {
     pub fn detach(&self) {
         self.state.lock().unwrap().to = To::Nobody;
         self.wake.notify_all();
+        self.done_with([]);
     }
 
     /// Hold `line` for plugin `label` (`filed`: it's of that finished call).
     /// False: too much is held already, and it's dropped.
-    pub fn push(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) -> bool {
+    pub fn push(self: &Arc<Self>, label: &str, about: &Subject, line: &Arc<str>, filed: Option<Filed>) -> bool {
         if filed.is_none() && self.state.lock().unwrap().live >= LIVE_MAX {
             return false;
         }
@@ -261,7 +277,7 @@ impl Hold {
     }
 
     /// As [`push`](Self::push), but never refused: a call's start or end.
-    pub fn keep(self: &Arc<Self>, label: &str, about: &About, line: &Arc<str>, filed: Option<Filed>) {
+    pub fn keep(self: &Arc<Self>, label: &str, about: &Subject, line: &Arc<str>, filed: Option<Filed>) {
         let mut item = Item { plugin: label.to_string(), about: about.clone(), at_ms: crate::clock::unix_ms(), line: line.clone(), call: filed.map(|f| f.rel.to_string()), kind: filed.map_or(Kind::Call, |f| f.kind), ticket: None, file: None };
         if let Some(f) = filed {
             if f.kind == Kind::Call {
@@ -270,10 +286,58 @@ impl Hold {
             }
             item.file = self.save(&item);
         }
+        let ticket = item.ticket.is_some();
         let mut st = self.state.lock().unwrap();
         Self::insert(&mut st, item);
         self.start(&mut st);
         self.wake.notify_all();
+        drop(st);
+        // (Another plugin may have failed on it before it was among those waiting.)
+        if let Some(f) = filed.filter(|f| ticket && self.archive.ticket(f.rel).is_some_and(|t| t.failed)) {
+            self.failed(f.rel);
+        }
+    }
+
+    /// A plugin failed on call `rel`, still held for others: its ticket says so from now on, on
+    /// disk too, so the next run keeps its files as this one would.
+    fn failed(&self, rel: &str) {
+        let mut st = self.state.lock().unwrap();
+        for i in st.waiting.values_mut().filter(|i| i.call.as_deref() == Some(rel)) {
+            if let Some(t) = i.ticket.as_mut().filter(|t| !t.failed) {
+                t.failed = true;
+                // (With the lock held: not written again once it's given, and its file deleted.)
+                if let Some(Err(e)) = i.file.as_ref().map(|f| Self::write(f, i)) {
+                    self.note(&i.plugin, Level::Warning, format!("couldn't write down that a plugin failed on a held call ({e}): its files may not be kept if the recorder restarts first"));
+                }
+            }
+        }
+    }
+
+    /// Write `item` to its file `path`.
+    fn write(path: &Path, item: &Item) -> Result<(), String> {
+        let line = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+        Ok(trunk_app::files::write_atomic(path, line)?)
+    }
+
+    /// The hold is done with `files`: deleted. One that can't be (a program has it open on Windows)
+    /// is emptied, so the next run doesn't give its call again; failing that too, it's tried again
+    /// with the next ones, and when recording stops.
+    fn done_with(&self, files: impl IntoIterator<Item = PathBuf>) {
+        let mut spent = self.spent.lock().unwrap();
+        let mut left = std::mem::take(&mut *spent);
+        let again = left.len();
+        left.extend(files);
+        for (k, f) in left.into_iter().enumerate() {
+            let Err(e) = trunk_app::files::remove_file(&f) else { continue };
+            if trunk_app::files::write(&f, "").is_ok() {
+                log::warn!("Plugin hold: a call's file isn't needed any more and couldn't be deleted; emptied instead. {e}");
+                continue;
+            }
+            if k >= again {
+                log::warn!("Plugin hold: a call's file isn't needed any more and couldn't be deleted: if it's still there when the recorder restarts, its plugin is given the call again. {e}");
+            }
+            spent.push(f);
+        }
     }
 
     /// Write a finished call's item to the hold folder; its file.
@@ -283,7 +347,7 @@ impl Hold {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("{}-{n}-{name}.json", item.at_ms));
-        match serde_json::to_vec(item).map_err(|e| e.to_string()).and_then(|b| trunk_app::files::write_atomic(&path, &b).map_err(String::from)) {
+        match Self::write(&path, item) {
             Ok(()) => Some(path),
             Err(e) => {
                 self.note(&item.plugin, Level::Warning, format!("couldn't keep a held call on disk ({e}): it's lost if the recorder restarts first"));
@@ -293,7 +357,7 @@ impl Hold {
     }
 
     fn insert(st: &mut State, item: Item) {
-        let due = item.at_ms + st.delays.delay(&item.plugin, &item.about).as_millis() as u64;
+        let due = item.at_ms + st.delays.delay(&item.plugin, item.about.system, item.about.talkgroup).as_millis() as u64;
         Self::insert_at(st, due, item);
     }
 
@@ -396,11 +460,7 @@ impl Hold {
                 *said.entry(&i.plugin).or_default() += 1;
             }
         }
-        for i in given.iter().chain(&dropped) {
-            if let Some(f) = &i.file {
-                let _ = std::fs::remove_file(f);
-            }
-        }
+        self.done_with(given.iter().chain(&dropped).filter_map(|i| i.file.clone()));
         for (plugin, n) in said {
             self.note(plugin, Level::Warning, format!("{n} held call(s) dropped: it isn't running, or may no longer have them"));
         }
@@ -419,7 +479,7 @@ mod tests {
         full: Mutex<bool>,
     }
     impl Outlet for Plugins {
-        fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer {
+        fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer {
             if label == "gone" || (about.decrypted && label != "trusted") {
                 return Offer::Gone;
             }
@@ -431,11 +491,22 @@ mod tests {
         }
     }
 
+    /// A held call's file, as v0.8.1 and later releases wrote it, is read whole.
+    #[test]
+    fn a_held_call_of_an_earlier_release_is_read_whole() {
+        let ticket = r#""rules": { "archiveWav": true, "archiveM4a": true, "callLog": true, "archiveFilesOnFailure": true }, "base": "/calls/c", "spooled": "/spool/c", "wav": true, "endedMs": 1766600000000"#;
+        let item = |ticket: &str| format!(r#"{{ "plugin": "openmhz#2", "about": {{ "system": 1, "talkgroup": 101, "decrypted": true, "site": 3 }}, "atMs": 1766600000000, "line": "{{}}", "call": "c", "kind": "product", "ticket": {{ {ticket} }} }}"#);
+        for t in [ticket.to_string(), format!(r#"{ticket}, "failed": true"#)] {
+            let i: Item = crate::saved::read_whole(&item(&t), &[]);
+            assert_eq!((i.plugin.as_str(), i.call.as_deref()), ("openmhz#2", Some("c")));
+        }
+    }
+
     fn delays(v: serde_json::Value) -> Delays {
         Delays::of(&serde_json::from_value(v).unwrap())
     }
-    fn about(tg: u32) -> About {
-        About { system: trunk_app::config::SystemId(1), talkgroup: Some(tg), ..Default::default() }
+    fn about(tg: u32) -> Subject {
+        Subject { system: trunk_app::config::SystemId(1), talkgroup: Some(tg), ..Default::default() }
     }
     fn wait_for(f: impl Fn() -> bool) -> bool {
         let t0 = Instant::now();
@@ -479,7 +550,7 @@ mod tests {
         hold.attach(Some(out.clone()));
         hold.push("openmhz", &about(1), &"a\n".into(), Some(Filed::call("dcfd/a")));
         hold.push("gone", &about(1), &"b\n".into(), Some(Filed::call("dcfd/b")));
-        hold.push("openmhz", &About { decrypted: true, ..about(1) }, &"c\n".into(), Some(Filed::call("dcfd/c")));
+        hold.push("openmhz", &Subject { decrypted: true, ..about(1) }, &"c\n".into(), Some(Filed::call("dcfd/c")));
         assert!(wait_for(|| !hold.calls().contains_key("gone") && hold.calls().get("openmhz") == Some(&1)), "the one not there, and the decrypted one, dropped");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(hold.calls().get("openmhz"), Some(&1), "the full one waits");
@@ -498,7 +569,7 @@ mod tests {
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         let rules = super::super::FileRules { archive_wav: true, archive_m4a: true, call_log: true, archive_files_on_failure: false };
-        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, Some(false), Some(crate::clock::unix_ms()));
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-timed"), None, false, Some(crate::clock::unix_ms()));
         hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
         assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
         std::thread::sleep(Duration::from_millis(200));
@@ -529,7 +600,7 @@ mod tests {
         let archive: Arc<Archive> = Arc::default();
         let hold = Hold::new(archive.clone());
         let rules = super::super::FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: false };
-        archive.expect("dcfd/a", &["taker".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, Some(false), None);
+        archive.expect("dcfd/a", &["taker".to_string()].into(), rules, &std::env::temp_dir().join("trunk-pro-hold-product"), None, false, None);
         let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
         hold.attach(Some(out.clone()));
         hold.push("gone", &about(1), &"product\n".into(), Some(Filed::product("dcfd/a")));
@@ -551,7 +622,7 @@ mod tests {
         let base = dir.join("rec/dcfd/a");
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
         std::fs::write(base.with_extension("wav"), b"x").unwrap();
-        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &base, None, Some(true), None);
+        archive.expect("dcfd/a", &["openmhz".to_string()].into(), rules, &base, None, true, None);
         let hold = Hold::new(archive);
         hold.open(&dir.join("hold"));
         hold.set_delays(delays(json!({ "pluginDelays": [{ "delayS": 3600 }] })));
@@ -573,6 +644,106 @@ mod tests {
         // The plugin reports: nothing keeps the call, so its files go.
         archive.result("dcfd/a", "openmhz", trunk_recorder_plugin::Outcome::Ok, None);
         assert!(!base.with_extension("wav").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin fails on a call still held for another, and the recorder restarts, however it
+    /// ended: written down as it stopped, or killed. The files are kept as in one run
+    /// (`archiveFilesOnFailure`), whenever the failure came.
+    #[test]
+    fn a_failure_is_remembered_through_a_restart() {
+        use trunk_recorder_plugin::Outcome;
+        let dir = folder("failed");
+        let mut n = 0;
+        for (on_failure, first, before_held, stopped) in (0..24).map(|k| (k % 2 == 0, [Outcome::Failed, Outcome::Ok, Outcome::Skipped][k / 2 % 3], k / 6 % 2 == 0, k / 12 == 0)) {
+            n += 1;
+            let case = format!("keep on failure {on_failure}, {first:?}, before it was held {before_held}, stopped {stopped}");
+            let dir = dir.join(n.to_string());
+            let base = dir.join("rec/a");
+            trunk_app::files::make_dir(base.parent().unwrap()).unwrap();
+            std::fs::write(base.with_extension("wav"), b"x").unwrap();
+            let rules = super::super::FileRules { archive_wav: false, archive_m4a: false, call_log: false, archive_files_on_failure: on_failure };
+            let run = || {
+                let archive: Arc<Archive> = Arc::default();
+                let hold = Hold::new(archive.clone());
+                hold.set_delays(delays(json!({ "pluginDelays": [{ "delayS": 3600, "plugins": ["late"] }] })));
+                archive.keep_in(&dir.join("waiting.json"));
+                hold.open(&dir.join("hold"));
+                (archive, hold)
+            };
+            let (archive, hold) = run();
+            archive.expect("dcfd/a", &["now".to_string(), "late".to_string()].into(), rules, &base, None, true, None);
+            if before_held {
+                archive.result("dcfd/a", "now", first, None);
+            }
+            hold.push("late", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
+            if !before_held {
+                archive.result("dcfd/a", "now", first, None);
+            }
+            if stopped {
+                hold.detach();
+                archive.pause();
+            }
+            // The next run: the other plugin has it, and is done with it.
+            let (archive, hold) = run();
+            archive.resume();
+            hold.set_delays(Delays::default());
+            let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
+            hold.attach(Some(out.clone()));
+            assert!(wait_for(|| out.got.lock().unwrap().len() == 1), "{case}");
+            archive.result("dcfd/a", "late", Outcome::Ok, None);
+            assert!(archive.ticket("dcfd/a").is_none(), "{case}: settled");
+            assert_eq!(base.with_extension("wav").exists(), on_failure && first == Outcome::Failed, "{case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call given whose file can't be deleted isn't given again by the next run: the file is
+    /// emptied, or, when that can't be done either, deleted once it can.
+    #[test]
+    fn a_file_that_cant_be_deleted_isnt_given_again() {
+        let dir = folder("undeletable");
+        let held = dir.join("hold");
+        let run = || {
+            let hold = Hold::new(Arc::default());
+            hold.open(&held);
+            hold
+        };
+        let files = || std::fs::read_dir(&held).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        let give = |hold: &Arc<Hold>| {
+            let out = Arc::new(Plugins { got: Mutex::default(), full: Mutex::new(false) });
+            hold.attach(Some(out.clone()));
+            assert!(wait_for(|| out.got.lock().unwrap().len() == 1));
+        };
+        // Neither deleted nor emptied (a folder stands in for a file another program has locked).
+        let hold = run();
+        hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/a")));
+        let f = files().remove(0);
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        give(&hold);
+        assert!(wait_for(|| !hold.spent.lock().unwrap().is_empty()), "remembered");
+        std::fs::remove_dir(&f).unwrap();
+        std::fs::write(&f, b"let go of").unwrap();
+        hold.detach();
+        assert!(files().is_empty(), "deleted once it can be");
+        // Not deleted, but emptied.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock = |mode| std::fs::set_permissions(&held, std::fs::Permissions::from_mode(mode)).unwrap();
+            let hold = run();
+            hold.push("openmhz", &about(1), &"call\n".into(), Some(Filed::call("dcfd/b")));
+            let f = files().remove(0);
+            lock(0o555);
+            give(&hold);
+            // (Root deletes it all the same.)
+            assert!(wait_for(|| std::fs::metadata(&f).map_or(true, |m| m.len() == 0)), "emptied");
+            assert!(run().calls().is_empty(), "the next run has nothing to give");
+            lock(0o755);
+            run();
+            assert!(files().is_empty(), "and deletes it when it can");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

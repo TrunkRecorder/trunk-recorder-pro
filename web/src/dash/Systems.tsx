@@ -1,22 +1,24 @@
 // The running systems as their control channels describe them: sites and
 // their decoding, neighbours not recorded yet, patches, DMR and NXDN carriers.
 
-import { adjacentIdentity, formatMhz, reaches, roaming, sameSite, siteAddress, systemColor, systemWithChannel } from "../config.ts";
-import { Fig, Figs, Info, Light } from "../charts.tsx";
+import { formatMhz, reaches, roaming, sameSignal, sameSite, siteAddress, systemColor } from "../config.ts";
+import { ownerOf } from "../rules.ts";
+import { Fig, Figs, Info, Light, levelOf } from "../charts.tsx";
+import { LookUpSites, NameSite, SiteNameText } from "../SiteNames.tsx";
+import { siteNamed } from "../siteNames.ts";
 import { addSite, mayEdit, setNotice, type AppState } from "../controller.ts";
-import { num } from "../fmt.ts";
+import { num, hex } from "../fmt.ts";
 import type { AdjacentSite, Config, CarrierCall, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
+import type { SystemKind } from "../systemKinds.gen.ts";
 import type { CcMark } from "../Waterfall.tsx";
-import { K, recentAvg, runningSites, siteHealth, val, type DashSystem, type DetailedSite, type RunningSite } from "./data.ts";
+import { K, recentAvg, runningSites, siteHealth, val, ZONES, type DashSystem, type DetailedSite, type RunningSite } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
 
-export const hex = (v: number | null | undefined) => (v === null || v === undefined ? "—" : v.toString(16).toUpperCase());
-
-/** A neighbouring site announced and not set up here: its identity, and the site announcing it. */
+/** A neighbouring site announced and not set up here, the site announcing it, and the kind of system both are. */
 export interface Neighbour {
   a: AdjacentSite;
-  id: SiteIdentity;
   from: RunningSite;
+  type: SystemKind;
 }
 
 /**
@@ -27,12 +29,11 @@ export interface Neighbour {
 export function neighbours(c: Config, from: RunningSite[], running: RunningSite[]): Neighbour[] {
   const out = new Map<string, Neighbour>();
   for (const x of from) {
-    const type = c.systems.find((y) => y.shortName === x.shortName)?.type;
+    const type = c.systems.find((y) => y.id === x.systemId)?.type ?? "p25";
     for (const a of x.adjacent) {
-      const id = adjacentIdentity(a, type);
-      const k = siteAddress(id);
-      const here = running.some((y) => sameSite(y.identity, id) || (y.controlChannelHz != null && Math.abs(y.controlChannelHz - a.freqHz) < 6_000));
-      if (!out.has(k) && !here && !systemWithChannel(c, a.freqHz)) out.set(k, { a, id, from: x });
+      const k = `${type} ${siteAddress(a.identity, type)}`;
+      const here = running.some((y) => sameSite(y.identity, a.identity) || (y.controlChannelHz != null && sameSignal(y.controlChannelHz, a.freqHz)));
+      if (!out.has(k) && !here && !ownerOf(c, a.freqHz)?.control) out.set(k, { a, from: x, type });
     }
   }
   return [...out.values()];
@@ -43,10 +44,11 @@ export function adjacentCcMarks(s: AppState): CcMark[] {
   if (!s.config) return [];
   const running = runningSites(s.status?.systems ?? []);
   const at = new Map<number, CcMark>();
-  for (const { a, id, from } of neighbours(s.config, running, running)) {
+  for (const { a, from, type } of neighbours(s.config, running, running)) {
     if (at.has(a.freqHz) || !s.sources.some((x) => reaches({ rateHz: x.rateHz, guardHz: x.settings.guardHz }, x.centerHz, a.freqHz))) continue;
-    const address = siteAddress(id);
-    at.set(a.freqHz, { hz: a.freqHz, label: address, color: systemColor(s.config, from.shortName), faint: true, title: `Adjacent site ${address} (${roaming(from.identity, id)}), announced by ${from.label}` });
+    const address = siteAddress(a.identity, type);
+    const name = siteNamed(s.config, type, a.identity, from)?.name;
+    at.set(a.freqHz, { hz: a.freqHz, label: name ?? address, color: systemColor(s.config, from.shortName), faint: true, title: `Adjacent site ${name ? `${name}, ` : ""}${address} (${roaming(from.identity, a.identity)}), announced by ${from.label}` });
   }
   return [...at.values()];
 }
@@ -82,7 +84,7 @@ export function SiteRows(props: { s: AppState; x: DashSystem }) {
             <span className="mono">{hz ? formatMhz(hz) : "hunting"}</span>
             <span className="site-figs">
               <Fig v={num(val(s, K.cc(site, "good")))} u="msg/s" />
-              {decoded !== null && <Fig v={num(decoded, 0)} u="%" level={decoded < 70 ? "bad" : decoded < 90 ? "warn" : undefined} title="Decoded" />}
+              {decoded !== null && <Fig v={num(decoded, 0)} u="%" level={levelOf(decoded, ZONES.decoded)} title="Decoded" />}
             </span>
           </div>
         );
@@ -100,14 +102,15 @@ export function SiteRows(props: { s: AppState; x: DashSystem }) {
 export function Neighbours(props: { s: AppState; sites: RunningSite[] }) {
   const c = props.s.config;
   if (!c) return null;
-  const kind = (n: Neighbour) => roaming(n.from.identity, n.id);
+  const kind = (n: Neighbour) => roaming(n.from.identity, n.a.identity);
   const rows = neighbours(c, props.sites, runningSites(props.s.status?.systems ?? [])).sort((x, y) => Number(kind(x) !== "intra-system") - Number(kind(y) !== "intra-system"));
   if (!rows.length) return null;
   const add = (n: Neighbour) => {
-    const { a, id, from } = n;
-    const name = addSite([a.freqHz], id, id.network != null ? { shortName: from.shortName, same: kind(n) === "intra-system" } : undefined);
-    setNotice(`Added ${name} · site ${siteAddress(id)} · ${formatMhz(a.freqHz)} MHz — records from the next Start, if a source reaches it`);
+    const { a, from, type } = n;
+    const name = addSite([a.freqHz], a.identity, type, { shortName: from.shortName, same: kind(n) === "intra-system" });
+    setNotice(`Added ${name} · ${siteAddress(a.identity, type)} · ${formatMhz(a.freqHz)} MHz — records from the next Start, if a source reaches it`);
   };
+  const named = (n: Neighbour) => siteNamed(c, n.type, n.a.identity, n.from);
   const others = rows.filter((n) => kind(n) !== "intra-system").length;
   return (
     <details className="panel log">
@@ -117,19 +120,24 @@ export function Neighbours(props: { s: AppState; sites: RunningSite[] }) {
       </summary>
       <div className="row">
         {rows.map((n) => (
-          <span key={siteAddress(n.id)} className="chip">
+          <span key={siteAddress(n.a.identity, n.type)} className="chip">
+            <SiteNameText row={named(n)} />
             <span className="mono">
-              {siteAddress(n.id)} · {formatMhz(n.a.freqHz)}
+              {siteAddress(n.a.identity, n.type)} · {formatMhz(n.a.freqHz)}
             </span>
             {kind(n) !== "intra-system" && <span className="badge" title="Another System ID of the WACN (inter-system), or another WACN (inter-WACN): its radios roam here">{kind(n)}</span>}
             <span className="muted">via {n.from.label}</span>
             {mayEdit() && (
-              <button className="btn ghost small" onClick={() => add(n)}>
-                Add
-              </button>
+              <>
+                <NameSite shortName={n.from.shortName} id={n.a.identity} own={n.from.identity} name={named(n)?.name} />
+                <button className="btn ghost small" onClick={() => add(n)}>
+                  Add
+                </button>
+              </>
             )}
           </span>
         ))}
+        {mayEdit() && [...new Set(rows.map((n) => n.from.shortName))].map((x) => <LookUpSites key={x} shortName={x} sites={rows.filter((n) => n.from.shortName === x).map((n) => n.a)} />)}
       </div>
     </details>
   );

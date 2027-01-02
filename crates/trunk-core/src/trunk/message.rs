@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use super::calls::Voice;
+use super::identity::{IdField, Identity};
 use crate::p25::osp::{Answer, Channel, HarrisMember, Identifier, Msg, Osp, ServiceOptions, MFID_MOTOROLA};
 
 /// A channel table learned from the air (DMR, NXDN, EDACS) as `channel=hz`
@@ -305,6 +306,9 @@ pub struct Message {
     pub freq_hz: u64,
     pub talkgroup: u32,
     pub source: i64,
+    /// A grant sent again for radios joining late (DMR Tier III's Late Entry): its `source` can go on
+    /// being the radio that set the call up, whoever talks by then.
+    pub late_entry: bool,
     pub encrypted: bool,
     pub emergency: bool,
     pub duplex: bool,
@@ -312,6 +316,8 @@ pub struct Message {
     pub priority: u8,
     /// A grant's (or update's): what the call's voice is on.
     pub voice: Voice,
+    /// TETRA: the usage marker its voice is sent under ([`super::calls::Call::marker`]).
+    pub marker: Option<u8>,
     pub sys_id: u32,
     pub wacn: u32,
     pub nac: u16,
@@ -328,42 +334,40 @@ pub struct Message {
     pub system_time_ms: Option<(i64, bool)>,
     /// Standalone packet-data GPS: attributed by the packet header, without a voice call.
     pub position: Option<crate::position::Position>,
+    /// [`MessageType::Adjacent`]: the neighbouring site's address, in the fields its kind's sites state
+    /// ([`super::identity::site_fields`]).
+    pub neighbour: Identity,
     /// Human-readable summary, as Trunk Recorder logs it.
     pub meta: String,
 }
 
-/// A neighbouring site a control channel announces, by its address: P25's
-/// WACN, System ID, RFSS and site (another system's, for a neighbouring
-/// system); NXDN's system and site (WACN and RFSS 0); TETRA's network (its
-/// MNC, as `sys_id`) and location area, alike.
+/// A neighbouring site a control channel announces: its address, as a site's own identity is written
+/// (P25 its WACN, System ID, RFSS and site, another system's for a neighbouring system; NXDN its system
+/// and site; LTR-Net its site; TETRA its MCC, network and location area), and its control channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjacentSite {
-    pub wacn: u32,
-    pub sys_id: u32,
-    pub rfss: u32,
-    pub site: u32,
+    pub identity: trunk_recorder_plugin::SiteIdentity,
     pub freq_hz: u64,
 }
 
 /// The neighbouring sites a control channel has announced
 /// ([`MessageType::Adjacent`] with a channel), each once by its address.
 #[derive(Clone, Debug, Default)]
-pub struct Neighbours(BTreeMap<(u32, u32, u32, u32), AdjacentSite>);
+pub struct Neighbours(BTreeMap<Identity, u64>);
 
 impl Neighbours {
     /// Takes `m`'s neighbour, if it announces one whose channel resolved.
     pub fn hear(&mut self, m: &Message) {
-        if m.kind == MessageType::Adjacent && m.freq_hz != 0 {
-            let a = AdjacentSite { wacn: m.wacn, sys_id: m.sys_id, rfss: m.rfss, site: m.site, freq_hz: m.freq_hz };
-            self.0.insert((a.wacn, a.sys_id, a.rfss, a.site), a);
+        if m.kind == MessageType::Adjacent && m.freq_hz != 0 && !m.neighbour.is_empty() {
+            self.0.insert(m.neighbour.clone(), m.freq_hz);
         }
     }
     pub fn clear(&mut self) {
         self.0.clear();
     }
     pub fn list(&self) -> Vec<AdjacentSite> {
-        self.0.values().copied().collect()
+        self.0.iter().map(|(id, &freq_hz)| AdjacentSite { identity: id.to_site(), freq_hz }).collect()
     }
 }
 
@@ -503,13 +507,51 @@ pub(crate) fn freq(hz: u64) -> String {
     if hz == 0 { "? MHz".into() } else { crate::mhz(hz as f64) }
 }
 
+/// A P25 system's band plan: each channel identifier's, as IDEN_UP* gives it.
+/// It almost never changes, and a corrupted block passes its CRC-16 now and
+/// then: one unlike what's known is taken when it's sent again the same, with
+/// nothing else said of that identifier between. An identifier not known yet
+/// is taken at once: until it is, its channels' grants can't be followed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BandPlan {
+    known: BTreeMap<u8, Identifier>,
+    /// Those last heard unlike what's known, by identifier.
+    doubted: BTreeMap<u8, Identifier>,
+}
+
+impl BandPlan {
+    /// `i` was heard. Whether it's the identifier's now.
+    pub fn hear(&mut self, i: Identifier) -> bool {
+        let doubted = self.doubted.remove(&i.iden);
+        if self.known.get(&i.iden).is_none_or(|k| *k == i) || doubted == Some(i) {
+            self.known.insert(i.iden, i);
+            return true;
+        }
+        self.doubted.insert(i.iden, i);
+        false
+    }
+
+    pub fn get(&self, iden: u8) -> Option<&Identifier> {
+        self.known.get(&iden)
+    }
+
+    /// Those known, in identifier order.
+    pub fn identifiers(&self) -> impl ExactSizeIterator<Item = &Identifier> {
+        self.known.values()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.known.is_empty()
+    }
+}
+
 /// One per system: what its control channel says ([`Osp`]), as
 /// [`Message`]s. Learns the band plan (IDEN_UP*) and the site's system
 /// (NET_STS_BCST) from the air; the band plan can also be preloaded (see
 /// [`P25Parser::bandplan_to_string`]).
 #[derive(Default, Clone)]
 pub struct P25Parser {
-    pub tables: BTreeMap<u8, Identifier>,
+    pub plan: BandPlan,
     /// The site's (WACN, System ID): a band plan for another system's
     /// channels (an extended IDEN_UP_TDMA naming it) isn't this one's.
     system: Option<(u32, u16)>,
@@ -517,19 +559,19 @@ pub struct P25Parser {
     /// neighbouring system's so radios can find its control channel
     /// (ADJ_STS_BCST_UNC names it in that system's plan). Until the site's
     /// network status says which system it is, its own is here too.
-    others: BTreeMap<(u32, u16), BTreeMap<u8, Identifier>>,
+    others: BTreeMap<(u32, u16), BandPlan>,
 }
 
 impl P25Parser {
     /// A channel's carrier frequency (0: its band plan unknown yet) and, on a
     /// TDMA carrier, its slot.
     pub fn resolve(&self, ch: Channel) -> (u64, Option<u8>) {
-        Self::resolve_on(&self.tables, ch)
+        Self::resolve_on(&self.plan, ch)
     }
 
     /// [`Self::resolve`] on `plan`: this system's or another's.
-    fn resolve_on(plan: &BTreeMap<u8, Identifier>, ch: Channel) -> (u64, Option<u8>) {
-        match plan.get(&ch.iden()) {
+    fn resolve_on(plan: &BandPlan, ch: Channel) -> (u64, Option<u8>) {
+        match plan.get(ch.iden()) {
             Some(i) => {
                 let (hz, slot) = i.resolve(ch);
                 (hz, (i.slots > 1).then_some(slot))
@@ -540,9 +582,9 @@ impl P25Parser {
 
     /// The band plan of system (WACN, System ID), when heard: this one's, or
     /// one the site sent for a neighbouring system.
-    fn plan(&self, system: (u32, u16)) -> Option<&BTreeMap<u8, Identifier>> {
+    fn plan_of(&self, system: (u32, u16)) -> Option<&BandPlan> {
         if Some(system) == self.system {
-            Some(&self.tables)
+            Some(&self.plan)
         } else {
             self.others.get(&system)
         }
@@ -557,8 +599,8 @@ impl P25Parser {
     /// next IDEN broadcast can't be followed.
     pub fn bandplan_to_string(&self) -> String {
         let mut s = String::new();
-        for (id, t) in &self.tables {
-            let _ = writeln!(s, "{id} {} {} {} {} {} {}", t.tx_offset_hz, t.spacing_hz, t.base_hz, (t.slots > 1) as u8, t.slots, t.bandwidth_hz as f64 / 1000.0);
+        for t in self.plan.identifiers() {
+            let _ = writeln!(s, "{} {} {} {} {} {} {}", t.iden, t.tx_offset_hz, t.spacing_hz, t.base_hz, (t.slots > 1) as u8, t.slots, t.bandwidth_hz as f64 / 1000.0);
         }
         s
     }
@@ -571,10 +613,7 @@ impl P25Parser {
             let p = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
             let iden = p(0) as u8;
             let slots = (p(5) as u8).max(1);
-            self.tables.insert(
-                iden,
-                Identifier { iden, tx_offset_hz: p(1) as i64, spacing_hz: p(2) as u64, base_hz: p(3) as u64, slots, bandwidth_hz: (p(6) * 1000.0) as u32, system: None },
-            );
+            self.plan.hear(Identifier { iden, tx_offset_hz: p(1) as i64, spacing_hz: p(2) as u64, base_hz: p(3) as u64, slots, bandwidth_hz: (p(6) * 1000.0) as u32, system: None });
         }
     }
 
@@ -723,12 +762,16 @@ impl P25Parser {
             Msg::Identifier(i) => {
                 let kind = if i.slots > 1 { format!(", {} slots", i.slots) } else { String::new() };
                 m.meta = format!("IDEN {}: base {}, step {} Hz{kind}", i.iden, freq(i.base_hz), i.spacing_hz);
-                if i.system.is_none() || i.system == self.system {
-                    self.tables.insert(i.iden, Identifier { system: None, ..*i });
+                let heard = Identifier { system: None, ..*i };
+                let taken = if i.system.is_none() || i.system == self.system {
+                    self.plan.hear(heard)
                 } else {
                     let (w, s) = i.system.unwrap_or_default();
                     m.meta += &format!(" for system {w:x}.{s:x}: not this one's");
-                    self.others.entry((w, s)).or_default().insert(i.iden, Identifier { system: None, ..*i });
+                    self.others.entry((w, s)).or_default().hear(heard)
+                };
+                if !taken {
+                    m.meta += ": unlike the one known, used if it's sent again";
                 }
             }
             Msg::RfssStatus { site: s, networked } => {
@@ -743,7 +786,9 @@ impl P25Parser {
                 self.system = Some((wacn, s.sys_id));
                 // Its band plan, if sent before this said whose it was.
                 if let Some(t) = self.others.remove(&(wacn, s.sys_id)) {
-                    self.tables.extend(t);
+                    for &i in t.identifiers() {
+                        self.plan.hear(i);
+                    }
                 }
                 self.on(&mut m, s.ch);
                 (m.kind, m.wacn, m.sys_id) = (MessageType::Status, wacn, s.sys_id as u32);
@@ -754,12 +799,14 @@ impl P25Parser {
                 // is this site's, which its network status says.
                 let own = self.system.map(|(w, _)| w);
                 let wacn = s.wacn.or(own);
-                (m.wacn, m.sys_id, m.rfss, m.site) = (wacn.unwrap_or(0), s.sys_id as u32, s.rfss as u32, s.site as u32);
+                let mut at = Identity::default().with(IdField::SysId, s.sys_id as u32).with(IdField::Rfss, s.rfss as u32).with(IdField::Site, s.site as u32);
+                at.set_opt(IdField::Wacn, wacn);
+                m.neighbour = at;
                 // Its channel: on this system's band plan, or (ADJ_STS_BCST_UNC)
                 // on its own system's, when the site has sent that.
                 if *own_plan {
                     self.on(&mut m, s.ch);
-                } else if let Some(plan) = wacn.and_then(|w| self.plan((w, s.sys_id))) {
+                } else if let Some(plan) = wacn.and_then(|w| self.plan_of((w, s.sys_id))) {
                     m.freq_hz = Self::resolve_on(plan, s.ch).0;
                 }
                 let mut flags = String::new();
@@ -978,7 +1025,7 @@ mod tests {
             crate::p25::osp::from_mbt(&crate::p25::mbt::Mbt { header: h, data: vec![0x09, 0x15, 0x75, 0x62, 0xcb, 0x00, 0x32, 0] })
         };
         p.parse(&iden(0x3a9), 0x443, 0.0);
-        assert!(p.tables.is_empty(), "another system's");
+        assert!(p.plan.is_empty(), "another system's");
         p.parse(&iden(0x9ef), 0x443, 0.0);
         assert_eq!(p.channel_to_hz(Channel(0x1000)), 762_006_250);
     }
@@ -991,7 +1038,7 @@ mod tests {
         let mut h = crate::p25::mbt::tests::ambtc_header(0x33, [0x11, 0xbe, 0xe0], [0x09, 0xef]);
         h[2] = 0;
         p.parse(&crate::p25::osp::from_mbt(&crate::p25::mbt::Mbt { header: h, data: vec![0x09, 0x15, 0x75, 0x62, 0xcb, 0x00, 0x32, 0] }), 0x443, 0.0);
-        assert!(p.tables.is_empty(), "whose it is not known yet");
+        assert!(p.plan.is_empty(), "whose it is not known yet");
         parse(&mut p, 0x3b, 0, [0x12, 0xbe, 0xe0, 0x09, 0xef, 0x10, 0x01, 0x70]);
         assert_eq!(p.channel_to_hz(Channel(0x1000)), 762_006_250);
     }
@@ -1009,9 +1056,10 @@ mod tests {
         };
         let unc = mbt(0x3e, [0x12, 0x29, 0x54], [1, 1], vec![0x10, 0x00, 0x10, 0x00, 0x70, 0xbe, 0xe0, 0x00, 0, 0, 0, 0]);
         let m = p.parse(&unc, 0x443, 0.0).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x954, 1, 1, 0), "its band plan not heard yet");
+        let p25 = |wacn, sys_id, rfss, site| Identity::default().with(IdField::Wacn, wacn).with(IdField::SysId, sys_id).with(IdField::Rfss, rfss).with(IdField::Site, site);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &p25(0xbee00, 0x954, 1, 1), 0), "its band plan not heard yet");
         p.parse(&mbt(0x33, [0x11, 0xbe, 0xe0], [0x09, 0x54], vec![0x09, 0x15, 0x75, 0x62, 0xcb, 0x00, 0x32, 0]), 0x443, 0.0);
-        assert!(p.tables.is_empty(), "not this system's");
+        assert!(p.plan.is_empty(), "not this system's");
         assert_eq!(p.parse(&unc, 0x443, 0.0).pop().unwrap().freq_hz, 762_006_250);
     }
 
@@ -1040,7 +1088,8 @@ mod tests {
         assert_ne!(parse(&mut p, 0x3c, 0, adj).pop().unwrap().kind, MessageType::Adjacent, "its WACN not heard yet");
         parse(&mut p, 0x3b, 0, [0x12, 0xbe, 0xe0, 0x03, 0xa9, 0x10, 0x01, 0x70]);
         let m = parse(&mut p, 0x3c, 0, adj).pop().unwrap();
-        assert_eq!((m.kind, m.wacn, m.sys_id, m.rfss, m.site, m.freq_hz), (MessageType::Adjacent, 0xbee00, 0x3a9, 1, 7, 851_012_500));
+        let at = Identity::default().with(IdField::Wacn, 0xbee00).with(IdField::SysId, 0x3a9).with(IdField::Rfss, 1).with(IdField::Site, 7);
+        assert_eq!((m.kind, &m.neighbour, m.freq_hz), (MessageType::Adjacent, &at, 851_012_500));
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0x73, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
         assert_ne!(parse(&mut p, 0x3c, 0, [0x12, 0xb3, 0xa9, 1, 7, 0x10, 0x01, 0x70]).pop().unwrap().kind, MessageType::Adjacent);
     }
@@ -1118,6 +1167,39 @@ mod tests {
         let p = with_band_plan();
         let mut q = P25Parser::default();
         q.bandplan_from_str(&p.bandplan_to_string());
-        assert_eq!(q.tables, p.tables);
+        assert_eq!(q.plan, p.plan);
+    }
+
+    /// Channel 1's frequency after each of `sent` (each an IDEN_UP of identifier 1 at that base, × 5 Hz).
+    fn channel_after(p: &mut P25Parser, sent: &[u32]) -> Vec<u64> {
+        let mut after = |&base: &u32| {
+            let b = base.to_be_bytes();
+            parse(p, 0x3d, 0, [0x16, 0x45, 0xa0, 0x32, b[0], b[1], b[2], b[3]]);
+            p.channel_to_hz(Channel(0x1001))
+        };
+        sent.iter().map(&mut after).collect()
+    }
+
+    /// A corrupted IDEN_UP that passes its CRC put grants on a frequency the
+    /// site doesn't have (436 MHz on a 700 MHz one, #515) until the next good one.
+    #[test]
+    fn a_band_plan_unlike_the_one_known_is_taken_when_its_sent_again() {
+        const GOOD: u32 = 851_006_250 / 5;
+        const BAD: u32 = 436_250_000 / 5;
+        const WORSE: u32 = 99_350_000 / 5;
+        let (good, bad) = (851_012_500, 436_256_250);
+        let mut p = P25Parser::default();
+        assert_eq!(channel_after(&mut p, &[GOOD, BAD, GOOD, BAD, WORSE, BAD]), [good; 6], "never twice in a row");
+        assert_eq!(channel_after(&mut p, &[BAD]), [bad], "sent again: the site's plan changed");
+        // The first heard of an identifier is used at once; were it the corrupted one, the site's own soon replaces it.
+        let mut p = P25Parser::default();
+        assert_eq!(channel_after(&mut p, &[BAD, GOOD, GOOD]), [bad, bad, good]);
+        // One kept from an earlier run is known, whatever's heard first now.
+        let mut q = P25Parser::default();
+        q.bandplan_from_str(&p.bandplan_to_string());
+        assert_eq!(channel_after(&mut q, &[BAD, GOOD]), [good; 2]);
+        // Nor does a doubted one stay in what's kept.
+        channel_after(&mut p, &[BAD]);
+        assert_eq!(p.bandplan_to_string(), q.bandplan_to_string());
     }
 }

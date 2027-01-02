@@ -63,7 +63,11 @@ with `--config` files in different folders never share band plans, talker aliase
   and a delay rule. Notes of your own there survive the interface saving the file. Unknown keys
   anywhere else (inside a source, a channel, `expect`, `unitNames`, a system's own `recording`,
   `m4a`, `ramSpool`, an interface, a plugin's entry, `monitor`) are dropped the next time the file is
-  saved.
+  saved. A signal's `pattern` this version doesn't know (a newer version's) is kept as written too:
+  Start says the signal isn't one it can use.
+- **A key a version stopped reading is refused**, not kept, when keeping it would quietly change what
+  the config does: the message says what to write instead. So far: a plugin delay's
+  `exceptTalkgroups`, and its `talkgroups` written as a list (both v0.7.0: re-enter the delay).
 - **Talkgroups aren't in the config.** Each system's talkgroup file is kept in the
   [store](storage.md); Setup loads and downloads it as Trunk Recorder's CSV.
 - **The interface saves the whole file on every change**, so hand edits made while the app is running
@@ -86,10 +90,12 @@ with `--config` files in different folders never share band plans, talker aliase
 | `log` | | see page | object | How much is logged and where to. [server-and-log.md](server-and-log.md#log) |
 | `monitor` | | see page | object | What the dashboard checks: hosts, the time server, the clock. [server-and-log.md](server-and-log.md#monitor) |
 | `storage` | | `{ "backend": "sqlite", "retentionDays": 120, "commitSeconds": 300, "statsDays": 365 }` | object | The call store: where it's kept, how long calls stay in it, and how far apart it commits. [storage.md](storage.md) |
-| `plugins` | | `{}` | object | Which plugins run and their recorder-wide settings, by plugin id. [plugins.md](plugins.md) |
+| `plugins` | | `{}` | object | Which plugins run: each one's copies, with their settings and systems, by plugin id. [plugins.md](plugins.md) |
 | `keys` | | `{}` | object | P25 encryption key sources, by name: where each set of keys is read from. [Encryption keys](systems.md#encryption-keys-keys) |
 | `pluginDelays` | | `[]` | array | How long plugins wait for calls, for every system. [Delays](plugins.md#delays) |
+| `findSignals` | | `false` | boolean | Find signals while recording: transmissions on frequencies that aren't set up are identified and listed. [Find while recording](../guides/find-my-system.md#find-while-recording). Takes effect at once |
 | `diagnostics` | | `{}` | object | Rules that capture what the radios receive when something goes wrong: `captureDir`, `rules` and `budget`. [Capture rules](../guides/captures.md#capture-rules) |
+| `configVersion` | | | number | The config's shape, written by the app. A config with a newer one than this recorder reads is refused, saying so (update the recorder); one with an older one, or none, is upgraded as it's read and saved, the old file kept beside it as `config.json.before-<version>`. Leave it alone. |
 | `nextSystemId`, `nextSiteId`, `nextSourceId` | | | number | Kept by the app so a system, site or source id is never given twice. Leave them alone. A config restored from an older copy is fine: new systems are still numbered above every one the call store keeps data for. |
 
 ## A minimal config
@@ -134,7 +140,7 @@ the example.
       "type": "p25",
       "sites": [{ "controlChannelsHz": [857987500, 858987500], "modulation": "auto", "expect": { "nac": 1091 } }],
       "recording": { "minCallS": 1 },
-      "plugins": { "openmhz": { "apiKey": "...", "systemName": "dcfd" } }
+      "plugins": { "openmhz": { "1": { "apiKey": "...", "systemName": "dcfd" } } }
     },
     {
       "shortName": "wmata",
@@ -166,7 +172,7 @@ the example.
   },
   "server": { "bind": "127.0.0.1", "port": 8080, "autoStart": true },
   "plugins": {
-    "openmhz": { "enabled": true }
+    "openmhz": { "nextCopyId": 2, "copies": [{ "id": 1, "enabled": true }] }
   }
 }
 ```
@@ -199,7 +205,7 @@ a banner with **Open setup**. Every message, and what to do about it, is in
 [Troubleshooting](../troubleshooting.md#start-is-greyed-out-or-not-started).
 
 A number with a range (the recording rules, `maxRecorders`, the RAM spool's size, the M4A bitrate, a
-conventional squelch, a channel's squelch and bandwidth, the demod settings, `storage.commitSeconds`) is
+conventional squelch, a channel's squelch, bandwidth and noise reduction, the demod settings, `storage.commitSeconds`) is
 held to it as it's typed in the interface. One outside it in the file (written by hand, or by a client
 of the API) isn't refused: when the config is read or changed the recorder uses the nearest end of the
 range, and the log says so ("recording.maxRecorders 300 is outside 1–256: 256 is used"). That is what
@@ -237,6 +243,7 @@ plans, talker aliases, the Heard list, the radio registry and the dashboard's hi
 | `interfaces/<id>/` | Interfaces installed from the interface store |
 | `interface-registry.json` | The interface store's cached index |
 | `plugin-hold/` | Finished calls waiting out a [plugin delay](plugins.md#delays), one `.json` each. Deleting one drops that call for its plugin |
+| `plugin-frames.jsonl` | The calls' vocoder frames files written for plugins and not deleted yet, so what a crash leaves is deleted at the next start |
 | `session-key` | What browsers' sign-ins are signed with ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it signs every browser out |
 | `access-state.json` | When each user was last signed out everywhere, and each passkey's count of sign-ins ([Sessions](../guides/remote-access.md#sessions-and-signing-out-everywhere)). Deleting it lets sessions signed out everywhere count again until they expire |
 | `logs/` | Log files, when `log.file` is on and `log.dir` is empty |

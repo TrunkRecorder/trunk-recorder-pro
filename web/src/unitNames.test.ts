@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { unitNameOf, unitNamesReplace } from "./rules.ts";
 import type { CallEntry, CallRecord } from "./protocol.ts";
-import { mdcHeard, ownUnitName, readUnitNamesFile, unitIdMatches, unitIdText, unitNamesFileText, withUnitName, type MdcUnits } from "./units.ts";
+import { isPattern, mdcHeard, ownUnitName, readUnitNamesFile, unitIdMatches, unitIdText, unitNamesFileText, withUnitName, type MdcUnits } from "./units.ts";
 
 const BY_HAND = { kind: "edited" as const, at: 1_762_500_000 };
 
@@ -35,6 +35,14 @@ test("a radio named by hand: its own row, ahead of the patterns, its origin; cle
   assert.equal(unitNameOf(named, "none", 7042, "HEARD"), undefined);
   assert.equal(unitNameOf(named, "user_only", 5, "HEARD"), undefined);
   assert.equal(unitNameOf(withUnitName(named, 7042, "", BY_HAND), "user", 7042, undefined), "Medic 042");
+});
+
+test("radios named by range or pattern of their IDs (#370), as the recorder names them; a radio's own row wins wherever it is", () => {
+  const r = readUnitNamesFile("47000-47999,MSP Console\n89?*,DOT District $1 Truck $2\n55*,MSP Cruiser $1\n55123,Colonel\n5x*,broken\n");
+  assert.deepEqual(r.bad, ["5x*"]);
+  assert.deepEqual(r.unitNames.map(isPattern), [true, true, true, false, true]);
+  const name = (u: number) => unitNameOf(r.unitNames, "user", u, undefined);
+  assert.deepEqual([name(47153), name(89152), name(55124), name(55123), name(48000)], ["MSP Console", "DOT District 1 Truck 52", "MSP Cruiser 124", "Colonel", undefined]);
 });
 
 test("an MDC1200 radio's ID in hex, 4 digits, as radios are programmed; any other in decimal; found either way", () => {

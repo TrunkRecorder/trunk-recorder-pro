@@ -7,7 +7,9 @@ module (`crates/trunk-recorder-plugin/src/protocol.rs`) is the reference. How a 
 why, is in [Writing plugins](../../plugins/writing-plugins.md#how-a-plugin-runs); the events are
 in [Plugin events](events.md).
 
-This is plugin API version **1** (`API_VERSION`).
+This is plugin API version **2** (`API_VERSION`). Version 2 (SDK 0.24.0) is when plugins became
+copies, each with its own settings: a plugin built for it refuses an older recorder, and an older
+recorder won't install or start it. The recorder still runs plugins built for 1.
 
 ## Transport
 
@@ -37,7 +39,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
   "name": "OpenMHz",
   "version": "1.0.0",
   "description": "Uploads calls to OpenMHz.",
-  "api": 1,
+  "api": 2,
   "subscribe": ["call.concluded"],
   "audio_formats": ["m4a"],
   "config": { "type": "object", "properties": { … }, "x-order": [ … ] },
@@ -56,7 +58,7 @@ stdout and exits 0. It has 10 seconds; one that runs out is asked again, for 30.
 | `name`, `version`, `description` | yes | The display name, the plugin's semver, one sentence for the plugin store |
 | `api` | yes | The plugin API version it speaks. The recorder refuses a manifest with none, or a higher one than it knows |
 | `subscribe` | yes | Topics: `call.start`, `call.update`, `call.end`, `call.concluded`, `unit`, `audio`, `voice`, `status`, `totals`, `tone_pattern`, `log` ([Plugin events](events.md)) |
-| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well |
+| `audio_formats` | no | `["m4a"]` to get M4A with `call.concluded`; add `"wav"` to have the WAV written as well. `"frames"`: a digital call's [vocoder frames](events.md#a-calls-vocoder-frames) too, as a file |
 | `config`, `system_config` | no | [Settings schemas](#settings-schemas): the plugin's own settings, and those it takes for each system. Leave them out for none |
 | `system_overrides` | no | Top-level keys of `config` a system may set again for itself (another server, say). None: every system has the plugin's settings |
 | `site_overrides` | no | Top-level keys of `system_config` a site of a system may set again for itself (an account for that site). None: a system's sites have its settings |
@@ -76,8 +78,8 @@ The first message is always `hello`, once.
 ```json
 {
   "type": "hello",
-  "api": 1,
-  "host": { "name": "trunk-pro", "version": "0.5.0" },
+  "api": 2,
+  "host": { "name": "trunk-pro", "version": "0.5.0", "recorder": "Shack" },
   "config": { "server": "https://api.openmhz.com" },
   "systems": [
     { "index": 0, "id": 1, "short_name": "county", "kind": "p25", "name": "County Public Safety",
@@ -95,20 +97,22 @@ The first message is always `hello`, once.
   "sources": [
     { "id": 1, "index": 0, "title": "Source 1 (roof)", "name": "RTL-SDR SN 00000001", "driver": "rtlsdr", "auto_tune": true },
     { "id": 3, "index": 1, "title": "Source 2", "name": "Airspy SN 26a8", "driver": "airspy", "auto_tune": false }
-  ]
+  ],
+  "copy": { "number": 1, "label": "openmhz" }
 }
 ```
 
 | Field | |
 |---|---|
 | `api` | The recorder's protocol version |
-| `host` | The recorder's `name` and `version` |
-| `config` | The plugin's settings as the user entered them; `null` when there are none |
+| `host` | The recorder's `name` and `version`, and what its user calls it (`recorder`: Setup's **Recorder name**, else its computer's name; SDK 0.26.2), for telling a service which recorder this is. Not sent by a recorder before 0.8.5 or by `trunk-pro plugin run` |
+| `config` | The settings of this copy of the plugin, as the user entered them; `null` when there are none |
 | `systems` | The systems calls can come from, conventional ones included, but not those the user turned the plugin off for: nothing about those is sent |
 | `capture_dir` | Where calls are stored. Always a full path, as are the paths of each call's files |
 | `data_dir` | The plugin's own folder, kept across restarts and upgrades (queues, state) |
-| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make |
+| `audio_formats` | What `call.concluded` will carry this run: always `wav`, plus the formats the plugin asked for that the recorder can make (`m4a`, `frames`) |
 | `sources` | The radios it receives with (Setup's Sources), in Setup's order, as recording started: the same as `totals`' `sources`, less the `key` (known once a radio opens). Missing from a recorder before it: none |
+| `copy` | Which copy of the plugin this process is: its `number` (1 for the first, the copy's for good), its `name` (left out when it's the only copy and has none) and its `label` (the plugin's id for copy 1, `<id>#<number>` for the others: what the recorder's log, delay rules and data folder call it). The user sets a plugin up more than once to upload to two servers, say: each copy is a process of its own, with its own `config`, `systems` and `data_dir`. Most plugins needn't care; one whose copies meet outside the recorder (an MQTT client id) tells them apart by it. Missing from a recorder before copies: the first |
 
 Each system:
 
@@ -238,23 +242,26 @@ away; all go when the plugin stops or restarts. (Since SDK 0.16.0.)
 
 ```json
 { "type": "alert", "title": "Emergency", "text": "TG 1541 Prisons PICC", "rule": "Emergencies",
-  "short_name": "phila", "talkgroup": 1541, "call_id": 4182 }
+  "systemId": 3, "talkgroup": 1541, "callId": 4182 }
 ```
 
 Something for the people watching the recorder to know now: an emergency, a talkgroup heard for
 the first time, a page a rule matched. The recorder puts it on its event feed (the dashboard's
 Lately and Events pages, and every connection's [`monitorEvent`](../../api/README.md) of kind
 `alert`, View connections too) and keeps it with the recent events, so an app that connects later
-still gets it. It isn't for the plugin's own health (`status`, `notice`), nor for every call.
+still gets it. It isn't for the plugin's own health (`status`, `notice`), nor for every call. Its
+fields are camelCase, as the feed's events are: the feed's `alert` is this message as sent, with
+the plugin's id and the system's short name beside it. (Since SDK 0.23.0: `systemId` in place of
+`short_name`, and `transmissionId`, `callId` in place of `transmission_id`, `call_id`.)
 
 | Field | |
 |---|---|
 | `title` | The headline: `Emergency`, a rule's own title |
 | `text` | Optional: for a person to read |
 | `rule` | Optional: what in the plugin raised it (a rule's name) |
-| `short_name`, `talkgroup`, `unit` | Optional: the system, talkgroup and radio it's about. With a system and talkgroup, its row opens that talkgroup |
-| `transmission_id`, `path` | Optional: the concluded call it's about, and where it's filed (the `call.concluded`'s `path`): what an app plays |
-| `call_id` | Optional: instead, the call still running (a `call.start`'s `id`, a tap chunk's `call_id`) |
+| `systemId`, `talkgroup`, `unit` | Optional: the system (by its id, `hello`'s `systems[].id`, every event's `system_id`), talkgroup and radio it's about. With a system and talkgroup, its row opens that talkgroup. A system the recorder doesn't have is read as none: the alert is still shown |
+| `transmissionId`, `path` | Optional: the concluded call it's about, and where it's filed (the `call.concluded`'s `path`): what an app plays |
+| `callId` | Optional: instead, the call still running (a `call.start`'s `id`, a tap chunk's `call_id`) |
 
 ### `call.result`
 
@@ -270,7 +277,8 @@ still gets it. It isn't for the plugin's own health (`status`, `notice`), nor fo
 | `url` | Optional: where the call can be found now |
 | `took_ms` | Optional: how long the work on the call took (an upload's last try), so the dashboard tells uploading from waiting |
 
-Send one for every call: see [What becomes of a call](../../plugins/writing-plugins.md#what-becomes-of-a-call).
+Send one for every `call.concluded`, whatever becomes of the call; one not sent within an hour is
+settled as failed and counted as unreported on the plugin's card. See [What becomes of a call](../../plugins/writing-plugins.md#what-becomes-of-a-call).
 
 ### `call.product`
 
@@ -303,7 +311,7 @@ only if a product comes for it by 2 s after it ends, so a decoder sends each as 
   "endpoints": [{ "name": "OpenMHz", "state": "down", "lastError": "HTTP 503" }], "extra": { "listeners": 3 } }
 ```
 
-How the plugin's work is going, for the Health tab. The field names are camelCase, unlike the
+How the plugin's work is going, for the Plugins page. The field names are camelCase, unlike the
 rest of the protocol. Every field is optional; totals are since the plugin started. Send it when
 something changes, at most every few seconds.
 
@@ -336,6 +344,7 @@ Every field but `request` is optional, and each narrows the calls:
 | `from`, `to` | Unix ms: calls that started at or after `from`, and before `to` |
 | `cursor` | The last page's `next`, for the page after it |
 | `limit` | Calls on a page, 1 to 500; 100 when left out |
+| `path` | The call filed at this path alone (a `call.concluded`'s `path`, an alert's): one call fetched by what the store keys it by (since SDK 0.23.0) |
 
 The recorder answers from its call store (the calls it indexes, `storage.retentionDays` of them),
 the latest calls included; with the store off, from the recent calls alone. Ask this way rather
@@ -351,8 +360,8 @@ Save some of the plugin's own settings, as if typed in on its form: each key of 
 replaces that setting (`null` removes it), and the rest stay. The recorder writes them to its
 config, sends them back as [`settings`](#settings), and answers with
 [`settings.saved`](#settingssaved). It refuses when the save would restart the plugin: the plugin
-has to have `live_settings`, run as one copy, have no per-system settings, and keep every setting
-it needs set. See [Saving its own settings](../../plugins/writing-plugins.md#saving-its-own-settings).
+has to have `live_settings`, no system may have settings of its own for it, and every setting it
+needs has to stay set. With several copies, the settings are those of the copy that saves them. See [Saving its own settings](../../plugins/writing-plugins.md#saving-its-own-settings).
 
 ### `action.result`
 
@@ -405,17 +414,22 @@ same attribute on the struct.
 | `"x-summary": ["{field}", "{field\|fallback}", …]` on an object in an array | Its line in the list: each segment with its fields read as the form shows them (a choice by its label), left out when a field in it is empty (and has no fallback) or doesn't apply |
 | `"x-title": "<field>"` on an object in an array | Each item is titled by that field and opened to edit, one at a time, rather than all shown at once |
 | `"x-when": {"<field>": <value or [values]>}` | Shown only while the object's other fields are so (a webhook's URL only for `"type": "webhook"`); hidden, it keeps its value |
+| `"x-enabled-when": {"<field>": <condition>}` | Can be set only while the object's other fields are so: when not, it's shown switched off and greyed, and keeps its value. A condition is a value, a list of values, `{"pattern": "<regular expression>"}` (the field's text matches, in either case) or `{"not": <any of these>}`; `x-when` takes the same. A field not set counts as its `default`. For what only applies with another setting as it is (what only the user's own server takes): the plugin must leave it out then too, since an older recorder still offers it |
 | `"readOnly": true` | Shown, not edited: what the plugin fills in itself with `settings.save` (a name it looked up). One that's also `"format": "uri"` shows the address with a button that opens it in a new tab and one that copies it. On an array of objects, a list the plugin fills in (channels it looked up from a service, say): counted, each item its `x-title` over its `x-summary` line, opened with **View** to its fields as the plugin has them (its `x-actions` buttons too), nothing to add, remove, switch or type over; it scrolls when it's long |
+| `"x-fixed": true` on an array of objects | A list whose items the plugin fills in (with `settings.save`) and the user sets up: shown as a `readOnly` one is, but each item is opened with **Edit** to its fields, those marked `readOnly` themselves shown and the rest edited (**View** when there are none to edit), and switched by its `enabled`. Nothing to add or remove. The user's edits are in the settings the plugin gets back: when it looks the list up again, it keeps each item's edited fields (matched by its own key, such as an id) in what it saves, or they're lost. An older recorder draws an ordinary list, so a plugin still puts back what's added or removed |
 | `"x-open": "…"` | A read-only web address's open button's label (default "Open") |
-| `"x-slider": true` | A number drawn as a slider from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed); saved once it's let go, not at each step |
-| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited |
+| `"x-callout": true` on a `readOnly` text | Its value large, in a box of its own, with a copy button: for what the user has to find at a glance and read off, such as a code to match against another screen. An older recorder shows it as any `readOnly` text |
+| A number with both `minimum` and `maximum` | A slider with its box to type in (in Rust, `#[schemars(range(min = 0.0, max = 60.0))]`) |
+| `"x-slider": true` | A number drawn as a slider alone, from `minimum` to `maximum`, in steps of `multipleOf`, its value shown beside it (both bounds needed), for a level like "+3"; saved once it's let go, not at each step |
+| `"x-advanced": true` | What few change: folded under **More**, below the other settings, and open by itself once one is set. A required field is never folded. In Rust, `#[schemars(extend("x-advanced" = true))]` |
+| `"x-actions": [{"id", "label", "hint"}]` on an object | Buttons under it (an array's item, or the whole settings): pressed, the plugin is sent [`action`](#action) with the object as edited. A button with `"x-enabled-when": {"<field>": <condition>}` (as a field's) can be pressed only while the object's fields are so, and is greyed when not: a Connect button once a field the plugin fills in says it's connected. An older recorder leaves it pressable, so the plugin still answers it |
 | `"x-required": true` | Must be filled in, as `required` on its object |
 
 On any field: `title` (the label; the key spelled out if there's none), `description` (help text
-under it) and `default`.
+under it) and `default`. A title that ends with a unit (`, s`, `, ms`, `, min`, `, minutes`, `, days`, `, MB`, `, Hz`, `, kHz`, `, MHz`, `, dB`, `, ppm`, `, %`, `, kbps`) has the unit shown inside a number's box and left out of the label ("Shortest upload, s" shows as **Shortest upload** with "s" in the box). A `description` longer than 64 characters is cut at its first pause (` · `, `. `, `: `, `; ` or ` (`) and the whole of it goes behind an ⓘ beside the label, so put the part that matters first. Beside a field, Setup says where its value is from: in a system's settings, an empty field that the copy sets says "from <copy name>" and one set there has a dot; in a copy's settings, a field changed from `default` has a dot.
 
 On an object: `required`, the keys that have to be filled in. Until they are, the recorder shows
-the plugin (for `config`) or that system (for `system_config`) as not set up. It doesn't stop the
+the plugin (for `config`) as **Needs setup**. A system counts as needing setup for a plugin only when a field marked `x-required` in `system_config` is empty. It doesn't stop the
 user saving without them, so a plugin still checks.
 
 The form doesn't draw maps or enums that carry data.

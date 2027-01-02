@@ -8,8 +8,10 @@
 
 The captures are made by the binary's own synthesizers (tool p25synth,
 dmrsynth, nxdnsynth), so nothing outside the repository is needed. Each
-stage is a whole process — a radio's read path (`tool perf`) or a replay
-through the engine — and what's measured is the instructions it retires:
+stage is a whole process — a radio's read path (`tool perf`), filling a gap
+in a wide radio's samples or feeding it samples (`tool perf gap`, no
+capture) or a replay through
+the engine — and what's measured is the instructions it retires:
 unlike time, that doesn't move with the clock speed, turbo, heat or what
 else the computer is doing.
 
@@ -52,6 +54,7 @@ SYNTH = [
 
 # (name, capture, command, per pass). A per-pass stage is counted at
 # --passes 3 and 1: half the difference is one pass, without start-up and loading.
+# A stage without a capture says its seconds of air in AIR_S.
 STAGES = [
     ("radio-rtl", "p25.cu8", ["tool", "perf", "rtl", "{f}"], True),
     ("radio-hackrf", "p25.cu8", ["tool", "perf", "hackrf", "{f}"], True),
@@ -59,7 +62,12 @@ STAGES = [
     ("p25-conventional", "p25.cu8", ["replay", "{f}", "--center", "851000000", "--rate", "2400000", "--p25", "851100000", "--out", "{out}"], False),
     ("dmr-conventional", "dmr.cu8", ["replay", "{f}", "--center", "464000000", "--rate", "2400000", "--dmr", "464100000", "--out", "{out}"], False),
     ("nxdn-trunked", "nxdn.cu8", ["replay", "{f}", "--center", "451000000", "--rate", "2400000", "--cc", "451018750", "--nxdn-trunk", "typeC", "--lcn", "12=451068750", "--out", "{out}"], False),
+    # Finding signals while recording: looking at the band, and listening to the P25 channel, which isn't set up.
+    ("find-signals", "p25.cu8", ["replay", "{f}", "--center", "851000000", "--rate", "2400000", "--fm", "850300000", "--squelch", "60", "--find", "--out", "{out}"], False),
+    ("gap-wide", None, ["tool", "perf", "gap", "--rate", "20000000", "--gap-s", "2"], True),
+    ("wide-samples", None, ["tool", "perf", "gap", "--rate", "61440000", "--gap-s", "1", "--as-samples"], True),
 ]
+AIR_S = {"gap-wide": 2.0, "wide-samples": 1.0}
 
 
 def counted(cmd, counter, **popen):
@@ -132,14 +140,14 @@ def measure(bin_, runner, captures, only):
     for name, cap, args, per_pass in STAGES:
         if only and name not in only:
             continue
-        f = captures[cap]
+        f = captures[cap] if cap else ""
         try:
             n = runner.stage(bin_, [a.replace("{f}", f) for a in args], per_pass, os.path.join(runner.work, name + ".log"))
         except RuntimeError as e:
             print(f"{name}: failed\n{e}", file=sys.stderr)
             stages[name] = None
             continue
-        air = os.path.getsize(f) / 2 / 2_400_000
+        air = AIR_S[name] if not cap else os.path.getsize(f) / 2 / 2_400_000
         stages[name] = {"instructions": n, "air_s": round(air, 3)}
         print(f"  {name}: {n / 1e6:,.1f} M instructions ({n / air / 1e6:,.1f} M per second of air)", file=sys.stderr)
     return stages

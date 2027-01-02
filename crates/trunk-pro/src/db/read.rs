@@ -31,13 +31,15 @@ pub struct Where {
     unit: Option<i64>,
     from: Option<i64>,
     to: Option<i64>,
+    /// One call, by its path (the unique `path` index).
+    path: Option<String>,
     after: Option<Cursor>,
 }
 
 impl Where {
     /// `q` over `systems` (its system's id, or each system's; none: any).
     pub fn of(q: &CallsQuery, systems: &[i64]) -> Where {
-        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, after: q.cursor.as_deref().and_then(Cursor::decode) }
+        Where { systems: systems.to_vec(), talkgroup: q.talkgroup, unit: q.unit, from: q.from, to: q.to, path: q.path.clone(), after: q.cursor.as_deref().and_then(Cursor::decode) }
     }
 
     /// One system's (or, with `system` none, every system's) part: the
@@ -63,6 +65,9 @@ impl Where {
         }
         if let Some(t) = self.to {
             w.push(format!("{start} < {}", ps.add(t)));
+        }
+        if let Some(p) = &self.path {
+            w.push(format!("c.path = {}", ps.add(p.clone())));
         }
         if let Some(a) = &self.after {
             // (The index's range first, then the path within the millisecond.)
@@ -193,6 +198,7 @@ mod tests {
             let mut r = crate::db::row::tests::record(9179, 1_700_000_000_123);
             r.call_num = 42;
             r.transmission_id = "t-1".into();
+            r.vocoder = "fixed".into();
             r.freq_error = -12;
             (r.signal, r.noise, r.snr, r.clean_voice_pct) = (Some(-60.25), Some(-110.5), None, Some(97.5));
             (r.tdma_slot, r.phase2_tdma, r.emergency, r.priority, r.encrypted, r.algid, r.key_id, r.decrypted) = (1, true, true, 3, true, 0x84, 7, true);
@@ -200,14 +206,16 @@ mod tests {
             (r.color_code, r.ran, r.tone_mode, r.tone_confidence, r.audio_type, r.system_type, r.voice_mode) = (-1, 3, "ctcss".into(), 0.875, "digital".into(), "p25".into(), "phase2".into());
             r.src_list[1] = SrcEntry { src: 8344139, time: 1_700_000_002, pos: 2.5, tag: "E1".into(), tag_ota: "ENGINE 1".into(), lat: Some(38.9), lon: Some(-77.03), ..Default::default() };
             r.src_list[1].extra.insert("future".into(), serde_json::json!(1));
-            r.error_list = vec![ErrorInterval { pos: 1.0, len: 0.5, frames: 3, error_count: 7, bad_frames: 1, max_frame_errors: 4 }];
+            r.error_list = vec![ErrorInterval { pos: 1.0, len: 0.5, frames: 3, error_count: 7, bad_frames: 1, max_frame_errors: 4, lost_frames: Some(9) }];
+            r.lost_frames = Some(9);
             r.tones = vec![ToneEntry { kind: "ctcss".into(), value: "123.0".into(), pos: 0.0, len: 4.0, src: 9001644, origin: "audio".into(), ..Default::default() }];
             r.signals = vec!["Page".into()];
             r.patched_talkgroups = vec![9181];
+            r.unit_to_unit = true;
             (r.site, r.site_id) = ("north".into(), 7);
             r.copies = vec![
-                CallCopy { site_id: 7, site: "north".into(), fate: Some(CopyFate::MostAudio), audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, signal: Some(-62.5), snr: Some(21.0), ..Default::default() },
-                CallCopy { site_id: 8, site: "south".into(), source: 1, fate: Some(CopyFate::Duplicate), preferred: true, audio_ms: 4300, clean_ms: 2700, ..Default::default() },
+                CallCopy { site_id: 7, site: "north".into(), fate: Some(CopyFate::MostAudio), audio_ms: 4300, clean_ms: 4100, frames: 215, bad_frames: 10, error_count: 12, lost_frames: Some(0), signal: Some(-62.5), snr: Some(21.0), ..Default::default() },
+                CallCopy { site_id: 8, site: "south".into(), source_id: 3, fate: Some(CopyFate::Duplicate), preferred: true, audio_ms: 4300, clean_ms: 2700, ..Default::default() },
             ];
             r.extra.insert("newField".into(), serde_json::json!({ "a": [1, 2] }));
             db.send(Change::Call { row: call_row("ohmarcs/x", &r, true, false, None, 0), live: true });
@@ -326,7 +334,7 @@ mod tests {
             assert_eq!(db.one("s/b").unwrap().unwrap().products.len(), 2);
 
             // Setup → Data, delete calls: the same.
-            db.delete(&[trunk_app::protocol::DataKind::Calls], None, false, 10_000).unwrap();
+            db.delete(&[trunk_app::protocol::DataKind::Calls], None, 10_000).unwrap();
             let mut r = crate::db::row::tests::record(1, 20_000);
             r.transmission_id = "t-b".into();
             db.send(Change::Call { row: call_row("s/b-again", &r, true, true, None, 0), live: true });

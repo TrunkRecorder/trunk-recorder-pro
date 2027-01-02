@@ -8,10 +8,15 @@
 //! the config and the `files` store (before the store, v0.2.12:
 //! [`files_into_store`], [`storage`]), and unit names kept in the config
 //! (`unitNames.csv`, before v0.3.1: [`unit_names`]), and `receiveOn` naming
-//! sources by label (before they had ids: [`source_ids`]). Everything that reads an older config,
+//! sources by label (before they had ids: [`source_ids`]), and plugins' copies
+//! as lists in each system's settings (before config version 1:
+//! [`plugin_copies`]), and the Fixed-point voice decoder (up to v0.8.6:
+//! [`fixed_vocoder`]). Everything that reads an older config,
 //! or the files kept under a former system's name, goes through here; the
 //! web's side is web/src/migrate.ts. To drop the upgrade, delete both (and
 //! their tests) and the few lines the compiler then points at.
+
+mod plugin_copies;
 
 use std::path::{Path, PathBuf};
 
@@ -42,6 +47,47 @@ pub fn config(v: &mut serde_json::Value) -> Vec<String> {
     notes.extend(talkgroups(v));
     notes.extend(unit_names(v));
     notes.extend(source_ids(v));
+    notes.extend(plugin_copies::plugin_copies(v));
+    notes.extend(fixed_vocoder(v));
+    notes
+}
+
+/// Every system in `v`, the trunked ones, then the conventional.
+fn systems_mut(v: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    let mut lists = [None, None];
+    for (k, list) in v.as_object_mut().into_iter().flatten() {
+        if let Some(at) = ["systems", "conventional"].iter().position(|n| n == k) {
+            lists[at] = list.as_array_mut();
+        }
+    }
+    lists.into_iter().flatten().flatten().collect()
+}
+
+/// The Fixed-point voice decoder is gone, and every config saved while it was the default names it, chosen or
+/// not: so it's no choice of a decoder, and today's default plays instead. A system's own (written by hand:
+/// it did nothing then) goes too, and the system follows the recording settings. Returns what changed, to tell.
+fn fixed_vocoder(v: &mut serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    /// Take it out of `of`'s recording settings; whether it was there.
+    fn take(of: &mut Value) -> bool {
+        let Some(recording) = of.get_mut("recording").and_then(Value::as_object_mut) else { return false };
+        let named = recording.get("vocoder").and_then(Value::as_str).map(|n| n.trim().to_ascii_lowercase());
+        let fixed = matches!(named.as_deref(), Some("fixed" | "fixed-point"));
+        if fixed {
+            recording.remove("vocoder");
+        }
+        fixed
+    }
+    let mut notes = vec![];
+    if take(v) {
+        notes.push("The Fixed-point voice decoder is gone: P25 Phase 1 and ProVoice calls are played by Radio-like now. Standard is the nearest to it (Setup → Recording → Advanced → Digital voice).".into());
+    }
+    for sys in systems_mut(v) {
+        if take(sys) {
+            let name = sys.get("shortName").and_then(Value::as_str).unwrap_or("");
+            notes.push(format!("{name}: its own voice decoder was Fixed-point, which is gone: it follows Setup → Recording's now."));
+        }
+    }
     notes
 }
 
@@ -53,14 +99,12 @@ fn source_ids(v: &mut serde_json::Value) -> Vec<String> {
     use serde_json::Value;
     /// Each `receiveOn` there is, of a system and of a conventional system's channels.
     fn each(v: &mut Value, f: &mut dyn FnMut(&mut Vec<Value>)) {
-        for list in ["systems", "conventional"] {
-            for sys in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
-                let channels = sys.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten();
-                for row in channels {
-                    row.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
-                }
-                sys.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
+        for sys in systems_mut(v) {
+            let channels = sys.get_mut("channels").and_then(Value::as_array_mut).into_iter().flatten();
+            for row in channels {
+                row.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
             }
+            sys.get_mut("receiveOn").and_then(Value::as_array_mut).into_iter().for_each(&mut *f);
         }
     }
     let mut labelled = false;
@@ -106,12 +150,10 @@ fn texts_of(v: &serde_json::Value, text: fn(&serde_json::Value) -> Option<&str>)
 /// takes them in). Returns which moved, to tell.
 fn unit_names(v: &mut serde_json::Value) -> Vec<String> {
     let moved: Vec<String> = unit_names_of(v).into_keys().collect();
-    for list in ["systems", "conventional"] {
-        for sys in v.get_mut(list).and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
-            if let Some(u) = sys.get_mut("unitNames").and_then(serde_json::Value::as_object_mut) {
-                u.remove("csv");
-                u.remove("name");
-            }
+    for sys in systems_mut(v) {
+        if let Some(u) = sys.get_mut("unitNames").and_then(serde_json::Value::as_object_mut) {
+            u.remove("csv");
+            u.remove("name");
         }
     }
     if moved.is_empty() {
@@ -249,24 +291,22 @@ fn keys(v: &mut serde_json::Value) {
     use serde_json::{json, Map, Value};
     let mut sources: Map<String, Value> = v.get("keys").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut changed = false;
-    for list in ["systems", "conventional"] {
-        for sys in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
-            let Some(file) = sys.get("keys").and_then(Value::as_str).map(|k| k.trim().to_string()) else { continue };
-            if file.is_empty() || sources.contains_key(&file) {
-                continue;
-            }
-            let name = match sources.iter().find(|(_, s)| s["file"] == file.as_str()) {
-                Some((n, _)) => n.clone(),
-                None => {
-                    let stem = Path::new(&file).file_stem().and_then(|s| s.to_str()).unwrap_or("keys").to_string();
-                    let name = (1..).map(|i| if i == 1 { stem.clone() } else { format!("{stem}-{i}") }).find(|n| !sources.contains_key(n)).unwrap();
-                    sources.insert(name.clone(), json!({ "file": file }));
-                    name
-                }
-            };
-            sys["keys"] = Value::String(name);
-            changed = true;
+    for sys in systems_mut(v) {
+        let Some(file) = sys.get("keys").and_then(Value::as_str).map(|k| k.trim().to_string()) else { continue };
+        if file.is_empty() || sources.contains_key(&file) {
+            continue;
         }
+        let name = match sources.iter().find(|(_, s)| s["file"] == file.as_str()) {
+            Some((n, _)) => n.clone(),
+            None => {
+                let stem = Path::new(&file).file_stem().and_then(|s| s.to_str()).unwrap_or("keys").to_string();
+                let name = (1..).map(|i| if i == 1 { stem.clone() } else { format!("{stem}-{i}") }).find(|n| !sources.contains_key(n)).unwrap();
+                sources.insert(name.clone(), json!({ "file": file }));
+                name
+            }
+        };
+        sys["keys"] = Value::String(name);
+        changed = true;
     }
     if changed {
         v["keys"] = Value::Object(sources);
@@ -327,11 +367,9 @@ fn archive(v: &mut serde_json::Value) {
     if let Some(r) = v.get_mut("recording") {
         upgrade(r, (true, false));
     }
-    for list in ["systems", "conventional"] {
-        for sys in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
-            if let Some(r) = sys.get_mut("recording") {
-                upgrade(r, base);
-            }
+    for sys in systems_mut(v) {
+        if let Some(r) = sys.get_mut("recording") {
+            upgrade(r, base);
         }
     }
 }
@@ -449,10 +487,10 @@ fn sites(v: &mut serde_json::Value) -> Vec<String> {
 }
 
 /// After [`config`] changed a config: the one read kept beside it
-/// (`config.json.before-sites`, once), and the upgraded one saved over it.
-/// Returns where the old one is.
+/// (`config.json.before-<version>`, this recorder's version, once), and the
+/// upgraded one saved over it. Returns where the old one is.
 pub fn save(cfg: &Config, path: &Path) -> Result<PathBuf, crate::files::Problem> {
-    let old = path.with_extension("json.before-sites");
+    let old = path.with_extension(format!("json.before-{}", env!("CARGO_PKG_VERSION")));
     if !old.exists() {
         crate::files::copy(path, &old)?;
     }
@@ -531,6 +569,69 @@ mod tests {
         assert_eq!(kept["a"][0].origin.as_ref().map(|o| (o.kind, o.name.as_str())), Some((trunk_core::trunk::OriginKind::File, "a.unit-names.csv")));
         assert!(dir.join("a.unit-names.csv.imported").exists() && !dir.join("a.unit-names.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Fixed-point decoder is gone, and a config that names it only says what was the default: it gets
+    /// today's, told once. Any other is a choice, and stays.
+    #[test]
+    fn the_fixed_point_decoder_becomes_the_default() {
+        use crate::config::Vocoder;
+        let read = |name: &str| Config::from_json(&format!(r#"{{ "recording": {{ "vocoder": "{name}", "minCallS": 2 }} }}"#)).unwrap();
+        let told = |c: &Config| c.notes.iter().filter(|n| n.contains("Fixed-point")).count();
+        for old in ["fixed", "Fixed-Point"] {
+            let c = read(old);
+            assert_eq!((c.recording.vocoder, c.recording.min_call_s, told(&c)), (Config::default().recording.vocoder, 2.0, 1), "{old}");
+            let again = Config::from_json(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!((again.recording.vocoder, told(&again)), (c.recording.vocoder, 0), "{old}, once saved");
+        }
+        for (name, chosen) in [("standard", Vocoder::Standard), ("enhanced", Vocoder::Enhanced), ("mbelib", Vocoder::Mbelib)] {
+            let c = read(name);
+            assert_eq!((c.recording.vocoder, told(&c)), (chosen, 0), "{name}");
+        }
+        assert_eq!(told(&Config::from_json("{}").unwrap()), 0);
+    }
+
+    /// A system's own Fixed-point goes as well (#530: it stopped the config from being read), and the system
+    /// follows the recording settings; its other rules, and any other decoder of its own, stay.
+    #[test]
+    fn a_systems_own_fixed_point_decoder_follows_the_recording_settings() {
+        use crate::config::Vocoder;
+        let c = Config::from_json(r#"{ "recording": { "vocoder": "enhanced" },
+            "systems": [{ "shortName": "a", "sites": [{ "controlChannelsHz": [851012500] }], "recording": { "vocoder": "fixed", "minCallS": 2 } },
+                { "shortName": "b", "sites": [{ "controlChannelsHz": [851512500] }], "recording": { "vocoder": "mbelib" } }],
+            "conventional": [{ "shortName": "c", "channels": [{ "freqHz": 154100000 }], "recording": { "vocoder": "Fixed-Point" } }] }"#).unwrap();
+        let own = [&c.systems[0].recording, &c.systems[1].recording, &c.conventional[0].recording];
+        assert_eq!(own.map(|r| c.recording.with(r).vocoder), [Vocoder::Enhanced, Vocoder::Mbelib, Vocoder::Enhanced]);
+        assert_eq!((own[0].vocoder, own[0].min_call_s, own[2].vocoder), (None, Some(2.0), None));
+        let told: Vec<&str> = c.notes.iter().filter(|n| n.contains("Fixed-point")).map(|n| n.split(':').next().unwrap()).collect();
+        assert_eq!(told, ["a", "c"]);
+    }
+
+    /// Recording settings as earlier versions wrote them. One retired, renamed or given other values goes
+    /// here, as it was.
+    const OLD_RECORDING: &[&str] = &[
+        r#"{ "vocoder": "fixed" }"#,
+        r#"{ "vocoder": "Fixed-Point", "minCallS": 2 }"#,
+        r#"{ "audioArchive": false }"#,
+        r#"{ "audioArchive": true, "compressWav": true }"#,
+    ];
+
+    /// Whatever a system can set of the recording settings is upgraded there as at the top (#530): on a
+    /// trunked system, one from before sites, and a conventional one, the config reads, and the system
+    /// records as a recorder with those settings at the top does.
+    #[test]
+    fn a_systems_own_recording_settings_are_upgraded_as_the_top_ones() {
+        for old in OLD_RECORDING {
+            let top = Config::from_json(&format!(r#"{{ "recording": {old} }}"#)).unwrap_or_else(|e| panic!("{old}, at the top: {e}")).recording;
+            let c = Config::from_json(&format!(
+                r#"{{ "systems": [{{ "shortName": "a", "sites": [{{ "controlChannelsHz": [851012500] }}], "recording": {old} }}, {{ "shortName": "b", "controlChannelsHz": [852012500], "recording": {old} }}],
+                "conventional": [{{ "shortName": "c", "channels": [{{ "freqHz": 154100000 }}], "recording": {old} }}] }}"#
+            ))
+            .unwrap_or_else(|e| panic!("{old}, a system's own: {e}"));
+            for own in c.systems.iter().map(|s| &s.recording).chain(c.conventional.iter().map(|v| &v.recording)) {
+                assert_eq!(c.recording.with(own), top, "{old}");
+            }
+        }
     }
 
     /// The `files` store is gone: a config that had it reads as the default.

@@ -92,6 +92,11 @@ impl Span {
         (self.start_s - o.start_s).abs() <= TWIN_WINDOW_S
     }
 
+    /// From the first of `stretches` to the last; None: there are none.
+    fn over(stretches: &[Span]) -> Option<Span> {
+        stretches.first().zip(stretches.last()).map(|(a, b)| Span { start_s: a.start_s, end_s: b.end_s })
+    }
+
     /// Takes in all of `o` (give or take [`TWIN_WINDOW_S`] at either end).
     pub fn holds(self, o: Span) -> bool {
         self.holds_within(o, TWIN_WINDOW_S)
@@ -106,6 +111,47 @@ impl Span {
 /// Copies of the same audio, on a system's sites, start and end within
 /// this of each other (they're decoded off one clock).
 pub const AUDIO_SLACK_S: f64 = super::record::TRANSMISSION_GAP_S;
+
+/// When a copy was heard, as far as it's known yet: what [`SoFar::could_hold`] weighs before
+/// [`Kept::holds`] can.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoFar {
+    /// Its audio's span ([`SoFar::audio`]), else its call's.
+    span: Span,
+    /// That of the voice another must have to hold it ([`Held::voice`]; one still going: its audio). None: none yet.
+    voice: Option<Span>,
+    audio: bool,
+    /// It may go on: its end is no bound yet.
+    open: bool,
+}
+
+impl SoFar {
+    /// A copy ended, as it's weighed ([`Held::heard`]).
+    pub fn ended(h: &Held) -> SoFar {
+        SoFar { span: h.heard(), voice: Span::over(&h.voice), audio: h.audio.is_some(), open: false }
+    }
+
+    /// A copy still going: from its grant to its audio so far (none yet: its grant alone, as
+    /// its audio may begin any time).
+    pub fn going(c: &Call) -> SoFar {
+        let audio = c.last_audio_s > 0.0;
+        let span = Span { start_s: c.start_s, end_s: if audio { c.last_audio_s.max(c.start_s) } else { c.start_s } };
+        SoFar { span, voice: audio.then_some(span), audio, open: true }
+    }
+
+    /// Could a copy heard over this come to hold one heard over `o` ([`Kept::holds`]), as far
+    /// as both are heard yet? Begun by the time `o` was (give or take [`TWIN_WINDOW_S`]), and
+    /// `o`'s voice heard no later than this ended: give or take [`AUDIO_SLACK_S`] where both have
+    /// some, [`TWIN_WINDOW_S`] else (as [`Kept::holds`] weighs them). One still going has no
+    /// end yet. The one answer to whether a copy waits for another ([`MultiSite::conclude`]).
+    pub fn could_hold(self, o: SoFar) -> bool {
+        let (o, slack) = match o.voice {
+            Some(voice) if self.audio => (voice, AUDIO_SLACK_S),
+            _ => (o.span, TWIN_WINDOW_S),
+        };
+        self.span.start_s <= o.start_s + TWIN_WINDOW_S && (self.open || o.end_s <= self.span.end_s + slack)
+    }
+}
 
 /// A copy saved, as the others are weighed against it.
 pub struct Kept {
@@ -129,8 +175,10 @@ impl Kept {
     }
 
     /// `h` is a duplicate of this: another site's copy of the same
-    /// talkgroup's same audio, every stretch of it heard while this was
-    /// hearing audio too ([`Held::stretches`], within [`AUDIO_SLACK_S`]),
+    /// talkgroup's same audio, every stretch of voice it decoded heard while
+    /// this was hearing audio too ([`Held::voice`], within [`AUDIO_SLACK_S`]:
+    /// not what it couldn't decode, such as a burst read as voice seconds after
+    /// the transmission, or its last part too weak to make out, #451),
     /// decoded no better (but for [`PREFERRED_SHARE`], as [`pick`] has it).
     /// A copy of what this missed (a transmission it didn't have, a part it
     /// lost to a fade) isn't. Whom each site's control channel named is no
@@ -138,15 +186,15 @@ impl Kept {
     /// hears poorly names the next talker's grant early (#231). Nor is how
     /// long it went on mentioning the channel afterwards, nor which call
     /// each was grouped in (saved copies of other calls are weighed too:
-    /// [`Recent`]). With no audio on one or the other: the same talkers (those
+    /// [`Recent`]). With no audio on this, or none decoded on `h`: the same talkers (those
     /// known on both, [`Held::talkers`]) granted within [`TWIN_WINDOW_S`].
     pub fn holds(&self, h: &Held) -> bool {
         let (a, b) = (&self.call, &h.call);
-        let same = if self.stretches.is_empty() || h.stretches.is_empty() {
+        let same = if self.stretches.is_empty() || h.voice.is_empty() {
             let theirs = h.talkers();
             self.heard.holds_within(h.heard(), TWIN_WINDOW_S) && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
         } else {
-            h.stretches.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
+            h.voice.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
         };
         a.site != b.site
             && (a.system, a.talkgroup, a.unit_to_unit) == (b.system, b.talkgroup, b.unit_to_unit)
@@ -164,11 +212,12 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// The one saved that holds `h`, if any (those whose audio ended long
-    /// before `h`'s began are forgotten).
+    /// The one saved that holds `h`, if any. Those that couldn't hold a copy begun
+    /// [`TWIN_WINDOW_S`] before `h` (a margin for copies concluded out of order) are forgotten:
+    /// ended more than [`SoFar::could_hold`]'s slack before that.
     pub fn holding(&mut self, h: &Held) -> Option<&Kept> {
         let start_s = h.heard().start_s;
-        self.kept.retain(|k| k.heard.end_s > start_s - 2.0 * TWIN_WINDOW_S);
+        self.kept.retain(|k| k.heard.end_s + TWIN_WINDOW_S > start_s - TWIN_WINDOW_S);
         self.kept.iter().find(|k| k.holds(h))
     }
 
@@ -188,6 +237,8 @@ pub struct Held {
     pub(crate) audio: Option<Span>,
     /// When its audio was heard, each stretch ([`super::record::Transmissions::stretches`]).
     pub(crate) stretches: Vec<Span>,
+    /// The same of only the audio that is voice decoded as sent ([`super::frames::CallFrames::decoded_in`]).
+    pub(crate) voice: Vec<Span>,
     /// Its site is the one preferred for its call ([`MultiSite::conclude`]'s `prefers`).
     pub preferred: bool,
 }
@@ -195,9 +246,18 @@ pub struct Held {
 impl Held {
     /// Call `call`'s recording `rec`, made `on`: as it ended, before it's trimmed.
     pub fn new(call: Call, rec: Recorded, on: super::record::RecordedOn) -> Held {
-        let audio = rec.tx.heard().map(|(start_s, end_s)| Span { start_s, end_s });
-        let stretches = rec.tx.stretches().into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
-        Held { call, rec, on, audio, stretches, preferred: false }
+        let mut h = Held { call, rec, on, audio: None, stretches: Vec::new(), voice: Vec::new(), preferred: false };
+        h.weigh(|_| true);
+        h
+    }
+
+    /// When its audio was heard, the pieces (sample ranges) `keep` takes.
+    fn weigh(&mut self, keep: impl Fn(usize) -> bool) {
+        let spans = |v: Vec<(f64, f64)>| v.into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect::<Vec<_>>();
+        let Recorded { tx, frames, audio, .. } = &self.rec;
+        self.stretches = spans(tx.stretches_where(|at| keep(at.start)));
+        self.voice = spans(tx.stretches_where(|at| keep(at.start) && frames.decoded_in(&at, audio.len())));
+        self.audio = Span::over(&self.stretches);
     }
 
     /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
@@ -241,9 +301,7 @@ impl Held {
     /// heard as a weak site's copy ends on the next transmission, #231).
     pub fn trim(&mut self, min_tx_s: f64) {
         if let Some(ranges) = self.rec.tx.kept(self.rec.audio.len(), min_tx_s, crate::mbe::SAMPLE_RATE) {
-            let kept: Vec<Span> = self.rec.tx.stretches_in(&ranges).into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
-            self.audio = kept.first().zip(kept.last()).map(|(a, b)| Span { start_s: a.start_s, end_s: b.end_s });
-            self.stretches = kept;
+            self.weigh(|at| ranges.iter().any(|r| r.contains(&at)));
         }
         self.rec.trim(&mut self.call.sources, min_tx_s);
     }
@@ -254,14 +312,14 @@ impl Held {
     }
 
     /// As its call's record tells of it ([`CallCopy`]), from site `site_id` named `site` (0, "": a
-    /// conventional channel), with what became of it.
-    pub fn copy(&self, site_id: super::SiteId, site: &str, fate: CopyFate, not_saved: Option<NotSaved>) -> CallCopy {
+    /// conventional channel), recorded on source `source` (its id), with what became of it.
+    pub fn copy(&self, site_id: super::SiteId, site: &str, source: super::SourceId, fate: CopyFate, not_saved: Option<NotSaved>) -> CallCopy {
         let n = FrameCount::of(&self.rec.frames.errors);
         let ms = |s: f64| (s * 1000.0).round() as i64;
         CallCopy {
             site_id: site_id.0,
             site: site.to_string(),
-            source: self.on.source,
+            source_id: source.0,
             fate: Some(fate),
             not_saved,
             preferred: self.preferred,
@@ -270,6 +328,7 @@ impl Held {
             frames: n.frames,
             bad_frames: n.bad,
             error_count: n.errors,
+            lost_frames: self.rec.frames.errors.lost(),
             signal: self.rec.reception.signal_db(),
             snr: self.rec.reception.snr_db(),
         }
@@ -305,6 +364,9 @@ pub struct Saving {
     pub copies: Vec<Held>,
     /// What made the first the one to save ([`pick`]).
     pub why: CopyFate,
+    /// When its first copy began: a talkgroup's calls are saved, and told, in this order
+    /// ([`MultiSite::conclude`]).
+    pub began_s: f64,
 }
 
 /// A call's copies, ended, waiting for copies of another call that may hold them.
@@ -312,33 +374,18 @@ struct Waiting {
     saving: Saving,
     key: LiveKey,
     link: bool,
-    /// When its first copy began.
-    began_s: f64,
     /// When its last copy ended.
     ended_s: f64,
 }
 
 impl Waiting {
-    /// Could `c`'s copy hold one of these ([`Kept::holds`])? Of the same
-    /// talkgroup, on another site than one of these, begun by the time that
-    /// one was heard (give or take [`TWIN_WINDOW_S`]).
-    fn waits_for(&self, c: &Call) -> bool {
-        let could = |h: &Held| h.call.site != c.site && c.start_s <= h.heard().start_s + TWIN_WINDOW_S;
-        self.link && c.site.is_some() && LiveKey::of(c) == self.key && self.saving.copies.iter().any(could)
-    }
-
-    /// Could one of these hold `c`'s copy ([`Kept::holds`]), the other way
-    /// about? Of the same talkgroup, on another site, begun while that one
-    /// was heard (give or take [`TWIN_WINDOW_S`]), with no audio heard yet
-    /// past that one's (give or take [`AUDIO_SLACK_S`]). Saved together, the
-    /// copy is told on the call that holds it (#394).
-    fn may_hold(&self, c: &Call) -> bool {
-        let could = |h: &Held| {
-            let k = h.heard();
-            let audio_within = c.last_audio_s <= 0.0 || c.last_audio_s <= k.end_s + AUDIO_SLACK_S;
-            h.call.site != c.site && (k.start_s - TWIN_WINDOW_S..=k.end_s + TWIN_WINDOW_S).contains(&c.start_s) && audio_within
-        };
-        self.link && c.site.is_some() && LiveKey::of(c) == self.key && self.saving.copies.iter().any(could)
+    /// Is `c`, as far as heard (`so_far`), a copy one of these waits for: of the same
+    /// talkgroup, on another site, and either could hold the other ([`SoFar::could_hold`])?
+    /// `c` holding one: that one is weighed against it once it's saved. One holding `c`:
+    /// saved together, `c` is told on the call that holds it (#394).
+    fn waits_for(&self, c: &Call, so_far: SoFar) -> bool {
+        let either = |h: &Held| h.call.site != c.site && (so_far.could_hold(SoFar::ended(h)) || SoFar::ended(h).could_hold(so_far));
+        self.link && c.site.is_some() && LiveKey::of(c) == self.key && self.saving.copies.iter().any(either)
     }
 }
 
@@ -487,7 +534,7 @@ impl MultiSite {
     /// call's recordings, once the last copy has (whether they may be saved
     /// once), and what's told.
     fn end(&mut self, c: &Call, held: Option<Held>) -> (Option<(Saving, bool)>, Option<Event>) {
-        let alone = |held: Option<Held>| Some((Saving { call: c.id, copies: held.into_iter().collect(), why: CopyFate::Only }, false));
+        let alone = |held: Option<Held>| Some((Saving { call: c.id, copies: held.into_iter().collect(), why: CopyFate::Only, began_s: c.start_s }, false));
         let Some(&id) = self.of.get(&c.id) else { return (alone(held), None) };
         let Some(v) = self.convs.get_mut(&id) else { return (alone(held), None) };
         if let Some(m) = v.members.iter_mut().find(|m| m.call.id == c.id) {
@@ -503,7 +550,8 @@ impl MultiSite {
             self.of.remove(&m.call.id);
         }
         let told = v.view();
-        (Some((Saving { call: v.id, copies: v.held, why: CopyFate::Only }, v.link)), Some(Event::CallEnd(told)))
+        let began_s = v.members.iter().map(|m| m.call.start_s).fold(f64::INFINITY, f64::min);
+        (Some((Saving { call: v.id, copies: v.held, why: CopyFate::Only, began_s }, v.link)), Some(Event::CallEnd(told)))
     }
 
     /// Copy `c` ended (`held`: its recording, None when it wasn't
@@ -512,18 +560,16 @@ impl MultiSite {
     /// site is the one its talkgroup is wanted from.
     ///
     /// A call's copies, once the last has ended, wait while another call's
-    /// copy that may hold one of them ([`Waiting::waits_for`]) is going, or
-    /// waits itself: sites whose calls begin out of step group a copy with
-    /// another call than the one holding it, and one saved can't be
-    /// unsaved (#231: a site's copy cut short by the next transmission was
-    /// saved before another site's whole one). Likewise while another call's
-    /// copy that one of them may hold ([`Waiting::may_hold`]) is going or
-    /// waits, so that copy is weighed while its holder's record is still
-    /// open to it (#394). It waits too while a call of
-    /// its talkgroup begun before it is going or waits, so a talkgroup's
-    /// calls are saved in the order they began (one saved first would be
-    /// played first). Not past [`SAVE_WAIT_S`]: a busy talkgroup's calls
-    /// could chain on.
+    /// copy that may hold one of them, or that one of them may hold
+    /// ([`Waiting::waits_for`]), is going or waits itself: sites whose calls
+    /// begin out of step group a copy with another call than the one holding
+    /// it, and one saved can't be unsaved (#231: a site's copy cut short by
+    /// the next transmission was saved before another site's whole one); and a
+    /// copy held is weighed while its holder's record is still open to it
+    /// (#394). It waits too while a call of its talkgroup begun before it is
+    /// going or waits, so a talkgroup's calls are saved in the order they
+    /// began ([`Saving::began_s`]: one saved first would be played first). Not
+    /// past [`SAVE_WAIT_S`]: a busy talkgroup's calls could chain on.
     pub fn conclude(&mut self, c: &Call, held: Option<Held>, prefers: impl Fn(&Call) -> bool) -> (Vec<Saving>, Option<Event>) {
         let (ended, told) = self.end(c, held);
         if let Some((mut saving, link)) = ended {
@@ -537,25 +583,26 @@ impl MultiSite {
                 copies.insert(0, first);
                 saving.why = why;
             }
-            let began_s = saving.copies.iter().map(|h| h.call.start_s).fold(c.start_s, f64::min);
-            self.waiting.push(Waiting { saving, key: LiveKey::of(c), link, began_s, ended_s: Span::of(c).end_s });
+            self.waiting.push(Waiting { saving, key: LiveKey::of(c), link, ended_s: Span::of(c).end_s });
         }
         (self.ready(Span::of(c).end_s), told)
     }
 
-    /// The calls waiting whose copies may be saved at `now_s`, the one with the best copy first.
+    /// The calls waiting whose copies may be saved at `now_s`, the one with the best copy first:
+    /// as they're weighed, so a copy cut short is found held by a whole one. (They're told in the
+    /// order they began, [`Saving::began_s`].)
     fn ready(&mut self, now_s: f64) -> Vec<Saving> {
         let going: Vec<&Call> = self.convs.values().flat_map(|v| v.members.iter().filter(|m| m.open).map(|m| &m.call)).collect();
         let w = &self.waiting;
         // (A call of its talkgroup begun before it, still going: saved after it otherwise.)
         let began = |v: &Conversation| v.members.iter().map(|m| m.call.start_s).fold(f64::INFINITY, f64::min);
-        let behind = |x: &Waiting| self.convs.values().any(|v| v.members.first().is_some_and(|m| LiveKey::of(&m.call) == x.key) && began(v) < x.began_s);
-        let mut waits: Vec<bool> = w.iter().map(|x| now_s - x.ended_s < SAVE_WAIT_S && !x.saving.copies.is_empty() && (going.iter().any(|c| x.waits_for(c) || x.may_hold(c)) || behind(x))).collect();
+        let behind = |x: &Waiting| self.convs.values().any(|v| v.members.first().is_some_and(|m| LiveKey::of(&m.call) == x.key) && began(v) < x.saving.began_s);
+        let mut waits: Vec<bool> = w.iter().map(|x| now_s - x.ended_s < SAVE_WAIT_S && !x.saving.copies.is_empty() && (going.iter().any(|c| x.waits_for(c, SoFar::going(c))) || behind(x))).collect();
         // (And those that may be held by a call that waits, or begun after one of their talkgroup that waits.)
         loop {
             let more: Vec<usize> = (0..w.len())
                 .filter(|&i| !waits[i] && now_s - w[i].ended_s < SAVE_WAIT_S && !w[i].saving.copies.is_empty())
-                .filter(|&i| (0..w.len()).any(|j| j != i && waits[j] && (w[j].saving.copies.iter().any(|h| w[i].waits_for(&h.call) || w[i].may_hold(&h.call)) || (w[j].key == w[i].key && w[j].began_s < w[i].began_s))))
+                .filter(|&i| (0..w.len()).any(|j| j != i && waits[j] && (w[j].saving.copies.iter().any(|h| w[i].waits_for(&h.call, SoFar::ended(h))) || (w[j].key == w[i].key && w[j].saving.began_s < w[i].saving.began_s))))
                 .collect();
             if more.is_empty() {
                 break;
@@ -627,7 +674,7 @@ mod tests {
         let mut rec = Recorded::new(InBandSpec::default());
         for k in 0..good + bad {
             let kind = if k < good { Kind::Voice } else { Kind::Repeat };
-            rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind, tone: None });
+            rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs, erased: false, kind, tone: None, lost: None, air: None });
         }
         rec.audio = vec![0.1; (good + bad) * FRAME_SAMPLES];
         Held::new(call(id, site, id as f64 * 0.1), rec, Default::default())
@@ -712,9 +759,9 @@ mod tests {
         for &(from, to) in stretches {
             let mut t = from;
             while t <= to + 1e-9 {
-                rec.tx.note(rec.audio.len(), t);
+                rec.tx.note(rec.audio.len(), t, false);
                 for _ in 0..9 {
-                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None });
+                    rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: Kind::Voice, tone: None, lost: None, air: None });
                 }
                 rec.audio.extend(std::iter::repeat_n(0.1, 9 * FRAME_SAMPLES));
                 t += 0.18;
@@ -725,6 +772,41 @@ mod tests {
         let mut h = Held::new(call, rec, Default::default());
         h.trim(min_tx_s);
         h
+    }
+
+    /// Audio a copy couldn't decode is nothing the saved one missed (#451): a lone Phase 2 burst (2 or 4 frames)
+    /// read as voice seconds after the transmission, or a long stretch too weak to make out. Voice it did decode is,
+    /// however little. The saved copy's own junk takes nothing from what it holds.
+    #[test]
+    fn what_a_copy_couldnt_decode_doesnt_make_it_its_own() {
+        // A copy's pieces of audio: when, and how many of its frames were decoded, of how many.
+        let copy = |id, site, pieces: &[(f64, usize, usize)]| {
+            let mut rec = Recorded::new(InBandSpec::default());
+            for &(t, good, frames) in pieces {
+                for k in 0..frames {
+                    let kind = if k < good { Kind::Voice } else { Kind::Repeat };
+                    let f = VoiceFrame { codec: Codec::Ambe, bits: vec![0; 49], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None };
+                    rec.push(&[0.1; FRAME_SAMPLES], &[f], t);
+                }
+            }
+            let start_s = pieces[0].0;
+            Held::new(Call { talkgroup: 2030, start_s, ..call(id, site, start_s) }, rec, Default::default())
+        };
+        let voice = [(0.0, 4, 4), (0.4, 4, 4), (0.8, 4, 4), (1.2, 4, 4)];
+        let and = |more: &[(f64, usize, usize)]| [&voice[..], more].concat();
+        let saved = copy(1, 0, &voice);
+        for junk in [&[(3.3, 0, 2)][..], &[(3.3, 0, 4)], &[(2.0, 0, 25), (2.4, 0, 24)]] {
+            let h = copy(2, 1, &and(junk));
+            assert!(Kept::of(&saved).holds(&h), "{junk:?}");
+            assert!(SoFar::ended(&saved).could_hold(SoFar::ended(&h)), "so it's waited for");
+            assert!(Kept::of(&h).holds(&saved), "nor is it in the way when it's the one saved");
+        }
+        let more = copy(3, 1, &and(&[(3.3, 1, 4)]));
+        assert!(!Kept::of(&saved).holds(&more), "a word the saved one missed");
+        assert!(!SoFar::ended(&saved).could_hold(SoFar::ended(&more)));
+        // None of it decoded: as with no audio, by when it was heard.
+        assert!(Kept::of(&saved).holds(&copy(4, 1, &[(0.1, 0, 4), (1.3, 0, 4)])));
+        assert!(!Kept::of(&saved).holds(&copy(5, 1, &[(9.0, 0, 4)])));
     }
 
     /// A copy is weighed by the audio it's saved with: a scrap too short to
@@ -801,6 +883,28 @@ mod tests {
         let cut = v[1].copies.iter().find(|h| h.call.id == 4).unwrap();
         assert!(kept.holds(cut), "so the copy cut short is a duplicate");
         assert!(m.is_empty());
+    }
+
+    /// Whether one copy could still turn out to hold another is weighed as the verdict weighs
+    /// it, from what each has heard so far: begun in time, and the other ended within the
+    /// verdict's slack of it (half a second of audio, else the twin window); one still going
+    /// has no end yet.
+    #[test]
+    fn a_copy_could_hold_another_as_the_verdict_would() {
+        let ended = |start_s: f64, end_s: f64, audio: bool| {
+            let mut h = held(1, 0, if audio { 10 } else { 0 }, 0, 0);
+            h.call = Call { start_s, last_update_s: end_s, ..h.call };
+            h.audio = audio.then_some(Span { start_s, end_s });
+            h.voice = h.audio.into_iter().collect();
+            SoFar::ended(&h)
+        };
+        let going = |start_s: f64, last_audio_s: f64| SoFar::going(&Call { start_s, last_audio_s, ..call(2, 1, start_s) });
+        assert!(ended(0.0, 5.0, true).could_hold(going(0.2, 5.3)), "within half a second of its audio");
+        assert!(!ended(0.0, 5.0, true).could_hold(going(0.2, 6.0)), "its audio went on past");
+        assert!(ended(0.0, 5.0, false).could_hold(going(0.2, 6.0)), "no audio on the holder: the twin window");
+        assert!(ended(0.0, 5.0, true).could_hold(going(4.0, 0.0)), "no audio yet: it may begin any time");
+        assert!(!ended(4.0, 9.0, true).could_hold(going(0.0, 0.0)), "begun after it");
+        assert!(going(0.0, 1.0).could_hold(ended(2.0, 60.0, true)), "going on: no end yet");
     }
 
     /// A call whose copy another site's copy, begun later as a call of its
@@ -1016,19 +1120,19 @@ mod tests {
         let mut h = held(1, 0, 0, 0, 0);
         for k in 0..100 {
             let kind = if k < 50 { Kind::Repeat } else { Kind::Voice };
-            h.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None });
+            h.rec.frames.push(&VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None });
         }
         h.rec.audio = vec![0.1; 100 * FRAME_SAMPLES];
-        h.rec.tx.note(0, 0.0);
-        h.rec.tx.note(50 * FRAME_SAMPLES, 5.0);
+        h.rec.tx.note(0, 0.0, false);
+        h.rec.tx.note(50 * FRAME_SAMPLES, 5.0, false);
         h.rec.tx.mark_encrypted(5.0);
         h.trim(0.0);
         assert_eq!(h.clean_s(), 0.0);
         // Decrypted from its second transmission only: half of it, which loses to a whole clear copy even preferred.
         let mut late = held(1, 0, 100, 0, 0);
-        late.rec.tx.note(0, 0.0);
+        late.rec.tx.note(0, 0.0, false);
         late.rec.tx.mark_encrypted(0.0);
-        late.rec.tx.note(50 * FRAME_SAMPLES, 5.0);
+        late.rec.tx.note(50 * FRAME_SAMPLES, 5.0, false);
         late.rec.tx.mark_encrypted(5.0);
         late.rec.tx.mark_decrypted(5.0);
         late.trim(0.0);
@@ -1036,8 +1140,8 @@ mod tests {
         assert_eq!(picked(&[late.clone(), held(2, 1, 100, 0, 0)], &[true, false]).map(|p| p.0), Some(1));
         // A burst under the site's minimum isn't counted.
         let mut burst = held(1, 0, 10, 50, 0);
-        burst.rec.tx.note(0, 0.0);
-        burst.rec.tx.note(10 * FRAME_SAMPLES, 5.0);
+        burst.rec.tx.note(0, 0.0, false);
+        burst.rec.tx.note(10 * FRAME_SAMPLES, 5.0, false);
         burst.trim(20.0 * frame_s);
         assert_eq!(burst.clean_s(), 0.0);
         assert_eq!(burst.rec.audio.len(), 50 * FRAME_SAMPLES);
@@ -1056,7 +1160,7 @@ mod tests {
             let mut t = t0;
             let end = h.rec.audio.len() + (secs * SAMPLE_RATE as f64) as usize;
             while h.rec.audio.len() < end {
-                h.rec.tx.note(h.rec.audio.len(), t);
+                h.rec.tx.note(h.rec.audio.len(), t, false);
                 h.rec.audio.extend(std::iter::repeat_n(0.1, FRAME_SAMPLES * 9));
                 t += 0.18;
             }

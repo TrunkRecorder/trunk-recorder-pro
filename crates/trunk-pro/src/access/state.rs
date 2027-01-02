@@ -185,6 +185,13 @@ fn write(path: &Path, kept: &Kept) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file v0.8.1 wrote is read whole: nobody signed out is back in, no app signed in is out.
+    #[test]
+    fn the_file_of_an_earlier_release_is_read_whole() {
+        let app = r#"{ "user": "ann", "name": "Monitor", "access": "control", "credential": "token", "created": 1766600000, "until": 1769200000, "hash": "ab" }"#;
+        crate::saved::read_whole::<Kept>(&format!(r#"{{ "signedOut": {{ "ann": 1766600000 }}, "passkeys": {{ "k": {{ "cred": 1 }} }}, "apps": {{ "a": {app} }} }}"#), &[]);
+    }
     use crate::config::ApiAccess;
 
     /// Kept in its file, read back by the next run, and by this one before it

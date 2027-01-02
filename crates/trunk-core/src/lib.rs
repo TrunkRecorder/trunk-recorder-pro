@@ -28,10 +28,14 @@ macro_rules! serde_by_name {
 
 pub mod alias;
 pub mod ambe;
+pub mod basicop;
 pub mod bits;
+pub mod denoise;
 pub mod dmr;
 pub mod dsp;
 pub mod edacs;
+pub mod finder;
+pub mod identify;
 pub mod loudness;
 pub mod ltr;
 pub mod mbe;

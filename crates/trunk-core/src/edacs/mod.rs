@@ -1,5 +1,6 @@
 //! EDACS (Enhanced Digital Access Communications System: GE, then Ericsson,
-//! then Harris) Standard and Networked sites, and their ProVoice digital voice.
+//! then Harris) Standard, Networked and Extended Addressing sites, and their ProVoice
+//! digital voice.
 //!
 //! ```text
 //! control channel IQ → 9600 baud 2FSK → framer (sync, 3× vote, BCH) → Parser → trunk::Message
@@ -24,7 +25,7 @@ use num_complex::Complex32;
 
 use crate::mbe;
 use crate::smartnet::{Bit, Fsk2, Fsk2Options};
-use crate::trunk::frames::{Codec, VoiceFrame};
+use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
 use crate::trunk::voice::TrackerOut;
 
@@ -61,11 +62,18 @@ pub struct ProVoice {
     /// Frames decoded, and vocoder frames that weren't spoken as sent.
     pub frames: u64,
     pub bad_vc: u64,
+    /// When the last frame came. (Nothing says a transmission is over: the next one's frames are off its grid.)
+    gaps: VoiceGaps,
 }
 
 impl ProVoice {
-    pub fn new(rate: f64, seed: u32, profile: mbe::Profile) -> Self {
-        let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), profile);
+    /// The channel's rate, samples/s.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    pub fn new(rate: f64, seed: u32, sound: mbe::Sound) -> Self {
+        let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), sound);
         vocoder.hard_fec();
         ProVoice {
             rx: receiver(rate),
@@ -78,6 +86,7 @@ impl ProVoice {
             taps: TapSet::NONE,
             frames: 0,
             bad_vc: 0,
+            gaps: VoiceGaps::default(),
         }
     }
 
@@ -106,10 +115,12 @@ impl ProVoice {
     fn frame(&mut self, out: &mut Vec<PvOut>) {
         self.frames += 1;
         let header_s = 144.0 / BAUD;
+        let mut lost = 4 * self.gaps.block(self.sync.t, (provoice::SYNC_BITS + provoice::BODY_BITS) as f64 / BAUD);
         for f in 0..4 {
             let at = &self.layout[f];
             let words = provoice::deinterleave(|i| (self.sync.body[at[i]] > 0.0) as u8);
-            let (d, e0, et) = provoice::decode(&words);
+            let (d, errs) = provoice::decode(&words);
+            let (e0, et) = (errs[0] as u32, errs.iter().map(|&e| e as u32).sum());
             let t = self.sync.t + header_s + f as f64 * 0.02;
             if self.taps.has(Tap::VoiceAir) {
                 let note = AirFrame { n: Some(f as u8), errs: et, e0, ..Default::default() };
@@ -121,7 +132,7 @@ impl ProVoice {
                 self.bad_vc += 1;
             }
             mbe::to_limited(&mut buf);
-            let vf = VoiceFrame { codec: Codec::Imbe, bits: d.to_vec(), e0, errs: et, erased: false, kind, tone: None };
+            let vf = VoiceFrame { codec: Codec::Imbe, bits: d.to_vec(), e0, errs: et, erased: false, kind, tone: None, lost: Some(std::mem::take(&mut lost)), air: Some(provoice::air_bits(|i| self.sync.body[at[i]], errs)) };
             out.push(PvOut { t, out: TrackerOut::Audio(buf.to_vec(), vf) });
         }
     }
@@ -166,7 +177,7 @@ pub(crate) mod tests {
 
     #[test]
     fn iq_to_grant() {
-        let cfg = EdacsConfig { lcns: [(1, 856_187_500), (3, 857_712_500)].into_iter().collect(), esk: false };
+        let cfg = EdacsConfig { lcns: [(1, 856_187_500), (3, 857_712_500)].into_iter().collect(), ..Default::default() };
         let mut bits = Vec::new();
         for k in 0..12 {
             let (m1, m2) = match k {
@@ -202,13 +213,13 @@ pub(crate) mod tests {
         let frames = speech_frames(40);
         let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
         for c in frames.chunks(4) {
-            bits.extend(provoice::frame_bits(&[c[0], c[1], c[2], c[3]]));
+            bits.extend(provoice::frame_bits(provoice::SYNC, &[c[0], c[1], c[2], c[3]]));
         }
         for (rate, flip) in [(37_500.0, false), (39_062.5, true)] {
             let b: Vec<u8> = bits.iter().map(|&b| b ^ flip as u8).collect();
             let mut iq = modulate(&b, rate, 2600.0, 400.0);
             noise(&mut iq, 0.2, 3);
-            let mut pv = ProVoice { taps: TapSet::of([Tap::VoiceAir]), ..ProVoice::new(rate, 851_000_000, mbe::Profile::Enhanced) };
+            let mut pv = ProVoice { taps: TapSet::of([Tap::VoiceAir]), ..ProVoice::new(rate, 851_000_000, mbe::Sound::default()) };
             let mut out = Vec::new();
             pv.push(&iq, 0.0, &mut out);
             // The air tap: each vocoder frame as it was sent, just before its audio, 0–3 of its frame.
@@ -231,18 +242,45 @@ pub(crate) mod tests {
         }
     }
 
-    /// A ProVoice transmission is over when its frames stop, as an analog one's is when its squelch shuts: its
-    /// channel says so once ([`TrackerOut::Ended`]), after its voice, so a call can end on it.
+    /// Voice that never came is counted with the frame after it; the next radio's frames, off the last
+    /// one's grid, aren't after a gap.
+    #[test]
+    fn a_fades_lost_frames_are_counted() {
+        let rate = 37_500.0;
+        let through = |faded: std::ops::Range<f64>, late_s: f64| {
+            let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
+            for c in speech_frames(48).chunks(4) {
+                bits.extend(provoice::frame_bits(provoice::SYNC, &[c[0], c[1], c[2], c[3]]));
+            }
+            let mut iq = modulate(&bits, rate, 2600.0, 400.0);
+            let at = |s: f64| (s * rate) as usize;
+            iq[at(faded.start)..at(faded.end)].fill(Default::default());
+            iq.splice(at(faded.end)..at(faded.end), vec![Complex32::default(); at(late_s)]);
+            noise(&mut iq, 0.2, 3);
+            let (mut pv, mut out) = (ProVoice::new(rate, 851_000_000, mbe::Sound::default()), Vec::new());
+            pv.push(&iq, 0.0, &mut out);
+            crate::trunk::frames::heard_and_lost(out.iter().filter_map(|o| if let TrackerOut::Audio(_, f) = &o.out { Some(f) } else { None }))
+        };
+        let clean = through(0.5..0.5, 0.0);
+        assert!(clean.0 >= 44 && clean.1 == 0, "{clean:?}");
+        let (heard, lost) = through(0.35..0.6, 0.0);
+        assert!(lost > 0 && heard + lost == clean.0, "{heard} heard, {lost} lost of {}", clean.0);
+        assert_eq!(through(0.35..0.6, 0.03).1, 0, "another transmission");
+    }
+
+    /// A ProVoice transmission is over when its frames stop, for longer than a fade they may come back from
+    /// (0.7 s isn't): its channel says so once ([`TrackerOut::Ended`]), after its voice, so a call can end on it.
     #[test]
     fn provoice_frames_stopping_end_the_transmission() {
         use crate::trunk::voice::{build, Decoding, VoiceKind, VoiceSpec};
         let rate = 37_500.0;
         let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
-        for c in speech_frames(40).chunks(4) {
-            bits.extend(provoice::frame_bits(&[c[0], c[1], c[2], c[3]]));
+        for c in speech_frames(64).chunks(4) {
+            bits.extend(provoice::frame_bits(provoice::SYNC, &[c[0], c[1], c[2], c[3]]));
         }
         let mut iq = modulate(&bits, rate, 2600.0, 400.0);
-        iq.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), rate as usize));
+        iq[(0.05 * rate) as usize..(0.7 * rate) as usize].fill(Complex32::default());
+        iq.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), (1.5 * rate) as usize));
         let mut v = build(&VoiceSpec::for_channel(VoiceKind::ProVoice, rate, 0.0, 851e6, 0.0, &Decoding::default()));
         let mut out = Vec::new();
         for block in iq.chunks(1024) {
@@ -256,16 +294,20 @@ pub(crate) mod tests {
 
     /// Wideband IQ: an EDACS control channel granting a call on LCN 3, and
     /// the call's voice there — ProVoice, or analog FM (a 1 kHz tone) — makes
-    /// a recorded call of that kind. `seed`: the noise's.
-    fn engine_call(digital: bool, seed: u64) -> crate::trunk::Concluded {
+    /// a recorded call of that kind. `extended`: an EA site's messages and voice sync; `seed`: the noise's.
+    fn engine_call(digital: bool, extended: bool, seed: u64) -> crate::trunk::Concluded {
         use crate::trunk::{Engine, EngineConfig, Event, SiteConfig, SourceConfig, SystemConfig};
         let (fs, center) = (240_000.0, 857_025_000.0);
         let (cc_hz, vc_hz) = (857_000_000.0, 857_062_500.0);
-        let cfg = EdacsConfig { lcns: [(1, cc_hz as u64), (3, vc_hz as u64)].into_iter().collect(), esk: false };
+        let cfg = EdacsConfig { lcns: [(1, cc_hz as u64), (3, vc_hz as u64)].into_iter().collect(), extended, ..Default::default() };
         // 2.4 s of control channel: the site, then the grant and updates while the call goes on.
         let mut cc_bits = Vec::new();
         for k in 0..80 {
             let (m1, m2) = match k {
+                10 if extended => parser::ea_group_call(457, 4321, 3, digital, false, false),
+                11..=60 if extended && k % 2 == 0 => parser::ea_group_call(457, 4321, 3, digital, false, true),
+                _ if extended && k % 2 == 0 => parser::ea_system(0x1234, 1),
+                _ if extended => parser::ea_site_id(2, 1),
                 0..=9 => parser::site_id(2, 1),
                 10 => parser::group_grant(457, 4321, 3, digital, false),
                 11..=60 if k % 2 == 0 => parser::group_update(457, 3, digital),
@@ -281,7 +323,7 @@ pub(crate) mod tests {
             let frames = speech_frames(64);
             let mut bits = Vec::new();
             for c in frames.chunks(4) {
-                bits.extend(provoice::frame_bits(&[c[0], c[1], c[2], c[3]]));
+                bits.extend(provoice::frame_bits(if extended { provoice::SYNC_EA } else { provoice::SYNC }, &[c[0], c[1], c[2], c[3]]));
             }
             modulate(&bits, fs, 2600.0, vc_hz - center)
         } else {
@@ -298,10 +340,11 @@ pub(crate) mod tests {
         noise(&mut iq, 0.02, seed);
         let ecfg = EngineConfig {
             systems: vec![SystemConfig::trunked("nycomco", vec![SiteConfig { control_channels: vec![cc_hz], protocol: crate::trunk::Protocol::Edacs(cfg), ..Default::default() }])],
-            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, audio: false }],
+            sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
             ..Default::default()
         };
         let e = Engine::new(ecfg).unwrap();
+        e.keep_frames(0, true);
         for chunk in iq.chunks(4096) {
             e.push_iq(0, chunk);
         }
@@ -320,20 +363,26 @@ pub(crate) mod tests {
 
     #[test]
     fn engine_records_a_provoice_call() {
-        for seed in SEEDS {
-            let k = engine_call(true, seed);
+        for (seed, extended) in SEEDS.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let k = engine_call(true, extended, seed);
             assert!(k.call.voice == crate::trunk::Voice::ProVoice && k.call.talkgroup == 457 && k.call.freq_hz == 857_062_500, "seed {seed}: {:?}", k.call);
             assert_eq!(k.call.sources.first().map(|s| s.src), Some(4321), "seed {seed}");
             let secs = k.audio.len() as f64 / 8000.0;
             assert!(secs > 1.0, "seed {seed}: {secs:.2} s of audio");
+            // (The engine keeps its frames: one for each 20 ms of what's saved.)
+            let frames = k.frames.expect("digital");
+            assert_eq!(frames.len() * crate::mbe::FRAME_SAMPLES, k.audio.len(), "seed {seed}");
+            assert!(frames.iter().enumerate().all(|(i, f)| f.pos_ms == i as u64 * 20 && [0, 4321].contains(&f.unit)), "seed {seed}");
+            assert_eq!(frames.last().map(|f| f.unit), Some(4321), "seed {seed}");
         }
     }
 
     #[test]
     fn engine_records_an_analog_call() {
         for seed in SEEDS {
-            let k = engine_call(false, seed);
+            let k = engine_call(false, false, seed);
             assert!(k.call.voice == crate::trunk::Voice::Fm && k.call.talkgroup == 457, "seed {seed}: {:?}", k.call);
+            assert!(k.frames.is_none(), "seed {seed}: analog has none");
             let secs = k.audio.len() as f64 / 8000.0;
             assert!(secs > 1.0, "seed {seed}: {secs:.2} s of audio");
         }

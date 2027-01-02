@@ -136,6 +136,8 @@ pub struct Carrier {
     pub hz: u64,
     rx: C4fm,
     rate: f64,
+    /// The air time its samples run to so far, s.
+    fed_s: Option<f64>,
     framer: Framer,
     syms: Vec<Symbol>,
     frames: Vec<Frame>,
@@ -193,6 +195,7 @@ impl Site {
                 hz,
                 rx: cfg.rate.receiver(rate),
                 rate,
+                fed_s: None,
                 framer: Framer::new(),
                 syms: Vec::new(),
                 frames: Vec::new(),
@@ -307,6 +310,11 @@ impl Site {
         let c = &mut self.carriers[idx];
         if c.rate != rate {
             (c.rx, c.rate) = (self.cfg.rate.receiver(rate), rate);
+        }
+        // Time it was given no samples of isn't frames lost: the control channel's clock stood still.
+        let unheard = c.fed_s.replace(t0 + iq.len() as f64 / rate).map_or(0.0, |fed| (t0 - fed).max(0.0));
+        if let Some((_, at)) = self.control_clock.as_mut().filter(|(i, _)| *i == idx) {
+            *at += unheard;
         }
         c.syms.clear();
         c.rx.push(iq, &mut c.syms);
@@ -442,8 +450,7 @@ impl Site {
                 for (loc, _, ch) in sites {
                     let hz = self.resolve(ch as u32).unwrap_or(0);
                     let mut m = self.base(MessageType::Adjacent, t);
-                    m.sys_id = loc.system();
-                    m.site = loc.site();
+                    m.neighbour = Identity::default().with(IdField::SysId, loc.system()).with(IdField::Site, loc.site());
                     m.freq_hz = hz;
                     m.meta = format!("Adjacent site: system {:X} site {} on channel {ch}", loc.system(), loc.site());
                     out.push(m);
@@ -795,6 +802,24 @@ mod tests {
         // receiver's timing slips in it: the framer moves its grid); lost:
         // the 10 faded slots and the frame cut from the filler after the end.
         assert_eq!((good, bad), (70, 11));
+    }
+
+    /// Time the site was given no samples of (the radio stopped, or samples lost on the way from it) isn't
+    /// frames lost: only what was heard is judged.
+    #[test]
+    fn time_with_no_samples_is_not_lost_frames() {
+        let fs = 24_000.0;
+        let msgs: Vec<Vec<u8>> = std::iter::once(l3::site_info(0x123 << 12 | 0x045, 0x0200, 0, 0, [1, 0])).chain(std::iter::repeat_n(l3::idle(), 79)).collect();
+        let iq = iq_of(&control_frames(&msgs, 5), Rate::N48, fs);
+        let counts = |pause_s: f64| {
+            let mut site = Site::new(&[451_018_750.0], fs, NxdnConfig::default());
+            for t0 in [0.0, iq.len() as f64 / fs + pause_s] {
+                site.push(0, &iq, t0, fs, &mut Vec::new());
+            }
+            site.counts()
+        };
+        assert!(counts(0.0).0 >= 158);
+        assert_eq!(counts(60.0), counts(0.0));
     }
 
     /// Registrations on the control channel (#170's message 0x20): units

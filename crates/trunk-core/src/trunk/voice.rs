@@ -22,7 +22,9 @@ use std::sync::Arc;
 use num_complex::Complex32;
 
 use super::calls::Flags;
-use super::frames::{Codec, VoiceFrame};
+use super::frames::{Codec, VoiceFrame, MAX_GAP_S};
+use super::inband::InBandSpec;
+use super::record::TRANSMISSION_GAP_S;
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -39,7 +41,7 @@ use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
 use trunk_recorder_plugin::VoiceMode;
 use crate::p25::alias::AliasLc;
-use crate::p25::crypt::{KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
+use crate::p25::crypt::{next_mi, CipherTell, KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
 use crate::p25::voice::EncryptionSync;
 use crate::p25::diversity::{best_frame, Bank, BankConfig, Group};
 use crate::p25::phase2::{self, Packet};
@@ -161,14 +163,20 @@ pub struct CipherId {
 /// What a voice tracker heard, for the call on its slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackerOut {
+    /// TETRA: the slot's audio from here on is under this usage marker, the number the site gave the call
+    /// it's of in its grant ([`super::calls::Call::marker`]): under another than its call's, it is another call's.
+    Marker(u8),
     /// A frame of 8 kHz audio in [−1, 1] ([`Codec::samples`](super::frames::Codec::samples)), and the vocoder frame it came from.
     Audio(Vec<f32>, VoiceFrame),
-    /// Who is talking (none: whoever was), and what the voice channel says
-    /// of the transmission: an emergency, encrypted, …
+    /// Who is talking (none: nobody named for this transmission yet), and what
+    /// the voice channel says of it: an emergency, encrypted, …
     Info { source: Option<u32>, flags: Flags },
     /// The transmission's encryption sync named its cipher (once a
     /// transmission, and again if it changes).
     Cipher(CipherId),
+    /// The transmission's encryption sync says its voice is clear (P25), or its
+    /// header does (DMR, NXDN): once a transmission, or each time it's said.
+    Clear,
     /// The transmission's voice is being decrypted: once a transmission,
     /// when its key has decrypted enough of it to voice to be sure
     /// ([`crate::p25::crypt::KeyCheck`]; Phase 2: at its first frame, as
@@ -196,6 +204,10 @@ pub enum TrackerOut {
     /// User): the site gave it to that talkgroup, by a grant not heard
     /// ([`reassigned`]).
     Talkgroup(u32),
+    /// The last so many vocoder frames put out were no voice: what filled the end of the last voice block after
+    /// the radio unkeyed, told by the terminator right after it, just before [`TrackerOut::Ended`]
+    /// ([`super::frames::CallFrames::filler`]).
+    Filler(usize),
     /// The transmission's terminator, after its voice (P25 Phase 1 TDU /
     /// TDULC; Phase 2 MAC_END_PTT, or hangtime or idle in its place; DMR its
     /// terminator's link control; NXDN TX_REL, DISC or Type-D's "go to
@@ -225,10 +237,12 @@ impl TrackerOut {
     /// What it says of the protocol that put it out.
     pub fn evidence(&self) -> Evidence {
         match self {
-            TrackerOut::AnalogAudio(_) | TrackerOut::Subaudible(_) | TrackerOut::Tap(_) => Evidence::None,
+            // (A marker comes with a frame of its voice.)
+            TrackerOut::Marker(_) | TrackerOut::AnalogAudio(_) | TrackerOut::Subaudible(_) | TrackerOut::Tap(_) => Evidence::None,
             TrackerOut::Audio(..) => Evidence::Frame,
             TrackerOut::Info { .. }
             | TrackerOut::Cipher(_)
+            | TrackerOut::Clear
             | TrackerOut::Decrypted
             | TrackerOut::WrongKey(_)
             | TrackerOut::Alias(_)
@@ -236,7 +250,17 @@ impl TrackerOut {
             | TrackerOut::Position(_)
             | TrackerOut::BaseStationId(_)
             | TrackerOut::Talkgroup(_)
+            | TrackerOut::Filler(_)
             | TrackerOut::Ended => Evidence::Checked,
+        }
+    }
+}
+
+impl TrackerOut {
+    /// What was said of a transmission with nobody named is about its `talker`, when that's known.
+    pub(super) fn talker(&mut self, talker: Option<u32>) {
+        if let TrackerOut::Info { source: source @ None, .. } = self {
+            *source = talker;
         }
     }
 }
@@ -309,6 +333,10 @@ pub(super) struct Crypt {
     pub(super) es_next: Option<EncryptionSync>,
     /// Each sync heard checked against the MI LFSR's prediction.
     pub(super) chain: SyncCheck,
+    /// The last sync, when it wasn't plausible but named a cipher.
+    odd: Option<EncryptionSync>,
+    /// Whether the voice itself says it's encrypted, while nothing else has.
+    tell: CipherTell,
     /// The cipher last told for this transmission.
     cipher: Option<CipherId>,
     /// The keystream of the superframe `es` is for, when the system has the key.
@@ -325,7 +353,7 @@ pub(super) struct Crypt {
 
 impl Crypt {
     pub(super) fn new(phase: Phase) -> Crypt {
-        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
+        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
     }
 
     /// A new transmission: nothing known of its encryption.
@@ -353,17 +381,52 @@ impl Crypt {
         self.ks.as_ref().filter(|_| !self.wrong_key)
     }
 
-    /// What a sync says the voice is; told when it becomes encrypted (`active`: a transmission is going).
+    /// What a sync says the voice is; told when it becomes encrypted, or is found clear (`active`: a transmission is going).
     pub(super) fn set_voice(&mut self, v: Encryption, active: bool) -> Option<TrackerOut> {
-        let was = self.voice.encrypted();
-        self.voice = v;
-        (active && v.encrypted() && !was).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
+        let was = std::mem::replace(&mut self.voice, v);
+        if active && v == Encryption::Clear && was != v {
+            return Some(TrackerOut::Clear);
+        }
+        (active && v.encrypted() && !was.encrypted()).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
     }
 
     /// A message says the voice is encrypted (its protected bit): until a sync says.
     pub(super) fn hint(&mut self, active: bool) -> Option<TrackerOut> {
         let v = self.voice.hinted();
         self.set_voice(v, active)
+    }
+
+    /// A sync as it decoded: itself when plausible. Some radios' never are
+    /// as the standard has them (#547), or name a cipher we don't know: one
+    /// alone may be a miscorrection. If the next runs on from it (the MI
+    /// LFSR), only the ninth octet or the cipher is the radio's own, and it's
+    /// a sync like any other. If not, where nothing better has said, two in a
+    /// row naming one cipher there is say the voice is under it.
+    pub(super) fn heard(&mut self, es: Option<EncryptionSync>, active: bool, mut told: impl FnMut(TrackerOut)) -> Option<EncryptionSync> {
+        let es = es?;
+        if es.plausible() {
+            self.odd = None;
+            return Some(es);
+        }
+        let before = std::mem::replace(&mut self.odd, Some(es).filter(|es| *es != EncryptionSync::default() && es.algid != crate::p25::voice::ALGID_CLEAR));
+        self.odd?;
+        let before = before.filter(|b| (b.algid, b.keyid) == (es.algid, es.keyid))?;
+        let mut mi = es.mi;
+        mi[8] = 0;
+        if mi != [0; 9] && next_mi(&before.mi) == mi {
+            return Some(EncryptionSync { mi, ..es });
+        }
+        if es.names_cipher() && matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
+            self.set_voice(Encryption::Encrypted(es.algid), active).into_iter().for_each(&mut told);
+            self.report_cipher(&es, active).into_iter().for_each(&mut told);
+        }
+        None
+    }
+
+    /// An error-free full-rate frame as the air had it, and whether it could be voice:
+    /// where nothing has said what the voice is, enough that couldn't say it's encrypted.
+    pub(super) fn tell(&mut self, voice: bool, active: bool) -> Option<TrackerOut> {
+        (self.voice == Encryption::Unknown && self.tell.frame(voice)).then(|| self.hint(active)).flatten()
     }
 
     /// `es`'s cipher: told once a transmission.
@@ -417,11 +480,13 @@ pub struct VoiceOut {
 }
 
 /// What the air said about a slot (conventional channels match their rows
-/// by it): the talkgroup, the P25 NAC, DMR colour code or NXDN RAN, and the
+/// by it): the talkgroup (or the radio called), the P25 NAC, DMR colour code or NXDN RAN, and the
 /// span of air the last [`VoiceDecoder::push`] heard voice in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AirInfo {
     pub talkgroup: Option<u32>,
+    /// `talkgroup` is a radio, called unit to unit (DMR, NXDN; P25's link control names no `talkgroup` then).
+    pub unit_to_unit: bool,
     pub nac: Option<u16>,
     pub color_code: Option<u8>,
     pub ran: Option<u8>,
@@ -476,7 +541,9 @@ pub struct VoiceSpec {
     pub t0: f64,
     /// Seeds the vocoders' noise (the frequency, as Trunk Recorder does).
     pub seed: u32,
-    pub vocoder: mbe::Profile,
+    /// How its decoded voice sounds.
+    #[serde(flatten)]
+    pub sound: mbe::Sound,
     /// The P25 receivers to run.
     pub bank: BankConfig,
     /// Analog: the squelch (carrier power that opens it); see
@@ -513,7 +580,8 @@ pub struct VoiceSpec {
 /// What a system's voice channels are decoded with, whichever channel it is: trunked or conventional.
 #[derive(Clone, Debug, Default)]
 pub struct Decoding {
-    pub vocoder: mbe::Profile,
+    /// How its voice sounds: its system's ([`super::engine::SystemConfig::sound`]).
+    pub sound: mbe::Sound,
     /// The P25 receivers to run.
     pub bank: BankConfig,
     /// Analog: bandwidth, de-emphasis, AM level, squelch timing.
@@ -522,6 +590,8 @@ pub struct Decoding {
     pub keys: Option<Arc<Keyring>>,
     /// Its signal taps.
     pub taps: TapSet,
+    /// Its calls keep their vocoder frames ([`super::frames::CallFrames::keeping`]).
+    pub keep_frames: bool,
     /// How much its tones may vary, dB, and still be one, for the recorder's tone detector: its
     /// system's ([`super::engine::SystemConfig::tone_steady_db`]).
     pub tone_steady_db: f32,
@@ -533,6 +603,13 @@ impl Decoding {
     /// Whether voice in `codec` (none: analog) can be made audio: ACELP (TETRA) only with its tables.
     pub fn decodes(&self, codec: Option<Codec>) -> bool {
         codec != Some(Codec::Acelp) || self.codecs.acelp().is_some()
+    }
+
+    /// What a call's voice on the channel is searched for besides its tones: `analog`, the unit IDs
+    /// it sends (from audio de-emphasised as the channel's is); `subaudible`, its CTCSS tone or DCS
+    /// code (a conventional FM channel's: a trunked one's connect tone would read as one).
+    pub fn inband(&self, analog: bool, subaudible: bool) -> InBandSpec {
+        InBandSpec { units: analog.then_some(self.analog.deemph_tau_s), subaudible, steady_db: self.tone_steady_db }
     }
 }
 
@@ -568,7 +645,7 @@ impl VoiceSpec {
             t0,
             // (As Trunk Recorder does.)
             seed: freq_hz as u32,
-            vocoder: d.vocoder,
+            sound: d.sound,
             bank: d.bank,
             squelch,
             subaudible: false,
@@ -594,6 +671,13 @@ pub trait VoiceDecoder: Send {
     fn push_audio(&mut self, _audio: &[f32], _out: &mut Vec<VoiceOut>) {}
     /// End of input: decode what the receivers still hold.
     fn flush(&mut self, _out: &mut Vec<VoiceOut>) {}
+    /// `n` samples of the channel never came (a whole block of its source's was a gap:
+    /// [`crate::dsp::channelizer::Channelizer::skipped`]), and nothing of them is decoded: what it
+    /// decodes after is timed as if they had been fed, and the air in them was quiet (a
+    /// transmission without a terminator ends in them as in silence). Its receivers take up
+    /// the samples after where they left off. (No default: each decoder that times what it
+    /// hears says how.)
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>);
     /// The talkgroup (or radio) each slot's call was granted for; None: no
     /// call there. (Every slot is vocoded all the same: the engine keeps a
     /// slot's voice for a call put on it later.)
@@ -648,7 +732,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
     match spec.kind {
         VoiceKind::Fdma => Box::new(P25Fdma {
             bank: Bank::new(spec.rate, spec.bank),
-            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.vocoder, spec.keys.clone()).tapped(spec.taps).conventional(spec.conventional),
+            tracker: VoiceTracker::new(mbe::lcg(spec.seed), spec.sound, spec.keys.clone()).tapped(spec.taps).conventional(spec.conventional),
             groups: Vec::new(),
             t0: spec.t0,
             rate: spec.rate,
@@ -657,20 +741,20 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             site_nac: None,
         }),
         VoiceKind::Tdma => {
-            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone());
+            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone()).sounding(spec.sound);
             tracker.soft = spec.bank.soft;
             tracker.taps = spec.taps;
             Box::new(P25Tdma { bank: Bank::phase2(spec.rate, spec.bank), tracker, groups: Vec::new(), tout: Vec::new(), t0: spec.t0, rate: spec.rate })
         }
-        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
-        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
+        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
+        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
         VoiceKind::Analog | VoiceKind::Am if spec.audio => Box::new(Analog {
             kind: spec.kind,
             demod: Demod::Audio(AudioGate::new(spec.analog.squelch)),
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
         VoiceKind::Analog => Box::new(Analog {
             kind: VoiceKind::Analog,
@@ -678,10 +762,10 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.vocoder).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
-        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate, MAX_GAP_S) }),
+        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate, TRANSMISSION_GAP_S) }),
         VoiceKind::Tetra => Box::new(Tetra { voice: crate::tetra::voice::Voice::new(spec.rate, spec.t0, spec.acelp.clone()) }),
         VoiceKind::Auto => Auto::new(spec),
     }
@@ -811,6 +895,16 @@ impl VoiceDecoder for Auto {
         }
         self.settle(false, out);
     }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.air_from = [None; 2];
+        if let Some(i) = self.locked {
+            return self.candidates[i].rx.skipped(n, out);
+        }
+        // (Not heard: its wait to settle doesn't count the gap.)
+        for c in &mut self.candidates {
+            c.rx.skipped(n, &mut c.held);
+        }
+    }
     fn flush(&mut self, out: &mut Vec<VoiceOut>) {
         self.air_from = [None; 2];
         if let Some(i) = self.locked {
@@ -918,6 +1012,10 @@ impl VoiceDecoder for P25Fdma {
     fn quality(&self) -> ChannelQuality {
         self.bank.quality()
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        (self.nac, self.air) = (None, None);
+        self.t0 += n as f64 / self.rate;
+    }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         (self.nac, self.air) = (None, None);
         self.groups.clear();
@@ -933,7 +1031,7 @@ impl VoiceDecoder for P25Fdma {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.tracker.talkgroup(), nac: self.nac, color_code: None, ran: None, air: self.air }
+        AirInfo { talkgroup: self.tracker.talkgroup(), nac: self.nac, air: self.air, ..Default::default() }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.bank.offset_hz()
@@ -965,6 +1063,9 @@ impl P25Tdma {
 impl VoiceDecoder for P25Tdma {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Tdma
+    }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.t0 += n as f64 / self.rate;
     }
     fn listen(&mut self, slots: [Option<u32>; SLOTS]) {
         self.tracker.listen([slots[0], slots[1]]);
@@ -1018,6 +1119,10 @@ impl VoiceDecoder for Dmr {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Dmr
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.air = [None; 2];
+        self.t0 += n as f64 / self.rate;
+    }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality { sep: self.rx.quality(), phase_err_deg: None }
     }
@@ -1036,7 +1141,7 @@ impl VoiceDecoder for Dmr {
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
-        AirInfo { talkgroup: self.voice.talkgroup(slot), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
+        AirInfo { talkgroup: self.voice.talkgroup(slot), unit_to_unit: self.voice.private(slot), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()
@@ -1059,6 +1164,10 @@ impl VoiceDecoder for Nxdn {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Nxdn(self.nxdn)
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.air = None;
+        self.t0 += n as f64 / self.rate;
+    }
     fn quality(&self) -> ChannelQuality {
         ChannelQuality { sep: self.rx.quality(), phase_err_deg: None }
     }
@@ -1079,7 +1188,7 @@ impl VoiceDecoder for Nxdn {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.voice.talkgroup(), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
+        AirInfo { talkgroup: self.voice.talkgroup(), unit_to_unit: self.voice.private(), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()
@@ -1100,6 +1209,13 @@ struct ProVoice {
 impl VoiceDecoder for ProVoice {
     fn kind(&self) -> VoiceKind {
         VoiceKind::ProVoice
+    }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.air = None;
+        self.t0 += n as f64 / self.pv.rate();
+        if self.ending.after(n, false) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
+        }
     }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         self.air = None;
@@ -1139,6 +1255,9 @@ impl VoiceDecoder for Tetra {
     fn kind(&self) -> VoiceKind {
         VoiceKind::Tetra
     }
+    fn skipped(&mut self, n: usize, _out: &mut Vec<VoiceOut>) {
+        self.voice.skipped(n);
+    }
     fn set_params(&mut self, p: &VoiceParams) {
         if p.tetra.is_some() {
             self.voice.cell = p.tetra;
@@ -1149,6 +1268,7 @@ impl VoiceDecoder for Tetra {
         let mut heard = Vec::new();
         self.voice.push(iq, &mut heard);
         out.extend(heard.into_iter().map(|h| match h {
+            Heard::Marker(slot, marker) => VoiceOut { slot, out: TrackerOut::Marker(marker) },
             Heard::Audio(slot, audio, frame) => VoiceOut { slot, out: TrackerOut::Audio(audio, frame) },
             Heard::Ended(slot) => VoiceOut { slot, out: TrackerOut::Ended },
         }));
@@ -1180,9 +1300,10 @@ struct Analog {
 }
 
 /// Analog voice and ProVoice have no terminator: a transmission is over once
-/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
-/// (the squelch shut, the frames stopped), the gap that tells one transmission
-/// from the next ([`TrackerOut::Ended`]).
+/// no audio has come for a while after its audio ([`TrackerOut::Ended`]): analog,
+/// [`super::record::TRANSMISSION_GAP_S`] after the squelch shut, the gap that tells
+/// one from the next; ProVoice, [`super::frames::MAX_GAP_S`] after its frames
+/// stopped, as until then they may come back on their beat, from a fade.
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,
@@ -1192,8 +1313,8 @@ struct Ending {
 }
 
 impl Ending {
-    fn new(rate: f64) -> Ending {
-        Ending { shut: 0, gap: (super::record::TRANSMISSION_GAP_S * rate) as usize, voiced: false }
+    fn new(rate: f64, gap_s: f64) -> Ending {
+        Ending { shut: 0, gap: (gap_s * rate) as usize, voiced: false }
     }
 
     /// `n` samples, with audio out of them or not: whether the transmission just ended.
@@ -1236,6 +1357,12 @@ impl Analog {
 impl VoiceDecoder for Analog {
     fn kind(&self) -> VoiceKind {
         self.kind
+    }
+    fn skipped(&mut self, n: usize, out: &mut Vec<VoiceOut>) {
+        self.carrier = false;
+        if self.ending.after(n, false) {
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Ended });
+        }
     }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         let mut audio = Vec::new();
@@ -1289,45 +1416,122 @@ impl VoiceDecoder for Analog {
 /// gives it its start: the control channel tells of a grant some time after
 /// the voice began.
 #[derive(Default)]
-pub struct Unclaimed {
+struct Unclaimed {
     outs: [VecDeque<(u64, Option<u32>, TrackerOut)>; SLOTS],
+    /// TETRA: the usage marker each slot's audio was under before the first of them ([`TrackerOut::Marker`]).
+    under: [Option<u8>; SLOTS],
     /// Channel samples decoded, and how many of them it keeps.
     pos: u64,
     keep: u64,
 }
 
 impl Unclaimed {
-    pub fn new(keep: u64) -> Self {
+    fn new(keep: u64) -> Self {
         Unclaimed { keep, ..Default::default() }
     }
 
     /// `n` more channel samples decoded.
-    pub fn advance(&mut self, n: usize) {
+    fn advance(&mut self, n: usize) {
         self.pos += n as u64;
-        for outs in &mut self.outs {
+        for (outs, under) in self.outs.iter_mut().zip(&mut self.under) {
             while outs.front().is_some_and(|(at, _, _)| at + self.keep < self.pos) {
-                outs.pop_front();
+                if let Some((_, _, TrackerOut::Marker(m))) = outs.pop_front() {
+                    *under = Some(m);
+                }
             }
         }
     }
 
+    /// `slot`'s call was given `o` (nothing is kept while it has one).
+    fn given(&mut self, slot: usize, o: &TrackerOut) {
+        if let TrackerOut::Marker(m) = o {
+            self.under[slot % SLOTS] = Some(*m);
+        }
+    }
+
     /// `voice`'s output `o` on `slot`, which no call is on: named for the talkgroup its air gives.
-    pub fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
+    fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
         if self.keep > 0 {
             let tg = voice.air(slot as u8).talkgroup;
             self.outs[slot % SLOTS].push_back((self.pos, tg, o));
+        } else {
+            self.given(slot, &o);
         }
     }
 
     /// What a call put on `slot` for `talkgroup` takes: the latest outputs
     /// named for it, or for none yet (a transmission joined late). None: the
     /// talkgroup the latest named (a tape's call, whose talkgroup it doesn't keep).
-    pub fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+    /// First, the usage marker they begin under.
+    fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
         let outs = std::mem::take(&mut self.outs[slot % SLOTS]);
         let tg = talkgroup.or_else(|| outs.iter().rev().find_map(|(_, tg, _)| *tg));
         let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
         let skip = outs.len() - n;
-        outs.into_iter().skip(skip).map(|(_, _, o)| o)
+        let under = self.under[slot % SLOTS];
+        outs.iter().for_each(|(_, _, o)| self.given(slot, o));
+        under.map(TrackerOut::Marker).into_iter().chain(outs.into_iter().skip(skip).map(|(_, _, o)| o))
+    }
+}
+
+/// A voice channel's slots: the call on each (`T`, what it's known by), and what those with
+/// none decoded ([`Unclaimed`]). The one way a decoder's outputs reach calls: live, and as a
+/// channel tape replays.
+pub struct Slots<T> {
+    pub calls: [Option<T>; SLOTS],
+    unclaimed: Unclaimed,
+}
+
+impl<T: Copy> Slots<T> {
+    /// No call on any slot; what each decodes kept `keep` channel samples, for one put on it
+    /// (0: none kept, a conventional channel).
+    pub fn new(keep: u64) -> Self {
+        Slots { calls: [None; SLOTS], unclaimed: Unclaimed::new(keep) }
+    }
+
+    /// `call` put on `slot`, granted for `talkgroup` (none: a tape's call, whose talkgroup it
+    /// doesn't keep): what the slot already heard, for it ([`Unclaimed::claim`]).
+    pub fn put(&mut self, slot: usize, call: T, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+        self.calls[slot % SLOTS] = Some(call);
+        self.unclaimed.claim(slot, talkgroup)
+    }
+
+    /// `n` more channel samples decoded.
+    pub fn advance(&mut self, n: usize) {
+        self.unclaimed.advance(n);
+    }
+
+    /// `voice`'s output `o` on `slot`: the call on it, with it; none on it, kept for one put
+    /// on it later.
+    pub fn sort(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) -> Option<(T, TrackerOut)> {
+        let slot = slot % SLOTS;
+        match self.calls[slot] {
+            Some(c) => {
+                self.unclaimed.given(slot, &o);
+                Some((c, o))
+            }
+            None => {
+                self.unclaimed.push(voice, slot, o);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod decoding_tests {
+    use super::*;
+    use crate::trunk::engine::SystemConfig;
+
+    /// A call's in-band detectors are its channel's decoding's: the system's tone steadiness, and
+    /// analog, unit IDs de-emphasised as the channel's audio is.
+    #[test]
+    fn a_calls_inband_spec_is_its_channels_decoding() {
+        let sys = SystemConfig { tone_steady_db: 7.0, ..SystemConfig::conventional("feed") };
+        let analog = AnalogTuning { deemph_tau_s: 530e-6, ..Default::default() };
+        let d = sys.decoding(BankConfig::default(), analog, CodecTables::default());
+        assert_eq!(d.inband(true, true), InBandSpec { units: Some(530e-6), subaudible: true, steady_db: 7.0 });
+        assert_eq!(d.inband(false, false), InBandSpec { units: None, subaudible: false, steady_db: 7.0 });
     }
 }
 
@@ -1343,6 +1547,7 @@ mod unclaimed_tests {
             VoiceKind::Tdma
         }
         fn push(&mut self, _iq: &[Complex32], _out: &mut Vec<VoiceOut>) {}
+        fn skipped(&mut self, _n: usize, _out: &mut Vec<VoiceOut>) {}
         fn offset_hz(&self) -> Option<f32> {
             None
         }
@@ -1386,6 +1591,36 @@ mod unclaimed_tests {
         t.push(&Names(None), 0, info(6));
         assert_eq!(t.claim(0, None).collect::<Vec<_>>(), [info(5), info(6)], "none named: all");
     }
+
+    /// A slot's outputs go to the call on it; a slot with none keeps them, and the call put on
+    /// it takes them first.
+    #[test]
+    fn a_slots_outputs_go_to_its_call_or_wait_for_one() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut s: Slots<u8> = Slots::new(100);
+        assert!(s.put(0, 1, Some(9)).next().is_none());
+        assert_eq!(s.sort(&Names(Some(9)), 0, info(1)), Some((1, info(1))));
+        assert_eq!(s.sort(&Names(Some(9)), SLOTS + 1, info(2)), None, "slot 1 (counted on past the last): none on it");
+        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [info(2)]);
+        assert_eq!(s.sort(&Names(Some(9)), 1, info(3)), Some((2, info(3))));
+    }
+
+    /// TETRA: a call put on a slot is told first the usage marker what it takes begins under, whether that was said to
+    /// the slot's last call, or longer ago than is kept.
+    #[test]
+    fn a_call_put_on_a_slot_knows_its_usage_marker() {
+        let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
+        let mut s: Slots<u8> = Slots::new(100);
+        assert_eq!(s.sort(&Names(None), 1, TrackerOut::Marker(7)), None);
+        s.advance(101);
+        s.sort(&Names(None), 1, info(1));
+        s.sort(&Names(None), 1, TrackerOut::Marker(8));
+        assert_eq!(s.put(1, 1, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(7), info(1), TrackerOut::Marker(8)]);
+        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(8)], "as the last was told");
+        s.sort(&Names(None), 1, TrackerOut::Marker(9));
+        assert_eq!(s.put(1, 3, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(9)]);
+        assert_eq!(s.put(0, 4, Some(9)).count(), 0, "another slot's");
+    }
 }
 
 #[cfg(test)]
@@ -1414,7 +1649,7 @@ mod ending_tests {
     /// after audio, once; a shorter drop (a flutter) isn't an end.
     #[test]
     fn analog_ends_when_the_squelch_stays_shut() {
-        let mut e = Ending::new(1000.0);
+        let mut e = Ending::new(1000.0, TRANSMISSION_GAP_S);
         assert!(!e.after(1000, false), "no audio yet");
         assert!(!e.after(100, true));
         assert!(!e.after(300, false), "0.3 s: a flutter");
@@ -1444,10 +1679,11 @@ mod auto_tests {
         fn kind(&self) -> VoiceKind {
             self.kind
         }
+        fn skipped(&mut self, _n: usize, _out: &mut Vec<VoiceOut>) {}
         fn push(&mut self, _: &[Complex32], out: &mut Vec<VoiceOut>) {
             self.pushes += 1;
             if self.pushes == 1 {
-                let frame = VoiceFrame { codec: Codec::Imbe, bits: Vec::new(), e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+                let frame = VoiceFrame { codec: Codec::Imbe, bits: Vec::new(), e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
                 out.extend((0..self.frames).map(|_| VoiceOut { slot: 0, out: TrackerOut::Audio(Vec::new(), frame.clone()) }));
                 out.extend((0..self.checked).map(|_| VoiceOut { slot: 0, out: TrackerOut::Cipher(CipherId { algid: 0x80, keyid: 1 }) }));
                 self.air = Some((10.0, 10.18));

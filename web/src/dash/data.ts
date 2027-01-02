@@ -4,22 +4,24 @@
 // a hint (what it means, what to try).
 
 import { activeSystems, siteActive, siteNameOf, SOURCE_KINDS, sourceIndex, sourceTitle, usableHalfWidth } from "../config.ts";
-import { isRecording, can, setView, snapshot, statsQuery, useApp, useHistorySince, usePolled, type AppState, type StatsRange, type View } from "../controller.ts";
-import { dur, keyPart, num, pct, signed } from "../fmt.ts";
+import { isRecording, can, pluginOn, setView, snapshot, statsQuery, systemWithId, useApp, useHistorySince, usePolled, type AppState, type View } from "../controller.ts";
+import { dur, formatMhz, keyPart, num, pct, signed } from "../fmt.ts";
+import { keepsSites, parseLabel, seriesKeys } from "../rules.ts";
+import { SPANS } from "../spans.gen.ts";
 import { seriesPoints } from "../series.ts";
 import type { Level } from "../charts.tsx";
 import { THRESHOLDS } from "../problems.gen.ts";
-import { SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
-import type { FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StorageSettings, SystemStatus } from "../protocol.ts";
+import { CODECS, SYSTEM_KINDS, type SystemKind } from "../systemKinds.gen.ts";
+import { copyName, copyRuntime } from "../pluginSettings.ts";
+import type { Config, FolderRow, PluginInfo, Problem, ProblemAbout, SeriesData, SiteDetail, SiteStatus, SourceStatus, StatsRange, StorageSettings, SystemStatus } from "../protocol.ts";
 
 // ── series names (crates/trunk-app/src/stats) ────────────────────────────────
 
 export const K = {
-  sys: (short: string, k: string) => `sys/${keyPart(short)}/${k}`,
-  /** A site's control channel series (the recorder's SiteConfig::stats_key). */
+  /** A system's series, by the key the recorder gives it (DashSystem.key). */
+  sys: (x: { key: string }, k: string) => `${x.key}/${k}`,
+  /** A site's control channel series, by its key (the recorder's SiteKey::stats_key). */
   cc: (site: DashSite, k: string) => `${site.key}/cc/${k}`,
-  /** A conventional frequency's series key (the recorder's metrics::channel_key). */
-  ch: (short: string, hz: number) => `sys/${keyPart(short)}/ch/${Math.round(hz)}`,
   /** A source's series, by the key the recorder gave it (SourceStatus.key; none until its radio opens: ""). */
   src: (src: SourceStatus, k: string) => (src.key ? `${src.key}/${k}` : ""),
   plg: (id: string, k: string) => `plg/${keyPart(id)}/${k}`,
@@ -27,9 +29,6 @@ export const K = {
 
 /** Series `name` under each of `scopes` (a system's, a site's: `[site.key]`). */
 export const scoped = (scopes: string[], name: string) => scopes.map((k) => `${k}/${name}`);
-
-/** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`). */
-export const CODECS = ["imbe", "ambe", "acelp"];
 
 /** Voice series `name` (`frames`, `bad`, `errors`) of every codec under `scopes`. */
 export const voiceKeys = (scopes: string[], name: string) => CODECS.flatMap((c) => scoped(scopes, `voice/${c}/${name}`));
@@ -80,10 +79,12 @@ export function recentAvg(key: string, sinceS: number): number | null {
 // ── systems and sources ──────────────────────────────────────────────────────
 
 export interface DashSystem {
-  /** Its id (the config's): what the recorder's problems name it by. */
+  /** Its id (the config's): what the recorder's problems and status name it by. */
   id?: number;
   name: string;
-  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
+  /** Where its series are (`sys/<short name>`, the recorder's): see [`K.sys`]. */
+  key: string;
+  kind: SystemKind | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
   /** Its sites being recorded (a conventional system: none). */
@@ -108,47 +109,55 @@ export interface DashSite {
   status: SiteStatus | null;
 }
 
-/** A site's series key (the recorder's SiteKey::stats_key): a site named as its system is under the system's. */
-export const siteKey = (system: string, site: string) => (site === system ? `sys/${keyPart(system)}` : `sys/${keyPart(system)}/site/${keyPart(site)}`);
-
-/** Every system set up (trunked, then conventional with channels), with its sites and its status while running. */
+/** Every system set up (trunked, then conventional with channels), with its sites and its status while running: each
+ *  matched to its status by id, and its series by the keys the recorder gives them (the running site's own, else the
+ *  config's, Config::series_keys). */
 export function dashSystems(s: AppState): DashSystem[] {
   if (!s.config) return [];
-  const statusOf = (name: string) => s.status?.systems.find((y) => y.shortName === name) ?? null;
+  const keys = new Map(seriesKeys(s.config).map((k) => [k.id, k]));
+  const statusOf = (id: number | undefined) => s.status?.systems.find((y) => y.id === id) ?? null;
   // Switched off, but part of this recording: its card stays, not recording (the switch just turned, or the status says so).
-  const offNow = (name: string) => running(s) && !!statusOf(name);
+  const offNow = (id: number | undefined) => running(s) && !!statusOf(id);
   const active = new Set(activeSystems(s.config));
   const out: DashSystem[] = s.config.systems
-    .filter((x) => active.has(x) || offNow(x.shortName))
+    .filter((x) => active.has(x) || offNow(x.id))
     .map((x) => {
-      const status = statusOf(x.shortName);
+      const status = statusOf(x.id);
+      const own = keys.get(x.id ?? 0);
       const sites = x.sites.filter(siteActive).map((site) => {
-        const name = siteNameOf(x, site);
-        return { id: site.id, name, key: siteKey(x.shortName, name), status: status?.sites.find((y) => y.name === name) ?? null };
+        const st = status?.sites.find((y) => y.siteId === site.id) ?? null;
+        return { id: site.id, name: siteNameOf(x, site), key: st?.key ?? own?.sites.find(([id]) => id === site.id)?.[1] ?? "", status: st };
       });
       const enabled = active.has(x) && status?.enabled !== false;
-      const bySite = sites.length > 1 && s.config!.storage?.siteActivity !== false && !s.config!.storage?.lowWrite;
-      return { id: x.id, name: x.shortName, kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
+      const bySite = sites.length > 1 && keepsSites(s.config!);
+      return { id: x.id, name: x.shortName, key: status?.key ?? own?.key ?? "", kind: (x.type ?? "p25") as DashSystem["kind"], status, sites, scopes: sites.map((y) => y.key), enabled, bySite };
     });
   for (const c of s.config.conventional) {
     if (!c.channels.some((ch) => ch.enabled)) continue;
-    if (c.enabled === false && !offNow(c.shortName)) continue;
-    const status = statusOf(c.shortName);
-    const scopes = [...new Set(c.channels.filter((ch) => ch.enabled).map((ch) => K.ch(c.shortName, ch.freqHz)))];
-    out.push({ id: c.id, name: c.shortName, kind: "conventional", status, sites: [], scopes, enabled: c.enabled !== false && status?.enabled !== false });
+    if (c.enabled === false && !offNow(c.id)) continue;
+    const status = statusOf(c.id);
+    const own = keys.get(c.id ?? 0);
+    out.push({ id: c.id, name: c.shortName, key: status?.key ?? own?.key ?? "", kind: "conventional", status, sites: [], scopes: own?.channels ?? [], enabled: c.enabled !== false && status?.enabled !== false });
   }
   return out;
 }
 
-/** A running site, with its system's short name and how the dashboard names it: "dcfd", "dcfd/south". */
-export type RunningSite = SiteStatus & { shortName: string; label: string };
+/** The name the recorder says a site by (its calls', channels' and log lines'): the one it runs with, a name given in
+ *  Setup since being used only from the next Start. */
+export const runningName = (x: DashSite) => x.status?.name ?? x.name;
+
+/** A site as the dashboard names it beside others': "dcfd" (the one named as its system), "dcfd/south". */
+export const siteTitle = (system: string, site: string) => (site === system ? system : `${system}/${site}`);
+
+/** A running site, with its system's short name and its title ([`siteTitle`]). */
+export type RunningSite = SiteStatus & { shortName: string; systemId: number; label: string };
 
 /** A running site with its detail (decodeDetail: what its control channel announces). */
 export type DetailedSite = RunningSite & SiteDetail;
 
 /** Every running site, its system's in order. */
 export function runningSites(systems: SystemStatus[]): RunningSite[] {
-  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
+  return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, systemId: y.id, label: siteTitle(y.shortName, x.name) })));
 }
 
 /** A system's kind as people write it: the recorder's table's, and conventional. */
@@ -165,15 +174,8 @@ export function useHistory(series: string[], range: StatsRange, points?: number)
   return r?.series ?? null;
 }
 
-/** Days of history each span needs. */
-const RANGE_DAYS: { v: StatsRange; label: string; days: number }[] = [
-  { v: "1h", label: "1 h", days: 0 },
-  { v: "24h", label: "24 h", days: 1 },
-  { v: "7d", label: "7 days", days: 7 },
-  { v: "30d", label: "30 days", days: 30 },
-  { v: "90d", label: "90 days", days: 90 },
-  { v: "1y", label: "1 year", days: 365 },
-];
+/** The spans a chart's picker offers, and the days of history each needs (the recorder's SPANS). */
+const RANGE_DAYS = (["1h", "24h", "7d", "30d", "90d", "1y"] as const).map((v) => ({ v, label: SPANS[v].label, days: SPANS[v].s / 86400 }));
 
 /**
  * The spans a chart can show: a week from memory; with a store (`history`), as far as it keeps
@@ -283,12 +285,40 @@ export function problemsOf(s: AppState, of: ProblemAbout["of"], id?: number | st
   return problems(s).filter((p) => p.about.of === of && ("id" in p.about ? p.about.id === id : id === undefined)).sort((a, b) => rank[a.level] - rank[b.level]);
 }
 
+/** Whether two problems are the same one: about the same thing, of the same kind, the same service's (their figures may differ). */
+export function sameProblem(a: Problem, b: Problem): boolean {
+  if (a.what.kind === "updateFailing" && b.what.kind === "updateFailing" && a.what.service !== b.what.service) return false;
+  return a.what.kind === b.what.kind && a.about.of === b.about.of && ("id" in a.about ? "id" in b.about && a.about.id === b.about.id : true);
+}
+
+/** The system (its short name, as the config has it now) a problem's thing is of: a system by its `id`, a site by its `id`; none for the rest, or one since removed. */
+export function systemOfAbout(c: Config | null | undefined, a: ProblemAbout): string | undefined {
+  if (a.of === "system") return systemWithId(c, a.id)?.shortName;
+  if (a.of === "site") return c?.systems.find((x) => x.sites.some((y) => y.id === a.id))?.shortName;
+  return undefined;
+}
+
 /** A meter's zones (used, %) at the recorder's lines for the computer's figures (problems.gen.ts). */
 export const METER_ZONES = {
   cpu: [THRESHOLDS.cpuPct, 100],
   memory: [THRESHOLDS.memLowPct, THRESHOLDS.memShortPct],
   disk: [100 - THRESHOLDS.diskLowPct, 100 - THRESHOLDS.diskFullPct],
   spool: [100 - THRESHOLDS.spoolLowPct, 100 - THRESHOLDS.spoolFullPct],
+} satisfies Record<string, [number, number]>;
+
+/** A figure's zones, [warn, bad], at the recorder's lines (problems.gen.ts), for `levelOf`: the one table of what's good and what isn't. */
+export const ZONES = {
+  /** Control messages decoded, %: where the recorder's `controlPoor` warns and errs. */
+  decoded: [100 - THRESHOLDS.controlPoorPct, 100 - THRESHOLDS.controlBadPct],
+  /** dB over the noise. */
+  snr: [THRESHOLDS.snrFairDb, THRESHOLDS.snrPoorDb],
+  /** Voice frames that couldn't be decoded, %. */
+  voiceLost: [THRESHOLDS.voiceLostPct, THRESHOLDS.voiceBadPct],
+  /** A source's decoding thread busy, and its queue filled, %. */
+  decoding: [THRESHOLDS.decodingNearPct, THRESHOLDS.decodingFullPct],
+  queue: [THRESHOLDS.queueNearPct, THRESHOLDS.queueFullPct],
+  /** Days a disk has room for: a warning at most (`diskFull` is the problem). */
+  diskDays: [THRESHOLDS.diskSoonDays, 0],
 } satisfies Record<string, [number, number]>;
 
 /** The light a problem turns: a suggestion (`info`) turns none. */
@@ -320,9 +350,9 @@ export function problemText(s: AppState, p: Problem): string {
     case "otherSystem":
       return `Another system's control channel: ${w.why}`;
     case "controlElsewhere":
-      return `Its control channel, ${(w.hz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
+      return `Its control channel, ${formatMhz(w.hz, 4)} MHz, isn't received: no calls on this carrier — is it in a source's band?`;
     case "controlLost":
-      return "Control channel lost, hunting — check antenna, gain, frequency";
+      return `Control channel lost, hunting${w.hz ? ` · ${formatMhz(w.hz)} MHz` : ""} — check antenna, gain, frequency`;
     case "controlPoor":
       return `${num(w.lostPct, 0)}% control lost — ${p.level === "error" ? "weak or distorted signal" : "multipath or marginal signal"}`;
     case "underUsual":
@@ -331,6 +361,10 @@ export function problemText(s: AppState, p: Problem): string {
       return "Missing calls: no free recorder — add recorders";
     case "outOfBand":
       return "Missing calls: outside every source's band";
+    case "noCodec":
+      return "Speech codec not set up: calls are followed, not recorded — see Setup";
+    case "decoderStopped":
+      return `${w.hz.length ? `${w.hz.map((f) => formatMhz(f)).join(", ")} MHz: decoding` : "Control channel decoding"} panicked 3 times: left off until recording starts again`;
     case "unwritable": {
       const name = "id" in p.about ? String(p.about.id) : "";
       return `Can't write to ${FOLDER_LABEL[name] ?? name}: ${w.why}${w.lost ? ` · ${num(w.lost, 0)} files not saved` : ""}`;
@@ -352,7 +386,7 @@ export function problemText(s: AppState, p: Problem): string {
     case "hot":
       return `Running hot: ${num(w.celsius, 0)} °C`;
     case "hostsDown":
-      return w.upPct === 0 ? "No host checked answers (monitor.checkHosts)" : "Some hosts checked don't answer (monitor.checkHosts)";
+      return `${w.upPct === 0 ? "No host checked answers" : "Some hosts checked don't answer"}${w.down.length ? `: ${w.down.join(", ")}` : " (monitor.checkHosts)"}`;
     case "clockOff":
       return w.why;
     case "noEncoder":
@@ -375,6 +409,10 @@ export function problemText(s: AppState, p: Problem): string {
       return w.message || (p.level === "error" ? "Stopped with an error" : "Needs attention");
     case "callsFailing":
       return `${pct((100 * w.failed) / w.tries)} of calls failed`;
+    case "callsUnreported":
+      return `${w.calls.toLocaleString()} ${w.calls === 1 ? "call" : "calls"} not reported on: an update may fix it`;
+    case "updateFailing":
+      return `${w.service === "directory" ? "Sharing with the directory" : "Updates from RadioReference"} keep${w.service === "directory" ? "s" : ""} failing: ${w.error}`;
   }
 }
 
@@ -472,11 +510,11 @@ export const RELEASED = "Radio released";
 /** A system switched off while recording goes on. */
 export const NOT_RECORDING_ALONE = "Not recording — the others record on";
 
-/** What's on radio `src` this run, for its card (what releasing it cuts): each site whose control channel it has, and its voice channels. */
+/** What's on radio `src` this run, for its card (what releasing it cuts): each site whose control channel it has, and the calls it carried. */
 export function onRadio(s: AppState, src: SourceStatus): string[] {
   const sites = (s.status?.systems ?? []).flatMap((x) => x.sites.filter((y) => y.source === src.index).map((y) => (y.name && y.name !== x.shortName ? `${x.shortName} ${y.name}` : x.shortName)));
   const voice = src.voiceChannels ?? 0;
-  return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} voice channel${voice === 1 ? "" : "s"} opened this run`] : [])];
+  return [...sites.map((n) => `${n} control channel`), ...(voice > 0 ? [`${voice} call${voice === 1 ? "" : "s"} carried this run`] : [])];
 }
 
 /** A source: the recorder's problems with it (drops, an error, its gain too high, its frequency error, its rate; its gain maybe low is only the card's suggestion); nothing wrong but nothing for it to do. */
@@ -487,11 +525,21 @@ export function sourceHealth(s: AppState, src: SourceStatus): Health {
   return healthOf(s, problemsOf(s, "source", src.id), OK(src.unused ? UNUSED_SOURCE : "Clean"));
 }
 
-/** A plugin: off, the recorder's problem with it, waiting for recording, or what it says. */
-export function pluginHealth(s: AppState, p: PluginInfo, on: boolean): Health {
+/** A plugin, or copy `copy` of it: off, the recorder's worst problem with it (a plugin's, said to be its copy's with
+ * several), waiting for recording, or what it says. */
+export function pluginHealth(s: AppState, p: PluginInfo, on: boolean, copy?: number): Health {
   if (!on) return { level: "idle", why: "Off" };
-  const r = p.runtime;
-  return healthOf(s, problemsOf(s, "plugin", p.id), r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const r = copy === undefined ? p.runtime : (copyRuntime(p, copy) ?? { state: "off", message: "" });
+  const rank = { error: 0, warning: 1, info: 2 } as const;
+  const its = (label: string) => {
+    const of = parseLabel(label);
+    return of.id === p.id && (copy === undefined || of.copy === copy);
+  };
+  const ps = problems(s).filter((x) => x.about.of === "plugin" && its(x.about.id)).sort((a, b) => rank[a.level] - rank[b.level]);
+  const h = healthOf(s, ps, r.state === "off" ? { level: "idle", why: "Starts with recording" } : OK(r.message || "Working"));
+  const worst = ps.find((x) => x.level !== "info");
+  const own = copy === undefined && worst?.about.of === "plugin" ? copyName(s.config, p.id, parseLabel(worst.about.id).copy) : "";
+  return own ? { ...h, why: `${own}: ${h.why}` } : h;
 }
 
 /** What to do about a RAM spool that went while the app ran, by its kind. */
@@ -545,13 +593,13 @@ export function openedSerial(src: SourceStatus): { serial: string; first: boolea
 /**
  * A source's delivered sample rate against its own, Hz, as the page says it: under 1 MS/s (a
  * stream's audio) in kS/s, else MS/s. `v` the measured figure, `u` "of" its rate and the unit,
- * `text` the two; `off` (its rate measured) as far off as the recorder's warning is.
+ * `text` the two. Whether it is off is the recorder's `rateOff` problem ([`problemsOf`]).
  */
-export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string; off: boolean } {
+export function deliveredRate(measuredHz: number, rateHz: number): { v: string; u: string; text: string } {
   const [scale, d, d0, unit] = rateHz < 1e6 ? [1e3, 2, 0, "kS/s"] : [1e6, 3, 3, "MS/s"];
   const v = num(measuredHz / scale, d);
   const u = `of ${num(rateHz / scale, d0)} ${unit}`;
-  return { v, u, text: `${v} ${u}`, off: measuredHz > 0 && Math.abs(measuredHz / rateHz - 1) > THRESHOLDS.rateOffPct / 100 };
+  return { v, u, text: `${v} ${u}` };
 }
 
 /** Running source `src`'s hover: its label, and the radio it opened ("RTL-SDR (first) — opened Blog V4 · SN 00000201"). */
@@ -580,7 +628,7 @@ export function decodeHealth(s: AppState): Health {
 
 export function pluginsHealth(s: AppState): Health {
   const ps = s.plugins?.plugins ?? [];
-  const on = (id: string) => !!s.config?.plugins?.[id]?.enabled;
+  const on = (id: string) => pluginOn(s.config, id);
   const ons = ps.filter((p) => on(p.id));
   return ons.length ? worstOf(ons, (p) => p.manifest?.name ?? p.id, (p) => pluginHealth(s, p, true)) : { level: "idle", why: "No plugins on" };
 }
@@ -620,7 +668,7 @@ export function connections(s: AppState): Connection[] {
     failed: `${x.fails} of ${x.tries}`,
   }));
   for (const p of s.plugins?.plugins ?? []) {
-    if (!s.config?.plugins?.[p.id]?.enabled || p.runtime.state === "off") continue;
+    if (!pluginOn(s.config, p.id) || p.runtime.state === "off") continue;
     for (const e of p.runtime.metrics?.endpoints ?? []) {
       const state = e.state === "unknown" ? "nothing sent yet" : e.state === "up" ? "answers" : `${e.state}${e.lastError ? `: ${e.lastError}` : ""}`;
       rows.push({ name: e.name, plugin: p.manifest?.name ?? p.id, level: ENDPOINT_LEVEL[e.state], state, ms: e.latencyMs ?? null, lastOk: e.lastOk ?? null });

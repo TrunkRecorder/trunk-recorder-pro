@@ -9,9 +9,12 @@
 //! |---|---|---|
 //! | [`SOON_MS`] | talker aliases, sharing, band plans | small, and wanted back |
 //! | [`MINUTE_MS`] | the codes conventional frequencies carried, AutoTune's scores | counted on every call |
+//! | [`SCAN_MS`], and when a scan ends | the signals found ([`crate::found`]), and their codes | one kept going may run for days |
 //! | [`REGISTRY_MS`] | what changed in the radio registry ([`crate::stats::radio`]) | the whole can be megabytes |
 //!
 //! At the end of a recording everything is due.
+//!
+//! [`Kind::RadioReference`] is no recording's: trunk-pro writes it as it changes, a few times a day.
 
 use std::collections::HashMap;
 
@@ -21,6 +24,8 @@ use crate::stats::radio::RegistryChanges;
 pub const SOON_MS: f64 = 10_000.0;
 /// The codes conventional frequencies carried, AutoTune's scores.
 pub const MINUTE_MS: f64 = 60_000.0;
+/// What a scan found, as it goes.
+pub const SCAN_MS: f64 = 60_000.0;
 /// What changed in the radio registry.
 pub const REGISTRY_MS: f64 = 15.0 * 60_000.0;
 
@@ -32,8 +37,11 @@ pub enum Kind {
     Sharing,
     Bandplan,
     Heard,
+    Found,
     Tune,
     Registry,
+    /// Each linked system's last update from RadioReference (trunk-pro's `radioreference`).
+    RadioReference,
 }
 
 impl Kind {
@@ -43,8 +51,10 @@ impl Kind {
             Kind::Sharing => "sharing",
             Kind::Bandplan => "bandplan",
             Kind::Heard => "heard",
+            Kind::Found => "found",
             Kind::Tune => "tune",
             Kind::Registry => "registry",
+            Kind::RadioReference => "radioReference",
         }
     }
 }
@@ -60,6 +70,8 @@ pub enum Saved {
     Bandplan { key: String, plan: String },
     /// The codes conventional frequencies carried ([`crate::heard`]).
     Heard(String),
+    /// The signals found ([`crate::found`]).
+    Found(String),
     /// AutoTune's scores, by source label.
     Tune(String),
     /// The rows of a system's radio registry that changed (or went) since
@@ -75,6 +87,7 @@ impl Saved {
             Saved::Sharing(_) => Kind::Sharing,
             Saved::Bandplan { .. } => Kind::Bandplan,
             Saved::Heard(_) => Kind::Heard,
+            Saved::Found(_) => Kind::Found,
             Saved::Tune(_) => Kind::Tune,
             Saved::Registry { .. } => Kind::Registry,
         }

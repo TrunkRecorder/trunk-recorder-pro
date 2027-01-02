@@ -5,7 +5,7 @@
 // Add makes one a signal of the system (its config's `signals`, set on its
 // card in Setup), by an id the call JSON and plugins use.
 
-import { useState } from "react";
+import { Fragment, memo, useMemo, useState } from "react";
 import { callsQuery, mayEdit, radioQuery, systemNamed, usePolled, useSelect, type AppState, type SystemRef } from "../controller.ts";
 import { Card, Choice, Info } from "../charts.tsx";
 import { ago } from "../fmt.ts";
@@ -13,8 +13,9 @@ import type { CallEntry, Conventional, SignalDef, System, ToneRow } from "../pro
 import { PlayButton } from "../PlayButton.tsx";
 import { signalId } from "../rules.ts";
 import { showTodo } from "../Setup.tsx";
-import { draftSignal, SignalChips } from "../Signals.tsx";
+import { draftSignal, SignalChips, signalsAnchor } from "../Signals.tsx";
 import { unitIdText } from "../units.ts";
+import { Unit } from "./Calls.tsx";
 import { running, type DashSystem } from "./data.ts";
 import { TableWrap } from "../scrollRow.tsx";
 
@@ -31,24 +32,22 @@ export const rowSignal = (r: ToneRow): SignalDef => ({
   talkgroups: [String(r.tg)],
 });
 
-/**
- * The saved call a tones row was last heard on: the newest call on its
- * talkgroup that started by then (heard as it's sent, so after its call
- * started) carrying the same pattern, which the recorder describes as it did
- * the row's (one description for both). None: that call wasn't kept.
- */
-export async function recordedToneCall(system: string, r: ToneRow): Promise<CallEntry | null> {
-  const page = await callsQuery({ system, talkgroup: r.tg, to: (r.last + 1) * 1000, limit: 10 });
-  return (page.entries ?? []).find((c) => heardOn(r, c)) ?? null;
+/** The saved call filed at `path` (a tones row's `callPath`: the newest kept call it was heard on, as the recorder kept it). None: it's gone since. */
+export async function recordedToneCall(path: string): Promise<CallEntry | null> {
+  const page = await callsQuery({ path, limit: 1 });
+  return page.entries?.[0] ?? null;
 }
 
-/** Whether call `c` carries row `r`'s pattern, as its newest hearing. */
-export const heardOn = (r: ToneRow, c: CallEntry): boolean => !!c.record.tone_patterns?.some((p) => p.pattern === r.pattern && p.text === r.text);
+type Show = "heard" | "named";
 
-type Show = "heard" | "all" | "named";
+/** The rows to list: every one, or only the system's signals. (A lone beep is only in the log when it was one.) */
+export const tonesShown = (rows: ToneRow[], show: Show) => (show === "named" ? rows.filter((x) => x.signals.length > 0) : rows);
 
-/** The tones log's table (rows as the recorder sent them). */
-export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
+/** (None yet: the same none.) */
+const NO_ROWS: never[] = [];
+
+/** The tones log's table (rows as the recorder sent them): drawn again when they change, not on every message (#449). */
+export const ToneTable = memo(function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: string; at: SystemRef | null }) {
   const mdc = useSelect((x) => x.mdcUnits[system]);
   return (
     <TableWrap className="tall">
@@ -90,9 +89,19 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
               </td>
               <td className="mono">{x.count}</td>
               <td className="small">{ago(x.last)}</td>
-              <td className="small">{x.radios.map((u) => u.name || unitIdText(mdc, u.unit)).join(", ") || "—"}</td>
+              <td className="small">
+                {x.radios.length
+                  ? x.radios.map((u, i) => (
+                      <Fragment key={u.unit}>
+                        {i > 0 && ", "}
+                        <Unit id={unitIdText(mdc, u.unit)} alias={u.name ?? undefined} />
+                      </Fragment>
+                    ))
+                  : "—"}
+              </td>
               <td className="nowrap">
-                <PlayButton spec={x} recorded={() => recordedToneCall(system, x)} />
+                {/* (No call it was heard on was kept: its tones.) */}
+                <PlayButton spec={x} recorded={x.callPath ? () => recordedToneCall(x.callPath!) : undefined} />
                 {x.signals.length ? (
                   <SignalChips system={system} ids={x.signals} />
                 ) : at !== null ? (
@@ -101,7 +110,7 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
                     title="Make it a signal of this system, on this talkgroup: opened in Setup to look over first"
                     onClick={() => {
                       draftSignal(at, rowSignal(x));
-                      showTodo(typeof at === "number" ? `signals-${system}` : `convsignals-${system}`);
+                      showTodo(signalsAnchor(at, system));
                     }}
                   >
                     Add
@@ -114,7 +123,8 @@ export function ToneTable({ rows, system, at }: { rows: ToneRow[]; system: strin
       </table>
     </TableWrap>
   );
-}
+  // (A conventional system's ref is made anew each time: alike by value.)
+}, (a, b) => a.rows === b.rows && a.system === b.system && JSON.stringify(a.at) === JSON.stringify(b.at));
 
 export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: number }) {
   const [show, setShow] = useState<Show>("heard");
@@ -124,9 +134,9 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
   const heard = s.events.findLast((e) => e.kind === "tonePattern" && e.system === sys.name)?.t ?? 0;
   const key = `tones:${sys.name}:${hours}:${heard}:${JSON.stringify(defs)}`;
   const r = usePolled(key, () => radioQuery({ what: "tones", system: sys.name, hours, limit: 500 }), running(s) ? 30_000 : 0);
-  const rows = (r?.rows ?? []) as ToneRow[];
-  const shown = rows.filter((x) => (show === "all" ? true : show === "named" ? x.signals.length > 0 : x.pattern !== "beep"));
-  const beeps = rows.filter((x) => x.pattern === "beep").length;
+  const rows = (r?.rows ?? NO_ROWS) as ToneRow[];
+  const listed = useMemo(() => tonesShown(rows, show), [rows, show]);
+  const shown = useMemo(() => listed.slice(0, 300), [listed]);
   return (
     <Card title="Tones" id="tones">
       {own && (
@@ -147,7 +157,7 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
           )}
           <span className="spacer" />
           {mayEdit() && (
-            <button className="btn ghost small" onClick={() => showTodo(typeof own.at === "number" ? `signals-${sys.name}` : `convsignals-${sys.name}`)}>
+            <button className="btn ghost small" onClick={() => showTodo(signalsAnchor(own.at, sys.name))}>
               Signals in Setup
             </button>
           )}
@@ -159,22 +169,20 @@ export function Tones({ s, sys, hours }: { s: AppState; sys: DashSystem; hours: 
           onChange={setShow}
           label="Show"
           options={[
-            { v: "heard", label: `Heard ${rows.length - beeps}` },
-            { v: "all", label: `With beeps ${rows.length}` },
-            { v: "named", label: `Signals of ${sys.name} ${rows.filter((x) => x.signals.length).length}` },
+            { v: "heard", label: `Heard ${rows.length}` },
+            { v: "named", label: `Signals of ${sys.name} ${tonesShown(rows, "named").length}` },
           ]}
         />
       </div>
       {shown.length === 0 ? (
         <p className="empty">
           No tones heard in this span
-          {show === "heard" && beeps ? <span title="Speech taken for a tone, or tones in the background"> · {beeps} beeps</span> : null}
           <Info>Pages, alert tones, DTMF and Morse IDs are found in the voice of every kind of call, and listed here as they're heard.</Info>
         </p>
       ) : (
-        <ToneTable rows={shown.slice(0, 300)} system={sys.name} at={mayEdit() ? (own?.at ?? null) : null} />
+        <ToneTable rows={shown} system={sys.name} at={mayEdit() ? (own?.at ?? null) : null} />
       )}
-      {shown.length > 300 && <p className="muted small">300 of {shown.length} shown.</p>}
+      {listed.length > 300 && <p className="muted small">300 of {listed.length} shown.</p>}
     </Card>
   );
 }

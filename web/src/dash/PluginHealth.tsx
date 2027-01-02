@@ -1,28 +1,20 @@
 // How the plugins are doing: each one's results minute by minute, its
 // queue, how long uploads take, the services it talks to (up, degraded,
-// down), and its process (restarts, events it was too slow for). The
-// plugins' own management (install, settings) is the second tab.
+// down), and its process (restarts, events it was too slow for). Installing
+// them and their settings are in Setup, on its Plugins tab.
 
-import { useState, type ReactNode } from "react";
-import { pluginOn, setView, useApp, type AppState } from "../controller.ts";
-import { Card, Choice, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
-import { ago, bytes, compact, dur, ms, num, pct } from "../fmt.ts";
+import { useState } from "react";
+import { openSetup, pluginOn, useApp, type AppState } from "../controller.ts";
+import { Card, Fig, Figs, LiveSpark, Light, Stat, StackedBars, TimeSeries } from "../charts.tsx";
+import { ago, bytes, clockAt, compact, dur, ms, num, pct } from "../fmt.ts";
 import type { PluginInfo, SeriesData } from "../protocol.ts";
 import { pluginCounted, reasonText, sinceLabel } from "./counts.ts";
+import { shownCopies, stateOf } from "../Plugins.tsx";
+import { copyRuntime, spell } from "../pluginSettings.ts";
 import { ENDPOINT_LEVEL, highest, K, perIn, perLive, pluginHealth, recentAvg, total, useHistory } from "./data.ts";
 
-/** "packetsSent" → "Packets sent", "bytes_out" → "Bytes out". */
-function humanize(key: string): string {
-  const words = key
-    .replace(/[_-]+/g, " ")
-    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .trim()
-    .split(/\s+/)
-    .map((w) => (/^[A-Z\d]{2,}$/.test(w) ? w : w.toLowerCase()));
-  const text = words.join(" ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
+/** When a service counts as down, by the SDK's upload queue (trunk-recorder-plugin queue.rs `DOWN_AFTER`, `DOWN_SILENT`): what most plugins say it by. */
+const DOWN_WHEN = "Down after 3 failures in a row, or 5 min without success";
 
 /** An extra metric's value: a number compactly, text as it is, anything else as JSON. */
 function extraValue(v: unknown): string {
@@ -65,13 +57,14 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   const r = p.runtime;
   const m = r.metrics;
   const [open, setOpen] = useState(false);
+  const copies = shownCopies(s.config, p.id);
   const hist = useHistory([K.plg(p.id, "ok"), K.plg(p.id, "failed"), K.plg(p.id, "queued"), K.plg(p.id, "age")], "24h", 96);
   const d = useDelivery(p.id);
-  // The last hour, a column a minute: [ok, skipped, declined, failed].
+  // The last hour, a column a minute: [ok, skipped, declined, failed, unreported].
   const nowM = Math.floor(Date.now() / 60_000) * 60;
   const minutes = Array.from({ length: 60 }, (_, i) => {
     const t = nowM - (59 - i) * 60;
-    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0, 0];
+    return r.minutes?.find((x) => x[0] === t)?.[1] ?? [0, 0, 0, 0, 0];
   });
   const tries = r.ok + r.failed;
   // Its own figures (simplestream's packetsSent, packetsDropped…), as they come.
@@ -87,7 +80,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
       {!on ? (
         <p className="empty">
           Off.{" "}
-          <button className="linkish" onClick={() => setView("plugins", "manage")}>
+          <button className="linkish" onClick={() => openSetup("plugins", "settings")}>
             Turn it on
           </button>
         </p>
@@ -105,7 +98,6 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <Stat
               label="Waiting"
               value={m?.queued ?? "—"}
-              level={(m?.queued ?? 0) > 20 ? "warn" : undefined}
               sub={m?.retrying ? <Figs inline items={[{ k: "To retry", v: m.retrying, level: "warn" }]} /> : m ? "queue clear" : "not reported"}
               spark={m?.queued !== undefined ? <LiveSpark k={K.plg(p.id, "queued")} color="var(--series-4)" lo={0} sinceS={600} /> : undefined}
             />
@@ -134,9 +126,38 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             />
           </div>
           <div className="minutes">
-            <StackedBars parts={minutes} colors={["var(--good)", "var(--muted-mark)", "var(--series-3)", "var(--critical)"]} labels={["sent", "skipped", "declined", "failed"]} h={44} titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} declined, ${c[3]} failed`)} />
+            <StackedBars
+              parts={minutes}
+              colors={["var(--good)", "var(--muted-mark)", "var(--series-3)", "var(--critical)", "var(--warn)"]}
+              labels={["sent", "skipped", "declined", "failed", "unreported"]}
+              h={44}
+              titles={minutes.map((c, i) => `${60 - i} min ago: ${c[0]} sent, ${c[1]} skipped, ${c[2]} declined, ${c[3]} failed${c[4] ? `, ${c[4]} unreported` : ""}`)}
+            />
             <span className="muted small">last hour, per minute</span>
           </div>
+          {copies.length > 1 && (
+            <ul className="line-list" aria-label={`${p.manifest?.name ?? p.id} copies`}>
+              {copies.map((k) => {
+                const kr = copyRuntime(p, k.id);
+                const ks = stateOf(s, p, k.enabled, k.id);
+                const kh = pluginHealth(s, p, k.enabled, k.id);
+                const level = ks.tone === "off" ? "idle" : ks.tone;
+                const wrong = kh.level === "bad" || kh.level === "warn";
+                const why = wrong ? kh.why : kr?.message !== "running" ? kr?.message : "";
+                return (
+                  <li key={k.id}>
+                    <Light level={level} title={ks.text} />
+                    <b>{k.name?.trim() || `Copy ${k.id}`}</b>
+                    <Fig v={ks.text} level={level} />
+                    {kr && kr.ok + kr.failed > 0 && <Fig v={compact(kr.ok)} u="sent" />}
+                    {!!kr?.failed && <Fig v={compact(kr.failed)} u="failed" level="warn" title={kr.lastFailure || undefined} />}
+                    {!!kr?.metrics?.queued && <Fig v={compact(kr.metrics.queued)} u="waiting" />}
+                    {k.enabled && why && <span className={wrong ? "warn small" : "muted small"}>{why}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           {(["failed", "declined", "skipped"] as const).map((o) => {
             const rows = (r.reasons ?? []).filter((x) => x.outcome === o);
             const of = r[o];
@@ -159,9 +180,9 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <ul className="line-list">
               {m.endpoints.map((e) => (
                 <li key={e.name}>
-                  <Light level={ENDPOINT_LEVEL[e.state]} title={`${e.state}: down after 3 failures in a row, or 5 min without success`} />
+                  <Light level={ENDPOINT_LEVEL[e.state]} title={`${e.state}. ${DOWN_WHEN}`} />
                   <b>{e.name}</b>
-                  <Fig v={e.state} level={ENDPOINT_LEVEL[e.state]} title="Down after 3 failures in a row, or 5 min without success" />
+                  <Fig v={e.state} level={ENDPOINT_LEVEL[e.state]} title={DOWN_WHEN} />
                   {e.latencyMs !== undefined && <Fig v={num(e.latencyMs / 1000, 1)} u="s" title="Latency" />}
                   {e.state !== "up" && e.lastOk ? <span className="muted small">last success {ago(e.lastOk)}</span> : null}
                   {e.lastError ? <span className="warn small">{e.lastError}</span> : null}
@@ -173,7 +194,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
             <div className="kv small" aria-label="What the plugin reports">
               {extras.map(([k, v]) => (
                 <span key={k}>
-                  {humanize(k)} <b>{extraValue(v)}</b>
+                  {spell(k)} <b>{extraValue(v)}</b>
                 </span>
               ))}
             </div>
@@ -186,6 +207,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
               { k: "Up", v: r.uptimeS ? dur(r.uptimeS) : "—" },
               !!r.restarts && { k: "Restarts", v: r.restarts, level: "warn" },
               !!r.dropped && { k: "Fell behind", v: compact(r.dropped), u: "events", level: "warn", title: "Events it was too slow to take" },
+              !!r.unreported && { k: "Unreported", v: compact(r.unreported), u: "calls", level: "warn", title: "Calls it never reported on: each call's files waited an hour. An update of the plugin may fix it" },
             ]}
           />
           {r.lastFailure && <p className="why why-warn small">Last failure: {r.lastFailure}</p>}
@@ -209,7 +231,7 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
               <pre className="log-lines">
                 {[...r.log].reverse().map((l, i) => (
                   <div key={i} className={`k-${l.level === "error" ? "error" : "plugin"}`}>
-                    <span className="muted">{new Date(l.time * 1000).toLocaleTimeString()}</span> {l.text}
+                    <span className="muted">{clockAt(l.time, true)}</span> {l.text}
                   </div>
                 ))}
               </pre>
@@ -221,27 +243,20 @@ function PluginCard({ s, p: plugin }: { s: AppState; p: PluginInfo }) {
   );
 }
 
-export function PluginHealthPage({ manage }: { manage: ReactNode }) {
+export function PluginHealthPage() {
   const s = useApp();
-  const tab = s.path[0] === "manage" ? "manage" : "health";
   const plugins = s.plugins?.plugins ?? [];
   const on = plugins.filter((p) => pluginOn(s.config, p.id));
   const off = plugins.filter((p) => !pluginOn(s.config, p.id));
   return (
     <div className="page">
-      <Choice
-        value={tab}
-        onChange={(v) => setView("plugins", ...(v === "manage" ? ["manage"] : []))}
-        label="Plugins"
-        options={[
-          { v: "health", label: "Health" },
-          { v: "manage", label: "Install & settings" },
-        ]}
-      />
-      {tab === "manage" ? (
-        manage
-      ) : plugins.length === 0 ? (
-        <p className="empty">No plugins installed.</p>
+      {plugins.length === 0 ? (
+        <p className="empty">
+          No plugins installed.{" "}
+          <button className="linkish" onClick={() => openSetup("plugins", "install")}>
+            Find plugins
+          </button>
+        </p>
       ) : (
         <>
           <div className="card-grid wide">
@@ -249,7 +264,14 @@ export function PluginHealthPage({ manage }: { manage: ReactNode }) {
               <PluginCard key={p.id} s={s} p={p} />
             ))}
           </div>
-          {off.length > 0 && <p className="muted small">Off: {off.map((p) => p.manifest?.name ?? p.id).join(", ")}</p>}
+          {off.length > 0 && (
+            <p className="muted small">
+              Off: {off.map((p) => p.manifest?.name ?? p.id).join(", ")}{" "}
+              <button className="linkish" onClick={() => openSetup("plugins", "settings")}>
+                Turn on in Setup
+              </button>
+            </p>
+          )}
         </>
       )}
     </div>

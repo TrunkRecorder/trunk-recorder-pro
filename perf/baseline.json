@@ -24,6 +24,10 @@
     "nxdn-trunked": {
       "instructions": 2061626397,
       "air_s": 7.1
+    },
+    "find-signals": {
+      "instructions": 3444987629,
+      "air_s": 8.797
     }
   }
 }

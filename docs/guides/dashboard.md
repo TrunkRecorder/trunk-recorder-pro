@@ -65,7 +65,7 @@ Below that is a card for each system. Click its name to go to its Decode page.
 - **calls/min**, **on the air** now, **voice lost** (the share of voice frames that couldn't be
   decoded over the last 10 minutes; under 2% is clean), and **new TGs** (first heard in the last
   24 hours).
-- Chips for the talkgroups on the air; click one for its page.
+- Chips for the talkgroups on the air, as many as fit on one line; click one for its page.
 - A conventional system's card shows **Calls since start**, with the last 24 hours, the number of
   channels and how many are **Open** (a signal on them now).
 - **Voice lost per frequency · 24 h**: one cell per voice channel, darker where more voice was
@@ -104,7 +104,7 @@ plugin that's on), and **Lately**, the event feed (see [Events](interface.md#eve
 
 How well each radio hears the air. While stopped, it lists your sources' settings.
 
-**The band** draws every source's passband on one axis, with the control channels, conventional
+**Coverage** draws every source's passband on one axis, with the control channels, conventional
 channels and calls (recording and followed-only) marked on it. The darker part of each passband
 is what the source actually uses, its sample rate less the guard band at each edge. Use it to see whether your
 sources cover what they should.
@@ -146,7 +146,7 @@ on it this run. That's what goes quiet while it's released.
 card shows **Released** with **Resume**, and a site whose control channel was on it shows idle
 **Radio released** instead of a red light. The other radios keep recording. To the recorder a
 released radio is one that went quiet, as an unplugged one does. Its sites hunt for their control
-channel and come back once it's on the air again. Losing it raises no **Control lost** event, and
+channel and come back once it's on the air again. Its sites' troubles end and it raises no **Control channel lost**, and
 a gain tune of that radio stops (one can't start until it's resumed).
 
 **Resume** opens the radio again at the centre and gain it had, with the source's settings from
@@ -174,7 +174,8 @@ Click a source's name for its own page, which adds:
 - **Across the band**: the noise floor across the band (bars) and each channel's power above it
   (stems). 10 dB or more above the floor is clean. A floor that sags at the edges is the radio's
   roll-off; keep channels out of it (see the guard band in [Radios](radios.md)).
-- **Channels on this source**: each channel's power, floor, **SNR** (green at 15 dB or more, amber
+- **Channels on this source** scrolls in a fixed space above the graphs. It shows each
+  channel's system, its **Site** (where the system has several), power, floor, **SNR** (green at 15 dB or more, amber
   from 8, red below), **Offset** (how far its carrier is from where it should be, in Hz) and
   **Quality** (see [Decode](#decode)). If every carrier is off by about the same ppm, it says so:
   set the source's ppm or turn on AutoTune.
@@ -210,16 +211,18 @@ Each card also has a **Voice lost per frequency · 24 h** strip.
 Click a system's name for its own page, which adds:
 
 - its identity (NAC, WACN, SysID, site) and calls saved this run;
-- **Channels now**: each open channel's SNR, offset and quality;
+- **Channels now** scrolls in a fixed space above the graphs. It shows each open
+  channel's SNR, offset and quality (of the site picked at the top, where the system has several);
 - **Over time**: decoded and lost control messages, control channel coverage (P25), voice frames
   lost, SNR with eye opening or phase error, carrier offset;
-- **Frequencies, 24 h** (or 7 days): every voice frequency with calls, its source, **In band**
+- **Frequencies, 24 h** (or 7 days): every voice frequency with calls, the **Site** its calls were on
+  (a system of several: the latest first, from the first call after updating), its source, **In band**
   (0% at the edge of the source's usable band, guard band left out, 100% at its centre), calls, SNR, offset, the share of voice
   frames decoded cleanly and lost, and an hour-by-hour strip. Above the table the page points out
   patterns: every frequency off by the same ppm, a frequency at a band edge decoding worse ("move
   the centre toward it"), or one frequency much worse than the rest (interference or a weak
   path);
-- neighbouring sites, patches, and for DMR and NXDN the site's channels.
+- neighbouring sites (with their names, where known: **Name** and **Look up names**), patches, and for DMR and NXDN the site's channels.
 
 ## Radio system
 
@@ -231,6 +234,10 @@ Click a system's name for its own page, which adds:
 The system as heard. With several systems it first shows a card each (talkgroups and radios in
 24 hours, new talkgroups, talkgroups not in its file, the busiest talkgroups, what's on the air);
 clicking a system's card goes to it. A system's own page has a **Span** of 24 hours or 7 days.
+
+Radios are listed by name when they have one; hover a name for its ID. **Radio IDs**, at the top of a
+system's page, shows IDs beside the names in the dashboard's lists: handy when a range gives many radios the
+same name. Each browser remembers its own choice.
 
 | Number | What it is |
 |---|---|
@@ -248,7 +255,7 @@ and **Out of band** are calls you missed; see the reasons table under
 saved, by why: **Silent**, **Short**, **Encrypted**, **Write failed**, **No data** or **Noise**.
 
 **Out of band** lists the frequencies those calls were granted on, in the span: how many calls,
-by hour, when the last was, and the nearest source with how far past the edge of its usable
+by hour, when the last was, the **Site** (a system of several), and the nearest source with how far past the edge of its usable
 range each is (guard band left out). Move that source's centre toward them, widen its sample
 rate, or add a source. It shows when there are some; **Out of band** in **Call outcomes**, and a warning of calls out of band (on the Overview too), open it.
 
@@ -259,7 +266,8 @@ latest **Events** (its title opens the [Events](interface.md#events) page for th
 **Control channel log**, and last the **Tones** card (see [Signals](signals.md#the-tones-card)).
 
 The **Talkgroups** table can show **All**, **New**, **Unknown**, **Ignored** or **Encrypted** (more
-than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**). In
+than half their calls encrypted), sorted by **Airtime**, **Calls**, **Latest** or **Newest** (and, for a system of several sites, **Site**).
+While the pointer is on the rows they keep their places; they are sorted again when it leaves. In
 such a system the table has a **Most active site** column: where the talkgroup had the most airtime in the
 range, and "+2" for the other sites it was heard on; "level" when two sites had the same airtime, "—" when none was heard yet. The
 **Ignore** button (trunked systems only, for people who may edit) stops recording a talkgroup by
@@ -285,10 +293,13 @@ calls weren't counted by site.
 ### Active calls
 
 Near the top of a system's page: every call of that system on the air now, newest first. Each call
-keeps its place while it's on the air, and the box grows with the calls but doesn't shrink while you
-look, so a busy system doesn't move the page under it; past its height it scrolls. The title counts
+keeps its place while it's on the air. The list scrolls in a fixed space, even when it empties.
+With **Listen live** on, the playback line says **Waiting for a call…** between calls. The title counts
 the calls; **Recording only** leaves out those not being recorded (encrypted, not in the file,
-ignored…). It replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
+ignored…). For a system with several sites, **Sites** picks whose calls to show: **All**, or one or more sites.
+[Lost calls](#lost-calls) and the [Control channel log](#control-channel-log) follow the same pick. It stays while you open a
+talkgroup or a radio and come back, until you leave **Radio system**. It doesn't change what **Listen live** plays.
+The card replaces the small "On the air now" card, and the old Live page (`#/live` and `#/calls` links open
 the Radio system page).
 
 | Column | What it shows |
@@ -313,12 +324,13 @@ The reasons a call isn't recorded:
 
 ### Lost calls
 
-Under **Active calls**, when there are some: the system's calls lost in the last 30 minutes of this
-run, newest first, each with its talkgroup, **Why** (a call that was never recorded: **No
-recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
+Under the system's graphs, when there are some: a scrolling list of up to 20 of the system's calls
+lost in the last 30 minutes of this run, newest first, each with its talkgroup, **Why** (a call that
+was never recorded: **No recorder** or **Out of band**; one recorded and not kept: **Silent**, **Short**, **Encrypted**,
 **Write failed**, **No data** or **Noise**), its length and when it was lost. Hover a row for what
 the recorder said (a write's error). Calls passed over on purpose (an encrypted grant, a
-talkgroup not on the list) aren't lost.
+talkgroup not on the list) aren't lost. For a system with several sites, **Sites** is the same pick as
+[Active calls](#active-calls)'.
 
 ### A saved call's reception
 
@@ -333,7 +345,7 @@ and why the kept copy was kept. Click it for the call's **Signal**, **SNR**, how
 | **Clean audio** | Seconds decoded cleanly, the bar against the longest copy: what copies are ranked by (yellow under 90%, red under 70%) |
 | **Errors** | Bit errors corrected (hover: frames too damaged to play) |
 | **Signal**, **SNR** | dB while it was heard |
-| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (another transmission no kept copy had); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
+| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (voice no kept copy had, such as another transmission); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
 
 See [Multi-site](multi-site.md#calls-heard-on-several-sites) for how copies are judged.
 
@@ -356,11 +368,17 @@ heading shows what's playing (`▶ TG 3747 · <radio>`).
 
 ### Control channel log
 
-At the bottom of a system's page, collapsed. Click **Control channel log** to open it. It shows that
+Near the bottom of a system's page. Press **▶ Play** to start it (each message as a line costs the
+recorder a little, so it runs only while playing) and **■ Stop** to freeze it; the lines stay. It shows that
 system's last 150 control channel messages as they arrive, newest first (a site's name in brackets
 for a system with several sites): grants, updates, calls ending and why (TETRA), patches,
 the system's identity, neighbouring sites, talker aliases, protocol notes (such as a DMR site's
 colour code and kind), plugin notes and errors. Tick **Unit activity** to also see affiliations, registrations and the like.
+
+For a system with several sites, **Sites** picks whose lines to show: **All**, or one or more sites. It's the same pick as
+[Active calls](#active-calls)' and [Lost calls](#lost-calls)' **Sites**: changed on one, it changes on all. It works on the lines
+already there too, so you can stop the log and then go through it a site at a time. Lines about the
+whole system, such as a radio's alias, have no site and show only with **All**.
 
 The log is only made while it's open, because turning every control message into a line costs
 the recorder some work. This is not the same as the app's log file: see
@@ -368,8 +386,8 @@ the recorder some work. This is not the same as the app's log file: see
 
 ## Plugins
 
-The **Health** tab has a card for each plugin that's on (**Install & settings** is covered in
-[Plugins](../plugins/README.md)):
+The **Plugins** page has a card for each plugin that's on (installing them and their settings are in
+Setup > Plugins, covered in [Plugins](../plugins/README.md)):
 
 | Number | What it is |
 |---|---|
@@ -378,11 +396,12 @@ The **Health** tab has a card for each plugin that's on (**Install & settings** 
 | **Waiting** | Calls queued for it (amber over 20), and how many are waiting to retry |
 | **Age at delivery** | How long after a call ended the plugin finished with it, over the last 5 minutes (or the hour, when nothing was delivered in the last 5), and its parts: **held** by your delay rules, **waiting** (the call's files being finished, the plugin's queue, failed tries) and the plugin's own **upload**. Then the hour's longest. A plugin built before SDK 0.6 doesn't say its upload time, so only the age shows. All by this computer's clock: no service reports it. |
 
-Under them: how much it has sent this run, a bar per minute for the last hour (sent, skipped, declined, failed), **Why failed**, **Why declined** and **Why skipped** (each reason the plugin gave this run, with how many calls), each service the plugin
+Under them: how much it has sent this run, a bar per minute for the last hour (sent, skipped, declined, failed, unreported), **Why failed**, **Why declined** and **Why skipped** (each reason the plugin gave this run, with how many calls), each service the plugin
 talks to with its state, any figures of its own the plugin reports (simplestream's packets sent and
 dropped, for example), and when it last succeeded and failed. **Restarts** means the plugin
 crashed and was restarted; **Fell behind** (N events) means it was too slow to take events and some
-were dropped. **Last 24 h and log ▾** shows its history (the age at delivery among it) and recent log lines.
+were dropped; **Unreported** (N calls) means it never said what became of those calls, so each one's
+files waited an hour before they were settled as failed. That's the plugin's bug: an update may fix it. **Last 24 h and log ▾** shows its history (the age at delivery among it) and recent log lines.
 
 The age at delivery is local, so it's only as right as this computer's clock: see [Clock](#clock).
 A call recorded while the clock was off says so in its JSON (`"clock_off": true`).
@@ -414,7 +433,8 @@ minute, and each service a plugin reports, with how it answers. Its settings are
 the **Checks** switch (off: no hosts and no time server are asked), the hosts to check, how often,
 the time server, and **Check for updates** (asks GitHub once a day; a newer release shows beside
 the version in the sidebar). **This computer** shows the system, cores, uptime and anything the
-platform can't measure.
+platform can't measure. Beside it (under it in a narrow window), **This recorder** gives its name (Interfaces → Direct connections), if it has one, and
+when the app started and how long it has been up; Stop and Start don't reset it, quitting the app does.
 
 When the app has a store, the page has two tabs, **Computer** (the above) and **Storage**.
 

@@ -4,15 +4,15 @@
 //! control / encryption sync from whichever copy decodes, each codeword from
 //! the receiver the soft decoder trusted most.
 
-use super::frames::{Codec, VoiceFrame};
+use super::frames::{on_grid, AirBits, Codec, VoiceFrame, MAX_GAP_S};
 use crate::mbe::{self, Kind, FRAME_SAMPLES};
 use crate::p25::alias::{is_alias_lcw, AliasLc, LcAliases};
 use crate::p25::crypt::{imbe_voice, next_mi, prev_mi, Keyring, Phase};
-use crate::p25::diversity::{best_es, best_frame, best_hdu, best_imbe, best_lc, Group};
+use crate::p25::diversity::{best_es, best_frame, best_hdu, best_imbe_of, best_lc, Group};
 use crate::p25::frame::{HDU, LDU1, LDU2, TDU, TDULC};
 use crate::p25::gps::LcPositions;
 use crate::p25::lc::{self, Lc, LinkControl};
-use crate::p25::voice::{decode_tdulc, imbe_bits_to_params, imbe_params_to_bits, ldu_codeword_end_bit, EncryptionSync, ALGID_CLEAR};
+use crate::p25::voice::{decode_tdulc, imbe_bits_to_params, imbe_params_to_bits, ldu_codeword, ldu_codeword_end_bit, EncryptionSync, ALGID_CLEAR};
 use super::calls::Flags;
 use super::taps::{AirFrame, Tap, TapPiece, TapSet};
 use super::voice::{Crypt, Encryption, TrackerOut};
@@ -20,10 +20,33 @@ use std::sync::Arc;
 
 /// An LDU's length, s (1728 symbols at 4800 baud).
 const LDU_S: f64 = 0.18;
+/// A frame starting this soon after an LDU did, s, is the one right after it: none was missed between.
+const NEXT_FRAME_S: f64 = 1.5 * LDU_S;
+/// The longest fade a transmission is known again after, s ([`VoiceTracker::goes_on`]). A radio sends its LDUs
+/// on a beat of its own, LDU1 and LDU2 in turn, so another transmission's first would pass for the next of
+/// this one's about one time in 60. (Longer than other protocols' [`MAX_GAP_S`](super::frames::MAX_GAP_S):
+/// a repeater's slots keep one beat whoever talks.)
+const FADE_S: f64 = 3.0;
 
 /// A unit address that names a radio: not "no one" or "everyone" (BAAC-C §2.4).
 fn radio(id: u32) -> Option<u32> {
     (id != 0 && id != 0xff_ffff).then_some(id)
+}
+
+/// An IMBE frame as it came.
+struct Imbe {
+    /// 0: LDU1, 1: LDU2.
+    ldu: usize,
+    /// Its place in the LDU, 0..9.
+    k: usize,
+    u: [u32; 8],
+    e0: u32,
+    errs: u32,
+    erased: bool,
+    /// Frames before it that never arrived.
+    lost: u32,
+    /// Its bits as they came.
+    air: AirBits,
 }
 
 pub struct VoiceTracker {
@@ -38,8 +61,15 @@ pub struct VoiceTracker {
     /// Voice held for an LDU2's sync: encrypted with no sync (joined late,
     /// or the last LDU2 lost), its sync the next superframe's and the LFSR
     /// run back this one's; or of unknown encryption (joined late), until a
-    /// sync says. (LDU, frame, u, e0, errors, erased.)
-    held: Vec<(usize, usize, [u32; 8], u32, u32, bool)>,
+    /// sync says.
+    held: Vec<Imbe>,
+    /// Frames that never arrived, not yet told with the frame after them ([`VoiceFrame::lost`]).
+    lost: u32,
+    /// How many of the last LDU's frames at its end are doubtful ([`mbe::imbe_doubtful`]). A radio that
+    /// unkeys inside an LDU leaves the rest of it to be filled, and sites fill it with patterns that are
+    /// no voice: before a terminator they are that filler ([`TrackerOut::Filler`]), before anything
+    /// else damaged voice.
+    doubtful: usize,
     /// The group link control named, and whether it was Motorola's patch
     /// word (a supergroup, where the standard's word names a member).
     tgid: Option<u32>,
@@ -82,14 +112,16 @@ pub(super) fn air_frame(n: Option<usize>, errs: u32, e0: u32, erased: bool, cryp
 
 impl VoiceTracker {
     /// `keys`: the system's, to decrypt the voice it has keys for.
-    pub fn new(rng: mbe::Rng, vocoder: mbe::Profile, keys: Option<Arc<Keyring>>) -> Self {
+    pub fn new(rng: mbe::Rng, sound: mbe::Sound, keys: Option<Arc<Keyring>>) -> Self {
         VoiceTracker {
-            dec: mbe::Decoder::new(rng, vocoder),
+            dec: mbe::Decoder::new(rng, sound),
             active: false,
             crypt: Crypt::new(Phase::One),
             keys,
             last_ldu: None,
             held: Vec::new(),
+            lost: 0,
+            doubtful: 0,
             tgid: None,
             patch_word: false,
             granted: None,
@@ -145,24 +177,32 @@ impl VoiceTracker {
 
     /// A frame group at time `t` (s, sample clock).
     pub fn group(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
+        let at = out.len();
+        self.frames_of(g, t, out);
+        out[at..].iter_mut().for_each(|o| o.talker(self.talker));
+    }
+
+    fn frames_of(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
         let best = best_frame(g);
         match best.nid.duid {
             HDU => {
                 self.end(out);
                 let h = best_hdu(g);
-                self.start(t, h.map(|h| h.tgid as u32).filter(|&tg| tg != 0));
+                // (One whose sync isn't plausible may be a miscorrection: its talkgroup isn't taken.)
+                self.start(t, h.filter(|h| h.es.plausible()).map(|h| h.tgid as u32).filter(|&tg| tg != 0));
                 // The HDU's sync is the first superframe's; without it, the
                 // first LDU2 says what the voice is.
-                if let Some(h) = h {
-                    self.set_voice(Encryption::from_sync(&h.es), out);
-                    if h.es.algid != ALGID_CLEAR {
-                        self.set_es(Some(h.es));
-                        self.report_cipher(&h.es, out);
+                if let Some(es) = self.crypt.heard(h.map(|h| h.es), true, |o| out.push(o)) {
+                    self.set_voice(Encryption::from_sync(&es), out);
+                    if es.algid != ALGID_CLEAR {
+                        self.set_es(Some(es));
+                        self.report_cipher(&es, out);
                     }
                 }
             }
             LDU1 | LDU2 => {
-                self.touch(t, out);
+                let goes_on = self.goes_on(best.nid.duid, t);
+                self.touch(t, goes_on, out);
                 if self.lost_ldu2(best.nid.duid, t) {
                     // Its sync is gone with it: wait for the next good one.
                     // Voice held for it can't be decrypted now.
@@ -170,13 +210,19 @@ impl VoiceTracker {
                     self.set_es(None);
                     self.release_held(out);
                 }
+                let mut lost = if goes_on { self.missed_ldus(t) * 9 } else { 0 };
                 self.last_ldu = Some((best.nid.duid, t));
                 if best.nid.duid == LDU1 {
                     if let Some(lc) = best_lc(g) {
                         self.link_control(lc, t, out);
                     }
+                    if self.last_ldu.is_none() {
+                        // Another group's transmission, begun with this LDU: nothing of it was lost before.
+                        lost = 0;
+                    }
                 } else {
-                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, best_es(g));
+                    let heard = self.crypt.heard(best_es(g), self.active, |o| out.push(o));
+                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, heard);
                     if let Some(es) = self.crypt.es_next {
                         self.set_voice(Encryption::from_sync(&es), out);
                         if es.algid != ALGID_CLEAR {
@@ -194,14 +240,17 @@ impl VoiceTracker {
                 // cut, nothing is trusted — erasures.
                 let complete = g.iter().any(|f| f.complete);
                 let cut_at = (!complete).then(|| best.raw.len());
-                let chosen = best_imbe(g);
+                let chosen = best_imbe_of(g);
                 let ldu = (best.nid.duid == LDU2) as usize;
                 let mut erased = false;
-                for (k, p) in chosen.iter().enumerate() {
+                self.doubtful = 0;
+                for (k, (p, from)) in chosen.iter().enumerate() {
                     if cut_at.is_some_and(|c| p.errs > 2 || ldu_codeword_end_bit(k) >= c) {
                         erased = true;
                     }
-                    self.voice_frame(ldu, k, p.u, p.e0, p.errs, erased, out);
+                    let (cw, rel) = ldu_codeword(&g[*from], k);
+                    let air = AirBits::new(cw.to_vec(), if g[*from].raw_soft.is_empty() { &[] } else { &rel }, p.word_errs.to_vec());
+                    self.voice_frame(Imbe { ldu, k, u: p.u, e0: p.e0, errs: p.errs, erased, lost: std::mem::take(&mut lost), air }, out);
                 }
                 if best.nid.duid == LDU2 {
                     self.next_superframe();
@@ -233,6 +282,7 @@ impl VoiceTracker {
                 }
                 // Voice still waiting for a sync that won't come.
                 self.release_held(out);
+                self.filler(t, out);
                 self.end(out);
                 if self.active {
                     out.push(TrackerOut::Ended);
@@ -350,6 +400,7 @@ impl VoiceTracker {
         self.set_es(None);
         self.last_ldu = None;
         self.held.clear();
+        self.lost = 0;
         self.end_s = t;
         self.call_frames = 0;
     }
@@ -385,26 +436,44 @@ impl VoiceTracker {
         self.crypt.set_es(es, &self.keys, self.tgid.or(self.granted));
     }
 
+    /// LDUs that never arrived between the transmission's last and one now, at `t`.
+    fn missed_ldus(&self, t: f64) -> u32 {
+        self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_missed(lt, t, LDU_S))
+    }
+
+    /// Whether an LDU of kind `duid` is the one due after those missed since the last.
+    fn due(&self, last: u8, duid: u8, t: f64) -> bool {
+        (duid == last) == (self.missed_ldus(t) % 2 == 1)
+    }
+
+    /// Whether an LDU at `t` goes on with the transmission of the last one: on its beat, and the kind due there.
+    /// Else another transmission's, the end of this one and its own start missed.
+    fn goes_on(&self, duid: u8, t: f64) -> bool {
+        self.last_ldu.is_some_and(|(last, lt)| t - lt <= FADE_S && on_grid(lt, t, LDU_S) && self.due(last, duid, t))
+    }
+
     /// Whether an LDU2 went missing since the last LDU (an LDU1 after an
     /// LDU1, or a gap with an LDU2 in it): the sync it carried is lost.
     fn lost_ldu2(&self, duid: u8, t: f64) -> bool {
-        let Some((last, lt)) = self.last_ldu else { return false };
-        // LDUs since the last one, the one heard now included.
-        let n = ((t - lt) / LDU_S).round().max(1.0) as u32;
-        let expected = if n % 2 == 1 { if last == LDU1 { LDU2 } else { LDU1 } } else { last };
-        let missed = n - 1;
-        duid != expected || missed >= if last == LDU1 { 1 } else { 2 }
+        let Some((last, _)) = self.last_ldu else { return false };
+        let missed = self.missed_ldus(t);
+        !self.due(last, duid, t) || missed >= if last == LDU1 { 1 } else { 2 }
     }
 
     fn report_cipher(&mut self, es: &EncryptionSync, out: &mut Vec<TrackerOut>) {
         out.extend(self.crypt.report_cipher(es, self.active));
     }
 
-    fn touch(&mut self, t: f64, out: &mut Vec<TrackerOut>) {
-        if self.active && t - self.end_s > 1.0 {
-            // Quiet with no terminator: the next transmission re-learns its cipher.
-            self.end(out);
-            self.active = false;
+    fn touch(&mut self, t: f64, goes_on: bool, out: &mut Vec<TrackerOut>) {
+        if self.active && t - self.end_s > MAX_GAP_S {
+            if goes_on {
+                // The same one: but its voice, and the errors in it, are too long ago to smooth what comes with.
+                self.dec.reset();
+            } else {
+                // Quiet with no terminator: the next transmission re-learns its cipher.
+                self.end(out);
+                self.active = false;
+            }
         }
         if !self.active {
             self.start(t, None);
@@ -415,33 +484,44 @@ impl VoiceTracker {
     /// Vocode the voice held for a sync: decrypted if one came, clear if
     /// none said otherwise.
     fn release_held(&mut self, out: &mut Vec<TrackerOut>) {
-        for (ldu, k, u, e0, errs, erased) in std::mem::take(&mut self.held) {
-            self.vocode(ldu, k, u, e0, errs, erased, out);
+        for f in std::mem::take(&mut self.held) {
+            self.vocode(f, out);
         }
     }
 
-    /// IMBE frame `k` of an LDU (`ldu` 0: LDU1, 1: LDU2): vocoded, or held
-    /// for a sync: when it's encrypted under none yet and there are keys, or
-    /// nothing has said yet whether it is.
-    #[allow(clippy::too_many_arguments)]
-    fn voice_frame(&mut self, ldu: usize, k: usize, u: [u32; 8], e0: u32, errs: u32, erased: bool, out: &mut Vec<TrackerOut>) {
+    /// A terminator at `t`: right after the last LDU, that one's doubtful end was filler. (With an LDU
+    /// missed between them, the voice went on past it.)
+    fn filler(&mut self, t: f64, out: &mut Vec<TrackerOut>) {
+        let n = std::mem::take(&mut self.doubtful);
+        if n > 0 && self.last_ldu.is_some_and(|(_, lt)| t - lt <= NEXT_FRAME_S) {
+            out.push(TrackerOut::Filler(n));
+        }
+    }
+
+    /// An IMBE frame: vocoded, or held for a sync: when it's encrypted under
+    /// none yet and there are keys, or nothing has said yet whether it is.
+    fn voice_frame(&mut self, f: Imbe, out: &mut Vec<TrackerOut>) {
         self.frames += 1;
         self.call_frames += 1;
         if self.taps.has(Tap::VoiceAir) {
-            let note = air_frame(Some(ldu * 9 + k), errs, e0, erased, &self.crypt);
-            out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&u), &note)));
+            let note = air_frame(Some(f.ldu * 9 + f.k), f.errs, f.e0, f.erased, &self.crypt);
+            out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&f.u), &note)));
+        }
+        if f.errs == 0 && !f.erased {
+            out.extend(self.crypt.tell(imbe_voice(&f.u), self.active));
         }
         let unsure = self.crypt.voice == Encryption::Unknown;
         let waiting = self.crypt.voice.encrypted() && self.crypt.keystream().is_none() && self.keys.is_some();
-        if ldu == 0 && (unsure || waiting) {
-            self.held.push((ldu, k, u, e0, errs, erased));
+        if f.ldu == 0 && (unsure || waiting) {
+            self.held.push(f);
             return;
         }
-        self.vocode(ldu, k, u, e0, errs, erased, out);
+        self.vocode(f, out);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn vocode(&mut self, ldu: usize, k: usize, u: [u32; 8], e0: u32, errs: u32, mut erased: bool, out: &mut Vec<TrackerOut>) {
+    fn vocode(&mut self, f: Imbe, out: &mut Vec<TrackerOut>) {
+        let Imbe { ldu, k, u, e0, errs, mut erased, lost, air } = f;
+        self.lost += lost;
         let mut bits = imbe_params_to_bits(&u);
         if self.crypt.voice.encrypted() {
             match self.crypt.keystream() {
@@ -460,13 +540,15 @@ impl VoiceTracker {
                 None => return,
             }
         }
+        let doubtful = mbe::imbe_doubtful(&imbe_bits_to_params(&bits), e0, errs, erased);
+        self.doubtful = if doubtful { self.doubtful + 1 } else { 0 };
         let mut buf = [0f32; FRAME_SAMPLES];
         let kind = self.dec.imbe(&bits, e0, if erased { 0 } else { errs }, erased, &mut buf);
         if kind != Kind::Voice {
             self.bad_frames += 1;
         }
         mbe::to_limited(&mut buf);
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: bits.to_vec(), e0, errs, erased, kind, tone: None };
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: bits.to_vec(), e0, errs, erased, kind, tone: None, lost: Some(std::mem::take(&mut self.lost)), air: Some(air) };
         out.push(TrackerOut::Audio(buf.to_vec(), frame));
     }
 }
@@ -478,7 +560,11 @@ mod tests {
     use super::super::voice::CipherId;
 
     fn tracker(keys: Option<Keyring>) -> VoiceTracker {
-        VoiceTracker::new(mbe::lcg(1), mbe::Profile::Enhanced, keys.map(Arc::new))
+        VoiceTracker::new(mbe::lcg(1), mbe::Sound::default(), keys.map(Arc::new))
+    }
+
+    fn imbe(ldu: usize, k: usize, u: [u32; 8], e0: u32, errs: u32) -> Imbe {
+        Imbe { ldu, k, u, e0, errs, erased: false, lost: 0, air: AirBits::default() }
     }
 
     #[test]
@@ -499,6 +585,25 @@ mod tests {
         assert!(!t.lost_ldu2(LDU1, 3.0));
     }
 
+    #[test]
+    fn ldus_back_on_their_beat_are_the_same_transmission() {
+        let mut t = tracker(None);
+        let goes_on = |t: &mut VoiceTracker, last: u8, duid: u8, dt: f64| {
+            t.last_ldu = Some((last, 10.0));
+            t.goes_on(duid, 10.0 + dt)
+        };
+        assert!(goes_on(&mut t, LDU1, LDU2, 0.18), "the next LDU");
+        // Fades of seven LDUs, ten and sixteen: the kind due there, give or take a few symbols.
+        assert!(goes_on(&mut t, LDU1, LDU2, 7.0 * LDU_S + 0.002));
+        assert!(goes_on(&mut t, LDU2, LDU2, 10.0 * LDU_S - 0.002));
+        assert!(goes_on(&mut t, LDU1, LDU1, 16.0 * LDU_S));
+        assert!(!goes_on(&mut t, LDU1, LDU2, 7.0 * LDU_S + 0.05), "off the beat: a new key-up");
+        assert!(!goes_on(&mut t, LDU1, LDU1, 7.0 * LDU_S), "on the beat, but not the kind due");
+        assert!(!goes_on(&mut t, LDU1, LDU2, 21.0 * LDU_S), "too long after");
+        t.last_ldu = None;
+        assert!(!t.goes_on(LDU1, 10.0));
+    }
+
     /// One LDU's nine frames of `clear` voice under `ks` (as the air carries them).
     fn superframe(t: &mut VoiceTracker, ks: &Keystream, clear: &[u8; 88]) -> Vec<TrackerOut> {
         let mut out = Vec::new();
@@ -506,7 +611,7 @@ mod tests {
             for k in 0..9 {
                 let mut bits = *clear;
                 ks.apply_p1(ldu, k, &mut bits);
-                t.voice_frame(ldu, k, imbe_bits_to_params(&bits), 0, 0, false, &mut out);
+                t.voice_frame(imbe(ldu, k, imbe_bits_to_params(&bits), 0, 0), &mut out);
             }
         }
         out
@@ -550,11 +655,11 @@ mod tests {
         // The sync lost to a fade: LDU1 voice is held for the next one…
         t.set_es(None);
         let mut out = Vec::new();
-        t.voice_frame(0, 0, imbe_bits_to_params(&clear), 0, 0, false, &mut out);
+        t.voice_frame(imbe(0, 0, imbe_bits_to_params(&clear), 0, 0), &mut out);
         assert!(out.is_empty());
         // …and muted, not dropped, if none comes; so is LDU2 voice.
         t.release_held(&mut out);
-        t.voice_frame(1, 0, imbe_bits_to_params(&clear), 0, 0, false, &mut out);
+        t.voice_frame(imbe(1, 0, imbe_bits_to_params(&clear), 0, 0), &mut out);
         assert!(audio(&out).len() == 2 && audio(&out).iter().all(|f| f.erased && f.bits == [0; 88]), "{out:?}");
 
         // No key for it: dropped.
@@ -590,6 +695,30 @@ mod tests {
         assert!(!out.iter().any(|o| matches!(o, TrackerOut::Decrypted)));
         let after = out.iter().rposition(|o| matches!(o, TrackerOut::WrongKey(_))).unwrap();
         assert!(audio(&out[after..]).is_empty());
+    }
+
+    /// A site's filler, with the errors it comes with (e0, all): some of it the vocoder plays as voice.
+    /// The terminator right after it tells; with an LDU missed between, it was damaged voice.
+    #[test]
+    fn a_terminator_tells_the_filler_before_it() {
+        let told = |tdu_s: f64, errs: [(u32, u32); 9]| {
+            let mut t = tracker(None);
+            let mut out = Vec::new();
+            t.start(0.0, None);
+            t.crypt.voice = Encryption::Clear;
+            t.last_ldu = Some((LDU1, 1.0));
+            for (k, (e0, errs)) in errs.into_iter().enumerate() {
+                t.voice_frame(imbe(0, k, imbe_bits_to_params(&clear_voice()), e0, errs), &mut out);
+            }
+            assert_eq!(audio(&out).len(), 9, "played as it comes");
+            t.filler(1.0 + tdu_s, &mut out);
+            out.iter().find_map(|o| if let TrackerOut::Filler(n) = o { Some(*n) } else { None })
+        };
+        // (The frame damaged before good voice is voice.)
+        let unkeyed = [(0, 0), (4, 17), (0, 2), (1, 5), (3, 16), (4, 22), (3, 16), (4, 14), (4, 24)];
+        assert_eq!(told(LDU_S, unkeyed), Some(5));
+        assert_eq!(told(2.0 * LDU_S, unkeyed), None);
+        assert_eq!(told(LDU_S, [(0, 0); 9]), None);
     }
 
     /// Link control's hint (P) is overruled by a sync that says clear (AAAD-B §5.1).

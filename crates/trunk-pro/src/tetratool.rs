@@ -64,10 +64,7 @@ fn cell(c: &Ch) -> String {
 
 pub fn run_scan(a: &Args) {
     let cap = Capture::from_args_seconds(a, "tetrascan");
-    let span = trunk_core::trunk::usable_half_width(cap.fs, a.num("guard", trunk_core::trunk::DEFAULT_GUARD_HZ));
-    let step = a.num("step", 12_500.0);
-    let (first, last) = (((cap.center - span) / step).ceil() as i64, ((cap.center + span) / step).floor() as i64);
-    let chans = decode(&cap, (first..=last).map(|k| k as f64 * step), false);
+    let chans = decode(&cap, cap.raster(a, a.num("step", 12_500.0)), false);
     println!("{} channels, {:.1} s of air", chans.len(), cap.air());
     for c in chans.iter().filter(|c| c.rx.cell.identity().is_some() || c.rx.downlink.framer.good > 50) {
         println!("{:.4} MHz  {}\n    {}", c.hz / 1e6, cell(c), summary(c));
@@ -139,7 +136,7 @@ pub fn chd_frames(data: &[u8]) -> Vec<VoiceFrame> {
         .map(|r| {
             let erased = r[0] != 0 || r[1] != 0;
             let bits = (0..FRAME_BITS).map(|i| r[2 + 2 * i] & 1).collect();
-            VoiceFrame { codec: Codec::Acelp, bits, e0: 0, errs: 0, erased, kind: if erased { FrameKind::Repeat } else { FrameKind::Voice }, tone: None }
+            VoiceFrame { codec: Codec::Acelp, bits, e0: 0, errs: 0, erased, kind: if erased { FrameKind::Repeat } else { FrameKind::Voice }, tone: None, lost: None, air: None }
         })
         .collect()
 }

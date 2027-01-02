@@ -19,9 +19,11 @@ test("plugin form: a slider in its steps, and read-only fields the plugin fills 
       serverName: { type: "string", title: "Server", readOnly: true },
       invite: { type: "string", title: "Invite", format: "uri", readOnly: true, "x-open": "Invite the bot" },
       channel: { type: "string", title: "Channel", readOnly: true },
+      code: { type: "string", title: "Code", readOnly: true, "x-callout": true },
+      later: { type: "string", title: "Later", readOnly: true, "x-callout": true },
     },
   };
-  const html = renderToString(<SchemaFields schema={schema} values={{ gainDb: 3, serverName: "LolWut", invite: "https://example.com/invite" }} onChange={() => {}} id="p" />);
+  const html = renderToString(<SchemaFields schema={schema} values={{ gainDb: 3, serverName: "LolWut", invite: "https://example.com/invite", code: "k3v9x2ma" }} onChange={() => {}} id="p" />);
   assert.match(html, /<input[^>]*type="range"[^>]*min="-12"[^>]*max="12"[^>]*step="0.5"[^>]*value="3"/, html);
   const page = text(html);
   assert.match(page, /Gain \+3\.0/, "its value beside it, signed when the range is");
@@ -29,6 +31,19 @@ test("plugin form: a slider in its steps, and read-only fields the plugin fills 
   assert.doesNotMatch(html, /<input[^>]*value="LolWut"/, "shown, not an input");
   assert.match(page, /Invite Invite the bot ↗ https:\/\/example\.com\/invite Copy/);
   assert.match(page, /Channel Not known yet/);
+  assert.match(html, /class="readonly-callout"><code aria-label="k 3 v 9 x 2 m a">k3v9x2ma<\/code>/, "a callout: in a box of its own, read out letter by letter");
+  assert.match(page, /Code k3v9x2ma Copy/);
+  assert.match(page, /Later Not known yet/, "no box around nothing");
+  assert.equal(html.match(/readonly-callout/g)?.length, 1);
+});
+
+test("plugin form: a button is greyed while its x-enabled-when doesn't hold", async () => {
+  const { pressable } = await import("./pluginForm.ts");
+  const schema: PluginSchema = { type: "object", properties: { connection: { type: "string", default: "", readOnly: true } } };
+  const connect = { id: "connect", label: "Connect", "x-enabled-when": { connection: "" } };
+  assert.equal(pressable(schema, {}, connect), true, "not set counts as its default");
+  assert.equal(pressable(schema, { connection: "Connected as Attic" }, connect), false);
+  assert.equal(pressable(schema, { connection: "Connected as Attic" }, { id: "test", label: "Test" }), true, "no condition: always");
 });
 
 test("plugin form: a secret set above isn't in the placeholder, which a password box shows as it is", () => {
@@ -86,7 +101,7 @@ test("plugin form: a read-only list is its items to view, counted, with nothing 
   assert.match(page, /Bravo Data · 852\.5 MHz · Encrypted: can be listed, not decoded\. View/, "its whole line, notes too");
   assert.match(page, /Channel 3 Voice View/, "an untitled item is numbered");
   assert.match(html, /aria-label="3 channels"/, "counted");
-  assert.match(html, /class="stack plugin-list-readonly"/, "scrolls within its own height");
+  assert.match(html, /class="stack plugin-list-fixed"/, "scrolls within its own height");
   assert.doesNotMatch(page, /Add channel|Edit|Remove/, "nothing to add, edit or remove");
   assert.match(text(renderToString(<SchemaFields schema={channels(true)} values={{}} onChange={() => {}} id="p" />)), /None yet\./);
 });
@@ -105,6 +120,45 @@ test("plugin form: an item of a read-only list opens to its fields as the plugin
   const html = renderToString(<SchemaFields schema={shownOnly(item)} values={{ name: "Alpha", rate: 12, tags: ["fire", "ems"], where: { url: "https://example.com/a" } }} onChange={() => {}} id="p" />);
   assert.doesNotMatch(html, /<input|<select|<textarea/, html);
   assert.match(text(html), /Name Alpha Rate 12 Tags fire, ems Where Page Open ↗ https:\/\/example\.com\/a Copy/);
+});
+
+test("plugin form: a fixed list's items are edited, none added or removed", () => {
+  // Pager groups a service lists: the user only says which talkgroup each tone group is heard on.
+  const schema: PluginSchema = {
+    type: "object",
+    properties: {
+      groups: {
+        type: "array",
+        title: "Pager groups",
+        "x-fixed": true,
+        items: {
+          type: "object",
+          title: "Pager group",
+          "x-title": "name",
+          "x-summary": ["{kind}", "on {talkgroup|the key's}"],
+          properties: {
+            name: { type: "string", readOnly: true },
+            kind: { type: "string", readOnly: true },
+            talkgroup: { type: "integer", "x-when": { kind: "Tone" } },
+            enabled: { type: "boolean" },
+          },
+        },
+      },
+    },
+  };
+  const draw = (groups?: object[]) => renderToString(<SchemaFields schema={schema} values={{ groups }} onChange={() => {}} id="p" />);
+  const html = draw([{ name: "Engine 4", kind: "Tone", talkgroup: 101 }, { kind: "Tone" }]);
+  const page = text(html);
+  assert.match(page, /Engine 4 Tone · on 101 .*Edit/);
+  assert.match(page, /Pager group 2 Tone · on the key's .*Edit/, "an untitled item is numbered, not new");
+  assert.match(html, /role="switch"|type="checkbox"/, "still switched on and off");
+  assert.match(html, /aria-label="2 pager groups"/, "counted");
+  assert.match(html, /class="stack plugin-list-fixed"/);
+  assert.doesNotMatch(page, /Add pager group|Remove/);
+  assert.match(text(draw()), /None yet\./);
+  // One with nothing to edit is opened to view.
+  delete schema.properties!.groups.items!.properties!.enabled;
+  assert.match(text(draw([{ name: "Station 9", kind: "Talkgroup" }])), /Station 9 Talkgroup View/);
 });
 
 test("plugin form: a list that isn't read-only still has its buttons", () => {
@@ -131,11 +185,11 @@ test("plugin form: the SDK's Talkgroups is one talkgroup picker", () => {
   const html = renderToString(<SchemaFields schema={schema} values={{ talkgroupMode: "only", talkgroupAllow: [101, "2????"] }} talkgroups={names} onChange={() => {}} id="p" />);
   const t = text(html);
   assert.match(t, /API key .*Talkgroups Every talkgroup Only these All but these/, "in the menu's place, after the fields before it");
-  assert.match(t, /101 FD Dispatch .*2\?\?\?\? 1 in the file/);
-  assert.match(t, /2 of the file's 2 talkgroups/);
+  assert.match(t, /101 FD Dispatch .*2\?\?\?\? 1 match/);
+  assert.match(t, /2 of 2 in the file/);
   assert.equal((html.match(/aria-label="Add to Only these"/g) ?? []).length, 1, "the lists only in the picker");
   assert.doesNotMatch(html, /<select[^>]*>[^]*Only some/, "no menu of its own");
   // Inherited (a copy's settings left to the system's): shown until it's given its own.
   const inherited = text(renderToString(<SchemaFields schema={schema} values={{}} inherited={{ talkgroupMode: "allBut", talkgroupDeny: ["2????"] }} talkgroups={names} onChange={() => {}} id="p" />));
-  assert.match(inherited, /2\?\?\?\? 1 in the file .*1 of the file's 2 talkgroups; 1 left out/);
+  assert.match(inherited, /1 of 2 in the file 1 left out .*2\?\?\?\? 1 match/);
 });

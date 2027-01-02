@@ -2,42 +2,126 @@
   "format": 1,
   "interfaces": [
     {
+      "id": "liveconsole",
+      "name": "Real-Time Audio Console",
+      "description": "Live, real-time audio from several talkgroups at once, like having multiple radios on: a grid of cards that each play one talkgroup or scan several, with volume, pan, patch awareness and recent calls to replay.",
+      "repository": "https://github.com/aaknitt/trunk-liveconsole",
+      "homepage": "https://github.com/aaknitt/trunk-liveconsole",
+      "license": "GPL-3.0-or-later",
+      "tier": "community",
+      "version": "0.1.2",
+      "api": 1,
+      "access": "listen",
+      "tag": "v0.1.2",
+      "commit": "8eedeee7284b27549b367ad730691249a6a50fc6",
+      "asset": {
+        "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2.zip",
+        "sha256": "ceda6b9ff3b0f407a8c062697ef5d3e8cd5b894a64acf32c9186273fc19d1401"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-console.png",
+          "sha256": "c5ae887daf7229650eda21eb64bef59635afbbd7346b594dc09fc8773206bdfc",
+          "caption": "A console of live cards: some playing, some scanning"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-scan.png",
+          "sha256": "1aa88c209c0a3c1b1d40bcba314e0246376356fff1c18292d06002cbfb645be4",
+          "caption": "Scan controls, skipped talkgroups and recent calls to replay"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-patch.png",
+          "sha256": "96610604ec3bc6d9edb0e78bd006a1062ea452fbf940bae9170a3b78af8846ff",
+          "caption": "Patched talkgroups show together, and every call plays once"
+        },
+        {
+          "url": "https://github.com/aaknitt/trunk-liveconsole/releases/download/v0.1.2/liveconsole-0.1.2-phone.png",
+          "sha256": "1d55f95e997ed84025a9d5f72306548e925810ec20df088b30ec147d830bdd23",
+          "caption": "At phone width"
+        }
+      ]
+    },
+    {
+      "id": "talkgroup-editor",
+      "name": "Talkgroup and Unit Editor",
+      "description": "Edit talkgroups and radio names in the browser: inline edits, CSV import with a diff, and a queue of talkgroups heard that are not in your file.",
+      "repository": "https://github.com/cofire719/trp-interface-talkgroup-editor",
+      "license": "MIT",
+      "tier": "community",
+      "version": "0.2.0",
+      "api": 1,
+      "access": "control",
+      "tag": "v0.2.0",
+      "commit": "83955c44e4ed138c125c17b1c06b401591b6dde1",
+      "asset": {
+        "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0.zip",
+        "sha256": "c329b08ca9d6f0f4b6b362f16e91f56a3da56b28a4c058beae0b7b14f298ea18"
+      },
+      "screenshots": [
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-talkgroups.png",
+          "sha256": "e7b68515f1fc7800cbb82a63eaa716226512d389ebdbc3f5f75d19bd138a3e85",
+          "caption": "Rows are colour-coded by service, with the hex ID beside each talkgroup"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-editing.png",
+          "sha256": "f4c188b16e401f45249a48c0e15644278bdc945c6fb8aafb6ddb85de703768aa",
+          "caption": "Edit cells inline; changes stay staged until you press Apply"
+        },
+        {
+          "url": "https://github.com/cofire719/trp-interface-talkgroup-editor/releases/download/v0.2.0/talkgroup-editor-0.2.0-import.png",
+          "sha256": "6700fd856a69c6dab6b9fbaa8654b31e15778bfc7a1936edcfe3f1258a52bb75",
+          "caption": "Preview a CSV import before anything is changed"
+        }
+      ]
+    },
+    {
       "id": "trp-scannerpro",
       "name": "TRP ScannerPro",
-      "description": "A handheld-scanner style player for phones: live feed, queue, hold, avoid, replay, talkgroup selection and search.",
+      "description": "Listen to live and recorded calls on a phone or computer. Switch scan lists, search and bookmark recordings, check talkgroup activity and recognize calls by signals, custom backlights, flags and alert tones.",
       "repository": "https://github.com/MoonFire711/TRP-ScannerPro",
       "homepage": "https://github.com/MoonFire711/TRP-ScannerPro",
       "license": "MIT",
       "tier": "community",
-      "version": "0.7.2",
+      "version": "1.6.2",
       "api": 1,
       "access": "listen",
-      "tag": "v0.7.2",
-      "commit": "e0aaa99f5c4714da9762b1c9da4020a9625d146f",
+      "tag": "v1.6.2",
+      "commit": "0721936f6f99b298e2164aa985e6b5ac442b8e08",
       "asset": {
-        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2.zip",
-        "sha256": "e3e7caa09e70d9d6283495baed610cfe450097365f81f100d0e1b1d1bc54ba87"
+        "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2.zip",
+        "sha256": "18517f07625af45096526e27de220dd25e08392602234c1d2409d28361ec7097"
       },
       "screenshots": [
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-main.png",
-          "sha256": "19cd73887a2b17977453fdd2bc47b4d782c46b41ef2fa74b3597a9d75679c8a0",
-          "caption": "Main screen with the glowing orange keys"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-main.png",
+          "sha256": "ebfce8332adfac632a6337104547ed2e82dcd0678f16ce71ab2b52cec467de17",
+          "caption": "Default 12 key layout with a bookmarked Fire Dispatch call and green Station 7 backlight"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-select.png",
-          "sha256": "b1e9eb3a2d29ccb696858b9a8159f18407d5cc121ece12f038af38537919a028",
-          "caption": "Select Talkgroups, with a key for each tag and group"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-select.png",
+          "sha256": "1db90379f18ad860ce5d4ad98bbf106217eb9df7c598ffba256c429393b98f64",
+          "caption": "Select Talkgroups with separate Groups and Tags, sorting and Search Enabled"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-search.png",
-          "sha256": "a298d800d5d1fc94c1523e51cfa7561f24e940d2188886788d0d11ec4fcb4887",
-          "caption": "Search, filtered by several tags and a group"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-talkgroup.png",
+          "sha256": "ef27293c7509125d01cee2d14c9293306c1e28d96515518c707335ca5cff85e0",
+          "caption": "Talkgroup description, name, alert tone, flag and backlight choices"
         },
         {
-          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v0.7.2/trp-scannerpro-0.7.2-classic-keys.png",
-          "sha256": "8c0fd0328b1865295edbe44222515d718f309a407b7b8e8998f9b273cb3178c4",
-          "caption": "Classic oval key style"
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-signals.png",
+          "sha256": "55f800cc0cac27fded26c6a23ac74ea5e9e0286b506157afc4525deab7aeb66f",
+          "caption": "Reorder signals, choose backlight colors and enable diagnostics"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-night-mode.png",
+          "sha256": "14e9e1e28160ed86692516d544e41d5927e538ea778b9b4b2905057ed1614fdb",
+          "caption": "Default 20 key layout in Night mode with mixed key colors"
+        },
+        {
+          "url": "https://github.com/MoonFire711/TRP-ScannerPro/releases/download/v1.6.2/trp-scannerpro-1.6.2-desktop.png",
+          "sha256": "2441394548f3382fdb416e00632376c3b48215fe08e5db48c7019cbbc6d316c2",
+          "caption": "Desktop Search playing a patched call for Metro PD Dispatch"
         }
       ]
     },
@@ -48,28 +132,28 @@
       "repository": "https://github.com/TrunkRecorder/trunk-city-2000",
       "license": "MIT",
       "tier": "official",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "api": 1,
       "access": "listen",
-      "tag": "v0.5.1",
-      "commit": "3ac0712079c8ec99b1f0126b94578fcc2b096ef6",
+      "tag": "v0.5.2",
+      "commit": "301723d58c537d0e97b6ed5e6a2522763b2ef5be",
       "asset": {
-        "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.1/trunk-city-2000-0.5.1.zip",
-        "sha256": "c7e55a7be698807e550ac34ac864d9168e60975008e537b61a9a481129a673f7"
+        "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.2/trunk-city-2000-0.5.2.zip",
+        "sha256": "7ea4f8b21afffdde8b627064341b2ea0235f744e743f4a8f41d9f8981faf186b"
       },
       "screenshots": [
         {
-          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.1/trunk-city-2000-0.5.1-main.png",
+          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.2/trunk-city-2000-0.5.2-main.png",
           "sha256": "a192378310c9ababab14ead4f0de7ab5f08f7b61ecc980f75bfd4e6a1f4d7f4e",
           "caption": "Radios on the air as vehicles and buildings, glowing with their names while they talk"
         },
         {
-          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.1/trunk-city-2000-0.5.1-quad.png",
+          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.2/trunk-city-2000-0.5.2-quad.png",
           "sha256": "76285d646e5599bbbebc63ad2edc435eae0042cee5e5bf1adb5f5a567a5d808f",
           "caption": "Four systems at once, each with its own headlines"
         },
         {
-          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.1/trunk-city-2000-0.5.1-planning.png",
+          "url": "https://github.com/TrunkRecorder/trunk-city-2000/releases/download/v0.5.2/trunk-city-2000-0.5.2-planning.png",
           "sha256": "bec1316b54ee22aa6f4f28380f205777120382ca0414ef8dda17a04714a19eed",
           "caption": "City Planning: which systems and talkgroups count, and what each one is"
         }
@@ -145,33 +229,33 @@
       "repository": "https://github.com/TrunkRecorder/trunk-tris",
       "license": "MIT",
       "tier": "official",
-      "version": "0.4.0",
+      "version": "0.4.2",
       "api": 1,
       "access": "listen",
-      "tag": "v0.4.0",
-      "commit": "03a43d59d5197fe7477f26cbd937c6bd91dd8c44",
+      "tag": "v0.4.2",
+      "commit": "eebe2718ca4898215a667bb5236783f6f8300cb0",
       "asset": {
-        "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.0/trunk-tris-0.4.0.zip",
-        "sha256": "36121eeb40faf952e89c32ab60bab91e645ced31591425cb71773cf3468f37a3"
+        "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.2/trunk-tris-0.4.2.zip",
+        "sha256": "fe02095fbb37aca8d0b98edef129879efbea68069bbc026b5b17930716c2d169"
       },
       "screenshots": [
         {
-          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.0/trunk-tris-0.4.0-main.png",
+          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.2/trunk-tris-0.4.2-main.png",
           "sha256": "f98f6162cffd803008e5c8d13d9281eddecd4b958906aae0d4a72e9df60130f7",
           "caption": "Two systems' games side by side, each piece made by a message on that system's control channel"
         },
         {
-          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.0/trunk-tris-0.4.0-gameboy.png",
+          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.2/trunk-tris-0.4.2-gameboy.png",
           "sha256": "13150c575dc9ada8453bb197667e1af6554c771db37bfda1cf6789ee44cd7535",
           "caption": "The Game Boy look: the LCD's dot matrix, its shadows and its slow pixels, in the green of the first Game Boy"
         },
         {
-          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.0/trunk-tris-0.4.0-four.png",
+          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.2/trunk-tris-0.4.2-four.png",
           "sha256": "3f564727a0756b173e4c1018eb409198d80a47590d243fe05fed344c76d658b1",
           "caption": "As many games as the screen fits; with more systems than that, they take turns"
         },
         {
-          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.0/trunk-tris-0.4.0-scores.png",
+          "url": "https://github.com/TrunkRecorder/trunk-tris/releases/download/v0.4.2/trunk-tris-0.4.2-scores.png",
           "sha256": "0f321816597603fd2b7aa7d4d86de68d09bedbe07fe87395f1c2594e30b87177",
           "caption": "Game over, and one high score table for every system"
         }

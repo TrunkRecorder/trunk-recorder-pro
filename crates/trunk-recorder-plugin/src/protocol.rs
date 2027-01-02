@@ -18,8 +18,14 @@ use crate::topic::Topic;
 use crate::unit::UnitEvent;
 
 /// The protocol version. A plugin states the version it was built for in its
-/// manifest; the recorder runs plugins whose `api` it supports.
-pub const API_VERSION: u32 = 1;
+/// manifest; the recorder runs plugins whose `api` it supports, and a plugin
+/// refuses a recorder older than its own (`hello.api`).
+///
+/// - 2 (SDK 0.24.0): a plugin is set up as copies, each its own process with its
+///   own settings ([`Hello::copy`]); a system no longer overrides a copy's server.
+///   A plugin built for it would find no server settings in an older recorder's.
+/// - 1: the first.
+pub const API_VERSION: u32 = 2;
 
 /// Exit status of a plugin that can't run with its configuration: the recorder
 /// shows the error and doesn't restart it until recording next starts.
@@ -34,6 +40,9 @@ pub mod format {
     /// The WAV file as well as the M4A: with an .m4a made, the WAV is
     /// otherwise written only when it's kept.
     pub const WAV: &str = "wav";
+    /// Not audio: the vocoder frames a digital call's WAV was made from, as a
+    /// file of their own ([`CallFiles::frames`](super::CallFiles::frames)).
+    pub const FRAMES: &str = "frames";
 }
 
 /// Who a plugin is and what it wants — printed by `plugin --describe`.
@@ -51,8 +60,9 @@ pub struct Manifest {
     pub api: u32,
     /// Topics ([`Topic`]) to receive. Nothing else is sent — or even built. In JSON their names (`call.concluded`, `tap.voice.air`, …).
     pub subscribe: Vec<Topic>,
-    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`. The recorder
-    /// encodes each call once for every plugin that asks, when it can.
+    /// Extra audio formats ([`format`](mod@format)) for `call.concluded`, its vocoder
+    /// frames among them. The recorder makes each once a call for every plugin that asks,
+    /// when it can.
     pub audio_formats: Vec<String>,
     /// JSON Schema of the plugin's settings (an object), for the settings form.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,6 +260,32 @@ pub struct Hello {
     /// (no `key` yet: a radio's is known once it opens).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceScope>,
+    /// Which copy of the plugin this is ([`CopyInfo`]).
+    pub copy: CopyInfo,
+}
+
+/// Which copy of a plugin a process is. A plugin can be set up more than once (to upload to two
+/// servers, say): each copy is a process of its own, with settings of its own and systems of its
+/// own, told which it is here. Most plugins needn't care; one whose copies meet outside the
+/// recorder (an MQTT client id, a file they'd share) tells them apart by `label`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CopyInfo {
+    /// Its number: 1 for the first. It's the copy's for good: never another copy's, even once
+    /// that copy is removed.
+    pub number: u32,
+    /// Its name, as the user gave it (empty: one copy, not named).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// What the recorder calls it in its log, its plugin list and its delay rules: the plugin's id
+    /// for copy 1, `id#N` for copy N (empty: a recorder older than copies, so the first).
+    pub label: String,
+}
+
+impl Default for CopyInfo {
+    fn default() -> Self {
+        CopyInfo { number: 1, name: String::new(), label: String::new() }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -257,6 +293,11 @@ pub struct Hello {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
+    /// What this recorder is called: the name its user gave it (Setup's **Recorder name**), else
+    /// its computer's. For telling a service which recorder this is ("Shack"). Empty from a
+    /// recorder older than 0.8.5, and from `trunk-pro plugin run`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub recorder: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -358,8 +399,10 @@ pub struct CallCopy {
     /// Its site's name; empty: a conventional channel's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub site: String,
-    /// The radio it was recorded on ([`SourceScope::index`]; a saved copy's `source_num`).
-    pub source: usize,
+    /// The radio it was recorded on, by its id ([`SourceScope::id`]: the same across runs and
+    /// moves in Setup's list); 0: not known (a source with no id, a call saved before SDK 0.23.0).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub source_id: u32,
     /// What became of it, and for the best copy why it was the best (none: a fate this version
     /// doesn't name).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
@@ -378,6 +421,10 @@ pub struct CallCopy {
     pub frames: u64,
     pub bad_frames: u64,
     pub error_count: u64,
+    /// Frames that were sent and never arrived (a fade), so are in neither the audio nor `frames`
+    /// ([`VoiceFrame::lost`]). None: not known (analog; a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     /// Levels while it was heard, dB (null: not measured).
     #[serde(serialize_with = "tenth_or_null")]
     pub signal: Option<f64>,
@@ -441,6 +488,9 @@ pub struct CallInfo {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
+    /// As [`CallRecord::unit_to_unit`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     /// The talkgroup's alpha tag, when known.
     pub talkgroup_tag: String,
     pub freq_hz: u64,
@@ -538,6 +588,10 @@ pub struct CallFiles {
     /// When the plugin asked for M4A and the recorder could encode it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub m4a: Option<PathBuf>,
+    /// The vocoder frames the WAV was made from, a [`CallFrame`] a line, when a plugin asked
+    /// for them ([`format::FRAMES`]) and the call has them (an analog one has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<PathBuf>,
 }
 
 /// A call's JSON, in Trunk Recorder's format: the `.json` file beside its
@@ -568,8 +622,10 @@ pub struct CallRecord {
     /// one's audio on its channel), `timeout` (nothing heard of it for the
     /// call timeout), `tooLong` (it carries on in the next call),
     /// `reassigned` (its channel given to another talkgroup, or a
-    /// conventional channel's to another row), `released` (the control
-    /// channel said it's over: TETRA), `stopped`. None: not said.
+    /// conventional channel's to another row), `moved` (the site moved it
+    /// to a channel it couldn't follow), `released` (the control channel
+    /// said it's over: TETRA), `stopped`, `decoderFailed` (its decoding
+    /// panicked and was made afresh). None: not said.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub end_reason: Option<crate::CallEnd>,
     /// Hz.
@@ -631,6 +687,11 @@ pub struct CallRecord {
     /// for analog, trunked calls, or a call whose air named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talkgroup_ota: Option<u32>,
+    /// `talkgroup` is a radio, not a group: a private call to it, or its telephone call (this
+    /// recorder's addition; absent when false). False for a conventional one that its channel row
+    /// files under a talkgroup.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     pub talkgroup_tag: String,
     pub talkgroup_description: String,
     pub talkgroup_group_tag: String,
@@ -659,6 +720,11 @@ pub struct CallRecord {
     /// (this recorder's addition).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub voice_mode: String,
+    /// What made its audio of its vocoder frames, as its system is set: `standard`, `radio`, `enhanced` or
+    /// `mbelib` (this recorder's addition). Up to recorder 0.8.6: `fixed` for `standard`, and AMBE+2 always
+    /// `enhanced`. Empty for TETRA and analog.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vocoder: String,
     pub short_name: String,
     /// Its system's id ([`SystemInfo::id`]; this recorder's addition): the
     /// same across renames and runs, unlike `short_name` and `system`. 0: not known.
@@ -685,6 +751,11 @@ pub struct CallRecord {
     /// Voice frame errors over the call, in stretches of its audio.
     #[serde(rename = "errorList")]
     pub error_list: Vec<ErrorInterval>,
+    /// Voice frames that were sent and never arrived (a fade), so are in neither its audio nor its
+    /// `errorList`'s `frames`: the sum of its intervals' (this recorder's). None: not known (analog;
+    /// a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
     #[serde(rename = "srcList")]
     pub src_list: Vec<SrcEntry>,
     /// In-band tones sent in its voice (DTMF, KNOX, call progress, single
@@ -734,6 +805,7 @@ impl Default for CallRecord {
             call_length_ms: 0,
             talkgroup: 0,
             talkgroup_ota: None,
+            unit_to_unit: false,
             talkgroup_tag: String::new(),
             talkgroup_description: String::new(),
             talkgroup_group_tag: String::new(),
@@ -747,6 +819,7 @@ impl Default for CallRecord {
             audio_type: "digital".into(),
             system_type: String::new(),
             voice_mode: String::new(),
+            vocoder: String::new(),
             short_name: String::new(),
             site: String::new(),
             system_id: 0,
@@ -755,6 +828,7 @@ impl Default for CallRecord {
             patched_talkgroups: Vec::new(),
             freq_list: Vec::new(),
             error_list: Vec::new(),
+            lost_frames: None,
             src_list: Vec::new(),
             tones: Vec::new(),
             tone_patterns: Vec::new(),
@@ -821,6 +895,9 @@ pub struct ErrorInterval {
     /// Frames too damaged to use.
     pub bad_frames: u64,
     pub max_frame_errors: u64,
+    /// Frames that never arrived, just before one of its own. None: not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_frames: Option<u64>,
 }
 
 /// A radio heard on the call.
@@ -890,15 +967,58 @@ pub struct ToneEntry {
     pub extra: Map<String, Value>,
 }
 
+/// What a call's tones make up ([`TonePattern::pattern`], a system's signal's `pattern`). In JSON
+/// its snake_case name; one a newer recorder has and this build doesn't is `Other`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    /// A page: tone A, then B.
+    TwoTone,
+    /// One tone, a second or more.
+    Long,
+    /// A warble: two tones in turn.
+    HiLow,
+    /// One tone, on and off.
+    Pulsed,
+    /// DTMF or KNOX keys.
+    Digits,
+    /// A CW ID.
+    Morse,
+    /// A run of short tones: selective calling, a chirp.
+    Sequence,
+    /// One short tone.
+    Beep,
+    /// A kind a newer recorder has.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl PatternKind {
+    /// Every kind this build knows.
+    pub const ALL: [PatternKind; 8] = [PatternKind::TwoTone, PatternKind::Long, PatternKind::HiLow, PatternKind::Pulsed, PatternKind::Digits, PatternKind::Morse, PatternKind::Sequence, PatternKind::Beep];
+
+    /// Its JSON spelling (`two_tone`, `long`, `hi_low`, `pulsed`, `digits`, `morse`, `sequence`, `beep`; `other`).
+    pub fn name(self) -> &'static str {
+        match self {
+            PatternKind::TwoTone => "two_tone",
+            PatternKind::Long => "long",
+            PatternKind::HiLow => "hi_low",
+            PatternKind::Pulsed => "pulsed",
+            PatternKind::Digits => "digits",
+            PatternKind::Morse => "morse",
+            PatternKind::Sequence => "sequence",
+            PatternKind::Beep => "beep",
+            PatternKind::Other => "other",
+        }
+    }
+}
+
 /// A signal the call's tones make up.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TonePattern {
-    /// `two_tone` (a page: tone A then B), `long` (one tone, a second or
-    /// more), `hi_low` (a warble), `pulsed`, `digits` (DTMF / KNOX), `morse`
-    /// (a CW ID), `sequence` (a run of short tones: selective calling, a
-    /// chirp) or `beep`.
-    pub pattern: String,
+    pub pattern: PatternKind,
     /// Its tones, Hz: two-tone A then B; hi-low its two, lower first; a
     /// sequence each in turn; otherwise its one.
     pub tones: Vec<f64>,
@@ -1154,6 +1274,75 @@ pub struct VoiceFrame {
     /// frame's, or the one a damaged frame repeated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tone: Option<(u8, u8)>,
+    /// Frames sent just before this one, in its transmission, that never arrived and aren't in the
+    /// audio (0: none are known to be missing). None: not known (a recorder that didn't tell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
+    /// The frame as it came off the air. In a call's frames file; the `voice` topic leaves it out.
+    /// None: not kept (TETRA's, and one whose voice never came).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air: Option<AirBits>,
+}
+
+/// A vocoder frame's bits as they were received: before error correction, and still encrypted if they were
+/// sent so. Its codewords one after another, deinterleaved, each its highest bit first, with the
+/// vocoder's whitening still on:
+///
+/// - P25 Phase 1: four of 23 (Golay), three of 15 (Hamming), 7 uncoded: 144.
+/// - AMBE+2: 24 and 23 (Golay), 11 and 14 uncoded: 72.
+/// - ProVoice: 19, 24, 23, 23 (Golay), 15, 15 (Hamming), 23 uncoded: 142.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "AirJson", into = "AirJson")]
+pub struct AirBits {
+    /// 0 / 1.
+    pub bits: Vec<u8>,
+    /// How sure the receiver was of each bit, 0–15: 8 is the frame's mean ([`Self::level`]), 0 nothing heard,
+    /// 15 nearly twice the mean or more.
+    pub conf: Vec<u8>,
+    /// The mean of its bits' reliabilities, in the receiver's own units: only frames of one call compare.
+    pub level: f32,
+    /// Bit errors corrected in each coded word, in order (4: more than its code corrects). They add up to
+    /// the frame's `errs`.
+    pub errs: Vec<u8>,
+}
+
+impl AirBits {
+    /// `bits` (0 / 1), with each one's reliability (≥ 0) and the errors corrected in each word.
+    pub fn new(bits: Vec<u8>, rel: &[f32], errs: Vec<u8>) -> AirBits {
+        let level = rel.iter().sum::<f32>() / rel.len().max(1) as f32;
+        let scale = if level > 0.0 { 8.0 / level } else { 0.0 };
+        AirBits { bits, conf: rel.iter().map(|r| (r * scale).round().clamp(0.0, 15.0) as u8).collect(), level, errs }
+    }
+}
+
+/// [`AirBits`] as JSON has it: its bits as hex ([`bits_hex`]), a hex digit of confidence for each.
+#[derive(Serialize, Deserialize)]
+struct AirJson {
+    bits: String,
+    #[serde(default)]
+    conf: String,
+    #[serde(default)]
+    level: f32,
+    #[serde(default)]
+    errs: Vec<u8>,
+}
+
+impl From<AirBits> for AirJson {
+    fn from(a: AirBits) -> AirJson {
+        let conf = a.conf.iter().map(|&c| char::from_digit(c.min(15) as u32, 16).unwrap()).collect();
+        // (Four figures are plenty, and an f32's own would be nine.)
+        AirJson { bits: bits_hex(&a.bits), conf, level: (a.level * 1e4).round() / 1e4, errs: a.errs }
+    }
+}
+
+impl From<AirJson> for AirBits {
+    fn from(a: AirJson) -> AirBits {
+        let conf: Vec<u8> = a.conf.chars().filter_map(|c| c.to_digit(16)).map(|d| d as u8).collect();
+        // (The confidences say how many bits there are: the hex is padded to a whole byte.)
+        let mut bits = hex_bits(&a.bits, a.bits.len() * 4).unwrap_or_default();
+        bits.truncate(if conf.is_empty() { bits.len() } else { conf.len() });
+        AirBits { bits, conf, level: a.level, errs: a.errs }
+    }
 }
 
 impl VoiceFrame {
@@ -1166,13 +1355,46 @@ impl VoiceFrame {
     /// Frames as JSON lines: one a line, in order (frame k
     /// covers the call's audio from k × 20 ms; ACELP k × 30 ms).
     pub fn to_jsonl(frames: &[VoiceFrame]) -> String {
-        frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+        to_jsonl(frames)
     }
 
     /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
     pub fn from_jsonl(text: &str) -> Result<Vec<VoiceFrame>, String> {
-        text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
+        from_jsonl(text)
     }
+}
+
+/// A line of a call's frames file ([`CallFiles::frames`]): a [`VoiceFrame`], where it is in the
+/// call's audio and who was talking. The file has one for every frame of the saved audio, in
+/// order and with no gaps: what was left out of the WAV is left out of it too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallFrame {
+    /// Where its audio starts in the call's WAV, ms. It lasts [`Codec::samples`] at 8 kHz.
+    pub pos_ms: u64,
+    /// Who was talking, as the call's `srcList` places its radios in the audio (0: not known).
+    pub unit: u32,
+    #[serde(flatten)]
+    pub frame: VoiceFrame,
+}
+
+impl CallFrame {
+    /// A frames file's contents.
+    pub fn to_jsonl(frames: &[CallFrame]) -> String {
+        to_jsonl(frames)
+    }
+
+    /// [`Self::to_jsonl`] back; Err names the line (from 1) that isn't a frame.
+    pub fn from_jsonl(text: &str) -> Result<Vec<CallFrame>, String> {
+        from_jsonl(text)
+    }
+}
+
+fn to_jsonl<T: Serialize>(frames: &[T]) -> String {
+    frames.iter().map(|f| serde_json::to_string(f).unwrap_or_default() + "\n").collect()
+}
+
+fn from_jsonl<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(n, l)| serde_json::from_str(l).map_err(|e| format!("line {}: not a frame ({e})", n + 1))).collect()
 }
 
 fn serialize_bits<S: serde::Serializer>(bits: &[u8], s: S) -> Result<S::Ok, S::Error> {
@@ -1193,13 +1415,17 @@ struct FrameJson {
     kind: FrameKind,
     #[serde(default)]
     tone: Option<(u8, u8)>,
+    #[serde(default)]
+    lost: Option<u32>,
+    #[serde(default)]
+    air: Option<AirBits>,
 }
 
 impl TryFrom<FrameJson> for VoiceFrame {
     type Error = String;
     fn try_from(f: FrameJson) -> Result<Self, String> {
         let bits = hex_bits(&f.bits, f.codec.bits()).ok_or_else(|| format!("bits {:?} aren't {} bits of hex", f.bits, f.codec.bits()))?;
-        Ok(VoiceFrame { codec: f.codec, bits, e0: f.e0, errs: f.errs, erased: f.erased, kind: f.kind, tone: f.tone })
+        Ok(VoiceFrame { codec: f.codec, bits, e0: f.e0, errs: f.errs, erased: f.erased, kind: f.kind, tone: f.tone, lost: f.lost, air: f.air })
     }
 }
 
@@ -1274,7 +1500,9 @@ pub struct SystemStatus {
     /// Which site (one entry per site).
     #[serde(flatten)]
     pub scope: SiteScope,
-    /// Control channel messages decoded per second.
+    /// Control channel messages decoded a second it was on the air (over the last 10 s or more,
+    /// once on the air 5 s of them: a quiet Capacity Plus or LTR site isn't read as decoding
+    /// nothing), as the recorder last judged it; 0 until it has.
     pub decode_rate: f64,
     pub active_calls: u32,
     pub recording: u32,
@@ -1283,8 +1511,9 @@ pub struct SystemStatus {
 /// What a site says it is, as far as its control channel has stated it (a field not stated
 /// left out): P25 its NAC, WACN, System ID, RFSS and site; SmartNet its System ID and site
 /// (when OBT sends it); DMR its colour code, Tier III also its network and site (its System
-/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site. The
-/// recorder's config writes a site lock the same way (`expect`).
+/// Identity Code's, as sent); NXDN its RAN, Type-C also its system (`sys_id`) and site; TETRA
+/// its network (`mcc` and its MNC as `network`), colour code and location area (`site`). The
+/// recorder's config writes a site lock the same way (`expect`), and a neighbour's address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteIdentity {
@@ -1300,6 +1529,8 @@ pub struct SiteIdentity {
     pub site: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcc: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1331,8 +1562,9 @@ pub struct SiteScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
     /// The radios its calls' voice has been heard on since recording started ([`SourceScope::index`],
-    /// in order): a site whose voice channels are beyond its control channel's radio is heard on
-    /// these too. Empty from a recorder older than SDK 0.21.2, or before its first call.
+    /// in order; a saved call's [`CallCopy::source_id`] names one by its id): a site whose voice
+    /// channels are beyond its control channel's radio is heard on these too. Empty from a
+    /// recorder older than SDK 0.22.0, or before its first call.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voice_sources: Vec<usize>,
     /// Its control channel's symbol rate, baud, when it counts the air its blocks account for (`cc/airSym`).
@@ -1525,6 +1757,10 @@ pub struct CallsQuery {
     /// Calls on a page, 1 to 500 (100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// The call filed at this path alone ([`StoredCall::path`], [`ConcludedCall::path`], an
+    /// [`Alert::path`]): how one call is fetched by what the store keys it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A page of recorded calls, newest first: the answer to a [`CallsQuery`].
@@ -1565,10 +1801,12 @@ pub struct StoredCall {
 /// feed (the dashboard's Lately and Events, every connection's `monitorEvent` of kind `alert`,
 /// View's too) and keeps it with the recent events for a client that connects later. Not for
 /// the plugin's own health ([`PluginMessage::Status`], [`PluginMessage::Notice`]) nor for every
-/// call. What it's about, when it's about a call: its system, talkgroup, radio, and the call by
-/// its `transmission_id` (concluded) or `call_id` (still running), and `path` where it's filed.
+/// call. What it's about, when it's about a call: its system (by id), talkgroup, radio, and the
+/// call by its `transmissionId` (concluded) or `callId` (still running), and `path` where it's
+/// filed. Its fields are camelCase on the wire, as the feed's events are (it is one of them,
+/// with the plugin's id and the system's short name beside it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Alert {
     /// The headline: "Emergency", a rule's own title.
     pub title: String,
@@ -1578,9 +1816,10 @@ pub struct Alert {
     /// What in the plugin raised it (a rule's name).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rule: String,
-    /// The system it's about, by [`SystemInfo::short_name`].
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub short_name: String,
+    /// The system it's about, by its id ([`SystemInfo::id`], every host message's `system_id`);
+    /// 0: none. One the recorder doesn't have is read as none (the alert is still shown).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub system_id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talkgroup: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1672,8 +1911,9 @@ pub enum PluginMessage {
     /// `settings` replaces that setting (null removes it), the rest stay. TRP writes
     /// them to the config, shows them on the form at once, and sends them back as `settings`;
     /// then answers with [`HostMessage::SettingsSaved`]. Refused when it would restart the
-    /// plugin: it has to take settings as it runs ([`Manifest::live_settings`]), run as one copy,
-    /// have no per-system settings, and keep every setting it needs set. For what the plugin learns that the user would otherwise type (names
+    /// plugin: it has to take settings as it runs ([`Manifest::live_settings`]), with no system
+    /// that has settings of its own for it, and keep every setting it needs set. With several
+    /// copies, they are the settings of the copy that saves them. For what the plugin learns that the user would otherwise type (names
     /// for IDs, say: mark those fields `readOnly`) or changes made through it elsewhere. Not
     /// for state: that goes in its data folder.
     #[serde(rename = "settings.save")]
@@ -1910,6 +2150,26 @@ pub mod base64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_recorders_name_is_sent_when_there_is_one() {
+        let host = HostInfo { name: "trunk-pro".into(), version: "0.8.5".into(), recorder: "Shack".into() };
+        assert_eq!(serde_json::to_value(&host).unwrap(), serde_json::json!({ "name": "trunk-pro", "version": "0.8.5", "recorder": "Shack" }));
+        let old: HostInfo = serde_json::from_str(r#"{"name":"trunk-pro","version":"0.8.4"}"#).unwrap();
+        assert_eq!(old.recorder, "", "an older recorder says none");
+        assert!(!serde_json::to_string(&old).unwrap().contains("recorder"));
+    }
+
+    /// A tone pattern's kind is one named set, spelled as the call JSON always had it; a kind a newer
+    /// recorder has reads as `Other`, and the event with it still reads.
+    #[test]
+    fn a_tone_patterns_kind_is_a_named_set() {
+        for k in PatternKind::ALL {
+            assert_eq!((serde_json::to_value(k).unwrap(), serde_json::from_value::<PatternKind>(serde_json::json!(k.name())).unwrap()), (k.name().into(), k));
+        }
+        let t: TonePatternEvent = serde_json::from_value(serde_json::json!({ "short_name": "x", "pattern": "chirp", "tones": [1000.0] })).unwrap();
+        assert_eq!((t.pattern.pattern, t.pattern.tones), (PatternKind::Other, vec![1000.0]));
+    }
+
     /// A system's kind and a log line's level are one type each, spelled as they always were; a
     /// level is read as a person writes it, and a settings file's must be one there is.
     #[test]
@@ -1928,6 +2188,17 @@ mod tests {
         assert!(Level::Trace < Level::Info && Level::Warning < Level::Error && Level::Error < Level::Fatal, "least serious first");
         // A plugin's old spelling is still read.
         assert!(matches!(serde_json::from_str::<PluginMessage>(r#"{"type":"log","level":"warn","message":"m"}"#), Ok(PluginMessage::Log { level: Level::Warning, .. })));
+    }
+
+    /// A plugin is told which copy of it a process is; a hello from a recorder older than copies
+    /// says nothing of it, and reads as the first copy.
+    #[test]
+    fn a_hello_says_which_copy() {
+        use serde_json::json;
+        let HostMessage::Hello(h) = serde_json::from_value(json!({ "type": "hello", "copy": { "number": 3, "name": "County", "label": "rdioscanner#3" } })).unwrap() else { panic!("hello") };
+        assert_eq!(h.copy, CopyInfo { number: 3, name: "County".into(), label: "rdioscanner#3".into() });
+        let HostMessage::Hello(old) = serde_json::from_value(json!({ "type": "hello" })).unwrap() else { panic!("hello") };
+        assert_eq!(old.copy, CopyInfo { number: 1, name: String::new(), label: String::new() });
     }
 
     /// A newer recorder names a kind, a reason, a mode or a level this build has no name for:
@@ -1955,7 +2226,7 @@ mod tests {
         let HostMessage::CallEnd(c) = read(end) else { panic!("call.end") };
         assert_eq!((c.reason, c.talkgroup), (None, 101));
 
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None };
+        let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let mut voice = to_value(HostMessage::Voice(VoiceChunk { call_id: 4, system: 0, system_id: 3, short_name: "sys1".into(), talkgroup: 101, unit: 7, unit_name: String::new(), decrypted: false, frames: vec![frame] })).unwrap();
         voice["frames"][0]["kind"] = "comfort".into();
         let HostMessage::Voice(v) = read(voice) else { panic!("voice") };
@@ -2005,6 +2276,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<CallRecord>(&back).unwrap().to_json(), back);
     }
 
+    /// A copy names its radio by the source's id; one saved before it did (the run's place in the
+    /// list, `source`) reads as not known, not as another radio.
+    #[test]
+    fn a_copy_names_its_radio_by_id() {
+        let copy = CallCopy { site_id: 1, source_id: 3, fate: Some(crate::CopyFate::Only), ..Default::default() };
+        let v = serde_json::to_value(&copy).unwrap();
+        assert_eq!((&v["source_id"], v.get("source")), (&serde_json::json!(3), None));
+        let old: CallCopy = serde_json::from_value(serde_json::json!({ "site_id": 1, "source": 2, "fate": "only", "audio_ms": 1000 })).unwrap();
+        assert_eq!((old.source_id, old.audio_ms), (0, 1000));
+        assert!(serde_json::to_value(&old).unwrap().get("source_id").is_none(), "not known: left out");
+    }
+
     /// A call's audio: exact from `call_length_ms`; a record without it, whole seconds.
     #[test]
     fn audio_ms() {
@@ -2021,6 +2304,38 @@ mod tests {
             assert_eq!(base64::decode(&base64::encode(&b)), b);
         }
         assert_eq!(base64::encode(b"hello"), "aGVsbG8=");
+    }
+
+    /// A frames file's line is a voice frame with its place and talker; the file is told of only when
+    /// there is one, and what an older recorder sends still reads.
+    #[test]
+    fn a_calls_frames_file() {
+        let voice = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
+        let tone = VoiceFrame { codec: Codec::Ambe, bits: vec![1; 49], e0: 0, errs: 0, erased: false, kind: FrameKind::Tone, tone: Some((5, 20)), lost: Some(9), air: None };
+        let frames = [CallFrame { pos_ms: 0, unit: 0, frame: voice.clone() }, CallFrame { pos_ms: 20, unit: 1116707, frame: tone.clone() }];
+        let text = CallFrame::to_jsonl(&frames);
+        assert_eq!(text.lines().next(), Some(r#"{"pos_ms":0,"unit":0,"codec":"imbe","bits":"4210842108421084210842","e0":1,"errs":3,"erased":false,"kind":"voice"}"#));
+        assert!(text.lines().nth(1).unwrap().ends_with(r#","tone":[5,20],"lost":9}"#));
+        assert_eq!(CallFrame::from_jsonl(&text), Ok(frames.to_vec()));
+        assert_eq!(VoiceFrame::from_jsonl(&text), Ok(vec![voice, tone]), "read as bare frames too");
+        assert!(CallFrame::from_jsonl("{}\n").unwrap_err().starts_with("line 1"));
+        // As it came off the air: its bits, how sure each was, and each word's errors.
+        let air = AirBits::new((0..142).map(|i| (i % 3 == 0) as u8).collect(), &(0..142).map(|i| if i < 2 { 0.0 } else { 0.5 * (i % 4) as f32 }).collect::<Vec<_>>(), vec![0, 3, 0, 0, 1, 0]);
+        assert_eq!((air.conf[..8].to_vec(), air.conf.len()), (vec![0, 0, 11, 15, 0, 5, 11, 15], 142));
+        let f = VoiceFrame { air: Some(air.clone()), ..frames[0].frame.clone() };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!((v["air"]["bits"].as_str().unwrap().len(), v["air"]["conf"].as_str().unwrap().len(), &v["air"]["errs"]), (36, 142, &serde_json::json!([0, 3, 0, 0, 1, 0])));
+        let back: VoiceFrame = serde_json::from_value(v).unwrap();
+        let back = back.air.unwrap();
+        assert_eq!((back.bits, back.conf, back.errs), (air.bits, air.conf, air.errs));
+        assert!((back.level - air.level).abs() < 1e-4);
+        let none = AirBits::new(vec![1; 72], &[0.0; 72], vec![0, 0]);
+        assert_eq!((none.level, none.conf), (0.0, vec![0; 72]), "nothing heard");
+        let old = r#"{"json":"/c/a.json","wav":"/c/a.wav"}"#;
+        let files: CallFiles = serde_json::from_str(old).unwrap();
+        assert_eq!((files.frames.as_ref(), serde_json::to_string(&files).unwrap().as_str()), (None, old));
+        let files = CallFiles { frames: Some("/c/a.frames.jsonl".into()), ..files };
+        assert!(serde_json::to_string(&files).unwrap().ends_with(r#","frames":"/c/a.frames.jsonl"}"#));
     }
 
     #[test]
@@ -2051,12 +2366,16 @@ mod tests {
         assert_eq!(v["patched_talkgroups"], serde_json::json!([101, 65001]));
         let unpatched = serde_json::to_value(CallRecord::default()).unwrap();
         assert!(unpatched.get("patched_talkgroups").is_none());
+        // A private call says so, a group's doesn't.
+        assert!(!c.unit_to_unit && unpatched.get("unit_to_unit").is_none());
+        let private: CallRecord = serde_json::from_str(r#"{"talkgroup":5004,"unit_to_unit":true}"#).unwrap();
+        assert!(private.unit_to_unit && private.to_json().contains("\"unit_to_unit\":true"));
     }
 
     #[test]
     fn voice_frames_go_as_json_and_come_back() {
-        let ambe = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 3 == 0) as u8).collect(), e0: 0, errs: 2, erased: false, kind: FrameKind::Repeat, tone: None };
-        let imbe = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None };
+        let ambe = VoiceFrame { codec: Codec::Ambe, bits: (0..49).map(|i| (i % 3 == 0) as u8).collect(), e0: 0, errs: 2, erased: false, kind: FrameKind::Repeat, tone: None, lost: None, air: None };
+        let imbe = VoiceFrame { codec: Codec::Imbe, bits: (0..88).map(|i| (i % 5 == 1) as u8).collect(), e0: 1, errs: 3, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let chunk = VoiceChunk { call_id: 7, talkgroup: 101, unit: 1234, frames: vec![ambe.clone(), imbe.clone()], ..Default::default() };
         let line = serde_json::to_string(&HostMessage::Voice(chunk.clone())).unwrap();
         assert!(line.contains(r#""type":"voice""#) && line.contains(r#""codec":"ambe","bits":"#) && line.contains(r#""kind":"repeat""#) && !line.contains("tone"), "{line}");
@@ -2080,7 +2399,7 @@ mod tests {
             assert_eq!((serde_json::to_value(c).unwrap(), serde_json::from_value::<Codec>(serde_json::json!(c.key())).unwrap()), (c.key().into(), c));
         }
         assert_eq!(Codec::ALL.map(|c| (c.bits(), c.samples())), [(88, 160), (49, 160), (137, 240)]);
-        let acelp = VoiceFrame { codec: Codec::Acelp, bits: (0..137).map(|i| (i % 7 == 2) as u8).collect(), e0: 0, errs: 4, erased: false, kind: FrameKind::Voice, tone: None };
+        let acelp = VoiceFrame { codec: Codec::Acelp, bits: (0..137).map(|i| (i % 7 == 2) as u8).collect(), e0: 0, errs: 4, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
         let line = serde_json::to_string(&HostMessage::Voice(VoiceChunk { call_id: 9, frames: vec![acelp.clone()], ..Default::default() })).unwrap();
         assert!(line.contains(r#""codec":"acelp","bits":"#), "{line}");
         let HostMessage::Voice(back) = serde_json::from_str(&line).unwrap() else { panic!("{line}") };

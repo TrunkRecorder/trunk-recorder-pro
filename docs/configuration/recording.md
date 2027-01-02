@@ -16,7 +16,7 @@ file name editor, the call JSON, M4A files, the archive and the RAM spool, see t
 
 In Setup these are on the **Recording** tab: the **Recorder** panel, **Call rules**, and (desktop)
 **M4A audio**. Rules marked "per system" can be overridden on each trunked or conventional system,
-in the **Recording** group of its card: call rules under **Recording**, and file names, the M4A and
+in the **Call rules** group of its card: call rules under **Recording**, and file names, the M4A and
 what's kept under **Archive** (**Keep .wav**, **Keep .m4a**, **Keep call JSON**, **Keep when a
 plugin fails**).
 
@@ -36,14 +36,18 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `recordEncrypted` | | `false` | bool | Per system. Keep calls flagged encrypted (by the grant or the talkgroup's `Mode`), with their radios, even with no audio. Encrypted transmissions are always left out of the audio, unless decrypted (see [systems.md](systems.md#encryption-keys-keys)). Config only: not in the interface |
 | `recordUnitToUnit` | | `true` | bool | Per system. Record P25 individual calls: unit-to-unit (private) and telephone interconnect |
 | `keepSilentCalls` | | `false` | bool | Per system. Keep calls with no audio (encrypted, or nothing decoded) |
-| `keepNoiseCalls` | | `false` | bool | Per system. Keep an analog conventional call that held one steady sound throughout: hiss (a squelch opened on noise) or a whistle (two carriers beating), not speech. Off, it isn't saved (`noise`). A page's tones and MDC count as content; on FM so does one long tone (an alert), on AM it's a whistle. Never dropped on a `dataOnly` system |
+| `keepNoiseCalls` | | `false` | bool | Per system. Keep an analog conventional call that held one steady sound throughout: hiss (a squelch opened on noise) or a whistle (two carriers beating), not speech. Off, it isn't saved (`noise`). A page's tones and MDC count as content; on FM so does one long tone (an alert), on AM it's a whistle. One of the system's signals always counts. Never dropped on a `dataOnly` system |
 | `minCallS` | | `0` | number | Per system. Delete calls with less audio than this, s, before they're uploaded. `0` keeps all. 0–60 |
 | `maxCallS` | | `0` | number | Per system. Save a call this long and carry on in a new one, s; nothing is lost. `0`: parts of 600 s, so a stuck carrier never records without bound. 0–3600 |
 | `minTransmissionS` | | `0` | number | Per system. Leave out transmissions shorter than this (key-ups, data bursts), s. `0` keeps all. 0–10 |
 | `normalizeAudio` | | `true` | bool | Per system. Bring every call's speech to the same loudness (about −14 LUFS, peaks limited to −2.5 dBFS) |
 | `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. ±20 |
 | `analogLevelDb` | | `0` | number | Per system. The same for analog calls |
-| `toneSteadyDb` | | `12` | number | Per system, 6–20. How much a tone's level may vary, dB, and still count as one. A tone that fades or dips is missed at a low value: a patched analog feed's tones are the usual case. Raise it for such a system. A tone already within the limit is detected the same at any value, so raising it only adds tones that were missed; but the limit is also what keeps a held vowel or a whistle from reading as a tone, so lower it (to 6, the limit before 12 became the default) for a system whose speech reads as tones. Affects tone detection only, not the saved audio |
+| `vocoder` | | `"radio"` | string | Per system. What plays P25 Phase 1 and ProVoice calls: `"standard"`, `"radio"`, `"enhanced"` or `"mbelib"`; any case, and anything else is refused when the config is read. (`"fixed"`, which every config saved by 0.8.6 or before says unless another was chosen, becomes the default, and a system's own is taken out: that decoder is gone, and `"standard"` is the nearest to it.) What each sounds like: [How digital voice sounds](../guides/recordings.md#how-digital-voice-sounds) |
+| `ambeVocoder` | | `"enhanced"` | string | Per system. What plays P25 Phase 2, DMR and NXDN calls (their codec is AMBE+2): the same four. (`""` is `"radio"`, as for `vocoder`.) TETRA has a codec of its own, and no choice |
+| `quietDb` | | `12` | number | Per system, 0–40. How far the background between words is turned down on digital calls, dB; `0` leaves it as sent. Speech isn't touched. Not with `mbelib`, nor on TETRA |
+| `denoiseDb` | | `0` | number | Per system, 0–30, whole dB. Desktop. Analog calls' steady noise (hiss) reduced by up to this in the `.m4a` made of each, trunked and conventional; `0` is off. The `.wav` and live audio stay as received; a conventional channel's own `denoiseDb` wins. See [Noise reduction](../guides/recordings.md#noise-reduction) |
+| `toneSteadyDb` | | `12` | number | Per system, 6–20. How much a tone's level may vary, dB, and still count as one. One that swells or fades by more is still found, at its full length, if it holds within the limit for 0.3 s together; a shorter one, or one that never settles, is missed at a low value: a patched analog feed's tones are the usual case. Raise it for such a system. A tone already within the limit is detected the same at any value, so raising it only adds tones that were missed; but the limit is also what keeps a held vowel or a whistle from reading as a tone, so lower it (to 6, the limit before 12 became the default) for a system whose speech reads as tones. Affects tone detection only, not the saved audio |
 | `archiveWav` | | `true` | bool | Per system. **Keep .wav**: keep each call's `.wav` once the plugins are done with it. `false`: deleted then (with no plugin, never written) |
 | `archiveM4a` | | `false` | bool | Per system. **Keep .m4a**: keep an `.m4a` of each call. Needs an encoder: see `m4a`. An `.m4a` is still made for a plugin that uploads M4A (OpenMHz, say) whether this is on or not; off, that one is deleted once the plugins are done |
 | `callLog` | | `true` | bool | Per system. **Keep call JSON**: the same, for the call JSON |
@@ -51,7 +55,6 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `dataOnly` | | `false` | bool | Per system. **Data only**: for channels that carry data, not voice (pagers, ACARS). A call is kept only when a plugin decoded something from it (a [product](../developer/plugins/events.md#products): a page, a message), and then without its audio: no `.wav` or `.m4a` is kept and it isn't handed to the plugins that upload calls. One nothing was decoded from isn't saved (`noData`) |
 | `filenameFormat` | | `""` | string | Per system. Folders and file names under `captureDir`. See [File names](#file-names) |
 | `dropDuplicateCalls` | | `true` | bool | Multi-site: a call heard on several sites of one system is saved once, keeping the cleanest copy or the talkgroup's Preferred Site. See [systems.md](systems.md#multi-site) |
-| `vocoder` | | `"fixed"` | string | The IMBE voice decoder for P25 Phase 1 (trunked and conventional): `"fixed"` (also `"fixed-point"`; usually sounds most natural), `"enhanced"` or `"mbelib"` (any case; anything else is refused when the config is read) |
 | `taps` | | `[]` | list | Signal taps saved to files: what a voice channel's receiver makes on the way to a call's audio. See [`taps`](#taps) |
 | `m4a` | | see below | object | The M4A encoder for `archiveM4a` and for plugins that upload M4A |
 | `ramSpool` | | see below | object | Keep files only the upload plugins need in RAM instead of `captureDir` |
@@ -166,11 +169,11 @@ above. A rule left out follows the global `recording`.
 
 | Key | Type |
 |---|---|
-| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `toneSteadyDb` | number |
+| `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `quietDb`, `denoiseDb`, `toneSteadyDb` | number |
 | `conversationMode`, `recordUnknown`, `recordEncrypted`, `recordUnitToUnit`, `keepSilentCalls`, `keepNoiseCalls`, `normalizeAudio`, `archiveWav`, `archiveM4a`, `callLog`, `archiveFilesOnFailure`, `dataOnly` | bool |
-| `filenameFormat` | string |
+| `filenameFormat`, `vocoder`, `ambeVocoder` | string |
 
-Other keys in a system's `recording` (`captureDir`, `vocoder` and the like) are recorder-wide only;
+Other keys in a system's `recording` (`captureDir`, `maxRecorders` and the like) are recorder-wide only;
 they're ignored there and dropped on save.
 
 ## File names

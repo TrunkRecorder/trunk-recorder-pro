@@ -36,13 +36,10 @@ fn code_bits(st: u8, b: u8) -> [u8; 3] {
     [b ^ d(1) ^ d(2) ^ d(3) ^ d(4), b ^ d(1) ^ d(3) ^ d(4), b ^ d(2) ^ d(4)]
 }
 
-/// The remainder of Xᴺ·I(X) by a generator (its terms below Xᴺ), I's first bit the constant term;
-/// bit i of it is the (i + 1)th sent (equations 43 to 45).
+/// The remainder of Xᴺ·I(X) by a generator (its terms below Xᴺ), I's first bit the constant term:
+/// the CRC of the bits last first. Bit i of it is the (i + 1)th sent (equations 43 to 45).
 fn remainder(bits: &[u8], n: u32, low: u32) -> u32 {
-    bits.iter().rev().fold(0, |r, &b| {
-        let fb = (r >> (n - 1) & 1) ^ b as u32;
-        (r << 1 & ((1 << n) - 1)) ^ if fb != 0 { low } else { 0 }
-    })
+    crate::bits::crc(&bits.iter().rev().copied().collect::<Vec<_>>(), n, low, 0)
 }
 
 /// How a slot's speech is coded.
@@ -102,9 +99,7 @@ impl Layout {
         if !self.check_ok(class2, check) {
             return None;
         }
-        let mut st = 0u8;
-        let sent: Vec<u8> = coded.iter().flat_map(|&b| { let c = code_bits(st, b); st = (st << 1 | b) & 15; c }).collect();
-        let errs = self.sent().zip(&type3[n0..]).filter(|&(k, &v)| (v > 0.0) != (sent[k] != 0)).count() as u32;
+        let errs = crate::bits::corrected(&mother, &crate::bits::conv_encode(&coded, code_bits));
         if errs > self.max_errs {
             return None;
         }
@@ -130,12 +125,7 @@ impl Layout {
             inputs.push(inputs[self.frames * 56..].iter().fold(0, |x, b| x ^ b));
         }
         inputs.extend([0; 4]);
-        let mut st = 0u8;
-        let mut mother = Vec::new();
-        for &b in &inputs {
-            mother.extend(code_bits(st, b));
-            st = (st << 1 | b) & 15;
-        }
+        let mother = crate::bits::conv_encode(&inputs, code_bits);
         type3.extend(self.sent().map(|k| mother[k]));
         let mut air = vec![0u8; self.air];
         for (i, &b) in type3.iter().enumerate() {

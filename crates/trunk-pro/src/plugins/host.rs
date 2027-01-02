@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use trunk_app::backoff::Backoff;
 use trunk_app::PluginTopics;
 use trunk_recorder_plugin::{
     format, Action, Alert, AudioChunk, CallFiles, CallRecord, CallsPage, CallsQuery, ConcludedCall, Hello, HostInfo, HostMessage, Level, LogLine, Manifest, Metrics, Outcome, PluginMessage, Product, Shutdown, State,
@@ -27,8 +28,11 @@ use trunk_recorder_plugin::{
 };
 use trunk_core::trunk::{LiveAudio, SiteId, SystemId};
 
-use super::delay::About;
-use super::launch::{unset_required, Launch};
+use crate::config::CopyId;
+use crate::pause::pause;
+
+use super::subject::Subject;
+use super::launch::{takes_live, unset_required, Launch};
 use super::hold::{Filed, Hold, Offer, Outlet};
 use super::{describe, executable, Encoder, RunSystem};
 
@@ -37,14 +41,21 @@ use super::{describe, executable, Encoder, RunSystem};
 pub enum Note {
     Log { plugin: String, level: Level, text: String },
     State { plugin: String, state: State, message: String },
-    /// One of its notices (`key`), or taken away (no `state`); `key` none: all of them (it stopped).
-    Notice { plugin: String, key: Option<String>, state: Option<State>, message: String },
+    /// One of its notices (`key`), or taken away (no `state`).
+    Notice { plugin: String, key: String, state: Option<State>, message: String },
+    /// Its process ended, its host still running: what it said stays true (its notices, its
+    /// figures) goes with it.
+    Ended { plugin: String },
     /// `took_ms`: the plugin's own time on it, when it said (SDK 0.6 and later).
     Result { plugin: String, path: String, outcome: Outcome, message: String, url: String, took_ms: Option<u64> },
+    /// A call it was given and never reported on within the hour the archive waits: said by the
+    /// recorder, not the plugin ([`super::archive::Archive::set_notes`]).
+    NoResult { plugin: String, path: String },
     /// Its figures (queue, timing, the services it talks to).
     Metrics { plugin: String, metrics: Metrics },
-    /// Something it tells the people watching, for the event feed.
-    Alert { plugin: String, alert: Alert },
+    /// Something it tells the people watching, for the event feed; `system` the short name of the
+    /// system it names by id, as the run has it ("": none).
+    Alert { plugin: String, system: String, alert: Alert },
 }
 
 /// A plugin's process as the host sees it.
@@ -61,6 +72,10 @@ pub struct ProcessStats {
 
 pub type Notes = Arc<dyn Fn(Note) + Send + Sync>;
 
+/// How often a plugin's trouble that repeats (events dropped, calls never reported on) is said in
+/// its log, at most.
+pub(super) const SAY_EVERY: Duration = Duration::from_secs(30);
+
 /// Answers a plugin's `calls.query` (the recorder's [`crate::runtime::calls`]).
 pub type Calls = Arc<dyn Fn(&CallsQuery) -> CallsPage + Send + Sync>;
 
@@ -74,6 +89,16 @@ pub type Products = Arc<dyn Fn(&str, Product) + Send + Sync>;
 
 /// Messages waiting for a plugin; beyond this it's behind, and loses them.
 const QUEUE: usize = 1024;
+
+/// What this recorder is called (`hello.host.recorder`), as last said by [`set_recorder_name`].
+static RECORDER: RwLock<String> = RwLock::new(String::new());
+
+/// Says what plugins started from now on are told this recorder is called: its name in the
+/// config (`server.name`), else this computer's, as the tab title and the network listing have it.
+pub fn set_recorder_name(server: &trunk_app::config::Server) {
+    let name = if server.name.trim().is_empty() { crate::platform::computer_name() } else { server.name.trim().to_string() };
+    *RECORDER.write().unwrap() = name;
+}
 
 /// A call's start or end, by its id. A plugin keeps track of what's going by
 /// these, so one isn't lost as other events are when the plugin falls behind;
@@ -140,6 +165,7 @@ impl Plugin {
             let mut h = self.hello.lock().unwrap();
             h.config = launch.config;
             h.systems = launch.told;
+            h.copy = launch.copy;
         }
         *self.scope.write().unwrap() = launch.scope;
         self.withheld_said.store(false, Ordering::Relaxed);
@@ -154,6 +180,8 @@ struct Plugin {
     /// What it starts with (changed by new settings it took live).
     hello: Mutex<Hello>,
     tx: Mutex<Option<SyncSender<Arc<str>>>>,
+    /// Something was queued for it.
+    given: AtomicBool,
     child: Mutex<Option<Child>>,
     /// Given to it once its queue has emptied.
     owed: Arc<Mutex<Owed>>,
@@ -210,8 +238,8 @@ pub struct PluginHost {
     /// The M4A encoder this host's plugins are told of (the finish threads encode).
     encoder: Option<(Encoder, u32)>,
     supervisors: Vec<JoinHandle<()>>,
-    /// What the session should build for plugins.
-    pub topics: PluginTopics,
+    /// What the session should build for plugins, but for what goes by each one's systems ([`Self::topics`]).
+    topics: PluginTopics,
     /// Some plugin wants calls' live media ([`Topic::is_live`]: audio, voice).
     pub live: bool,
     /// The log's tap that hands its lines to the plugins taking `log` ([`crate::logging::tap`]).
@@ -219,14 +247,17 @@ pub struct PluginHost {
     done: bool,
 }
 
-/// A plugin to run: what the config says of it (its `plugins` entry and each system's settings), resolved.
+/// A copy of a plugin to run: what the config says of it (the copy's entry and each system's
+/// settings for it), resolved.
 pub struct Spec {
     pub id: String,
-    /// Which copy of it (0: the first; see [`super::copies`]).
-    pub copy: usize,
+    /// Which copy of it ([`crate::config::CopyId`]).
+    pub copy: CopyId,
+    /// Its name (empty: one copy, not named).
+    pub name: String,
     pub exe: PathBuf,
     pub config: Value,
-    /// Its settings for each system, by id; [`super::launch::OVERRIDE`] in one
+    /// Its settings for each system, by id; [`crate::config::OVERRIDE`] in one
     /// overrides some of `config` for that system.
     pub systems: BTreeMap<SystemId, Value>,
     /// Its data folder (None: the usual, in the config folder).
@@ -240,26 +271,33 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// The config's enabled plugins, each copy of each.
+    /// The config's copies of plugins that are on.
     pub fn enabled(cfg: &crate::config::Config) -> Vec<Spec> {
-        cfg.plugins.iter().filter(|(_, p)| p.enabled).flat_map(|(id, p)| Spec::of(cfg, id, p)).collect()
+        cfg.plugins.iter().flat_map(|(id, p)| Spec::of(cfg, id, p)).filter(|s| cfg.plugins[&s.id].copy(s.copy).is_some_and(|c| c.enabled)).collect()
     }
 
-    /// Plugin `id`'s entry `p` of the config, each copy of it (enabled or not).
+    /// Plugin `id`'s entry `p` of the config, each copy of it (on or not).
     pub fn of(cfg: &crate::config::Config, id: &str, p: &crate::config::PluginSetup) -> Vec<Spec> {
-        (0..super::copies(cfg, id))
-            .map(|copy| Spec {
+        p.copies
+            .iter()
+            .map(|c| Spec {
                 id: id.to_string(),
-                copy,
+                copy: c.id,
+                name: c.name.trim().to_string(),
                 exe: executable(id, p),
-                config: p.settings.clone(),
-                systems: super::system_settings(cfg, id, copy),
+                config: c.settings.clone(),
+                systems: super::system_settings(cfg, id, c.id),
                 data_dir: None,
-                share_decrypted: p.share_decrypted && cfg.has_keys(),
-                off: p.systems_off.iter().copied().collect(),
-                sites_off: p.sites_off.iter().copied().collect(),
+                share_decrypted: c.share_decrypted && cfg.has_keys(),
+                off: c.systems_off.iter().copied().collect(),
+                sites_off: c.sites_off.iter().copied().collect(),
             })
             .collect()
+    }
+
+    /// Its label ([`CopyId::label`]).
+    pub fn label(&self) -> String {
+        self.copy.label(&self.id)
     }
 }
 
@@ -295,11 +333,12 @@ impl PluginHost {
             s.exe = std::fs::canonicalize(&s.exe).unwrap_or(s.exe);
             match describe(&s.exe) {
                 Ok(m) => {
-                    if m.id != s.id && s.copy == 0 {
+                    if m.id != s.id && s.copy == CopyId::FIRST {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("{} says it is \"{}\"", s.exe.display(), m.id) });
                     }
+                    let launch = Launch::of(&s, &m, systems);
                     // From here on a copy goes by its label: its notes, its data folder.
-                    s.id = super::copy_label(&s.id, s.copy);
+                    s.id = s.label();
                     // Said every time it starts.
                     if s.share_decrypted {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: "is given calls decrypted with your keys (shareDecrypted)".into() });
@@ -312,7 +351,7 @@ impl PluginHost {
                     for k in m.system_overrides.iter().filter(|k| !props.is_some_and(|p| p.contains_key(*k))) {
                         notes(Note::Log { plugin: s.id.clone(), level: Level::Warning, text: format!("says a system can set \"{k}\" again, but it has no such setting") });
                     }
-                    match Launch::of(&s, &m, systems).ready(&s.id, &notes) {
+                    match launch.ready(&s.id, &notes) {
                         Ok(launch) => ready.push((s, m, launch)),
                         // Not set up yet (the interface says so too): it would only fail.
                         Err(text) => {
@@ -322,8 +361,8 @@ impl PluginHost {
                     }
                 }
                 Err(e) => {
-                    notes(Note::State { plugin: s.id.clone(), state: State::Error, message: e.clone() });
-                    notes(Note::Log { plugin: s.id, level: Level::Error, text: e });
+                    notes(Note::State { plugin: s.label(), state: State::Error, message: e.clone() });
+                    notes(Note::Log { plugin: s.label(), level: Level::Error, text: e });
                 }
             }
         }
@@ -353,13 +392,17 @@ impl PluginHost {
             if encoder.is_some() && m.wants_format(format::M4A) {
                 formats.push(format::M4A.into());
             }
+            if m.wants_format(format::FRAMES) {
+                formats.push(format::FRAMES.into());
+            }
             let hello = Hello {
                 api: API_VERSION,
-                host: HostInfo { name: "trunk-pro".into(), version: env!("CARGO_PKG_VERSION").into() },
+                host: HostInfo { name: "trunk-pro".into(), version: env!("CARGO_PKG_VERSION").into(), recorder: RECORDER.read().unwrap().clone() },
                 capture_dir: capture_dir.to_path_buf(),
                 data_dir: data_dir.clone(),
                 audio_formats: formats,
                 sources: sources.to_vec(),
+                copy: launch.copy.clone(),
                 ..Default::default()
             };
             // The queue outlives the process: events wait through a (re)start.
@@ -382,6 +425,7 @@ impl PluginHost {
                 scope: RwLock::new(Scope::default()),
                 renew: Default::default(),
                 renewing: Default::default(),
+                given: AtomicBool::new(false),
                 withheld_said: AtomicBool::new(false),
                 audio_held_said: AtomicBool::new(false),
             };
@@ -453,7 +497,7 @@ impl PluginHost {
                 for p in sh.plugins.iter().filter(|p| p.manifest.subscribes(&Topic::Status)) {
                     let sc = p.scope();
                     let on = |x: &&trunk_recorder_plugin::SystemStatus| !sc.off(SystemId(x.scope.system_id), SiteId(x.scope.site_id));
-                    let told = |q: &&trunk_recorder_plugin::Problem| sh.may_know(&sc, &q.about);
+                    let told = |q: &&trunk_recorder_plugin::Problem| sh.known(Subject::problem(&q.about, &sh.systems)).is_some_and(|a| sh.may_take_scoped(&sc, &a));
                     let l = if st.systems.iter().all(|x| on(&x)) && st.problems.iter().all(|q| told(&q)) {
                         all.clone()
                     } else {
@@ -461,7 +505,7 @@ impl PluginHost {
                         let problems = st.problems.iter().filter(told).cloned().collect();
                         line(&HostMessage::Status(Status { systems, problems, ..st.clone() }))
                     };
-                    sh.offer(p, &Topic::Status, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Status, &l, &Subject::default(), None, None);
                 }
                 return;
             }
@@ -476,7 +520,7 @@ impl PluginHost {
                         None => all.clone(),
                         Some(t) => line(&HostMessage::Totals(t)),
                     };
-                    sh.offer(p, &Topic::Totals, &l, &About::default(), None, None);
+                    sh.offer(p, &Topic::Totals, &l, &Subject::default(), None, None);
                 }
                 return;
             }
@@ -494,36 +538,23 @@ impl PluginHost {
         }
     }
 
-    /// Plugin `specs`' settings changed (its copies, as the config has them now): each copy is
-    /// told to stop behind what's already queued for it, and its process starts again at once with
-    /// them, while the other plugins carry on. What comes meanwhile waits in its queue. False when
-    /// that won't do (a copy more or fewer, one not running, or one that can't start as set):
-    /// restart them all.
-    pub fn renew(&self, specs: Vec<Spec>) -> bool {
-        let Some(id) = specs.first().map(|s| s.id.clone()) else { return false };
-        let running = self.shared.plugins.iter().filter(|p| super::parse_label(&p.id).0 == id).count();
-        if running != specs.len() {
+    /// A copy's settings changed (`s`, as the config has it now): it's told to stop behind
+    /// what's already queued for it, and its process starts again at once with them, while the
+    /// other plugins carry on. What comes meanwhile waits in its queue. False when that won't do
+    /// (it isn't running, or can't start as set): restart them all.
+    pub fn renew(&self, s: Spec) -> bool {
+        let label = s.label();
+        let Some(i) = self.shared.plugins.iter().position(|p| p.id == label) else { return false };
+        let p = &self.shared.plugins[i];
+        // (Given up on: its supervisor has gone.)
+        if p.tx.lock().unwrap().is_none() {
             return false;
         }
-        let mut ready = Vec::new();
-        for s in specs {
-            let s = Spec { id: super::copy_label(&s.id, s.copy), ..s };
-            let Some(i) = self.shared.plugins.iter().position(|p| p.id == s.id) else { return false };
-            let p = &self.shared.plugins[i];
-            // (Given up on: its supervisor has gone.)
-            if p.tx.lock().unwrap().is_none() {
-                return false;
-            }
-            let Ok(launch) = Launch::of(&s, &p.manifest, &self.shared.systems).ready(&s.id, &self.shared.notes) else { return false };
-            ready.push((i, launch));
-        }
-        for (i, launch) in ready {
-            let p = &self.shared.plugins[i];
-            p.adopt(launch);
-            p.renew.store(true, Ordering::Relaxed);
-            let sh = self.shared.clone();
-            std::thread::Builder::new().name(format!("renew-{}", p.id)).spawn(move || sh.renew_watch(i)).expect("thread");
-        }
+        let Ok(launch) = Launch::of(&s, &p.manifest, &self.shared.systems).ready(&label, &self.shared.notes) else { return false };
+        p.adopt(launch);
+        p.renew.store(true, Ordering::Relaxed);
+        let sh = self.shared.clone();
+        std::thread::Builder::new().name(format!("renew-{}", p.id)).spawn(move || sh.renew_watch(i)).expect("thread");
         true
     }
 
@@ -542,8 +573,8 @@ impl PluginHost {
         true
     }
 
-    /// Someone pressed one of plugin `id`'s buttons (its first copy's):
-    /// hand it `action` on `value`, and wait (`wait` at most) for its
+    /// Someone pressed one of a plugin's buttons (`id`: the label of the
+    /// copy whose form it's on): hand it `action` on `value`, and wait (`wait` at most) for its
     /// answer, ok or not and what it said. Err: there's none to give.
     pub fn action(&self, id: &str, action: String, value: Value, wait: Duration) -> Result<(bool, String), String> {
         let sh = &self.shared;
@@ -592,11 +623,11 @@ impl PluginHost {
     /// What a plugin made of a call (`about`: the call; `rel`: where it's filed), to the plugins
     /// subscribed to its kind (`product.<kind>`, or `product` for all): by the rules of the call
     /// itself (its system, a plugin's delays, `shareDecrypted`). Not back to the plugin it's by.
-    pub fn product(&self, about: &About, rel: &str, product: &Product) {
+    pub fn product(&self, about: &Subject, rel: &str, product: &Product) {
         let sh = &self.shared;
         let t = product.data.topic();
         let mut l = None;
-        for p in sh.plugins.iter().filter(|p| super::parse_label(&p.id).0 != product.by) {
+        for p in sh.plugins.iter().filter(|p| CopyId::parse(&p.id).0 != product.by) {
             if p.manifest.subscribe.iter().any(|s| s.takes_product(product.kind())) {
                 let l = l.get_or_insert_with(|| line(&HostMessage::Product(product.clone())));
                 sh.offer(p, &t, l, about, Some(Filed::product(rel)), None);
@@ -604,20 +635,30 @@ impl PluginHost {
         }
     }
 
+    /// What the session should build for plugins now: frames only for the systems whose calls go to a
+    /// plugin that takes them (its systems change with its settings, [`Self::renew`]).
+    pub fn topics(&self) -> PluginTopics {
+        let sh = &self.shared;
+        let of = |id: SystemId| Subject { system: id, ..Default::default() };
+        let taking: Vec<&Plugin> = sh.plugins.iter().filter(|p| super::takes_frames(&p.manifest)).collect();
+        let frames = sh.systems.iter().map(|s| s.id).filter(|&id| taking.iter().any(|p| sh.takes_call(p, &of(id)))).collect();
+        PluginTopics { frames, ..self.topics.clone() }
+    }
+
     /// What the plugins take of finished call `record`: which (their labels: each reports on it,
     /// and it's given to these alone: nobody else is waited on, whatever changes meanwhile), and
-    /// whether one takes the WAV, one wants an .m4a ([`super::archive::plan`] says what's written
+    /// whether one takes the WAV, one wants an .m4a, one its vocoder frames ([`super::archive::plan`] says what's written
     /// for them). Not a plugin that gave up (a config error), nor one off for its system, nor, for
     /// a call decrypted with our keys, one without `shareDecrypted`.
     pub fn plugin_audio(&self, record: &CallRecord) -> super::archive::PluginAudio {
         let sh = &self.shared;
-        let about = sh.known(About::record(record));
+        let about = sh.known(Subject::record(record));
         let takers: Vec<&Plugin> = sh
             .plugins
             .iter()
-            .filter(|p| about.as_ref().is_some_and(|a| p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && sh.may_take(p, a)))
+            .filter(|p| about.as_ref().is_some_and(|a| sh.takes_call(p, a)))
             .collect();
-        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)) }
+        super::archive::PluginAudio { takers: takers.iter().map(|p| p.id.clone()).collect(), wav: takers.iter().any(|p| takes_wav(&p.manifest)), m4a: takers.iter().any(|p| p.manifest.wants_format(format::M4A)), frames: takers.iter().any(|p| super::takes_frames(&p.manifest)) }
     }
 
     /// The encoder and bitrate this host's plugins get .m4a files from, if any.
@@ -629,10 +670,11 @@ impl PluginHost {
     /// extension), its record and its files as they are on disk now (the
     /// finish thread wrote what [`super::archive::plan`] said): to the `takers` of
     /// [`Self::plugin_audio`] (their labels), and no others. `system`: its system's
-    /// [`SystemInfo::index`]. The takers it can't give the call to after all (a plugin that is off
-    /// for its system now, or gave up) are returned: each owes a report, which the caller makes
-    /// for it (skipped).
-    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, takers: &BTreeSet<String>) -> Vec<String> {
+    /// [`SystemInfo::index`]. The takers it can't give the call to after all are returned, each
+    /// with the report the caller makes for it: skipped, a plugin that is off for its system now
+    /// or isn't running; failed, one too far behind to take it, or whose process ended in between
+    /// (so the call's files are kept as for any failure).
+    pub fn concluded(&self, system: u16, rel: &str, record: CallRecord, files: CallFiles, takers: &BTreeSet<String>) -> Vec<(String, Outcome)> {
         let sh = &self.shared;
         if takers.is_empty() {
             if record.decrypted {
@@ -641,18 +683,24 @@ impl PluginHost {
             return Vec::new();
         }
         let call = HostMessage::CallConcluded(ConcludedCall { path: rel.to_string(), system, call: record, files });
-        let Some(about) = sh.about(&call) else { return takers.iter().cloned().collect() };
+        let Some(about) = sh.about(&call) else { return takers.iter().map(|t| (t.clone(), Outcome::Skipped)).collect() };
         let l = line(&call);
         takers
             .iter()
-            .filter(|label| !sh.plugins.iter().any(|p| &p.id == *label && p.tx.lock().unwrap().is_some() && sh.offer(p, &Topic::CallConcluded, &l, &about, Some(Filed::call(rel)), None)))
-            .cloned()
+            .filter_map(|label| {
+                let report = match sh.plugins.iter().find(|p| &p.id == label && p.tx.lock().unwrap().is_some()) {
+                    Some(p) => sh.offer(p, &Topic::CallConcluded, &l, &about, Some(Filed::call(rel)), None)?,
+                    None => Outcome::Skipped,
+                };
+                Some((label.clone(), report))
+            })
             .collect()
     }
 
     /// Tell every plugin to stop, and give each `grace` to
     /// exit from when it has read `shutdown` (behind what was queued, for up
-    /// to `DRAIN_MAX`).
+    /// to `DRAIN_MAX`). One still waiting to start (for those it replaces to exit) is
+    /// started for what was queued for it, if anything was; so this waits for those too.
     pub fn shutdown(&mut self, grace: Duration) {
         if std::mem::replace(&mut self.done, true) {
             return;
@@ -669,6 +717,9 @@ impl PluginHost {
             if let Some(tx) = p.tx.lock().unwrap().take() {
                 let _ = tx.try_send(bye.clone());
             }
+        }
+        while !sh.go.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
         }
         let asked = Instant::now();
         let mut killed = vec![false; sh.plugins.len()];
@@ -741,10 +792,11 @@ fn takes_wav(m: &Manifest) -> bool {
 /// The files of a call already on disk at `base` (its path without the extension).
 pub fn files_on_disk(base: &Path) -> CallFiles {
     let m4a = Some(with_ext(base, "m4a")).filter(|p| p.exists());
-    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a }
+    let frames = Some(with_ext(base, super::archive::FRAMES_EXT)).filter(|p| p.exists());
+    CallFiles { json: with_ext(base, "json"), wav: with_ext(base, "wav"), m4a, frames }
 }
 
-fn with_ext(base: &Path, ext: &str) -> PathBuf {
+pub(super) fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
@@ -755,24 +807,6 @@ fn line(m: &HostMessage) -> Arc<str> {
 }
 
 impl Shared {
-    /// Whether a plugin of scope `sc` is told a problem about `about`: not one of a system or a
-    /// site it's off for ([`Scope::off`]; a site's system is the run's that has it). The rest
-    /// (radios, the computer, the store, the plugins) are every plugin's.
-    fn may_know(&self, sc: &Scope, about: &trunk_recorder_plugin::About) -> bool {
-        use trunk_recorder_plugin::About;
-        match *about {
-            About::System(id) => !sc.off(SystemId(id), SiteId(0)),
-            About::Site(id) => {
-                let system = self.systems.iter().find(|s| s.info.sites.iter().any(|y| y.id == id)).map(|s| s.id);
-                match system {
-                    Some(sys) => !sc.off(sys, SiteId(id)),
-                    None => !sc.sites_off.contains(&SiteId(id)),
-                }
-            }
-            _ => true,
-        }
-    }
-
     /// Plugin `i` was renewed ([`PluginHost::renew`]): once it's told to stop, it has
     /// [`RENEW_GRACE`] to exit, or is stopped.
     fn renew_watch(&self, i: usize) {
@@ -785,11 +819,8 @@ impl Shared {
             return;
         }
         let was = *p.started.lock().unwrap();
-        let until = Instant::now() + RENEW_GRACE;
         let same = || *p.started.lock().unwrap() == was;
-        while Instant::now() < until && same() && !self.stopping.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        pause(RENEW_GRACE, || !same() || self.stopping.load(Ordering::Relaxed));
         if same() && !self.stopping.load(Ordering::Relaxed) && let Some(c) = p.child.lock().unwrap().as_mut() {
             self.note_log(&p.id, Level::Warning, format!("didn't stop within {} s for its new settings; stopped", RENEW_GRACE.as_secs()));
             let _ = c.kill();
@@ -815,20 +846,33 @@ impl Shared {
         }
     }
 
-    /// Whether `id` is one of the run's systems.
-    fn knows(&self, id: SystemId) -> bool {
-        self.systems.iter().any(|y| y.id == id)
-    }
-
-    /// What `m` is about ([`About::of`]), unless it's of a system the run doesn't have: a message
+    /// What `m` is about ([`Subject::of`]), unless it's of a system the run doesn't have: a message
     /// of one is sent to no plugin.
-    fn about(&self, m: &HostMessage) -> Option<About> {
-        self.known(About::of(m))
+    fn about(&self, m: &HostMessage) -> Option<Subject> {
+        self.known(Subject::of(m))
     }
 
-    /// `about`, if its system is one of the run's (or none).
-    fn known(&self, about: About) -> Option<About> {
-        (about.system == SystemId::default() || self.knows(about.system)).then_some(about)
+    /// Plugin `plugin`'s alert, for the feed, with its system (by id) as the run has it. One the
+    /// run doesn't have is none, its id cleared, and the alert still shown: it is the plugin's own
+    /// news, maybe an emergency, and tells the plugin nothing of the run.
+    fn alert(&self, plugin: &str, mut alert: Alert) -> Note {
+        let system = self.systems.iter().find(|s| alert.system_id != 0 && s.id.0 == alert.system_id).map(|s| s.info.short_name.clone());
+        if system.is_none() {
+            alert.system_id = 0;
+        }
+        Note::Alert { plugin: plugin.to_string(), system: system.unwrap_or_default(), alert }
+    }
+
+    /// `about`, if its system is one of the run's (or none) and its site one of that system's (or none).
+    fn known(&self, about: Subject) -> Option<Subject> {
+        let system = (about.system != SystemId::default()).then(|| self.systems.iter().find(|y| y.id == about.system));
+        let site_ok = |y: &RunSystem| y.info.sites.iter().any(|x| x.id == about.site.0);
+        let ok = match system {
+            None => about.site.0 == 0 || self.systems.iter().any(site_ok),
+            Some(None) => false,
+            Some(Some(y)) => about.site.0 == 0 || site_ok(y),
+        };
+        ok.then_some(about)
     }
 
     /// Message `m` (of topic `t`) to the plugins, by what it's about.
@@ -848,15 +892,17 @@ impl Shared {
     /// a call decrypted with our keys (or its live media) goes only to plugins with
     /// `shareDecrypted`; `filed`: it's of that finished call; `life`: it's a
     /// call's start or end, which a plugin is never left without.
-    fn dispatch(&self, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) {
+    fn dispatch(&self, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) {
         for p in self.plugins.iter().filter(|p| p.manifest.subscribes(t)) {
             self.offer(p, t, l, about, filed, life);
         }
     }
 
     /// [`Self::dispatch`]'s rules for one plugin: the one way anything about a
-    /// system reaches a plugin. False: it may not have it.
-    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &About, filed: Option<Filed>, life: Option<Life>) -> bool {
+    /// system reaches a plugin. Some: it isn't given it, now or later, and what that is as its
+    /// report on it: skipped, it may not have it (or it's live media of a call it's delayed for);
+    /// failed, it couldn't take it ([`Self::send`]).
+    fn offer(&self, p: &Plugin, t: &Topic, l: &Arc<str>, about: &Subject, filed: Option<Filed>, life: Option<Life>) -> Option<Outcome> {
         if !self.may_take(p, about) {
             let withheld = about.decrypted && {
                 let sc = p.scope();
@@ -865,7 +911,7 @@ impl Shared {
             if withheld {
                 self.say_withheld(p);
             }
-            return false;
+            return Some(Outcome::Skipped);
         }
         if let Some(h) = self.hold.as_ref().filter(|h| !h.delay(&p.id, about).is_zero()) {
             // Live media late isn't live: a delayed call's isn't streamed at all.
@@ -873,21 +919,23 @@ impl Shared {
                 if !p.audio_held_said.swap(true, Ordering::Relaxed) {
                     self.note_log(&p.id, Level::Info, "isn't given the live audio or voice of calls it's delayed for");
                 }
+                return Some(Outcome::Skipped);
             } else if life.is_some() {
                 h.keep(&p.id, about, l, filed);
             } else if !h.push(&p.id, about, l, filed) {
                 self.dropped(p);
+                return Some(Outcome::Failed);
             }
-            return true;
+            return None;
         }
-        self.send(p, t.is_live(), l, life);
-        true
+        self.send(p, t.is_live(), l, life)
     }
 
     /// Give `l` to `p` now. What's owed comes after what's queued, so a
     /// call's end never passes its start; until it's caught up, it's spared
-    /// the live audio, the bulk of what fills its queue.
-    fn send(&self, p: &Plugin, live: bool, l: &Arc<str>, life: Option<Life>) {
+    /// the live audio, the bulk of what fills its queue. Some(failed): it's dropped (it's too far
+    /// behind, or its process ended).
+    fn send(&self, p: &Plugin, live: bool, l: &Arc<str>, life: Option<Life>) -> Option<Outcome> {
         let mut owed = p.owed.lock().unwrap();
         match life {
             Some(life) if !owed.0.is_empty() || self.give(p, l) == Offer::Full => owed.add(life, l),
@@ -895,23 +943,29 @@ impl Shared {
             None if live && !owed.0.is_empty() => {
                 drop(owed);
                 self.dropped(p);
+                return Some(Outcome::Failed);
             }
             None => {
                 drop(owed);
-                if self.give(p, l) == Offer::Full {
-                    self.dropped(p);
+                match self.give(p, l) {
+                    Offer::Sent => {}
+                    Offer::Full => {
+                        self.dropped(p);
+                        return Some(Outcome::Failed);
+                    }
+                    Offer::Gone => return Some(Outcome::Failed),
                 }
             }
         }
+        None
     }
 
-    /// Whether plugin `id` can take `config` as its settings while it runs, rather than be
-    /// restarted for them: it takes settings live (`live_settings`), runs as one copy, its
-    /// systems don't override them, and every setting it needs is set. Err: why not. The one
-    /// rule for [`PluginHost::settle`] and a plugin's own [`Self::save`].
-    fn live(&self, id: &str, config: &Value) -> Result<&Plugin, String> {
-        let copies: Vec<&Plugin> = self.plugins.iter().filter(|p| super::parse_label(&p.id).0 == id).collect();
-        let [p] = copies[..] else { return Err("it runs as several copies, which share its settings".into()) };
+    /// Whether copy `label` of a plugin can take `config` as its settings while it runs, rather
+    /// than be restarted for them: it takes settings live (`live_settings`), its systems don't
+    /// override them, and every setting it needs is set. Err: why not. The one rule for
+    /// [`PluginHost::settle`] and a plugin's own [`Self::save`].
+    fn live(&self, label: &str, config: &Value) -> Result<&Plugin, String> {
+        let p = self.plugins.iter().find(|p| p.id == label).ok_or("it isn't running")?;
         if !p.manifest.live_settings {
             return Err("it doesn't take settings as it runs (live_settings)".into());
         }
@@ -919,7 +973,7 @@ impl Shared {
         if !unset.is_empty() {
             return Err(format!("{} would be unset", unset.into_iter().map(|(_, title)| title).collect::<Vec<_>>().join(", ")));
         }
-        if p.hello.lock().unwrap().systems.iter().any(|s| !s.settings.is_null() || !s.config.is_null()) {
+        if !takes_live(&p.manifest, &p.hello.lock().unwrap().systems) {
             return Err("its systems have settings of their own".into());
         }
         Ok(p)
@@ -928,12 +982,11 @@ impl Shared {
     /// `p`'s `settings.save`: only what it can take as it runs ([`Self::live`], on its settings
     /// as the save leaves them), so a plugin is never restarted by its own save.
     fn save(&self, p: &Plugin, settings: serde_json::Map<String, Value>) -> Result<(), String> {
-        let (id, _) = super::parse_label(&p.id);
         let mut merged = p.hello.lock().unwrap().config.clone();
         super::merge_settings(&mut merged, settings.clone());
-        self.live(id, &merged).map_err(|e| format!("saving would restart it: {e}"))?;
+        self.live(&p.id, &merged).map_err(|e| format!("saving would restart it: {e}"))?;
         let saves = self.saves.as_ref().ok_or("there's no config to save them to here")?;
-        saves(id, settings)
+        saves(&p.id, settings)
     }
 
     /// A line TRP logged: to each plugin taking `log`, but not its own notes.
@@ -972,8 +1025,17 @@ impl Shared {
     /// off for, and a decrypted call (or its media) only with `shareDecrypted`.
     /// The one rule for what's sent ([`Self::offer`]), held ([`Outlet::offer`]),
     /// queried ([`Self::may_have`]) and waited on ([`PluginHost::call_takers`]).
-    fn may_take(&self, p: &Plugin, about: &About) -> bool {
-        let sc = p.scope();
+    fn may_take(&self, p: &Plugin, about: &Subject) -> bool {
+        self.may_take_scoped(&p.scope(), about)
+    }
+
+    /// Whether `p` takes a finished call about `about`: not once it has given up (a config error).
+    fn takes_call(&self, p: &Plugin, about: &Subject) -> bool {
+        p.manifest.subscribes(&Topic::CallConcluded) && p.tx.lock().unwrap().is_some() && self.may_take(p, about)
+    }
+
+    /// [`Self::may_take`] for a plugin of scope `sc` (its lock already held).
+    fn may_take_scoped(&self, sc: &Scope, about: &Subject) -> bool {
         (!about.decrypted || sc.share_decrypted) && !sc.off(about.system, about.site)
     }
 
@@ -982,7 +1044,7 @@ impl Shared {
     /// the call ended has passed.
     fn may_have(&self, p: &Plugin, c: &trunk_recorder_plugin::StoredCall, now_s: i64) -> bool {
         let r = &c.record;
-        let Some(about) = self.known(About::record(r)) else { return false };
+        let Some(about) = self.known(Subject::record(r)) else { return false };
         if !self.may_take(p, &about) {
             return false;
         }
@@ -995,6 +1057,7 @@ impl Shared {
         let Some(tx) = p.tx.lock().unwrap().clone() else {
             return Offer::Gone;
         };
+        p.given.store(true, Ordering::Relaxed);
         match tx.try_send(l.clone()) {
             Ok(()) => Offer::Sent,
             Err(TrySendError::Full(_)) => Offer::Full,
@@ -1006,7 +1069,7 @@ impl Shared {
     fn dropped(&self, p: &Plugin) {
         let n = p.dropped.fetch_add(1, Ordering::Relaxed) + 1;
         let mut last = p.last_drop_note.lock().unwrap();
-        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+        if last.is_none_or(|t| t.elapsed() > SAY_EVERY) {
             *last = Some(Instant::now());
             self.note_log(&p.id, Level::Warning, format!("is falling behind: {n} event(s) dropped so far"));
         }
@@ -1014,7 +1077,7 @@ impl Shared {
 }
 
 impl Outlet for Shared {
-    fn offer(&self, label: &str, line: &Arc<str>, about: &About) -> Offer {
+    fn offer(&self, label: &str, line: &Arc<str>, about: &Subject) -> Offer {
         match self.plugins.iter().find(|p| p.id == label) {
             Some(p) if self.may_take(p, about) => self.give(p, line),
             _ => Offer::Gone,
@@ -1025,24 +1088,25 @@ impl Outlet for Shared {
 /// Keep plugin `i` running until the host stops, feeding it from `rx`.
 fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
     let p = &sh.plugins[i];
-    while !sh.go.load(Ordering::Relaxed) {
-        if sh.stopping.load(Ordering::Relaxed) {
-            // Replaced again before it started.
-            return;
-        }
+    while !sh.go.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut backoff = Duration::from_secs(1);
+    // Replaced again before it started: only what was queued for it meanwhile is left to give it.
+    if sh.stopping.load(Ordering::Relaxed) && p.tx.lock().unwrap().is_none() && !p.given.load(Ordering::Relaxed) && p.owed.lock().unwrap().0.is_empty() {
+        return;
+    }
+    let mut retry = Backoff::doubling(Duration::from_secs(1), Duration::from_secs(60));
     loop {
         let started = Instant::now();
         let (exit, back) = run_once(sh, p, rx);
         rx = back;
         *p.started.lock().unwrap() = None;
+        let wait = retry.failed(started.elapsed());
         let stopping = sh.stopping.load(Ordering::Relaxed);
         let renewed = p.renewing.swap(false, Ordering::Relaxed);
         // What it said stays true goes with it (a host replacing this one starts afresh).
         if !stopping {
-            (sh.notes)(Note::Notice { plugin: p.id.clone(), key: None, state: None, message: String::new() });
+            (sh.notes)(Note::Ended { plugin: p.id.clone() });
         }
         match exit {
             _ if stopping => return,
@@ -1051,7 +1115,7 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
             // It stopped for new settings: it starts again with them, at once.
             _ if renewed => {
                 sh.note_log(&p.id, Level::Info, "restarting with its new settings");
-                backoff = Duration::from_secs(1);
+                retry.reset();
                 continue;
             }
             Err(e) => sh.note_log(&p.id, Level::Error, e),
@@ -1062,22 +1126,15 @@ fn supervise(sh: &Shared, i: usize, mut rx: Receiver<Arc<str>>) {
             }
             Ok(Ended::Exited(code)) => {
                 let how = code.map_or("was killed".to_string(), |c| format!("exited ({c})"));
-                sh.note_log(&p.id, Level::Error, format!("{how}; restarting in {} s", backoff.as_secs()));
+                sh.note_log(&p.id, Level::Error, format!("{how}; restarting in {} s", wait.as_secs()));
                 (sh.notes)(Note::State { plugin: p.id.clone(), state: State::Error, message: format!("{how}, restarting") });
             }
         }
-        if started.elapsed() > Duration::from_secs(60) {
-            backoff = Duration::from_secs(1);
-        }
-        let until = Instant::now() + backoff;
-        while Instant::now() < until && !sh.stopping.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        pause(wait, || sh.stopping.load(Ordering::Relaxed));
         if sh.stopping.load(Ordering::Relaxed) {
             return;
         }
         p.restarts.fetch_add(1, Ordering::Relaxed);
-        backoff = (backoff * 2).min(Duration::from_secs(60));
     }
 }
 
@@ -1177,10 +1234,10 @@ fn run_once(sh: &Shared, p: &Plugin, rx: Receiver<Arc<str>>) -> (Result<Ended, S
             Ok(PluginMessage::Ready) => Note::State { plugin: p.id.clone(), state: State::Ok, message: "running".into() },
             Ok(PluginMessage::Log { level, message }) => Note::Log { plugin: p.id.clone(), level, text: message },
             Ok(PluginMessage::Status { state, message }) => Note::State { plugin: p.id.clone(), state, message },
-            Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key: Some(key), state, message },
+            Ok(PluginMessage::Notice { key, state, message }) => Note::Notice { plugin: p.id.clone(), key, state, message },
             Ok(PluginMessage::CallResult { path, outcome, message, url, took_ms }) => Note::Result { plugin: p.id.clone(), path, outcome, message, url, took_ms },
             Ok(PluginMessage::Metrics(metrics)) => Note::Metrics { plugin: p.id.clone(), metrics },
-            Ok(PluginMessage::Alert(alert)) => Note::Alert { plugin: p.id.clone(), alert },
+            Ok(PluginMessage::Alert(alert)) => sh.alert(&p.id, alert),
             // (To the button that was pressed, waiting in `action`.)
             Ok(PluginMessage::ActionResult { request, ok, message }) => {
                 if let Some(tx) = sh.answers.lock().unwrap().remove(&request) {
@@ -1264,6 +1321,22 @@ mod tests {
         assert!(takes_wav(&m("upload-script", &[format::M4A, format::WAV])));
     }
 
+    /// A call's frames file beside its others is found, and none is none; only a plugin that takes
+    /// finished calls takes them.
+    #[test]
+    fn a_calls_frames_file_is_found_on_disk() {
+        let dir = crate::db::TestDir::new("frames-on-disk");
+        let base = dir.join("101-1_851012500.0");
+        assert_eq!(files_on_disk(&base).frames, None);
+        let at = dir.join("101-1_851012500.0.frames.jsonl");
+        std::fs::write(&at, "").unwrap();
+        assert_eq!(files_on_disk(&base).frames, Some(at));
+        let m = |t: Topic, formats: &[&str]| Manifest { subscribe: vec![t], audio_formats: formats.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        assert!(super::super::takes_frames(&m(Topic::CallConcluded, &[format::FRAMES])));
+        assert!(!super::super::takes_frames(&m(Topic::Audio, &[format::FRAMES])) && !super::super::takes_frames(&m(Topic::CallConcluded, &[format::M4A])));
+        assert!(takes_wav(&m(Topic::CallConcluded, &[format::FRAMES])), "with its audio");
+    }
+
     /// A call concluded, to the plugins that take it as its planning decides.
     fn conclude(host: &PluginHost, rel: &str, record: CallRecord) {
         let takers = host.plugin_audio(&record).takers;
@@ -1290,6 +1363,7 @@ mod tests {
             scope: RwLock::new(Scope { share_decrypted, ..Default::default() }),
             renew: Default::default(),
             renewing: Default::default(),
+            given: AtomicBool::new(false),
             withheld_said: AtomicBool::new(false),
             audio_held_said: AtomicBool::new(false),
         };
@@ -1333,7 +1407,7 @@ mod tests {
             products: None,
         };
         let msg: Arc<str> = "x\n".into();
-        let (clear, decrypted) = (About { system: SystemId(1), ..Default::default() }, About { system: SystemId(1), decrypted: true, ..Default::default() });
+        let (clear, decrypted) = (Subject { system: SystemId(1), ..Default::default() }, Subject { system: SystemId(1), decrypted: true, ..Default::default() });
         sh.dispatch(&Topic::CallConcluded, &msg, &clear, None, None);
         assert!(local_rx.try_recv().is_ok() && public_rx.try_recv().is_ok(), "a clear call goes to both");
         sh.dispatch(&Topic::CallConcluded, &msg, &decrypted, None, None);
@@ -1358,7 +1432,9 @@ mod tests {
         }
         some.scope.get_mut().unwrap().off.insert(SystemId(2));
         some.scope.get_mut().unwrap().sites_off.insert(SiteId(5));
-        let systems: Vec<RunSystem> = ["a", "b"].iter().enumerate().map(|(i, n)| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), ..Default::default() } }).collect();
+        // (a has sites 5 and 6; b, one of its own, 9.)
+        let sites = |ids: &[u32]| ids.iter().map(|&id| trunk_recorder_plugin::SiteInfo { id, ..Default::default() }).collect();
+        let systems: Vec<RunSystem> = [("a", &[5, 6][..]), ("b", &[9][..])].iter().enumerate().map(|(i, (n, s))| RunSystem { id: SystemId(i as u32 + 1), info: SystemInfo { index: i as u16, short_name: n.to_string(), sites: sites(s), ..Default::default() } }).collect();
         let sh = Shared {
             plugins: vec![all, some],
             systems,
@@ -1381,8 +1457,14 @@ mod tests {
         // (Of a system the run doesn't have, to no one.)
         host.event(&HostMessage::CallStart(trunk_recorder_plugin::CallInfo { system: 0, system_id: 9, talkgroup: 5, ..Default::default() }));
         let scope = |index: u16| trunk_recorder_plugin::SiteScope { index, system_id: index as u32 + 1, ..Default::default() };
-        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost, since: 0.0 };
-        let problems = [trunk_recorder_plugin::About::System(1), trunk_recorder_plugin::About::System(2), trunk_recorder_plugin::About::Site(5), trunk_recorder_plugin::About::Site(6), trunk_recorder_plugin::About::Computer].map(problem).to_vec();
+        let problem = |about| trunk_recorder_plugin::Problem { about, level: trunk_recorder_plugin::Level::Error, what: trunk_recorder_plugin::What::ControlLost { hz: None }, since: 0.0 };
+        // (Site 7 and system 3 aren't the run's: their problems go to no one, as their messages.)
+        let problems = [3, 1, 2, 5, 6, 7, 0].map(|i| match i {
+            0 => trunk_recorder_plugin::About::Computer,
+            1..=3 => trunk_recorder_plugin::About::System(i),
+            _ => trunk_recorder_plugin::About::Site(i),
+        });
+        let problems = problems.map(problem).to_vec();
         host.event(&HostMessage::Status(Status { time: 1.0, systems: vec![trunk_recorder_plugin::SystemStatus { scope: scope(0), ..Default::default() }, trunk_recorder_plugin::SystemStatus { scope: scope(1), ..Default::default() }], problems }));
         let (to_all, to_some) = (got(&all_rx), got(&some_rx));
         assert_eq!(to_all.iter().map(|m| m["type"].as_str().unwrap()).collect::<Vec<_>>(), ["call.start", "call.start", "status"]);
@@ -1392,7 +1474,7 @@ mod tests {
         assert_eq!(to_some[1]["systems"].as_array().unwrap().iter().map(|x| x["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0], "only the systems it's on for");
         // Its problems: all of them to one on for everything; not the system's or the site's it's off for.
         let about = |m: &serde_json::Value| m["problems"].as_array().unwrap().iter().map(|q| q["about"].clone()).collect::<Vec<_>>();
-        assert_eq!(about(&to_all[2]).len(), 5);
+        assert_eq!(about(&to_all[2]).len(), 5, "not of a system or site the run doesn't have");
         assert_eq!(about(&to_some[1]), [serde_json::json!({ "of": "system", "id": 1 }), serde_json::json!({ "of": "site", "id": 6 }), serde_json::json!({ "of": "computer" })]);
         // Its calls aren't waited on, or encoded, for it.
         let rec = |system_id| CallRecord { system_id, ..Default::default() };
@@ -1424,9 +1506,31 @@ mod tests {
         assert_eq!(to_some[0]["sites"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap()).collect::<Vec<_>>(), ["sys/a/site/south"]);
         assert!(to_some[0]["channels"].as_array().unwrap().is_empty());
         // Held, then off for its system: not given.
-        let off = About { system: SystemId(2), ..Default::default() };
+        let off = Subject { system: SystemId(2), ..Default::default() };
         assert_eq!(Outlet::offer(&*host.shared, "notify", &"x\n".into(), &off), Offer::Gone);
+        // An alert names its system by id, as the run has it; one the run doesn't have, none.
+        let alert = |system_id| host.shared.alert("notify", Alert { title: "Emergency".into(), system_id, ..Default::default() });
+        assert!(matches!(alert(2), Note::Alert { system, alert, .. } if system == "b" && alert.system_id == 2));
+        assert!(matches!(alert(3), Note::Alert { system, alert, .. } if system.is_empty() && alert.system_id == 0 && alert.title == "Emergency"));
         assert_eq!(Outlet::offer(&*host.shared, "mqtt", &"x\n".into(), &off), Offer::Sent);
+    }
+
+    /// The engine keeps calls' frames for the systems a plugin that takes them is on for, as its
+    /// settings are now, and for none once it has given up.
+    #[test]
+    fn frames_are_asked_for_by_system() {
+        let (mut taker, _rx) = test_plugin("taker", false);
+        taker.manifest.audio_formats = vec![format::FRAMES.into()];
+        let (other, _other_rx) = test_plugin("other", false);
+        let systems = [1, 2].map(|id| RunSystem { id: SystemId(id), info: SystemInfo::default() }).to_vec();
+        let sh = Shared { plugins: vec![taker, other], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let asked = || host.topics().frames.into_iter().map(|s| s.0).collect::<Vec<_>>();
+        assert_eq!(asked(), [1, 2]);
+        host.shared.plugins[0].scope.write().unwrap().off.insert(SystemId(1));
+        assert_eq!(asked(), [2], "not one it's off for, though another plugin takes its calls");
+        drop(host.shared.plugins[0].tx.lock().unwrap().take());
+        assert!(asked().is_empty());
     }
 
     /// A finished call is given to the plugins decided as takers when its files were planned, and
@@ -1449,11 +1553,33 @@ mod tests {
         host.shared.plugins[2].scope.write().unwrap().off.clear();
         host.shared.plugins[1].scope.write().unwrap().off.insert(SystemId(1));
         let unserved = host.concluded(0, "a/x", record, CallFiles::default(), &planned);
-        assert_eq!(unserved, ["beta"], "it can't be given it any more: it owes nothing it can't do");
+        assert_eq!(unserved, [("beta".to_string(), Outcome::Skipped)], "it can't be given it any more: it owes nothing it can't do");
         assert_eq!((a_rx.try_iter().count(), b_rx.try_iter().count(), late_rx.try_iter().count()), (1, 0, 0), "given to alpha alone: not to beta, nor to late, which wasn't decided on");
         // No takers: nothing is given, nothing owed.
         assert!(host.concluded(0, "a/y", CallRecord { system_id: 1, ..Default::default() }, CallFiles::default(), &Default::default()).is_empty());
         assert_eq!(a_rx.try_iter().count(), 0);
+    }
+
+    /// A call a plugin can't be given (it's too far behind, or its process is gone) is named, to
+    /// be reported failed at once (its files kept as for any failure): it isn't left owing a
+    /// report on a call it never had.
+    #[test]
+    fn a_call_not_given_is_named() {
+        let (behind, _behind_rx) = test_plugin("behind", false);
+        let (gone, gone_rx) = test_plugin("gone", false);
+        let (fine, fine_rx) = test_plugin("fine", false);
+        drop(gone_rx);
+        let full = behind.tx.lock().unwrap().clone().unwrap();
+        while full.try_send("x\n".into()).is_ok() {}
+        let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "a".into(), ..Default::default() } }];
+        let sh = Shared { plugins: vec![behind, gone, fine], systems, stopping: AtomicBool::new(false), go: Arc::new(AtomicBool::new(true)), notes: Arc::new(|_| {}), hold: None, answers: Default::default(), requests: AtomicU64::new(0), calls: None, saves: None, products: None };
+        let host = PluginHost { shared: Arc::new(sh), encoder: None, supervisors: Vec::new(), topics: Default::default(), live: true, log_tap: None, done: true };
+        let record = CallRecord { system_id: 1, talkgroup: 5, ..Default::default() };
+        let takers = host.plugin_audio(&record).takers;
+        let failed = |l: &str| (l.to_string(), Outcome::Failed);
+        assert_eq!(host.concluded(0, "a/x", record, CallFiles::default(), &takers), [failed("behind"), failed("gone")]);
+        assert_eq!(fine_rx.try_iter().count(), 1);
+        assert_eq!(host.shared.plugins[0].dropped.load(Ordering::Relaxed), 1, "counted as dropped, as before");
     }
 
     /// A plugin (a shell script) that keeps the hello it's sent.
@@ -1482,7 +1608,7 @@ mod tests {
         let exe = dir.join("asker");
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\necho '{{\"type\":\"calls.query\",\"request\":7,\"talkgroup\":101}}'\nwhile read l; do case \"$l\" in *'\"type\":\"calls\"'*) echo \"$l\" > answer.json;; esac; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "asker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "asker".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let calls: Calls = Arc::new(|q| CallsPage { next: (q.talkgroup == Some(101)).then(|| "42:x".into()), ..Default::default() });
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, Some(calls), None, None);
         let answer = dir.join("data/answer.json");
@@ -1515,9 +1641,12 @@ mod tests {
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             exe
         };
-        let spec = |id: &str, server: &str| Spec { id: id.into(), copy: 0, exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = |id: &str, server: &str| Spec { id: id.into(), copy: CopyId::FIRST, name: String::new(), exe: exe(id), config: json!({ "server": server }), systems: BTreeMap::new(), data_dir: Some(dir.join(format!("{id}-data"))), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
-        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, Arc::new(|_| {}), Arc::new(AtomicBool::new(true)), None, None, None, None);
+        let ended: Arc<Mutex<Vec<String>>> = Arc::default();
+        let ended2 = ended.clone();
+        let notes: Notes = Arc::new(move |n| if let Note::Ended { plugin } = n { ended2.lock().unwrap().push(plugin) });
+        let mut host = PluginHost::start_when(vec![spec("a", "1"), spec("b", "1")], &super::super::AudioSettings::default(), &systems, &[], &dir, notes, Arc::new(AtomicBool::new(true)), None, None, None, None);
         let read = |id: &str, f: &str| std::fs::read_to_string(dir.join(format!("{id}-data/{f}"))).unwrap_or_default();
         let until = |what: &dyn Fn() -> bool| {
             let t0 = Instant::now();
@@ -1526,7 +1655,7 @@ mod tests {
             }
         };
         until(&|| !read("a", "hellos.jsonl").is_empty() && !read("b", "hellos.jsonl").is_empty());
-        assert!(host.renew(vec![spec("a", "2")]));
+        assert!(host.renew(spec("a", "2")));
         conclude(&host, "dcfd/after", CallRecord { talkgroup: 5, short_name: "dcfd".into(), system_id: 1, ..Default::default() });
         until(&|| read("a", "hellos.jsonl").lines().count() == 2 && read("a", "got.jsonl").contains("dcfd/after"));
         let hellos: Vec<Value> = read("a", "hellos.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -1534,8 +1663,9 @@ mod tests {
         assert!(read("a", "got.jsonl").contains("dcfd/after"), "the call that came meanwhile reached the new process");
         assert_eq!(read("b", "hellos.jsonl").lines().count(), 1, "the other plugin carried on");
         assert!(host.process_stats().iter().all(|p| p.restarts == 0), "no failure, no restart counted");
+        assert_eq!(*ended.lock().unwrap(), ["a"], "its first run is said to have ended");
         // One that isn't running can't be renewed: they all restart.
-        assert!(!host.renew(vec![spec("c", "1")]));
+        assert!(!host.renew(spec("c", "1")));
         host.shutdown(Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1556,10 +1686,10 @@ mod tests {
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\necho '{{\"type\":\"ready\"}}'\ncat >> got.jsonl\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hold = Hold::new(Arc::default());
-        let cfg = json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "talkgroups": ["5"], "delayS": 3600 }] }] });
-        hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
+        let cfg = json!({ "systems": [{ "shortName": "dcfd", "pluginDelays": [{ "talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["5"] }, "delayS": 3600 }] }] });
+        hold.set_delays(trunk_app::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
         let systems = vec![RunSystem { id: SystemId(1), info: SystemInfo { index: 0, short_name: "dcfd".into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } }];
-        let spec = Spec { id: "taker".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "taker".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let notes: Notes = Arc::new(|_| {});
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &systems, &[], &dir, notes, Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
@@ -1568,7 +1698,7 @@ mod tests {
         };
         call("dcfd/held", 5);
         call("dcfd/now", 6);
-        let frame = trunk_core::trunk::frames::VoiceFrame { codec: trunk_recorder_plugin::Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: trunk_recorder_plugin::FrameKind::Voice, tone: None };
+        let frame = trunk_core::trunk::frames::VoiceFrame { codec: trunk_recorder_plugin::Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: trunk_recorder_plugin::FrameKind::Voice, tone: None, lost: None, air: None };
         let audio = LiveAudio { call_id: 1, system: 0, talkgroup: 5, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
         host.live(SystemId(1), "dcfd", &audio, trunk_app::session::voice_chunk(1, "dcfd", "", &audio).as_ref());
         let got = dir.join("data/got.jsonl");
@@ -1610,7 +1740,8 @@ mod tests {
             .collect();
         let spec = |config: Value, a: Value, b: Value, data: &str| Spec {
             id: "keeper".into(),
-            copy: 0,
+            copy: CopyId::FIRST,
+            name: String::new(),
             exe: exe.clone(),
             config,
             systems: BTreeMap::from([(SystemId(1), a), (SystemId(2), b)]),
@@ -1687,7 +1818,8 @@ mod tests {
         let audio = super::super::AudioSettings::default();
         let spec = |server: &str, data: &str| Spec {
             id: "live".into(),
-            copy: 0,
+            copy: CopyId::FIRST,
+            name: String::new(),
             exe: exe.clone(),
             config: json!({ "server": server }),
             systems: BTreeMap::new(),
@@ -1732,12 +1864,13 @@ mod tests {
         let manifest = r#"{"id":"logger","name":"L","version":"1.0.0","api":1,"subscribe":["log"]}"#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do echo \"$l\" >> lines.jsonl; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "logger".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
+        let spec = Spec { id: "logger".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: [SystemId(2)].into(), sites_off: [SiteId(7)].into() };
         let hold = Hold::new(Arc::default());
         let cfg = serde_json::json!({ "systems": [{ "shortName": "held", "pluginDelays": [{ "delayS": 3600 }] }] });
-        hold.set_delays(super::super::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
-        let system = |id, index, name: &str| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, ..Default::default() } };
-        let held = [system(1, 0, "held"), system(2, 1, "gone"), system(3, 2, "open")];
+        hold.set_delays(trunk_app::delay::Delays::of(&trunk_app::Config::from_value(cfg).unwrap()));
+        let sites = |ids: &[u32]| ids.iter().map(|&id| trunk_recorder_plugin::SiteInfo { id, ..Default::default() }).collect();
+        let system = |id, index, name: &str, s: &[u32]| RunSystem { id: SystemId(id), info: SystemInfo { index, short_name: name.into(), kind: trunk_recorder_plugin::SystemKind::P25, sites: sites(s), ..Default::default() } };
+        let held = [system(1, 0, "held", &[9]), system(2, 1, "gone", &[5]), system(3, 2, "open", &[7, 8])];
         let mut host = PluginHost::start_when(vec![spec], &super::super::AudioSettings::default(), &held, &[], &dir, super::super::notes_to_log(), Arc::new(AtomicBool::new(true)), Some(hold.clone()), None, None, None);
         hold.attach(Some(host.outlet()));
         crate::logging::text(trunk_app::log::Level::Warning, "info", "log-topic-test: TRP said");
@@ -1750,6 +1883,7 @@ mod tests {
         about(2, 5, "gone/north", "log-topic-test: of a site of a system it is off for");
         about(3, 7, "open/east", "log-topic-test: of a site it is off for");
         about(99, 0, "nowhere", "log-topic-test: of a system the run doesn't have");
+        about(3, 6, "open/old", "log-topic-test: of a site the run doesn't have");
         crate::logging::plugin_note("logger", trunk_app::log::Level::Info, "log-topic-test: its own");
         about(3, 8, "open/west", "log-topic-test: of a site it is on for");
         let t0 = Instant::now();
@@ -1786,7 +1920,7 @@ mod tests {
             let save = format!(r#"{{"type":"settings.save","request":7,"settings":{save}}}"#);
             std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\necho '{save}'\nwhile read l; do echo \"$l\" >> lines.jsonl; done\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Spec { id: name.into(), copy: 0, exe, config: json!({ "token": "t" }), systems: BTreeMap::new(), data_dir: Some(dir.join(name).with_extension("d")), share_decrypted: false, off: Default::default(), sites_off: Default::default() }
+            Spec { id: name.into(), copy: CopyId::FIRST, name: String::new(), exe, config: json!({ "token": "t" }), systems: BTreeMap::new(), data_dir: Some(dir.join(name).with_extension("d")), share_decrypted: false, off: Default::default(), sites_off: Default::default() }
         };
         let saved: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let s2 = saved.clone();
@@ -1837,7 +1971,7 @@ mod tests {
         let answer = r#"r=$(echo "$l" | sed 's/.*"request":\([0-9]*\).*/\1/'); echo "{\"type\":\"action.result\",\"request\":$r,\"ok\":true,\"message\":\"sent to $(echo "$l" | sed 's/.*"to":"\([^"]*\)".*/\1/')\"}""#;
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$1\" = --describe ]; then echo '{manifest}'; exit 0; fi\nread line\necho '{{\"type\":\"ready\"}}'\nwhile read l; do case \"$l\" in *'\"action\":\"test\"'*) {answer};; esac; done\n")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let spec = Spec { id: "act".into(), copy: 0, exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
+        let spec = Spec { id: "act".into(), copy: CopyId::FIRST, name: String::new(), exe, config: Value::Null, systems: BTreeMap::new(), data_dir: Some(dir.join("data")), share_decrypted: false, off: Default::default(), sites_off: Default::default() };
         let mut host = PluginHost::start(vec![spec], &super::super::AudioSettings::default(), &[], &[], &dir, Arc::new(|_| {}));
         let wait = Duration::from_secs(5);
         assert_eq!(host.action("act", "test".into(), json!({ "to": "discord" }), wait), Ok((true, "sent to discord".into())));

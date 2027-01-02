@@ -50,10 +50,11 @@ impl HeardCodes {
         Value::Object(self.freqs.iter().map(|(f, v)| (f.to_string(), serde_json::to_value(v).unwrap_or_default())).collect())
     }
 
-    /// A call (`recorded`) or a transmission no row took, carrying `code`.
-    pub fn note(&mut self, freq_hz: u64, code: &str, recorded: bool, at_ms: f64) {
+    /// A call (`recorded`) or a transmission no row took, carrying `code`; whether it's the first with it.
+    pub fn note(&mut self, freq_hz: u64, code: &str, recorded: bool, at_ms: f64) -> bool {
         let v = self.freqs.entry(freq_hz).or_default();
-        let i = match v.iter().position(|c| c.code == code) {
+        let known = v.iter().position(|c| c.code == code);
+        let i = match known {
             Some(i) => i,
             None => {
                 if v.len() >= MAX_CODES {
@@ -74,6 +75,7 @@ impl HeardCodes {
         v.sort_by(|a, b| (b.calls + b.skipped).cmp(&(a.calls + a.skipped)).then(b.last_ms.total_cmp(&a.last_ms)));
         self.unsaved = true;
         self.unshown = true;
+        known.is_none()
     }
 
     /// The JSON to save, when there is news since the last call.

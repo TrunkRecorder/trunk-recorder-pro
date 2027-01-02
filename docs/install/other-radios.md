@@ -96,7 +96,7 @@ listed in [Sources](../configuration/sources.md). What's particular to each:
   offers what it found.
 - **Sample rate**: any rate the device's clock supports. Wider covers more spectrum but costs
   more CPU (8 MSPS covers about 7 MHz).
-- **Gain, dB**: 0–76 on a B200 / B210. **AGC** uses the device's own AGC instead, on the B200 /
+- **Gain**: 0–76 on a B200 / B210. **AGC** uses the device's own AGC instead, on the B200 /
   B210 and E3xx only.
 - **Antenna**: for example `RX2` or `TX/RX`. Blank uses the device's default.
 - **Wire format**: sc16, sc12 (B2xx only) or sc8; blank chooses. A B2xx on a USB 2.0 link above
@@ -159,7 +159,7 @@ A **HydraSDR** source is driven directly over USB too, by the same built-in driv
   **sc8** takes half the bytes, at some cost in range (the default oversampling). sc12 and sc8 need
   a bladeRF 2.0 and a recent libbladeRF and FPGA image
   ([the versions](../configuration/sources.md#type-bladerf)); a source that can't have them says why.
-- **Gain, dB**: one overall RX gain (bladeRF 2.0: about −15 to 60), or **AGC** for the board's own.
+- **Gain**: one overall RX gain (bladeRF 2.0: about −15 to 60), or **AGC** for the board's own.
 - **Bandwidth**: the analog low-pass filter; blank follows the sample rate.
 - **Bias-T**: powers an LNA through the antenna cable (bladeRF 2.0 only).
 
@@ -174,7 +174,7 @@ firmware 2021.03 or newer; an older one is refused when opened, with a message t
 
 - **Device**: the board's serial; blank opens the first one.
 - **Sample rate**: 1 to 20 MSPS.
-- **LNA, dB** (0–40, steps of 8, default 16) and **VGA, dB** (0–62, steps of 2, default 20).
+- **LNA** (0–40, steps of 8, default 16) and **VGA** (0–62, steps of 2, default 20).
 - **RF amp (+14 dB)**: off by default; it overloads near strong signals.
 - **Bias-T**: powers an LNA through the antenna port.
 
@@ -202,8 +202,8 @@ restarting the recorder. Use a wired link for anything beyond 1 MSPS.
 - **Device**: SoapySDR device arguments, such as `driver=sdrplay,serial=...` or `driver=sdrplay,serial=...`.
   **Find** searches and offers what it found. Blank opens the first device found.
 - **Sample rate**: one the device supports.
-- **Gain, dB** and **AGC**: an overall gain, or the device's AGC (on by default for SoapySDR).
-- **Gain stages, dB**: set each of the device's gain stages by name, for example SDRplay IFGR / RFGR
+- **Gain** and **AGC**: an overall gain, or the device's AGC (on by default for SoapySDR).
+- **Gain stages**: set each of the device's gain stages by name, for example SDRplay IFGR / RFGR
   or a rad1o's LNA (0–40), VGA (0–62) and AMP (0 or 14). Not used with AGC on.
 - **Antenna**: blank uses the device's default.
 - **Device settings**: `key=value` settings, such as `biastee=true`. `SoapySDRUtil --probe` lists

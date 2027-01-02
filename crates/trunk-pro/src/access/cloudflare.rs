@@ -72,9 +72,8 @@ impl Default for Keys {
 
 /// The certs of team `team` (its URL), from Cloudflare.
 fn fetch(team: &str) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION"))).build().into();
-    let url = format!("{team}/cdn-cgi/access/certs");
-    agent.get(&url).call().and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| format!("{url}: {e}"))
+    let certs = crate::http::get(&format!("{team}/cdn-cgi/access/certs"), 10 << 20, Duration::from_secs(10))?;
+    Ok(String::from_utf8_lossy(&certs).into_owned())
 }
 
 /// A token's header's key id, if it's a token at all.

@@ -3,24 +3,27 @@
 // affiliated with and who they talk with — and, for one talkgroup or one
 // radio, its week and its connections.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { formatMhz, placeText, siteLabel, systemColor } from "../config.ts";
-import { callsQuery, editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupIgnore, setView, usePolled, useApp, type AppState } from "../controller.ts";
+import { editTalkgroup, mayEdit, nameUnit, radioQuery, setTalkgroupIgnore, setUnitIds, setView, usePolled, useApp, useSelect, type AppState } from "../controller.ts";
 import { NameFields, ranked, Suggestions, TALKGROUP_NAME_FIELDS, type NameFieldDef } from "../NameFields.tsx";
 import { originText } from "../origins.ts";
 import { isPattern, ownUnitName, unitIdMatches } from "../units.ts";
 import { BackBar, Bipartite, Card, Choice, Clip, Fig, Figs, Heatmap, HeatStrip, Histogram, Info, Light, Meter, RadialEgo, Stat, SystemTag, type Node } from "../charts.tsx";
-import { ago, clockAt, compact, dur, hmm, num } from "../fmt.ts";
+import { ago, clockAt, compact, dur, formatter, hmm, num, hex, dateAt } from "../fmt.ts";
 import { callFates, fateLabel } from "../rules.ts";
-import type { CallEntry, CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
+import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
-import { ActiveCalls, aliasOf, Log, unitIdOf } from "./Calls.tsx";
+import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
+import { ActiveCalls, aliasOf, Log, OnAirChips, SitesShown, Unit, unitIdOf, usePickedSites, type PickedSites } from "./Calls.tsx";
+import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
 import { SystemEvents } from "./Events.tsx";
 import { Products } from "./Products.tsx";
 import { coverage, dashSystems, goTo, K, KIND_LABEL, OUT_OF_BAND, running, scoped, sourceHover, sourceName, systemRadioHealth, total, useHistory, type DashSystem, type Health } from "./data.ts";
-import { TableWrap } from "../scrollRow.tsx";
+import { LiveTable, TableWrap } from "../scrollRow.tsx";
+import { sortRows, useSortedRows, type SortColumns } from "../sortTable.tsx";
 
 type Hours = "24" | "168";
 const HOURS: { v: Hours; label: string }[] = [
@@ -41,6 +44,7 @@ const REASONS: { k: string; color: string; hint: string; at?: string }[] = [
   { k: "noSource", color: "var(--serious)", hint: "No source covers the frequency: which ones", at: OUT_OF_BAND },
   { k: "noFrequency", color: "var(--series-5)", hint: "Granted on a channel never turned into a frequency" },
   { k: "noDecoder", color: "var(--series-3)", hint: "Its speech codec isn't set up (TETRA)" },
+  { k: "decoderFailed", color: "var(--critical)", hint: "Its channel's decoding broke (a bug: see the log)" },
 ];
 
 /** A reason's name: the recorder's, but for the two that aren't a call's fate. */
@@ -52,6 +56,12 @@ const reasonKey = (k: string) => (k === "recorded" ? "calls/recorded" : `calls/w
 const hourLabel = (hours: number) => (i: number) => {
   const t = (Math.floor(Date.now() / 3600_000) - (hours - 1 - i)) * 3600;
   return clockAt(t);
+};
+
+/** The tooltip of a cell of an hourly strip over `hours` ("14:00: 3 calls"), for a table's rows: made as it's hovered. */
+const hourTitles = (hours: number) => {
+  const label = hourLabel(hours);
+  return (v: readonly (number | null)[]) => (i: number) => `${label(i)}: ${v[i]} calls`;
 };
 
 function TgName({ r }: { r: { tg: number; alphaTag: string } }) {
@@ -84,7 +94,7 @@ export function IgnoreToggle({ sys, r }: { sys: DashSystem; r: TgRow }) {
 export function OriginNote({ origin }: { origin: Origin | undefined }) {
   const said = originText(origin);
   if (!said || !origin) return null;
-  return <span title={origin.at ? new Date(origin.at * 1000).toLocaleString() : undefined}>{origin.at ? `${said}, ${ago(origin.at)}` : said}</span>;
+  return <span title={origin.at ? dateAt(origin.at, true, true) : undefined}>{origin.at ? `${said}, ${ago(origin.at)}` : said}</span>;
 }
 
 /** A button that opens a row's names editor: "Name it" when it has none. */
@@ -183,13 +193,15 @@ function Reasons({ x, range, health }: { x: DashSystem; range: "24h" | "7d"; hea
   );
 }
 
-/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. */
-function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
-  const rows = s.dropped.filter((d) => d.system === sys.name);
-  if (rows.length === 0) return null;
+/** A system's calls lost lately (`callDropped`): recorded and not kept, or never recorded for want of a radio. `sites`: the page's pick. */
+export function LostCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; sites: PickedSites }) {
+  const all = s.dropped.filter((d) => d.system === sys.name);
+  if (all.length === 0) return null;
+  const rows = all.filter((d) => sites.has(d.site));
   return (
-    <Card title={`Lost calls ${rows.length}`}>
-      <TableWrap className="tall">
+    <Card title={<>Lost calls <span className="count">{rows.length === all.length ? all.length : `${rows.length} of ${all.length}`}</span></>}>
+      <SitesShown sys={sys} sites={sites} />
+      <LiveTable empty={rows.length ? undefined : "None lost on the picked sites."} note={rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}>
         <table className="calls">
           <thead>
             <tr>
@@ -213,27 +225,46 @@ function LostCalls({ s, sys }: { s: AppState; sys: DashSystem }) {
             ))}
           </tbody>
         </table>
-      </TableWrap>
-      {rows.length > 20 && <p className="muted small">20 of {rows.length} shown.</p>}
+      </LiveTable>
     </Card>
   );
 }
 
 type TgFilter = "all" | "new" | "unknown" | "ignored" | "encrypted";
 
-export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hours: number }) {
+/** What the talkgroups sort by. */
+const TG_SORTS: SortColumns<TgRow, "secs" | "calls" | "last" | "first" | "site"> = {
+  secs: { by: (r) => r.secs, first: "down" },
+  calls: { by: (r) => r.calls, first: "down" },
+  last: { by: (r) => r.last, first: "down" },
+  first: { by: (r) => r.first, first: "down" },
+  site: { by: (r) => r.site },
+};
+
+/**
+ * A system's talkgroups heard in the span. Drawn again when its rows come (every 30 s), not on
+ * every message the page re-renders for (#449): a week's is up to 300 rows of 168 hours.
+ */
+export const Talkgroups = memo(TalkgroupsCard, (a, b) => a.rows === b.rows && a.hours === b.hours && a.sys.name === b.sys.name && a.sys.kind === b.sys.kind && !!a.sys.bySite === !!b.sys.bySite);
+
+function TalkgroupsCard({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[]; hours: number }) {
+  // (Its Ignore buttons are there as the connection may edit.)
+  useSelect((s) => s.access);
   const [filter, setFilter] = useState<TgFilter>("all");
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState<"secs" | "calls" | "last" | "first" | "site">("secs");
   // A system of several sites says where each talkgroup is most active (when that's kept).
   const sited = !!sys.bySite;
-  const shown = useMemo(() => {
+  const titles = hourTitles(hours);
+  // (By airtime first: it's what sets apart those of one site.)
+  const found = useMemo(() => {
     const f = q.trim().toLowerCase();
-    return rows
+    const its = rows
       .filter((r) => (filter === "all" ? true : filter === "new" ? r.new : filter === "unknown" ? !r.known : filter === "ignored" ? r.ignore : r.encPct > 50))
-      .filter((r) => !f || String(r.tg).includes(f) || r.alphaTag.toLowerCase().includes(f))
-      .sort((a, b) => (sort === "first" ? b.first - a.first : sort === "last" ? b.last - a.last : sort === "site" ? (a.site ?? "\uffff").localeCompare(b.site ?? "\uffff") || b.secs - a.secs : b[sort] - a[sort]));
-  }, [rows, filter, q, sort]);
+      .filter((r) => !f || String(r.tg).includes(f) || r.alphaTag.toLowerCase().includes(f));
+    return sortRows(its, TG_SORTS, { column: "secs", way: "down" });
+  }, [rows, filter, q]);
+  const table = useSortedRows(found, TG_SORTS, { start: { column: "secs", way: "down" }, id: (r) => r.tg, list: `${sys.name} ${filter} ${q}` });
+  const { sort, onSort } = table.heads;
   const n = (k: TgFilter) => rows.filter((r) => (k === "new" ? r.new : k === "unknown" ? !r.known : k === "ignored" ? r.ignore : r.encPct > 50)).length;
   return (
     <Card
@@ -259,8 +290,8 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
         />
         <span className="spacer" />
         <Choice
-          value={sort}
-          onChange={setSort}
+          value={sort.column}
+          onChange={(by) => by !== sort.column && onSort(by)}
           label="Sort"
           options={[
             { v: "secs", label: "Airtime" },
@@ -284,8 +315,8 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
               <th />
             </tr>
           </thead>
-          <tbody>
-            {shown.slice(0, 300).map((r) => (
+          <tbody {...table.body}>
+            {table.rows.slice(0, 300).map((r) => (
               <tr key={r.tg} className={r.ignore ? "ignored" : ""} onClick={() => setView("radio", sys.name, "tg", r.tg)}>
                 <td>
                   <TgName r={r} />
@@ -308,7 +339,7 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
                   </td>
                 )}
                 <td className="spark-cell">
-                  <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                  <HeatStrip v={r.hourly} title={titles(r.hourly)} />
                 </td>
                 <td className="small">{ago(r.last)}</td>
                 <td>
@@ -319,17 +350,22 @@ export function Talkgroups({ sys, rows, hours }: { sys: DashSystem; rows: TgRow[
           </tbody>
         </table>
       </TableWrap>
-      {shown.length > 300 && <p className="muted small">300 of {shown.length} shown.</p>}
+      {found.length > 300 && <p className="muted small">300 of {found.length} shown.</p>}
     </Card>
   );
 }
 
-function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows: UnitRow[]; total: number }) {
+/** A system's radios heard in the span: drawn again when its rows or its radios' names change, not on every message (#449). */
+const Units = memo(function Units({ system, rows, total: n }: { system: string; rows: UnitRow[]; total: number }) {
+  const sys = { name: system };
+  // (What its names are made from: this system's.)
+  const named = useSelect((x) => ({ config: x.config, units: x.units[system], unitNames: x.unitNames[system], mdc: x.mdcUnits[system] }));
+  const s = { config: named.config, units: { [system]: named.units ?? {} }, unitNames: { [system]: named.unitNames ?? [] }, mdcUnits: { [system]: named.mdc } };
   const [q, setQ] = useState("");
   const f = q.trim().toLowerCase();
   const shown = rows.filter((r) => !f || unitIdMatches(s.mdcUnits[sys.name], r.unit, f) || (aliasOf(s, sys.name, r.unit) ?? r.alias).toLowerCase().includes(f));
   return (
-    <Card title={`Radios (${compact(n)})`} actions={<input className="search" placeholder="Find a radio…" value={q} onChange={(e) => setQ(e.target.value)} />}>
+    <Card title={<>Radios <span className="count">{compact(n)}</span></>} actions={<input className="search" placeholder="Find a radio…" value={q} onChange={(e) => setQ(e.target.value)} />}>
       <TableWrap className="tall">
         <table className="calls clickable-rows">
           <thead>
@@ -347,7 +383,7 @@ function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows:
               return (
                 <tr key={r.unit} onClick={() => setView("radio", sys.name, "unit", r.unit)}>
                   <td>
-                    {alias ? <b>{alias}</b> : null} <span className="mono muted">{unitIdOf(s, sys.name, r.unit)}</span>
+                    <Unit id={unitIdOf(s, sys.name, r.unit)} alias={alias} both />
                     {r.new && <span className="badge new">NEW</span>}
                   </td>
                   <td className="mono">{r.aff ?? "—"}</td>
@@ -364,6 +400,13 @@ function Units({ s, sys, rows, total: n }: { s: AppState; sys: DashSystem; rows:
       </TableWrap>
     </Card>
   );
+});
+
+/** A radio in a chart: by its name when known, its ID then on hover. */
+function unitNode(s: AppState, system: string, u: { unit: number; alias: string }, weight: number): Node {
+  const id = unitIdOf(s, system, u.unit);
+  const name = aliasOf(s, system, u.unit) || u.alias;
+  return { id: `u${u.unit}`, label: name || id, sub: name ? id : undefined, weight };
 }
 
 /** Who talks on what: the busiest talkgroups and the radios on them. */
@@ -374,7 +417,7 @@ function Network({ s, sys, tgs, units }: { s: AppState; sys: DashSystem; tgs: Tg
   const tgTop = [...tgSet].sort((a, b) => b[1] - a[1]).slice(0, 14);
   const name = (tg: number) => tgs.find((r) => r.tg === tg)?.alphaTag || String(tg);
   const left: Node[] = tgTop.map(([tg, n]) => ({ id: `t${tg}`, label: name(tg), weight: n }));
-  const right: Node[] = top.map((u) => ({ id: `u${u.unit}`, label: aliasOf(s, sys.name, u.unit) || u.alias || unitIdOf(s, sys.name, u.unit), weight: u.tx }));
+  const right: Node[] = top.map((u) => unitNode(s, sys.name, u, u.tx));
   const edges = top.flatMap((u) => u.tgs.filter(([tg]) => tgSet.has(tg) && tgTop.some((t) => t[0] === tg)).map(([tg, n]) => ({ a: `t${tg}`, b: `u${u.unit}`, w: n })));
   if (left.length < 2 || right.length < 2) return null;
   return (
@@ -406,19 +449,20 @@ function Lengths({ h }: { h: LengthHistogram | undefined }) {
  * when last, and the nearest source with how far past its usable edge each
  * is. Shown when there are some, or when asked for (`focus`: scrolled to).
  */
-function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSystem; rows: OutOfBandRow[]; hours: number; focus: boolean }) {
+export function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSystem; rows: OutOfBandRow[]; hours: number; focus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (focus) ref.current?.scrollIntoView({ block: "start" });
   }, [focus]);
   if (!rows.length && !focus) return null;
   const n = rows.reduce((a, r) => a + r.calls, 0);
+  const titles = hourTitles(hours);
   return (
     <div ref={ref}>
       <Card
         title={
           <>
-            Out of band ({rows.length})
+            Out of band <span className="count">{rows.length}</span>
             <Info>Calls granted on these frequencies weren't recorded: no source covers them. Move a source's centre toward them, widen its sample rate, or add a source.</Info>
           </>
         }
@@ -433,6 +477,7 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                 <thead>
                   <tr>
                     <th>MHz</th>
+                    {sys.bySite && <th title="The sites that granted it, the latest first">Site</th>}
                     <th>Calls</th>
                     <th>By hour</th>
                     <th>Last</th>
@@ -446,9 +491,10 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
                     return (
                       <tr key={r.freqHz}>
                         <td className="mono">{placeText(r.freqHz)}</td>
+                        {sys.bySite && <SitesCell sites={r.sites} />}
                         <td className="mono" title={`${r.totalCalls} all told`}>{r.calls}</td>
                         <td className="spark-cell">
-                          <HeatStrip v={r.hourly} titles={r.hourly.map((v, i) => `${hourLabel(hours)(i)}: ${v} calls`)} />
+                          <HeatStrip v={r.hourly} title={titles(r.hourly)} />
                         </td>
                         <td className="small">{ago(r.last)}</td>
                         <td>{c ? <Clip text={sourceName(s, c.src)} title={sourceHover(c.src)} /> : "—"}</td>
@@ -466,7 +512,10 @@ function OutOfBand({ s, sys, rows, hours, focus }: { s: AppState; sys: DashSyste
   );
 }
 
-function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: string }) {
+/** (None yet: the same none, so what's drawn from them isn't drawn again.) */
+const NO_ROWS: never[] = [];
+
+function SystemView({ s, sys, sites, focus }: { s: AppState; sys: DashSystem; sites: PickedSites; focus?: string }) {
   const [hours, setHours] = useState<Hours>("24");
   const h = Number(hours);
   const live = running(s);
@@ -476,12 +525,14 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
   const sumR = usePolled(`sum:${sys.name}`, () => radioQuery({ what: "summary" }), every * 2);
   const lenR = usePolled(`len:${sys.name}:${hours}`, () => radioQuery({ what: "lengths", system: sys.name, hours: h }), every * 2);
   const freqsR = usePolled(`oob:${sys.name}:${hours}`, () => radioQuery({ what: "freqs", system: sys.name, hours: h }), every * 2);
-  const tgs = (tgsR?.rows ?? []) as TgRow[];
-  const units = (unitsR?.rows ?? []) as UnitRow[];
+  const tgs = (tgsR?.rows ?? NO_ROWS) as TgRow[];
+  const units = (unitsR?.rows ?? NO_ROWS) as UnitRow[];
   const summary = sumR?.systems?.[sys.name];
   const calls = tgs.reduce((a, r) => a + r.calls, 0);
   const secs = tgs.reduce((a, r) => a + r.secs, 0);
-  const busy = [...tgs].sort((a, b) => b.calls - a.calls).slice(0, 40);
+  const busy = useMemo(() => [...tgs].sort((a, b) => b.calls - a.calls).slice(0, 40), [tgs]);
+  // (The same rows until new ones come: the heatmap's drawn again only then.)
+  const busyRows = useMemo(() => busy.map((r) => ({ label: r.alphaTag || String(r.tg), sub: `${r.calls} calls`, v: r.hourly })), [busy]);
   const error = tgsR?.error;
   return (
     <div className="stack">
@@ -504,8 +555,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         />
         <Stat label="Not in file" value={summary ? summary.unknownTgs24h : "—"} sub="talkgroups, 24 h" hint="Heard in the last 24 hours, not in the talkgroup file" />
       </div>
-      <ActiveCalls s={s} system={sys.name} />
-      <LostCalls s={s} sys={sys} />
+      <ActiveCalls s={s} sys={sys} sites={sites} />
       <div className="columns">
         <Reasons x={sys} range={hours === "24" ? "24h" : "7d"} health={systemRadioHealth(s, sys)} />
         <Lengths h={lenR?.histogram} />
@@ -514,7 +564,7 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
       {busy.length > 0 && (
         <Card title={`Busiest ${busy.length} by hour`}>
           <Heatmap
-            rows={busy.map((r) => ({ label: r.alphaTag || String(r.tg), sub: `${r.calls} calls`, v: r.hourly }))}
+            rows={busyRows}
             colLabel={hourLabel(h)}
             valueText={(v) => `${v} call${v === 1 ? "" : "s"}`}
             onRow={(i) => setView("radio", sys.name, "tg", busy[i].tg)}
@@ -522,10 +572,11 @@ function SystemView({ s, sys, focus }: { s: AppState; sys: DashSystem; focus?: s
         </Card>
       )}
       <Network s={s} sys={sys} tgs={tgs} units={units} />
+      <LostCalls s={s} sys={sys} sites={sites} />
       <Talkgroups sys={sys} rows={tgs} hours={h} />
-      <Units s={s} sys={sys} rows={units} total={unitsR?.total ?? units.length} />
+      <Units system={sys.name} rows={units} total={unitsR?.total ?? units.length} />
       <SystemEvents events={s.events} system={sys.name} />
-      <Log s={s} system={sys.name} />
+      <Log s={s} sys={sys} sites={sites} />
       <Tones s={s} sys={sys} hours={h} />
     </div>
   );
@@ -548,7 +599,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
   week.forEach((v, j) => {
     const d = new Date((nowH - (week.length - 1) + j) * 3600_000);
     const k = d.toDateString();
-    if (!byDay.has(k)) byDay.set(k, { label: d.toLocaleDateString([], { weekday: "short", day: "numeric" }), v: Array(24).fill(0) });
+    if (!byDay.has(k)) byDay.set(k, { label: formatter({ weekday: "short", day: "numeric" }).format(d), v: Array(24).fill(0) });
     byDay.get(k)!.v[d.getHours()] += v;
   });
   const days = [...byDay.values()];
@@ -592,7 +643,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
               {talkers.map((t) => (
                 <li key={t.unit} className="opens" onClick={() => setView("radio", sys.name, "unit", t.unit)}>
                   <button className="linkish">
-                    {aliasOf(s, sys.name, t.unit) ?? (t.alias || unitIdOf(s, sys.name, t.unit))}
+                    <Unit id={unitIdOf(s, sys.name, t.unit)} alias={aliasOf(s, sys.name, t.unit) ?? t.alias} />
                   </button>
                   <span className="bar" style={{ width: `${(t.n / maxN) * 100}%` }} />
                   <b className="mono">{t.n}</b>
@@ -613,7 +664,7 @@ function TgView({ s, sys, tg }: { s: AppState; sys: DashSystem; tg: number }) {
               <div className="row">
                 {(r.affiliated ?? []).map((a) => (
                   <button key={a.unit} className="chip" onClick={() => setView("radio", sys.name, "unit", a.unit)}>
-                    {aliasOf(s, sys.name, a.unit) ?? (a.alias || unitIdOf(s, sys.name, a.unit))}
+                    <Unit id={unitIdOf(s, sys.name, a.unit)} alias={aliasOf(s, sys.name, a.unit) ?? a.alias} />
                   </button>
                 ))}
               </div>
@@ -687,24 +738,33 @@ const CALLS_PAGE = 25;
 
 /**
  * A talkgroup's or a radio's recorded calls, newest first, a page at a time
- * (`callsQuery`: the call store on the desktop app, as far back as it keeps
- * them; the browser build, its own list). Each plays from here.
+ * (`callsQuery`, paged as every list of calls is: [`nextPages`]; the call store
+ * on the desktop app, as far back as it keeps them; the browser build, its own
+ * list). Each plays from here.
  */
 function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: number; unit?: number }) {
-  const [page, setPage] = useState<{ entries: CallEntry[]; next?: string; error?: string } | null>(null);
-  const ask = (cursor?: string) => callsQuery({ system: sys.name, talkgroup, unit, ...(cursor ? { cursor } : {}), limit: CALLS_PAGE });
+  const [page, setPage] = useState<Pages | null>(null);
+  const filter = { system: sys.name, talkgroup, unit };
   useEffect(() => {
     let live = true;
     setPage(null);
-    void ask().then((r) => live && setPage({ entries: r.entries ?? [], next: r.next, error: r.error }));
+    void callsPage(filter, NO_PAGES.cursors)?.then((got) => live && setPage(withPages(NO_PAGES, got)));
     return () => {
       live = false;
     };
   }, [sys.name, talkgroup, unit]);
-  const older = () => {
-    if (!page?.next) return;
-    void ask(page.next).then((r) => setPage((p) => p && { entries: [...p.entries, ...(r.entries ?? [])], next: r.next, error: r.error }));
-  };
+  const older = () => void (page && callsPage(filter, page.cursors)?.then((got) => setPage((was) => was && withPages(was, got))));
+  return <CallsList sys={sys} unit={unit} page={page} older={older} />;
+}
+
+/**
+ * The Calls card's next page of its one list (`cursors` empty: the first): a list of its own, so
+ * the recent calls the store answers with when it can't look it up are shown and paged as its.
+ */
+export const callsPage = (filter: CallsFilter, cursors: Cursors) => nextPages({ calls: filter }, cursors, { older: "calls" in cursors, limit: CALLS_PAGE, recent: true });
+
+/** The Calls card as paged so far (null: the first page not in yet); `older` asks for the next. */
+export function CallsList({ sys, unit, page, older }: { sys: DashSystem; unit?: number; page: Pages | null; older: () => void }) {
   return (
     <Card title="Calls">
       {!page ? (
@@ -736,7 +796,7 @@ function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: numb
         </ul>
       )}
       {page?.error && <p className="small muted">{page.error}</p>}
-      {page?.next && (
+      {page && hasMore(page.cursors, "calls") && (
         <button className="btn ghost small" onClick={older}>
           Load older
         </button>
@@ -745,8 +805,7 @@ function CallsCard({ sys, talkgroup, unit }: { sys: DashSystem; talkgroup?: numb
   );
 }
 
-const hex = (v: number, digits: number) => `0x${v.toString(16).toUpperCase().padStart(digits, "0")}`;
-const cipherText = (c: CipherSeen) => `${c.name} key ${hex(c.keyId, 4)}`;
+const cipherText = (c: CipherSeen) => `${c.name} key 0x${hex(c.keyId, 4)}`;
 
 /** The ciphers its calls were encrypted with: what a user with keys needs. */
 function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
@@ -766,9 +825,9 @@ function Ciphers({ ciphers }: { ciphers: CipherSeen[] }) {
             {ciphers.map((c) => (
               <tr key={`${c.algid}:${c.keyId}`}>
                 <td>
-                  {c.name} <span className="tag mono">{hex(c.algid, 2)}</span>
+                  {c.name} <span className="tag mono">0x{hex(c.algid, 2)}</span>
                 </td>
-                <td className="mono">{hex(c.keyId, 4)}</td>
+                <td className="mono">0x{hex(c.keyId, 4)}</td>
                 <td className="mono">{c.calls}</td>
                 <td className="small">{ago(c.last)}</td>
               </tr>
@@ -849,7 +908,7 @@ function UnitView({ s, sys, unit }: { s: AppState; sys: DashSystem; unit: number
             <RadialEgo
               center={{ label: alias ? alias.slice(0, 12) : id, sub: alias ? id : undefined }}
               inner={tgs.map((t) => ({ id: `t${t.tg}`, label: t.alphaTag || String(t.tg), weight: t.n }))}
-              outer={partners.map((p) => ({ id: `u${p.unit}`, label: aliasOf(s, sys.name, p.unit) || p.alias || unitIdOf(s, sys.name, p.unit), weight: p.n }))}
+              outer={partners.map((p) => unitNode(s, sys.name, p, p.n))}
               onClick={(n) => (n.id.startsWith("t") ? setView("radio", sys.name, "tg", n.id.slice(1)) : setView("radio", sys.name, "unit", n.id.slice(1)))}
             />
           )}
@@ -899,7 +958,7 @@ function SystemHeader({ s, sys }: { s: AppState; sys: DashSystem }) {
   const ids = sys.sites.flatMap((x) => (x.status ? [x.status.identity] : []));
   const sysId = ids.find((i) => i.sysId != null)?.sysId;
   const sites = ids.flatMap((i) => siteLabel(i) ?? []);
-  const site = [sysId != null ? `SysID ${sysId.toString(16).toUpperCase()}` : "", sites.join(", ")].filter(Boolean).join(" · ");
+  const site = [sysId != null ? `SysID ${hex(sysId)}` : "", sites.join(", ")].filter(Boolean).join(" · ");
   return (
     <div className="sys-header" style={{ borderLeftColor: systemColor(s.config, sys.name) }}>
       <div>
@@ -909,6 +968,10 @@ function SystemHeader({ s, sys }: { s: AppState; sys: DashSystem }) {
           {site ? ` · ${site}` : ""}
         </p>
       </div>
+      <label className="toggle" title="Radios' IDs beside their names, in this browser (off: on hover)">
+        <input type="checkbox" checked={s.unitIds} onChange={(e) => setUnitIds(e.target.checked)} />
+        <span>Radio IDs</span>
+      </label>
     </div>
   );
 }
@@ -924,7 +987,6 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
       {systems.map((x, i) => {
         const sm = sum?.systems?.[x.name];
         const top = (tops?.[i]?.rows ?? []) as TgRow[];
-        const onAir = s.calls.filter((c) => c.systemName === x.name);
         const h = systemRadioHealth(s, x);
         return (
           <Card
@@ -970,16 +1032,7 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
             ) : (
               <p className="empty">Nothing heard in the last day.</p>
             )}
-            {onAir.length > 0 && (
-              <div className="row tg-chips">
-                {[...new Map(onAir.map((c) => [c.talkgroup, c])).values()].slice(0, 6).map((c) => (
-                  <button key={c.talkgroup} className="chip" onClick={() => setView("radio", x.name, "tg", c.talkgroup)}>
-                    <span className={`dot dot-${c.state}`} />
-                    {c.alphaTag || c.talkgroup}
-                  </button>
-                ))}
-              </div>
-            )}
+            {live && <OnAirChips s={s} system={x.name} />}
             {sm && sm.newTgs.length > 0 && (
               <div className="row tg-chips" aria-label="New talkgroups">
                 <span className="badge new">NEW</span>
@@ -1000,6 +1053,7 @@ function AllSystems({ s, systems }: { s: AppState; systems: DashSystem[] }) {
 
 export function RadioPage() {
   const s = useApp();
+  const sitesOf = usePickedSites();
   const systems = dashSystems(s);
   const multi = systems.length > 1;
   if (!systems.length) return <p className="empty">No systems set up yet.</p>;
@@ -1048,7 +1102,7 @@ export function RadioPage() {
           <Light level="idle" /> Not recording · past data
         </p>
       )}
-      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} focus={what} />}
+      {what === "tg" && key ? <TgView s={s} sys={sys} tg={Number(key)} /> : what === "unit" && key ? <UnitView s={s} sys={sys} unit={Number(key)} /> : <SystemView s={s} sys={sys} sites={sitesOf(sys)} focus={what} />}
     </div>
   );
 }

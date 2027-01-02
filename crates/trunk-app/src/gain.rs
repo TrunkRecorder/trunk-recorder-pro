@@ -1,7 +1,7 @@
 //! A radio's gain as something to search: its stages, what each can be set
 //! to, and the plan — which stage moves first, which way, in what steps —
 //! that suits how the radio is built ([`GainPlan::of`]). The tuner
-//! ([`crate::tune`]) follows the plan; config validation and Find my system
+//! ([`crate::tune`]) follows the plan; config validation and Scan for systems
 //! read the same ranges and tables.
 //!
 //! The rule for all of them: the front of the chain (the LNA) sets the noise
@@ -714,10 +714,8 @@ impl GainPlan {
                 )
             }
             SourceKind::Bladerf { .. } | SourceKind::Usrp { .. } | SourceKind::Soapy { .. } => {
-                let top = match &src.kind {
-                    SourceKind::Usrp { .. } => 76,
-                    _ => 60,
-                };
+                // (A SoapySDR device's, unknown here: the usual 60.)
+                let top = src.kind.info().gain_db.map_or(60, |(_, top)| top as u16);
                 (
                     PlanKind::Overall,
                     vec![Axis::of(Knob::Db, range(0, top, 1))],

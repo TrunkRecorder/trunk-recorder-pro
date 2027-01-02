@@ -29,7 +29,7 @@ On the left is the list of pages:
 | **Setup** | Sources, systems, recording, the log, plugins |
 
 A plugin that has a page of its own is listed under **Plugins**. Under the name is the version,
-with a `v<x> available` badge when a newer release is out. Someone signed in as a View user
+with a `v<x> available` badge when a newer release is out: click it for the release notes and how to update. Someone signed in as a View user
 sees no **Plugins**, **Interfaces** or **Setup**, and **Platform** needs the app's host access.
 
 Next to a page's name is a light, and hovering over it says why it is that colour:
@@ -71,20 +71,24 @@ same recorder.
   <img src="../img/shots/setup-systems-light.png" alt="Setup, on its Systems tab">
 </picture>
 
-**Setup** has six tabs (four in the browser version: no Data, no Plugins); the number on each is
-how many of that thing you have:
+**Setup**'s tabs are in three labelled groups: **Capture** (**Systems**, **Radios**), **Recordings**
+(**Recording**, **Data**) and **Connections** (**Access**, **Plugins**, **Interfaces**). The browser
+version has no Data or Plugins. The number on a tab is how many of that thing you have. At the top
+right, **Find a setting** takes a setting's name: pick a result and Setup opens its tab and card and
+shows it.
 
 | Tab | What's there | Details |
 |---|---|---|
-| **Systems** | Your trunked systems, **Import…** (a Trunk Recorder config, or a [system from the directory](from-the-directory.md)) and **Add a system**, then **Find my system** below the list | [Find my system](find-my-system.md), [P25](p25.md), [SmartNet](smartnet.md), [DMR](dmr.md), [NXDN](nxdn.md) |
-| **Conventional** | Conventional systems and their channels | [Conventional](conventional.md) |
+| **Systems** | Your systems, trunked and [conventional](conventional.md) in one list of cards (a chip on each says **Trunked** or **Conventional**), and **Add a system**, a menu of **Discovered** (what scans found), **Trunked**, **Conventional** and **Import…** (a Trunk Recorder config, or a [system from the directory](from-the-directory.md)); then **Scan for systems** and **Discovered** below the list | [Scan for systems](find-my-system.md), [P25](p25.md), [SmartNet](smartnet.md), [DMR](dmr.md), [NXDN](nxdn.md), [Conventional](conventional.md) |
 | **Radios** | Your sources (dongles, other radios, capture files), **Add a source**, **Dongle not showing up?** | [Radios](radios.md) |
-| **Recording** | **Recorder** (recordings folder, RAM spool, recorders, pre-roll, voice decoder, **One copy per multi-site call**, start on launch), **Key containers** (when a key file is locked), **Call rules**, **Advanced** (**M4A audio**, **Log**) | [Recordings](recordings.md) |
+| **Recording** | **Recorder** (recordings folder, RAM spool, recorders, pre-roll, **One copy per multi-site call**, start on launch), **Key containers** (when a key file is locked), **Call rules**, **Advanced** ([**Digital voice**](recordings.md#how-digital-voice-sounds), **M4A audio**, **Signal taps**, **Log**) | [Recordings](recordings.md) |
 | **Access** | Who may reach the recorder: **Direct connections** (this computer only, or other devices too) and **Reachable at** (every way to it found: network, tailnet, Tailscale Serve or Funnel, Cloudflare Tunnel), **Sign-in**, users and their roles, passkeys, **Proxy**, HTTPS. Desktop only | [Remote access](remote-access.md) |
 | **Data** | Where the recorder keeps what it keeps: **Store** (SQLite or PostgreSQL), **Writing less** (**Normal** or **Low-write**, the call history indexes, **Write every**), **Radio registry** and **How long** (call and dashboard history, in days); then **Export and delete** (a CSV per table, **Delete**, **Compact DB…**). Desktop only | [The store](../configuration/storage.md) |
 | **Plugins** | Each plugin's settings | [Plugins](../plugins/README.md) |
 
-There's no Save button. Every change is saved to the config file a moment after you make it.
+There's no Save button. Every change is saved to the config file a moment after you make it. Beside
+**Find a setting**, Setup says how changes stand: **Saved** (**Saved · live** while recording),
+**N not applied** (plugin changes held until **Apply**), **Restart to apply** or **Next app start**.
 Most changes take effect the next time you press **Start**. A few apply while recording:
 talkgroup files (including the **Ignore** button on the Radio system page), the **Log**
 settings, and plugin settings (the plugin changed restarts with them).
@@ -132,8 +136,8 @@ kept as M4A plays the M4A, else the WAV.
 ### Calls
 
 The calls recorded, newest first: the 300 newest in the call store when the app started, then
-each new one. Click a call to play it now; the feed goes on after it. **Selected talkgroups only**
-hides the calls you wouldn't hear. **Load older** reads further back, 200 calls at a time, as far
+each new one. Click a call to play it now; the feed goes on after it. **Selected only**
+hides the calls you wouldn't hear (their system, site or talkgroup isn't picked). **Load older** reads further back, 200 calls at a time, as far
 as the store keeps calls (`storage.retentionDays`, 120 days by default). In **Low-write** mode, or
 with the store off, only the recent calls are listed. The filter box finds the listed calls by
 talkgroup (number or name), by a radio that talked on them (its ID, as shown, or its name or
@@ -161,6 +165,11 @@ talkgroup file's Category and Tag) switch all of theirs at once, and a dashed ch
 on. **All on** and **All off** do everything. Talkgroups heard but not in a file are on until you
 turn them off.
 
+A system of [several sites](multi-site.md) has a **Sites** row. Pick a site (the one nearest you, say), or a
+few, to hear only the calls they heard; **All** goes back to every site's. A call that several sites heard
+is saved once, so what plays is its best copy, which may have come from another site. A call counts for a site
+that recorded it, not one that only announced it. **All on** goes back to every site too.
+
 What you pick, holds and avoids are kept in this browser, so another browser (or another
 computer) has its own.
 
@@ -172,41 +181,45 @@ page, which lists every event kept. There, **Problems** shows only the amber and
 page buttons (**Radio system**, **Decode**, **RF**, **Plugins**, **Platform**) narrow them to what
 each page is about, the system list to one system, and **Find…** to words in them; **Download CSV**
 saves what's shown (start, end, level, page, system, the event, seconds it lasted, times it came).
+**Types** chooses which types of event are listed, by page: untick one to stop seeing it here, in **Lately** and
+on the Radio system pages. The lights and the pages themselves still show the trouble. *Gain may be
+low* is off to begin with. **Clear** leaves the events so far out of those lists, except what's still going on;
+**Show cleared** brings them back. Both are this browser's own: the recorder keeps its events, and other
+browsers and apps list them as before.
 Each Radio system page lists its own system's latest events too.
 
-A trouble and its end (a control channel lost and back, a plugin's warning and its ok, `Running
-hot` and `Cleared`) are one row, with how long it lasted. One that comes back within 15 minutes the
+A trouble is one of the [problems](../api/README.md#problems) the recorder judges, the same ones
+that turn the lights: its row says it in the same words as the light, starting with what it's
+about (`<system>: …`, `<system> site <name>: …`, `<source>: …`, `<plugin>: …`; the computer's say
+it themselves), and its end is `Cleared · …`. A trouble shorter than 10 seconds isn't listed. A
+trouble and its end are one row, with how long it lasted. One that comes back within 15 minutes the
 same way is the same trouble going on: the row counts it (`×12 over 4 h`) instead of adding two
-rows each time. `going on` means it hasn't ended. These are the events you can see:
+rows each time. `going on` means the recorder has it now; **Going on** counts those amber and red.
+Switching a site off, releasing its radio or stopping recording ends its troubles. Some of them:
 
 | Event | Colour | What it means, and what to do |
 |---|---|---|
 | `<system>: new talkgroup …` | info | A talkgroup you hadn't heard before. Worth a look on the Radio system page; add it to your talkgroup file if you want a name for it. |
 | `<system>: new radio …` | info | A new radio ID. Only reported once the app has a baseline for the system. |
 | `<system>: <signals> (<text>) on talkgroup …` | info | A signal pattern (a page, a tone) was heard on a talkgroup. Without a named signal it reads `<system>: <text> on talkgroup …`. See [Signals](signals.md). |
-| `<system>: control channel lost · … MHz` | red | The control channel stopped decoding and the recorder is hunting for another. Check the antenna, gain and frequency; see [Troubleshooting](../troubleshooting.md#the-control-channel-isnt-decoding). |
-| `<system>: control channel back` | green | Back to normal. |
-| `<source>: dropping samples` | amber | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
-| `<source>: gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
-| `<source>: gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and it carried no call in the last day: the gain may be too low. A suggestion, not a warning: a source on a few quiet voice channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
-| `<source>: clean again` | green | No more drops, clipping or low-gain suggestion. |
-| `<plugin>: error — …` / `warning — …` / `ok — …` | red / amber / green | A plugin's own status changed. See the Plugins page. |
-| `<target>: not answering` | red | One of the hosts checked (`monitor.checkHosts`) stopped answering. |
-| `<target>: back · down … s` | green | It's back. |
-| `Disk <name>: …% free` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
-| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. `Cleared · …` when it's over. |
-| `RAM spool …% free — uploads behind` | amber | The RAM spool is under 25% free. Check the plugins. |
-| `RAM spool …% free — calls soon go to disk` | red | Under 10% free. |
+| `<system>: Control channel lost, hunting · … MHz` | red | The control channel stopped decoding and the recorder is hunting for another. Check the antenna, gain and frequency; see [Troubleshooting](../troubleshooting.md#the-control-channel-isnt-decoding). |
+| `<system>: Control channel decoding panicked 3 times` | red | Its decoding broke three times and is left off until recording starts again. Please report it with the log. |
+| `<source>: Dropping samples …` | red | The computer or USB bus isn't keeping up; calls on that source lose audio. See [Troubleshooting](../troubleshooting.md#dropped-samples). |
+| `<source>: Gain too high · …% clipping` | amber | More than 0.5% of samples are at full scale: the gain is too high, or a strong signal is nearby. Lower the gain a few dB. |
+| `<source>: Gain may be low · peaks … dBFS` | info | The source's samples stayed tiny for a minute (their peaks average the dBFS shown) and in the last day it carried no call, trunked or conventional, and no control channel that decoded well: the gain may be too low. A suggestion, not a warning, and not listed until you tick it under **Types** (the source's card on the RF page says it either way): a source on a few quiet channels can look like this at a working gain. Try a few dB more, or **Tune gain**: once it finds no better gain (and the radio isn't changed since), this isn't said. |
+| `<plugin>: …` | red / amber | A plugin's own status, or a service it talks to isn't answering. See the Plugins page. |
+| `<system>: Speech codec not set up …` | amber | A TETRA system's calls are followed, not recorded, until its codec is set up in Setup. |
+| `Some hosts checked don't answer: …` / `No host checked answers …` | amber / red | Hosts checked (`monitor.checkHosts`) stopped answering. |
+| `The <name> disk is …% full` | amber / red | The recordings or app data disk is under 10% free (amber), under 5% (red). Free some space, or turn on M4A and the clean-up options in [Recordings](recordings.md). |
+| `Memory is under pressure`, `CPU at …%`, `Running hot: … °C`, `The Pi is throttled …` | amber / red | The computer is short of memory, busy, hot or throttled: decoding may fall behind. |
+| `The RAM spool is …% full: …` | amber / red | The RAM spool is under 25% free (uploads aren't keeping up), under 10% (calls will soon go to disk). Check the plugins. |
 | `RAM spool full: … calls to the recordings folder` | red | Nothing was lost; those calls went to disk. Make the spool bigger, or find out why uploads are slow. |
-| `RAM spool OK · …% free` | green | Back to normal. |
-| `RAM spool deleted — calls go to the recordings folder` / `RAM spool deleted · made again` | amber / green | The spool's folder was removed while recording. Calls go to the recordings folder until the spool is made again. |
-| `The clock is … behind/ahead of <server>: call times are off by as much` | amber / red | The measured offset is 250 ms or more (red at 5 s). Check the operating system's time service: see [Troubleshooting](../troubleshooting.md#the-clock-is-off) and [Clock](dashboard.md#clock). |
-| `The operating system says its clock isn't synchronized: …` | amber | The time service (chrony, systemd-timesyncd, ntpd) isn't running or can't reach its servers. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
-| `Calls are being stamped … behind/ahead of <site>'s radio system clock…` | amber / red | No time server answers, and a radio system that vouches for its time says this computer's clock is off. See [Troubleshooting](../troubleshooting.md#the-clock-is-off). |
+| `The RAM spool was deleted … while running (made again)` / `The RAM spool is gone …` | amber / red | The spool's folder was removed while recording. Calls go to the recordings folder until the spool is made again. |
+| `Can't write to the recordings folder: …` | red | Files aren't being saved. Hover for the reason and the fix. |
+| The clock's verdict (`The clock is … behind/ahead of <server>…`, `The operating system says its clock isn't synchronized: …`, `Calls are being stamped … behind/ahead of <site>'s radio system clock…`) | amber / red | See [Troubleshooting](../troubleshooting.md#the-clock-is-off) and [Clock](dashboard.md#clock). |
 | `Clock jumped … forward` (hover: its time service set it, or the computer slept) / `Clock set back …` | amber | The wall clock jumped by half a second or more. Calls begun from then on are by the new time; a call being recorded keeps the time it began with until it ends. |
-| `Clock right again` | green | Back to normal. |
 
-On a system with more than one site, the control channel events say which: `<system> site <n>: …`.
+On a system with more than one site, a site's troubles say which: `<system> site <name>: …`.
 
 The app keeps the last 1000 events in memory (and 500 new talkgroups, radios and signals apart, so a
 new system's thousands of radios don't push the rest out), so a browser that opens later still sees
@@ -217,8 +230,9 @@ interface.
 
 **Quit** stops recording (calls in progress are saved), stops the app, and shows
 `Trunk Recorder Pro has quit`. If it's recording, it asks first. Ctrl-C in the terminal and
-`SIGTERM` (`systemctl --user stop trunk-pro`) do the same. On macOS the app has no Dock icon, so
-**Quit** is how you stop it; on Windows, closing the console window does the same.
+`SIGTERM` (`systemctl --user stop trunk-pro`) do the same. On macOS,
+**Quit** in the menu of the app's [menu bar or Dock icon](../install/macos.md#running-it) does too, and on Windows that of its
+[icon by the clock](../install/windows.md#running-it) (or, run in a console, closing the console window).
 
 To start recording again after a restart without touching anything, turn on **Record when the app starts** in Setup → Recording (or start with `--start`).
 

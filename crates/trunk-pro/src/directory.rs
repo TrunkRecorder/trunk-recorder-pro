@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::http;
+
 /// Where a share went: the directory's system, its version, and each site sent's ID (in order).
 pub struct Shared {
     pub system: String,
@@ -39,22 +41,10 @@ pub fn recorder_id() -> String {
 /// Send one share; what the directory made of it, or why it didn't take it (for the user).
 pub fn share(api_base: &str, observation: &Value) -> Result<Shared, String> {
     let url = format!("{api_base}/directory/api/v1/observations");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .user_agent(concat!("trunk-pro/", env!("CARGO_PKG_VERSION")))
-        // Its errors are JSON too: read them.
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let unreachable = |e: ureq::Error| format!("Couldn't reach {api_base} ({e}).");
-    let mut r = agent.post(&url).header("Content-Type", "application/json").send(observation.to_string()).map_err(unreachable)?;
-    let status = r.status().as_u16();
-    let body = r.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(unreachable)?;
-    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    match status {
-        201 | 202 => answer(&v).ok_or_else(|| format!("{url} answered with something other than a share.")),
-        429 => Err("Too many shares from this address for now: it tries again later.".into()),
-        _ => Err(format!("The directory didn't take it: {}", v["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_string))),
+    let a = http::post(api_base, &url, observation, 1 << 20, Duration::from_secs(30))?;
+    match a.status {
+        201 | 202 => answer(&a.json()).ok_or_else(|| format!("{url} answered with something other than a share.")),
+        _ => Err(a.refused("The directory didn't take it")),
     }
 }
 

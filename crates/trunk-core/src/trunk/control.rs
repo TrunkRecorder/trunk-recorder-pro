@@ -23,8 +23,9 @@ use num_complex::Complex32;
 
 use super::engine::{NoteLevel, SmartnetConfig, SiteConfig};
 use super::identity::{site_fields, IdField, Identity};
-use super::message::{Message, MessageType, P25Parser};
+use super::message::{ChannelEntry, Message, MessageType, P25Parser};
 use super::patches;
+use super::calls::Voice;
 use super::voice::VoiceParams;
 use crate::dmr;
 use crate::dsp::{AnalogTuning, ChannelWidth};
@@ -54,7 +55,7 @@ pub enum Protocol {
     Dmr(dmr::DmrConfig),
     /// Every control channel (and [`nxdn::trunking::NxdnConfig::channels`]) is watched.
     Nxdn(nxdn::trunking::NxdnConfig),
-    /// EDACS Standard / Networked: the site's channel list.
+    /// EDACS Standard, Networked or Extended Addressing: the site's channel list.
     Edacs(edacs::EdacsConfig),
     /// LTR Standard, LTR-Net or Passport: every repeater (and [`ltr::LtrConfig::lcn_table`]'s) is watched.
     Ltr(ltr::LtrConfig),
@@ -102,6 +103,19 @@ pub enum ProtocolStatus {
     Tetra,
 }
 
+impl ProtocolStatus {
+    /// The site's channel numbers' frequencies, the config's and those learned from the air (none: its grants say the
+    /// frequency, or a band plan does).
+    pub fn channels(&self) -> &[ChannelEntry] {
+        match self {
+            ProtocolStatus::Dmr(d) => &d.channels,
+            ProtocolStatus::Nxdn(n) => &n.channels,
+            ProtocolStatus::Ltr(l) => &l.channels,
+            ProtocolStatus::P25 | ProtocolStatus::SmartNet | ProtocolStatus::Edacs | ProtocolStatus::Tetra => &[],
+        }
+    }
+}
+
 /// Which carriers a system listens to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CarrierPlan {
@@ -123,6 +137,11 @@ pub struct Step {
     pub msgs: Vec<Message>,
     /// What the site has said about itself, as of these messages.
     pub identity: Identity,
+    /// Calls the air showed going on, by channel and slot, and when (air s), that no message here
+    /// names (TETRA: a PDU naming the call by its identifier alone, its slot's usage marker on the
+    /// main carrier): each call there is heard of ([`super::calls::CallManager::heard_of`]), and
+    /// nothing is told.
+    pub heard: Vec<(u64, Voice, f64)>,
 }
 
 impl Step {
@@ -131,11 +150,12 @@ impl Step {
     /// protocol `decoded` something cleanly in it (its good count rose: an
     /// idle block counts) or it said anything.
     pub fn new(msgs: Vec<Message>, identity: Identity, decoded: bool) -> Step {
-        Step { good: decoded || !msgs.is_empty(), msgs, identity }
+        Step { good: decoded || !msgs.is_empty(), msgs, identity, heard: Vec::new() }
     }
 }
 
-/// A control channel is locked with something good from it this recently, s ([`ControlChannel::locked_s`]).
+/// A control channel is locked with something good from it this recently, s; one that falls
+/// silent between calls also while it is quiet ([`ControlChannel::quiet_s`]).
 pub const LOCKED_S: f64 = 2.0;
 
 /// One trunking protocol's control channel(s): IQ in, [`Step`]s out.
@@ -192,13 +212,8 @@ pub trait ControlChannel: Send {
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
     }
-    /// It is locked (the dashboard's light, the lost and regained alerts, the gain tuner)
-    /// with something good from it this recently, s: a control channel that never stops
-    /// sending, 2 s; a site that sends only now and then, as long as it may go quiet.
-    fn locked_s(&self) -> f64 {
-        LOCKED_S
-    }
-    /// How long it may be off the air and still be locked, s. 0: it sends all the time, so
+    /// How long it may be off the air and still be locked (past [`LOCKED_S`] since its last
+    /// good block), s; the one knob for a site that goes quiet. 0: it sends all the time, so
     /// its every second is air its blocks should fill. One that falls silent between calls
     /// (Capacity Plus, XPT: for ever; LTR: [`ltr::QUIET_S`]) is on the air only while its
     /// blocks come: its decode rate is judged over that ([`super::engine::SiteStatus::air_s`]),
@@ -211,6 +226,12 @@ pub trait ControlChannel: Send {
     /// it's heard repeating ([`super::calls::CallManager::hold_repeats`]).
     fn repeats_grants(&self) -> bool {
         false
+    }
+    /// With [`ControlChannel::repeats_grants`]: how often its standard or its sites repeat a grant,
+    /// s, which calls are held by until the site's own is heard ([`super::calls::CallManager::held_s`]).
+    /// None: the call timeout until then.
+    fn repeat_s(&self) -> Option<f64> {
+        None
     }
     /// How its analog calls are demodulated.
     fn analog(&self) -> AnalogTuning {
@@ -527,7 +548,7 @@ impl ControlChannel for Smartnet {
 }
 
 /// TETRA: the main carrier's control channel. The identity is the cell's
-/// network (its MNC), colour code, and its location area as its site.
+/// network (MCC and MNC), colour code, and its location area as its site.
 #[derive(Default)]
 struct Tetra {
     site: tetra::site::Site,
@@ -548,7 +569,9 @@ impl ControlChannel for Tetra {
         let mut msgs = Vec::new();
         self.site.push(iq, t0, &mut msgs);
         let id = self.site.carrier().map(|c| c.cell.site_identity()).unwrap_or_default();
-        out.push(Step::new(msgs, id, self.counts().0 > good0));
+        let mut step = Step::new(msgs, id, self.counts().0 > good0);
+        step.heard = self.site.take_heard();
+        out.push(step);
     }
     fn counts(&self) -> (u64, u64) {
         self.site.counts()
@@ -577,14 +600,22 @@ impl ControlChannel for Tetra {
     fn symbol_rate(&self) -> Option<u32> {
         Some(tetra::BAUD as u32)
     }
+    /// A cell sends a call's D-SETUP again while it goes on (late entry), some calls' never: held
+    /// between, by what else of the call is heard too ([`Step::heard`]).
+    fn repeats_grants(&self) -> bool {
+        true
+    }
+    fn repeat_s(&self) -> Option<f64> {
+        Some(tetra::site::LATE_ENTRY_S)
+    }
     fn identity_fields(&self) -> &'static [IdField] {
-        &[IdField::Network, IdField::ColorCode, IdField::Site]
+        site_fields(SystemKind::Tetra)
     }
     fn voice_params(&self, _identity: &Identity) -> VoiceParams {
         VoiceParams { tetra: self.site.cell_time(), ..Default::default() }
     }
     fn modulation(&self) -> &'static str {
-        "π/4-DQPSK"
+        tetra::MODULATION
     }
     fn control_hz(&self) -> Option<u64> {
         Some(self.site.carrier()?.cell.sysinfo()?.main_hz()?.round() as u64)
@@ -632,9 +663,6 @@ trait WatchedSite: Send {
     }
     fn patch_hold_s(&self) -> f64 {
         patches::P25_HOLD_S
-    }
-    fn locked_s(&self) -> f64 {
-        LOCKED_S
     }
     fn quiet_s(&self) -> f64 {
         0.0
@@ -697,9 +725,6 @@ impl<S: WatchedSite> ControlChannel for Watched<S> {
     }
     fn patch_hold_s(&self) -> f64 {
         self.site.patch_hold_s()
-    }
-    fn locked_s(&self) -> f64 {
-        self.site.locked_s()
     }
     fn quiet_s(&self) -> f64 {
         self.site.quiet_s()
@@ -989,11 +1014,7 @@ impl WatchedSite for ltr::Site {
     fn status(&self) -> ProtocolStatus {
         ProtocolStatus::Ltr(ltr::Site::status(self))
     }
-    /// Between calls a site is heard only in its idle bursts.
-    fn locked_s(&self) -> f64 {
-        ltr::QUIET_S
-    }
-    /// Its idle bursts come at least this often.
+    /// Between calls a site is heard only in its idle bursts, which come at least this often.
     fn quiet_s(&self) -> f64 {
         ltr::QUIET_S
     }

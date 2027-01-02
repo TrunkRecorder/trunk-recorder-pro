@@ -12,8 +12,8 @@ the [trunked systems reference](../configuration/systems.md#tetra).
 - The control channel: the cell's identity (country and network codes, colour code, location
   area), registrations, the group each radio selects (as its affiliation; not the groups it only
   scans), and calls: talkgroup, radio, priority, emergency and end-to-end encryption.
-- The neighbouring sites it announces, each with its location area and main carrier, to add in one
-  click ([Multi-site](multi-site.md)).
+- The neighbouring sites it announces, each with its network (MCC and MNC), location area and main
+  carrier, to add in one click ([Multi-site](multi-site.md)).
 - In the [control channel log](dashboard.md#control-channel-log): why calls ended, status messages by
   their number, and short data by kind and size (its contents aren't read).
 - A site tuned to one of its other carriers: the cell says where its control channel is, and the
@@ -31,7 +31,7 @@ encrypted is followed and not recorded unless
 
 In **Setup** → **Systems**, **Add a system** and set **Type** to **TETRA**. Give its site the
 main carrier's frequency under **Control channels, MHz**; more are fallbacks. The cell tells its
-calls' channels itself: no channel table is needed. [Find my system](find-my-system.md) finds TETRA
+calls' channels itself: no channel table is needed. [Scan for systems](find-my-system.md) finds TETRA
 carriers and adds them.
 
 ```json
@@ -39,7 +39,9 @@ carriers and adds them.
   "sites": [{ "controlChannelsHz": [858562500] }] }
 ```
 
-The site lock's **Site** is the cell's location area.
+The site lock's **MCC** and **Network** are the cell's country and network codes (MCC, MNC), and its
+**Site** the cell's location area. A neighbour added from the dashboard or the survey is locked to its
+address; Setup shows the lock and clears it.
 
 ## Recording voice: the codec's tables
 
@@ -53,7 +55,7 @@ put the archive (`en_30039502v010303p0.zip`) in it as it is. The two files out o
 it (`CLSP_334.TAB` and `ENER_QUA.TAB`) do as well.
 
 Without them calls are followed and shown as **no decoder**, and the log says so when recording
-starts. A TETRA system's card in Setup says which: **Speech codec: Found**, or *Not set up*, with
+starts. A TETRA system's card in Setup says which: **Speech codec: Found**, or **Needs setup**, with
 ETSI's download link and the folder to put the archive in (with a copy button). It looks again
 every 30 seconds, while recording too: calls are recorded from when they're found, without a restart.
 
@@ -61,6 +63,13 @@ every 30 seconds, while recording too: calls are recorded from when they're foun
 
 The dashboard and the log number slots 1 to 4, as TETRA does. The call JSON's `tdma_slot`, and the
 number in a recording's file name, count from 0, as they do for every system.
+
+## Whose voice a slot carries
+
+A site gives each call a number, its usage marker, with its channel, and the slot says that number all the while the call's
+voice is on it. A call is recorded only from voice under its own. When the slot goes over to another number, the site has given it
+to another call, and the first call ends there (`end_reason` `reassigned`), even if neither its end nor the other call's start was
+heard. A call set up without a number takes whatever its slot carries until it ends.
 
 ## Diagnostic tools
 

@@ -63,6 +63,16 @@ test("a channel put on another mode and back has its mode's settings again; a mo
   assert.equal(chan(0).bandwidthKhz, 8, "and AM's, as it was left");
 });
 
+test("a channel's noise reduction goes with it to another analog mode, not to a digital one, and is there again back on analog", async () => {
+  await connect([{ ...FIRE, denoiseDb: 9 }]);
+  mode(0, "am");
+  assert.equal(chan(0).denoiseDb, 9);
+  mode(0, "p25");
+  assert.ok(!("denoiseDb" in chan(0)), "P25: nothing hidden on the row");
+  mode(0, "fm");
+  assert.equal(chan(0).denoiseDb, 9);
+});
+
 test("an RTL-SDR switched to USB and back to rtl_tcp has its address again", async () => {
   await connect([], [REMOTE]);
   link(false);
@@ -85,9 +95,10 @@ test("a channel row keeps its card key as the recorder's copy comes back, and a 
 test("what a channel's mode set aside is forgotten with the row, and when the config changes elsewhere", async () => {
   await connect([FIRE]);
   mode(0, "am");
+  const was = row(0);
   updateConfig((x) => void x.conventional[0].channels.splice(0, 1));
   updateConfig((x) => void x.conventional[0].channels.push({ freqHz: 154_430_000, mode: "am", name: "", enabled: true }));
-  assert.equal(row(0), "ch:fire/0", "it gets the removed one's card key");
+  assert.notEqual(row(0), was, "it isn't the removed one");
   mode(0, "fm");
   assert.equal(chan(0).code, undefined, "a row put in its place isn't given the removed one's tone");
   await connect([FIRE]);

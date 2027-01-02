@@ -58,6 +58,8 @@ struct Detail {
     freq_list: Vec<FreqEntry>,
     #[serde(rename = "errorList", skip_serializing_if = "Vec::is_empty")]
     error_list: Vec<ErrorInterval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost_frames: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tones: Vec<ToneEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -66,12 +68,16 @@ struct Detail {
     signals: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     patched_talkgroups: Vec<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unit_to_unit: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     copies: Vec<CallCopy>,
     #[serde(skip_serializing_if = "is_zero")]
     site_id: u32,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "trunk_recorder_plugin::known")]
     end_reason: Option<trunk_recorder_plugin::CallEnd>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    vocoder: String,
     /// Fields of the record this version doesn't know.
     #[serde(skip_serializing_if = "Map::is_empty")]
     extra: Map<String, Value>,
@@ -91,13 +97,16 @@ pub fn call_values(row: &CallRow) -> Vec<V> {
     let detail = Detail {
         freq_list: r.freq_list.clone(),
         error_list: r.error_list.clone(),
+        lost_frames: r.lost_frames,
         tones: r.tones.clone(),
         tone_patterns: r.tone_patterns.clone(),
         signals: r.signals.clone(),
         patched_talkgroups: r.patched_talkgroups.clone(),
+        unit_to_unit: r.unit_to_unit,
         copies: r.copies.clone(),
         site_id: r.site_id,
         end_reason: r.end_reason,
+        vocoder: r.vocoder.clone(),
         extra: r.extra.clone(),
     };
     vec![
@@ -255,14 +264,17 @@ pub fn stored_call(r: &Row, at: usize, short_name: String, src_list: Vec<SrcEntr
         audio_type: r.text(i(40)),
         system_type: r.text(i(41)),
         voice_mode: r.text(i(42)),
+        vocoder: detail.vocoder,
         short_name,
         system_id: r.int(i(1)) as u32,
         site: r.text(i(2)),
         site_id: detail.site_id,
         copies: detail.copies,
         patched_talkgroups: detail.patched_talkgroups,
+        unit_to_unit: detail.unit_to_unit,
         freq_list: detail.freq_list,
         error_list: detail.error_list,
+        lost_frames: detail.lost_frames,
         src_list,
         tones: detail.tones,
         tone_patterns: detail.tone_patterns,

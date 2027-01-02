@@ -5,11 +5,1108 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
-- **P25 voice: a little more link control and encryption sync from weak signals.** The soft Reed–Solomon decoder
-  now keeps two parity symbols spare on a try with erasures, not four (HDU stays at six): about 1.4 % more LCs and
-  ESs decoded from 3 to 10 dB, for about one more wrong one per 34 gained. A wrong ES can mark a weak clear call
-  encrypted: in one corpus capture (`s-36193eaa6f4e6ee2`) a call at 2.3 dB SNR is, while another gains 2.7 s of
-  voice.
+- Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
+  source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
+  **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.
+
+### Added
+
+- **Radio system page: pick which sites to show** (#537), for a system of several: **Sites** on **Active calls**, **Lost calls** and
+  the **Control channel log**, one pick for all three. In the log it works on the lines already there too, stopped or playing.
+- **Decode: a system's Channels now shows the site picked on its page**, as the rest of the page does, not every site's channels.
+- **A call says when it's private**: `unit_to_unit` in its JSON, and in the live calls plugins and interfaces are told of, when its
+  `talkgroup` is a radio rather than a group. Nothing told plugins so. On TETRA, whose talkgroups and radio IDs are the same size, a
+  private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
+  Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
+
+### Fixed
+
+- **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
+  on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
+  the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
+  sent and on the dashboard. With conversation mode off, it could cut a transmission into several calls.
+- **Fewer duplicate recordings on a system of several sites** (#451). A site's copy of a call was saved too, as **Audio of its own**,
+  when all it had that the kept copy didn't was audio it couldn't decode: most often a fraction of a second on P25 Phase 2, some
+  seconds after the talker stopped. Now only voice that was decoded counts. Sites set up as separate systems each still save their own.
+- **With `conversationMode` off, a fade no longer cuts a transmission in two** (#367, from VoltTech21). On a weak site, voice
+  lost for more than half a second made the rest a call of its own, which no other site had. Now it stays one call when the
+  frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and
+  TETRA, trunked and conventional. A talker announced in the gap still starts a new call. Where each site heard something the
+  others missed, their copies are still all saved.
+- **`minTransmissionS` weighs a transmission with a fade in it as one**, so a short piece before or after the fade is kept. Calls on weak sites can be longer.
+- **`lost_frames` counts P25 Phase 1 fades of up to 3 s**; it was 1 s.
+- **ProVoice: with `conversationMode` off, a call ends 1 s after its voice stops**, not half a second, in case it comes back.
+- **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
+  talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
+  put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the
+  voice under its own.
+- **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
+  ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
+- **P25: encrypted voice is no longer saved as clear where a radio's encryption sync isn't as the standard has it** (#547).
+  The recorder ignored such a sync, and when the radio's link control didn't say the voice was protected either, the call was
+  saved as noise, even with `recordEncrypted` off. Now two such syncs in a row that name the same cipher mark the
+  transmission encrypted, on Phase 1 and Phase 2. On Phase 1, where no sync says anything, the voice itself does: encrypted
+  voice keeps naming pitches no radio sends. Where only the last octet of the message indicator is the radio's own, its voice is
+  decrypted too, with the key.
+- **P25 Phase 1: weak clear calls are marked encrypted less often.** An encryption sync misread from a weak signal can name a
+  cipher that doesn't exist, and one was enough to mark the call encrypted and drop its voice. Now it's ignored, as on Phase 2. A
+  radio that really uses a cipher the recorder doesn't know is marked from its second sync in a row, on both.
+- **P25 Phase 1: a little more link control and encryption sync from weak signals.** About 1.4 % more of each is read from 3 to
+  10 dB, for about one more misread per 34 gained: the soft Reed–Solomon decoder keeps two parity symbols spare on a try with
+  erasures, not four (the header's stays at six).
+- **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
+  stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. Now a transmission that says it's clear is kept: on P25, DMR and NXDN by its own header.
+- **Trunked: a clear transmission is no longer left out because its call was encrypted earlier.** Any news of such a call
+  marked whoever was talking as encrypted; now only a message that says so does. On TETRA, each talker's own grant says whether
+  they're encrypted, where one that was had marked the rest of the call.
+- **A call's radios are marked encrypted only for their own transmissions** (#547): P25 and DMR say a transmission is encrypted
+  before they name its radio, and the one that talked before it was marked.
+- **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
+  `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
+
+## [0.9.1] — 2026-12-28
+
+**If 0.9.0 didn't start because of a system's own `"vocoder": "fixed"`, this version reads that config again.** It also
+fixes work that overlapped: plugins restarted twice in a row, and the recordings folder changed while the old one was
+still being checked.
+
+### Fixed
+
+- **A config where a system's own voice decoder is `fixed` is read again** (#530): 0.9.0 refused it and didn't start. It
+  takes a config edited by hand, as 0.8.6 and before had no such setting for a system. The system now follows Setup → Recording's
+  decoder, and the log says so.
+- **macOS: changing the recordings folder during the Spotlight check** (#531) no longer leaves
+  `trunk-pro-spotlight-check-….txt` in the old folder, or has the Platform page say the wrong thing about the new one.
+- **Plugins restarted twice in a row** (two edits in Setup, or one turned off and on again) no longer run beside the ones
+  still stopping, which use the same data folder, and calls that came in between still reach them.
+- **Changing the recordings folder while the old one is still being checked**, as when a network share hangs, now checks the
+  new one too. Before, a folder that can't take calls wasn't reported until a call failed to save.
+- **Two saves of one file at the same moment** no longer make one of them fail.
+
+## [0.9.0] — 2026-12-28
+
+**P25 Phase 1 and ProVoice calls sound different after updating:** a new decoder, Radio-like, plays them, unless you had
+chosen Enhanced or mbelib. To stay nearest to how they sounded, choose **Standard** under Setup → Recording → **Advanced** →
+**Digital voice**. Each system can have a voice of its own there now too. Also new: EDACS Extended Addressing sites, picking
+which sites to hear in Listen, choosing which events are listed, and an icon by the clock on Windows. One corrupted P25
+message no longer puts calls on wrong frequencies.
+
+### Added
+
+- **A choice of how digital voice sounds, for each system** (#504): Setup → Recording → **Advanced** → **Digital voice**, and in a
+  system's own card. Before, there was one choice, for P25 Phase 1 and ProVoice, and none for a system of its own.
+  - **P25 Phase 1 and ProVoice** have one decoder (`vocoder`, Radio-like by default), **P25 Phase 2, DMR and NXDN** another
+    (`ambeVocoder`, Enhanced by default, which always played them).
+  - **Radio-like** is new (`"vocoder": "radio"`): shaped after the decoder in the radios themselves.
+  - **Quieter pauses** (`quietDb`, 12 dB) turns down the background between words, as radios do. 0 leaves it as it was sent.
+- **Listen: pick which sites to hear** (#524), for a system of several: **Sites** on the **Talkgroups** tab. With one
+  picked, the feed plays only the calls that site heard, in their best copy, so sites can stay together under one system
+  (each call saved once) and you still follow the one nearest you. The Calls tab's **Selected talkgroups only** is now
+  **Selected only**, as it goes by site too.
+- **Windows: an icon by the clock instead of a console window** (#512). Open the new `trunk-pro-launcher.exe`: click the
+  icon for the interface, right-click it for how the recording is, Start, Stop and Quit. There is no window to close by
+  mistake, and a start that fails says why. `trunk-pro.exe` beside it runs as before, for a command prompt or a script,
+  with its log in the console; opened with the launcher, the log is kept only with **To files** on (Setup → Recording →
+  Log). A shortcut you made to `trunk-pro.exe` still opens the console: point it at the launcher.
+- **Lists of frequencies say the site** (#514), for a system of several: **Channels on this source** on the RF page,
+  **Channels now** and **Frequencies** on the Decode page, and the Radio system page's **Out of band**. The last two are filled in
+  from each frequency's first call after updating, and need **Activity by site** (Setup → Data, on by default).
+- **A call's JSON says how many voice frames never arrived** (#506): `lost_frames`, for the call, each 10 s of it
+  (`errorList`) and each site's copy (`copies`), in the API's calls too. Voice lost whole to a fade is in no other count, so
+  a call could have a gap in its speech and `bad_frames` 0. It is counted for P25, DMR, NXDN, ProVoice and TETRA. The other counts are as they were.
+- **Plugin SDK 0.27.0** has what recorder 0.8.6 says of voice frames (`VoiceFrame::lost` and `air`, `FrameErrors::lost`) and
+  `CallRecord::vocoder`. Code that builds a `VoiceFrame` or `FrameErrors` itself needs the new fields.
+- **Plugin SDK 0.28.0** has what recorder 0.9.0 says of a call's voice frames: `lost_frames` in `CallRecord`, `ErrorInterval` and
+  `CallCopy`. Code that builds one of those itself needs the new field. Plugins already built keep working.
+- **EDACS Extended Addressing (EA) sites.** Setup → the site → **Extended Addressing (EA)** (`extendedAddressing`)
+  reads their control channel: 16-bit talkgroups, 20-bit radio IDs, group, individual and all-call voice, analog or
+  ProVoice. Read as a Standard site, one showed its calls as analog and recorded them on the wrong channels (#479);
+  now the log says when a site looks like an EA one. LCNs learned that way are left out once the setting is on. Tested
+  on a recording of one real site, with digital group calls: the first half second or so of a transmission can be silent.
+- **Choose which events are listed** (#509). Events → **Types** has a tick for each type, by page: untick one and it's
+  gone from the Events page, **Lately** and the Radio system pages. **Clear** leaves out the events so far, except what's
+  still going on; **Show cleared** brings them back. Both are kept in your browser and change nothing for anyone else.
+
+### Changed
+
+- **P25 Phase 1 and ProVoice calls sound different: Radio-like plays them now** (#504), what listeners picked over the Fixed-point
+  decoder, the default before. Every config saved until now says `"fixed"`, chosen or not, so those change to Radio-like too, once,
+  and the log says so. Enhanced or mbelib, if you chose it, stays.
+- The **Fixed-point** voice decoder is gone. **Standard** (`"vocoder": "standard"`) is the same method, repaired: choose it to stay
+  nearest to how calls sounded. A call's JSON says which decoder played it, so `fixed` isn't in new ones.
+- With the **Enhanced** decoder, a P25 Phase 1 frame right at the limit of too many bit errors is now refused, as it always was with the
+  default decoder, and voice lost to a fade is repeated for 3 frames, not 4, before it goes quiet. A call's `bad_frames` can be a few higher.
+- `tool voice` and `tool revoice` play P25 Phase 1 and ProVoice as the recorder does unless told otherwise: Radio-like, not Enhanced.
+
+### Fixed
+
+- **P25: one corrupted band plan message no longer puts calls on wrong frequencies.** One that passed its checksum by
+  chance was used until the site next sent its own, so grants named channels it doesn't have, and a shared system could
+  take them to the directory (#515). A band plan unlike the one known is now used once the site sends it twice in a row.
+  One corrupted grant can still name a wrong channel.
+- **The quiet between words is no longer turned into clicks** (#504), which made P25 dispatch consoles sound "pixelated": the Fixed-point
+  voice decoder's whole-number arithmetic left a few clicks among silence, there and under a quiet voice, where there should be a soft
+  hiss. Every decoder works in full precision now.
+- **P25 Phase 2, DMR and NXDN: the bits that shape the low part of the voice are read in the order radios send them.** They were read in
+  the order the standard prints, which real NXDN and Phase 2 transmissions don't follow.
+- **P25 Phase 1 voices follow the radios' own rule for the deepest part of the voice**, where it isn't the one the standard prints.
+- **"Gain may be low" no longer said of a radio that's working** (#509). It was left unsaid for a day after a call, but only
+  a trunked call counted, so a radio on analog or other conventional channels got it whenever they were quiet. Their
+  calls count now, and so does a control channel that decodes well. It is also no longer listed in Events unless you tick it
+  under **Types**: the source's card on the RF page still suggests it.
+- **Setup: what you're editing stays open.** Changing a signal's **Kind** closed its row, from 0.8.6 (#510). So did
+  correcting a channel's code that couldn't be read, or changing its mode. Clearing the last setting under a plugin's
+  **More**, or the last of a system's **Neighbour names**, folded it away; a system's section under a plugin folded once
+  what it needed was filled in, and a copy's when it was turned off; and renaming a conventional system could fold its
+  **FCC licenses**. Nothing entered was lost.
+- **Setup shows Conversations on conventional systems** (#519), under **Call rules** → **Recording**. They always followed
+  it, analog channels too, but Setup hid it there: turned off on the Recording tab, it split their calls at each drop of
+  the carrier with nothing to say why. With it on, a page's tones and the voice after them stay in one call when the gap
+  is shorter than **Call timeout**.
+- **Importing a Trunk Recorder config keeps `conversationMode`**. It was left out, with a note that it isn't supported.
+- **macOS: no more `trunk-pro-spotlight-check-….txt` files left in the recordings folder.** The recorder writes one to see
+  whether Spotlight indexes the folder, and left it there when it was quit within about two minutes. Quitting takes it
+  away now, and those already there are removed.
+- **Windows: signing out or shutting down saves the calls in progress.** Windows doesn't tell a console program that loads
+  its window library, as ours does, so the recorder was ended without warning.
+- **The interface protocol has a P25 voice frame's `lost`** (#505): 0.8.6 sends it to interfaces listening with `voice`, but
+  `protocol.ts`, the JSON Schema and the API guide didn't have it, so a strict check against the schema refused those messages.
+- **A P25 voice frame's `lost` no longer counts the quiet between two transmissions**: with the end of one and the start of
+  the next both lost to a fade, 0.8.6 said up to 45 frames had gone missing where none were sent. On Phase 2 that is told
+  where the slot was granted for another talkgroup by then, or the voice isn't where the last transmission's would be.
+- **An NXDN Type-C control channel's decode rate no longer drops after a pause**: when the radio stopped for a while, or
+  samples were lost on their way from it, every frame that would have come meanwhile was counted as bad.
+- **A signal heard as a beep is now logged, shown in the event feed and Tones, and told to plugins.** That's a Long tone
+  signal whose 1 s tone was heard a little short (0.85 s or more), and any Beep signal. Only the call's JSON named it
+  before, so an alert could go by with no notification. Other beeps are still left out. The **Tones** card lists them
+  under **Heard** with the rest, so its **With beeps** choice is gone.
+- **An analog call that carries only one of your signals is no longer dropped as noise.** A call that is one steady sound
+  isn't saved, and that took in a 1 s alert tone heard a little short, a Beep signal, and on airband a Long tone signal.
+
+## [0.8.6] — 2026-12-26
+
+Radios that share a name can be told apart: hover one for its ID, or turn on **Radio IDs**. Two fixes keep an edit in
+Setup on what you picked while another browser changes the list, and keep a failed call's files after updating from
+0.8.1. There is nothing to change in your settings. **For plugin makers:** voice frames say more about how they were
+received, and a call's frames file is about three times as big.
+
+### Added
+
+- **P25 voice frames given to plugins say where voice went missing**: `lost`, how many frames sent just before one
+  never arrived. Voice lost whole to a fade left no trace before: the frames on either side were simply next to each other.
+  The audio is as it was.
+- **The voice-frames file given to plugins has each frame as it was received** (P25, DMR, NXDN, ProVoice): its bits before
+  error correction, how sure the receiver was of each, and the errors in each codeword.
+- **A call's JSON says which vocoder made its audio** (`vocoder`).
+- **A radio's ID is on hover wherever it's listed by name** (#496), with **Radio IDs** on a Radio system page to
+  show IDs beside the names. Each browser remembers its own choice.
+
+### Fixed
+
+- **Updating from 0.8.1 no longer forgets that a plugin failed on a call still waiting for another** (#497): with
+  **Keep when a plugin fails** on, its files are kept, as they are on 0.8.1.
+- **An edit in Setup lands on what you picked, though another browser changed the list meanwhile** (#498): channels
+  ticked in **Move channels** and where they go, the system a scan's result is added to, and what a "Remove?" was asked
+  about (a source, a site, all of a system's channels, joining two systems). Before, one added or removed above it
+  elsewhere could shift the edit to its neighbour. What's gone by then is left out.
+- An open card in Setup stays its own system's or source's when another browser adds or removes one before it.
+
+## [0.8.5] — 2026-12-26
+
+Three things for plugins' settings, which the Radio2Text plugin uses: a code to match is shown large in a box of its
+own, a button is greyed while it doesn't apply, and a plugin knows what the recorder is called. There is nothing to
+change in your settings.
+
+### Added
+
+- **A plugin can make a value it fills in stand out** in its settings: large, in a box of its own, with a copy button
+  (`"x-callout"` on a read-only setting). For a code to match against another screen, as when connecting to a service.
+- **A plugin's button can be greyed while it doesn't apply** (`"x-enabled-when"` on an `x-actions` button): a Connect
+  button once the plugin is connected.
+- **Plugins are told what the recorder is called** (`hello.host.recorder`; SDK 0.26.2): its **Recorder name** in Setup,
+  else its computer's name. A plugin that connects the recorder to a service can show it there under the name you know.
+
+## [0.8.4] — 2026-12-25
+
+A channel added from **Discovered** goes to a conventional system your radios can record it in, and channels can be moved
+between systems. Tones that swell or fade are no longer missed, and a DMR system shared with the directory brings its
+channel numbers. There is nothing to change in your settings. **For plugin makers:** rebuild on SDK 0.26.1, so a plugin
+stopped in the middle of an upload keeps its queue.
+
+### Added
+
+- **A DMR system shared with the directory takes its colour code and channel numbers with it**, and an NXDN one its channel
+  numbers: whoever adds it can follow its calls from the first one, without waiting for the numbers to be learned. A site
+  you have already gets those it lacks when you **Update** it from the directory.
+- **Plugins can have a digital call's vocoder frames** with its audio, as a file in step with the WAV (`"frames"` in a
+  plugin's `audio_formats`; SDK 0.26.0). Nothing is kept or written unless a plugin asks, nor for a system it's off
+  for. One a crash or power cut left behind is deleted at the next start.
+- **Discovered: choose where a channel goes** (Setup → Systems). **Add to**, above the channels, takes a **New system** or
+  an existing one; left on **Automatic**, each channel goes to the nearest conventional system it can be recorded in
+  with your radios, or to a new one. Each row's **Add** says which. Before, every channel went to the first
+  system, until its channels were too far apart for the radio and recording couldn't start (#490). A new system your
+  radios can't take beside what's on has its **Record** off.
+- **Move channels between conventional systems** (Setup → Systems): **Move…** in a row's **Edit**, or **Move channels…** under the
+  table, which ticks those too far apart for your radios. They keep their names, codes and other settings, and every row
+  on a frequency goes together.
+
+### Changed
+
+- **Start says which conventional system's channels are out of reach**, and what helps: moving some to another system, or
+  turning off **Record** for another.
+- **Discovered scrolls in its own box** (Setup → Systems). A list of hundreds of signals no longer makes the page that
+  long, its headings stay in view, and in a narrow window its sideways scroll bar is in reach.
+- **Discovered sorts by any column**: click a heading, and again to turn the order round. When a signal was last heard has
+  a column of its own, and rows keep their places while the pointer is on them, as the dashboard's **Talkgroups** now do.
+- **Discovered exports as CSV**: **Download CSV** saves the signals shown, in the order they're sorted.
+
+### Fixed
+
+- **RadioReference channels that another conventional system has are left there.** An update added them again, and a
+  frequency in two systems stops recording from starting.
+- **A licensed system imported from the directory is found whatever kind it is.** The scan listened only for the kind its
+  license made likely, so a DMR system whose license also lists P25 was never detected. It now listens for every kind, up
+  to a minute on each frequency, and less once a control channel is heard.
+- **Looking for a system with an analog license** (SmartNet, EDACS, LTR) no longer breaks the Setup page.
+- **A scan that finds a DMR, NXDN, EDACS or TETRA control channel says so**, and where to set it up, instead of that there is no
+  P25 or SmartNet one. Looking for a system, it no longer goes on to listen to another system's control channel instead.
+- **A DMR or NXDN system added from the directory watches all of its frequencies**, not only its control channels. One
+  added before: move its **Voice channels** to **Watched frequencies** on its card, or remove and import it again.
+- **Talkgroups pasted from RadioReference** no longer have "Copy" at the end of their category: it came from the button
+  beside each heading on RadioReference's page (#484).
+- **Plugin SDK 0.26.1: a plugin stopped in the middle of a slow upload keeps its queue.** `CallQueue::shutdown` waited for
+  the upload however long it took, so a plugin could be ended before it saved the calls still waiting, and lose them all. It now
+  saves them in time, the one being uploaded too. And a service answering with a huge `Retry-After` no longer
+  stops a plugin's uploads. Plugins get both once rebuilt on it.
+- **A tone that swells or fades is no longer missed.** One whose level moved by more than **Tone steadiness** anywhere in it
+  was dropped whole, so a 3 s alert that started quietly wasn't detected, and a page whose first tone did was
+  read as its second tone alone. It now counts, at its full length, if it holds level for 0.3 s (#491).
+- **A Long tone signal also matches a tone heard a little short**: a beep of 0.85 s or more. A 1 s alert that lost
+  a frame is heard at 0.98 s and listed as a beep, so it took a second signal to catch both (#491).
+
+## [0.8.3] — 2026-12-24
+
+What a scan or the recorder discovers can be set up as a system from the list, a site at a time. The Mac app has a menu
+bar icon, and its download shows how to install it. P25 Phase 1 no longer counts the end of a transmission as lost
+voice, so **Lost** reads lower on a good signal and saved calls can be a little shorter. A share with the directory that
+failed says when it's tried again. **If you use Trunk City 2000 or Trunk-tris:**
+update them (to 0.5.2 and 0.4.2, in **Interfaces**), or live audio with one system on the screen doesn't change to it: it
+is now asked for by the system's id. Trunk Classic, Trunk Rain, TrunkAmp and the live console need the same from their
+authors, who have the fix; until then, choosing one system there (or holding a talkgroup, or a card's live audio)
+doesn't work, and all systems at once does. **For app makers:** what to change is under **Live audio** below and in
+`docs/developer/updating.md`.
+
+### Added
+
+- **Set up a system from what was discovered.** Trunked systems a scan or the recorder found are listed first, a site a
+  row with its control channels, each with **Set up**: it adds the system and opens its card. SmartNet and EDACS systems
+  can be set up from the list too; the card says what's left to fill in, and Record is off until
+  then. **Add a system** has **Discovered**, with how
+  many are new. A scan now reads a SmartNet system's ID and an NXDN site's system and site codes, so one of a system you
+  have is added to it.
+- **The Mac app has a menu bar icon.** It shows whether the app is recording and when something is wrong; its menu
+  has the calls on the air, Open, Start / Stop Recording and Quit. Setup → Recording → **Mac app** puts it in the Dock
+  instead, in both or in neither (`server.macIcon`). With more than one recorder open as the app, each icon has its
+  recorder's name under it (**Name**, Setup → Access; its initials if it's long), or its port.
+- **A share with the directory that failed says when it's tried again**, and has **Try now** (Setup → the system).
+  Interfaces have both: `share.retryS` and `shareNow`.
+
+### Changed
+
+- **Find my system** is now **Scan for systems**, and **Found on the air** is **Discovered**.
+- **Switching a system's Share off and on tries a failed share again at once.** It used to clear the error, forget
+  what was heard since the last share and start the wait of a few minutes over, so it looked shared before it was.
+- **A service that doesn't answer in time is said so**: `No answer from … in time.`, not `Couldn't reach … (timeout:
+  global).`
+- **Live audio is asked for by a system's id, not its short name** (breaking, for apps and interfaces). A `listen`
+  filter's `system` is the system's `id`, the number every other command names a system by, so what an app listens to
+  survives a rename. `status.systemIds` gives each system's id by the number its calls and audio carry, beside
+  `systemNames`; client.js has `systemId(status, system)`. **What to change:** send the id where you sent the short
+  name (`docs/developer/updating.md`). The pages here do.
+- **Plugin SDK 0.25.0** (`trunk-recorder-plugin`). It has the `updateFailing` problem recorder 0.8.2 reports
+  (`What::UpdateFailing`, `Service`), which a plugin on 0.24.0 reads as `What::Other`, and `filter::range`, the one
+  reading of a range like `1000-1099`: the SDK's talkgroup lists, the recorder's delays and its radios named by range
+  all read one through it now, where each read its own. The plugin API is still 2, and a plugin built on 0.24.0 runs as
+  it did. A plugin that matches every `What` with no `_` arm needs one for the new kind.
+- **The macOS download shows what to do.** Opening the DMG shows the app, an arrow to Applications and the first steps
+  after that, in place of a plain folder. The README, license and third-party notices are now inside the app
+  (`Contents/Resources`).
+
+### Fixed
+
+- Adding another control channel of a P25 site you already have puts it on that site, from the list or a scan. It made a
+  second copy of the site.
+- A SmartNet System ID is taken only from the message right before the one that marks it. With one lost between them, a
+  scan could read another message's number as the System ID.
+- The setup guide's first page: the step icons line up when a label takes two lines.
+- **P25 Phase 1: the end of a transmission no longer counts as lost voice** (#473). A radio that unkeys partway
+  through a voice block leaves the rest of it to be filled, and what sites fill it with isn't voice. The recorder
+  counted it as lost, so a frequency's **Lost** had a floor however good the signal, and saved it, as up to 0.18 s of
+  repeats or noise. Now, when the end of the transmission is heard right after it, it is left out: of **Lost**,
+  `clean_voice_pct`, `errorList` and the choice between sites' copies, and of the saved audio. Saved calls can be up
+  to 0.18 s shorter for each transmission; the shortest call and transmission kept still go by the time on the air.
+  Voice lost anywhere else, or at an end that wasn't heard, counts as before, and live audio is unchanged.
+
+## [0.8.2] — 2026-12-24
+
+Signals a scan finds stay on a list, and the recorder can find more while it records (**Find while recording**, off
+unless you turn it on) or keep scanning until you stop it. A trunked system's talkgroups, sites and control channels
+can come from RadioReference with your own premium login, and kept up to date. Neighbouring sites have names, typed
+or looked up, and radios can be named by range. Analog calls can have their hiss taken out. Apps on a phone or a
+remote link get their messages compressed, and a connection's close says why. **Before updating, if a system you
+share in the Directory has private site or talkgroup names:** sharing now sends those too, so switch off **Share site
+names** or **Share talkgroup names** under **Share in the Directory** first. A review of the last two weeks' changes
+put each rule in one place, the recorder's, which fixed what the pages got wrong on their own: a plugin's second copy
+said to need setup, a delay shown shorter than the one applied, your own channels listed as found. A plugin's failure
+on a held call is now kept through a restart. **For app makers:** the `quit` message is gone; the recorder quitting is
+the close code `4000`. The rest is in `docs/developer/updating.md`.
+
+### Added
+
+- **Found on the air: the signals a scan finds stay on a list** (#461). They used to go when the scan was closed. Now
+  Setup → Systems keeps every one, between scans and restarts: what it is, how often and when it was last heard, and the
+  codes it carried. **Add** sets one up, **Ignore** dismisses it for good, and the Systems tab counts what's new.
+- **Find signals while recording** (#461). Turn on **Find while recording** (Setup → Systems, on Found on the air) and
+  the recorder also watches the rest of what its radios receive. A transmission on a frequency you haven't set up is
+  listened to for a few seconds, named (P25, DMR, NXDN, TETRA, SmartNet, EDACS, FM or AM voice) and put on the list to
+  add. After that it is counted, and listened to a few more times to collect the codes it carries. Your systems' own
+  frequencies, granted voice channels too, and ones you ignored are left alone, and recording comes first: it
+  doesn't listen while the computer is busy. **Off** unless you turn it on, and then none of it runs. It starts and
+  stops at once, without a restart. Config: `findSignals`; `trunk-pro replay --find` does it with a capture.
+- **Keep scanning** (#461). A scan goes over the bands once, and a conventional channel is only on the air when somebody
+  talks. **Keep scanning**, beside **Scan** in Find my system, goes round until you stop it, on a spare radio beside the
+  recording too. What's new is listened to and put on the found list, what's known is only counted, so a pass gets
+  quicker as it learns. On the command line: `trunk-pro survey --repeat`.
+- **Scans name FM and AM voice**, with the CTCSS tone or DCS code, and **Add** sets it up as a conventional channel. They
+  were listed as not identified.
+- **Add a conventional P25 or DMR channel from a scan.** Only trunked systems and NXDN had an Add. Each is added with
+  no code, so everyone on it is recorded, and the codes it carries are listed for you to give rows of their own.
+- **Talkgroups from RadioReference** (#138). Sign in with your own RadioReference premium login on a system's
+  card (**RadioReference**), paste its RadioReference page, and **Take talkgroups**. Any trunked system works
+  (P25, SmartNet, DMR, NXDN, EDACS, LTR, TETRA); for P25 and SmartNet, **Find System ID** looks it up by the
+  System ID the recorder hears. Updates merge: talkgroups you typed in or loaded keep your names, RadioReference's
+  follow its changes, and sites you didn't name get RadioReference's names. **Keep updated** takes them again daily, and
+  sooner after a failure.
+  A conventional system takes its channels from RadioReference subcategories. The login stays on the recorder and
+  is never shown again. Config: a system's `radioReference`, a conventional system's `radioReference`.
+  **Add a system → From RadioReference…** adds a trunked system you don't have yet, from its page or its
+  System ID: its sites (pick the ones near you), control channels, site identity and LCNs, its kind and its
+  talkgroups, linked to RadioReference.
+  **See what changes first**: Take talkgroups and Update now list each talkgroup added, renamed, kept and removed, and
+  the sites named, before anything is saved. **Add sites…** on a linked system lists its sites on RadioReference, to
+  tick the ones you want. Apps have both: `radioReferencePreview` and `radioReferenceSystem`.
+- **The Events page says when a background update keeps failing**: a system's **Keep updated** from RadioReference (an
+  expired premium login, say) or its share with the directory, after 3 failures in a row, with the reason. It's a
+  suggestion: no light turns, and it goes when the next one works. API: the problem `updateFailing`, for control access.
+- **Compressed messages for phones and remote links.** An app or interface that connects to `/api/ws?deflate=1` is
+  sent long messages compressed, which on a busy recorder is most of what it receives: in one test, 79% less text and
+  66% less overall with live audio playing. The built-in interface and client.js ask for it when the recorder is on
+  another computer. Nothing changes for clients that don't ask.
+- **A connection's close says why.** The recorder closes `/api/ws` with a code: `4000` quit, `4001` behind, `4002`
+  access changed or expired, `4003` refused, `4004` interface no longer served. That replaces the `quit` message, which
+  is gone: a client knows the recorder quit from the close itself. client.js's `TrunkClient` has a `closed` event with
+  the reason. client.js's `Connection` is the one connection the interface and `TrunkClient` both use: reconnecting,
+  messages in order, the close after the last of them, and live audio asked for as Opus once the recorder and the
+  browser can (`"codec": "pcm"` keeps a `listen` PCM); a client of your own can use it too. Trunk Monitor reads the
+  close code.
+- **Neighbouring sites have names.** Name a site your system announces but doesn't record, on the Decode page
+  (**Name**) or in Setup under the system's **Neighbour names**, where you can also add one by its site number, change
+  and remove them. Names show on the Decode page, the RF page's markers and in the survey, and a neighbour you **Add**
+  takes its name along. They stay on your recorder. Config: a system's `siteNames`.
+- **Every site name says where it came from**: typed, the directory, RadioReference, a file or a Trunk Recorder config, as
+  talkgroups' names do. A source renames only the sites it named, so a name you typed stays. Config: a site's
+  `nameOrigin`, a `siteNames` row's `origin`.
+- **Noise reduction for analog calls** (#460). Recording → **Analog noise reduction, dB** (off to begin with) takes
+  steady hiss out of analog calls' `.m4a` files, trunked (SmartNet, EDACS, LTR) and conventional, those plugins
+  upload too. A system can have its own, and a conventional channel too (its **Edit** → **Denoise**; 0 is off on it).
+  The `.wav` and live audio stay as received. It's done as the `.m4a` is made, so decoding never waits for it.
+  Config: `recording.denoiseDb`, a system's `recording.denoiseDb`, a channel's `denoiseDb`; CSV: `Denoise dB`.
+  `trunk-pro tool denoise` does it to a saved WAV.
+- **Look up names** (P25) asks the directory at trunkrecorder.pro what your system's neighbours are called and which
+  town or county their towers are in ("near Huntington, WV"). It is asked only when you press it, by WACN and System
+  ID alone, and never replaces a name you gave. Many sites aren't known there yet.
+- **Name radios by range** (#370). Where a system's radio IDs come in blocks, name them all at once: **Radios by range**
+  on a system's card, under Unit names, takes a range (`47000-47999`) or a pattern (`55*`, `?` one digit, `*` any), and
+  the name can use what the `?`/`*` matched (`55*` named `Cruiser $1` names 55123 "Cruiser 123"). They're lines of the
+  unit names file, so a CSV can have them too.
+
+### Changed
+
+- **A conventional NXDN channel added from a scan has no RAN**, so it records every radio on the frequency, not only
+  those with the RAN the scan heard. Set the row's code to go back to one.
+- **Shared systems share their talkgroup names** (#138). A system you share with the directory now sends its name and
+  its talkgroups list too: alpha tags, descriptions, tags, groups, modes and priorities, each row saying where it came
+  from (typed, a file or Trunk Recorder config, RadioReference). Rows added from the directory aren't counted again.
+  It's on for systems already shared; switch **Share talkgroup names** off under **Share in the Directory** to leave
+  them out. Config: a system's `shareTalkgroups`.
+- **A radio's own name wins** over ranges and patterns, wherever its line is in the unit names file (it was the first
+  line that matched). A regular expression's name is now the whole name with its groups filled in: `/^47/,Console`
+  names 47153 "Console", not "Console153".
+- **Sharing a system now shares the names you gave its sites.** This includes systems you already share: from this
+  version, each site's name goes to the public directory with what the recorder hears, so others see it on their
+  neighbours. To leave names out, switch off **Share site names** under **Share in the Directory** (config:
+  `"shareSiteNames": false`). Do it before updating, by editing the config, if a site's name is private. Names the recorder
+  made (`dcfd-1-3`) aren't sent, nor are talkgroup names or the names you give neighbours.
+- **A source on the network that keeps failing is tried less often**: an internet stream, rtl_tcp, SpyServer or
+  SoapyRemote waits 2 s, then 4, 8, 16 and every 30 s, and from 2 s again once it has run for a minute. It was every
+  2–3 s for as long as it failed. A radio on this computer still waits its 2–3 s. The log says when the next try is
+  (`; trying again in 8 s`), and the RF page shows how long a source has been down and when it's tried again
+  (`downS`, `retryS` in its status). A Stop or a Release no longer waits for the wait.
+- **Decoded % has one set of colours**: amber under 90 %, red under 70 %, where the recorder reports lost control
+  messages as a problem. The setup guide used 80 and 50, and Find my system 50.
+- **An M4A bitrate out of range is limited to it** (8–320), as other settings are. It went back to what it was.
+- The old `#/plugins/manage` address opens the Plugins page. Plugins are installed in Setup → Plugins → **Install**.
+- **The log says when a source is back.** A radio or an internet stream that failed and sends samples again logs
+  `connected again after 48 s`. Only its errors were logged. Its problem on the dashboard, and the one plugins are
+  told of, lasts until then; it went a minute after an error, back or not.
+
+- **The v… available badge says how to update.** It opens a panel with the version you run, the new one's release notes
+  and, in Docker, the command that updates it, to copy (it was a link to GitHub). Thanks to DarthXoc for the idea
+  (#363). A recorder that starts without a connection now looks for a new release again within the hour, not the
+  next day.
+
+### Fixed
+
+- **Needs setup is judged copy by copy.** A plugin whose second copy was off and not filled in was said to need setup,
+  though the copy that was on ran. Setup, the to-do list and the Plugins page now say what the recorder does: which
+  copy, and which of its systems.
+- **The Delays table says what a talkgroup really waits.** With a delay on a range and another on a talkgroup inside it
+  (`1000-1099` for 30 min, `1001` for 5), it showed 5 minutes for 1001 while the recorder held it 30. It now asks the
+  recorder's own rule, for ranges, wildcards and All but lists too.
+- **A plugin's copy has its own light on the Plugins page.** One failing its calls was green under a card that wasn't.
+- **Editing a plugin's settings waits for Apply when the change restarts it.** A plugin that takes settings as it runs
+  still restarts when a system has settings of its own for it, and did for every field typed.
+- **Share decrypted calls and delays are offered for a plugin that takes only live voice.**
+- **A plugin built for no known API version says its author has to update it**, not that the recorder is too old.
+- **A plugin copy imported from Trunk Recorder, or added, never gets a name another has.**
+- **A scan no longer lists your own channels as found.** Voice channels your systems use and conventional channels you
+  set up were put on Found on the air by an ordinary scan, though finding while recording and Keep scanning leave them
+  out. A DMR or NXDN channel in a site's channel table is shown as set up, not as new.
+- **An air-band signal shows the codes it carried, and is added on its exact channel.** Its frequency had a fraction of a
+  hertz, which matched nothing.
+- **The setup guide adds a 7.5 kHz channel where it is**: 155.7525 MHz was added as 155.7500.
+- **Add on a P25 control channel takes the site's other control channels** though the scan didn't hear all of one's
+  address.
+- **Signal-to-noise in a scan is without the noise everywhere.** A frequency looked for that has nothing on it reads
+  0 dB, not 1 to 3.
+- **Keep when a plugin fails holds through a restart.** A call one plugin failed on, still held back from another by a
+  delay, was forgotten as failed when the recorder restarted, and its files were deleted once the other plugin had it.
+- **A held call isn't sent twice.** One given to its plugin whose file in `plugin-hold/` couldn't be deleted was given
+  again after a restart.
+- **Updating a system you have from a RadioReference sites file (or its Add sites…) no longer makes voice channels
+  control channels.** Where RadioReference marks no control channel on a site you already have, its frequencies are
+  added as voice channels. A new site still tries every one.
+- **`trunk-pro survey --freqs` takes Hz too**, as `--ranges` does, and refuses what isn't a frequency instead of
+  leaving it out.
+- **Signal-to-noise on radios sampling under 1.92 MS/s** reads right on the RF and Decode pages and in the history:
+  the noise was measured in slices so narrow that a channel's own signal could count as noise, so it read low.
+- **The Radio system page no longer blanks every 15–20 seconds at 7 days** (#449). On a busy system, or a slower
+  computer or tablet, the page redrew for every message the recorder sent and fell behind. The browser then took the
+  connection for stale and reconnected, which emptied Events and Tones, and ▶ on a tone didn't play until you left the
+  page. Pages now redraw at most once a frame. The hour strips are drawn as one picture each, not 168 boxes a row. The
+  Events page lists the latest 300 (Find narrows them, the CSV still has every one). Every page does less work.
+- **An internet stream slow to answer is waited for**, up to 10 s. A server had one second to answer, and one that took
+  longer failed with `couldn't connect: timeout: per read`.
+- An MP3 stream its server closed is now logged as an error and connected to again after a wait. It was connected to
+  again at once, over and over if the server kept closing it, and nothing was said.
+- **The startup check of the recordings folder writes where calls go** (#447). With a file name format that starts
+  with folders of its own (`p25/{short_name}/…`), the check writes in `p25/`, not in the recordings folder itself. A
+  folder locked against writes, with network shares mounted in it, no longer logs "Can't write" at every start. On
+  Linux, "Operation not permitted" (a folder made immutable, a share's mapping, an ACL) is now reported as that,
+  not as a question of who owns the folder. And when drives or shares are mounted in a folder, the suggested fix
+  no longer says `chown -R`, which would change every file on them.
+- Importing a system from the directory with two sites of one name, or a site named as another system of yours,
+  gives each a name of its own; Start refused the config.
+- **Radio names in apps and interfaces are the recorder's** where a unit names line has spaces around it, a range past
+  the largest ID, or a regular expression the recorder can't use. client.js read those its own way.
+- A regular expression between slashes in the unit names with a space around it is read. A `$` in a name that isn't
+  a group's number (`$1`) stays as typed, and so does everything in a range's name.
+- A plugin delay too long to be one, written in the config by hand, no longer crashes the recorder.
+- **A plugin's old troubles go when they're over.** A service it had said was down, or a push destination you removed,
+  stayed on its card, in the list of connections and as a problem after the plugin restarted, until it reported again,
+  and after recording stopped. And "calls failing" or "calls unreported" in the last hour now clears after an hour,
+  even if no other call comes.
+
+## [0.8.1] — 2026-12-19
+
+Setup is reorganized. Plugins and interfaces are installed and set up there, its tabs are in three groups with one
+Systems tab for trunked and conventional systems, and a search box finds any setting. A plugin's settings read as
+a hierarchy (servers, then systems, then what a system overrides), and plugin delays are one table. Files that
+aren't kept are no longer left behind when the recorder is closed while a plugin still has calls. OpenMHz 0.4.0
+is in the store: it can send system details, health reports and transcripts to a server of your own.
+
+### Changed
+
+- **Plugins and interfaces are installed and set up in Setup.** The **Plugins** page is their health alone, with no
+  tabs. Setup's **Plugins** tab has two halves: **Settings** (each installed plugin, with Update, Reinstall, its log and
+  Uninstall on its card) and **Install** (the store, **Add from a file…**). The **Interfaces** page is the installed
+  interfaces as tiles (what each is, its screenshots, **Open**); a new **Interfaces** tab in Setup has **Settings**
+  (the ports first, then each interface's switch, access, update and uninstall, then **Pages served elsewhere**) and
+  **Install** (the store, **Add a folder…**). The old `#/plugins/manage` address opens Setup's Install half.
+- **A plugin's settings read as a hierarchy.** A plugin's card is its **Settings** and its **Systems**, as the rest of
+  Setup's cards are groups. Each server of an uploader (a copy) is a panel of its own that folds, with a chevron, its
+  state and its switch in its head, and **Add a server** under them. Each system under a copy is a row with the
+  system's colour that folds to what it sets; what a system changes of the copy's settings is its own part,
+  **System overrides**, folded until something is changed there (it was "Changed here · as every system"). Every
+  plugin's settings are laid out this way, in two columns.
+- **Plugin delays are set in one place**: **Delays**, under the plugins in Setup → Plugins. One table: each rule says
+  which system (or every system), which talkgroups, which plugin and how long, and **In effect** under it says what
+  the rules come to on each system. A system's card says what its delays are and links there; a plugin's card no
+  longer has a delay of its own. The config is unchanged (`pluginDelays`, and each system's).
+- **FCC licenses** fold to a line for each call sign (its licensee, how many frequencies are its) where the table
+  would be, rather than a cramped paragraph beside it; the table's columns fit a licensee's name.
+
+- **Setup's tabs are in three groups**: **Capture** (Systems, Radios), **Recordings** (Recording, Data) and
+  **Connections** (Access, Plugins, Interfaces). At phone width they wrap a group at a time, rather than scroll
+  sideways.
+- **One Systems tab.** Conventional systems are on it with the trunked ones, one card each, marked **Trunked** or
+  **Conventional**; the Conventional tab is gone. **Add a system** asks which: **Trunked**, **Conventional** or
+  **Import…**.
+- **Find a setting**: a search box on Setup. Type a setting's name ("pre-roll", "squelch", "api key dcfd") and pick
+  one: its tab and its card open, and it's shown, ready to type in. What it finds is read from the pages themselves,
+  a plugin's settings too.
+- **Call path** on each system's card (where **Plugins** was): the radios its frequencies are on → what's kept of a
+  recording → each copy of a plugin it goes to, with how long it's held back first. Each step is the way to where
+  it's set; one that needs something is marked.
+- **Where a value is from.** A setting left to another's says so beside its label: **from Recording** on a system's
+  call rule (the way there), **from OpenMHz · Home** on a system's setting for a plugin. One set there has a dot, with
+  what it replaces; so has a plugin's setting changed from its default.
+- **A system's call rules** are **Call rules** on its card (they were "Recording"), in the same folds as a plugin's
+  **System overrides**: **Recording** and **Archive**, each saying "as Recording" or how many it changes, with
+  **Reset**.
+- **Sliders** for numbers with a range, each with its box to type in: a dongle's, USRP's and bladeRF's **Gain**,
+  **Squelch** and its open delay and hang, **Pre-roll**, the call rules' times and levels, a delay rule's **Delay**,
+  and any number a plugin gives a `minimum` and a `maximum`.
+- **Units are inside the box**, after the number ("s", "dB", "min"), not in the label: **Pre-roll**, not
+  "Pre-roll, s". A plugin's setting titled with a unit gets the same.
+- **A plugin's setting can depend on another**: `"x-enabled-when": {"server": {"not": {"pattern": "…"}}}` on a field
+  shows it switched off and greyed while the condition isn't met (OpenMHz's own-server options, for OpenMHz.com).
+  `x-when`'s conditions take a `pattern` and a `not` too.
+- **Plugin settings few change fold under More** (a field marked `"x-advanced": true`), open once one is set. A
+  description longer than a line is cut at its first pause, the whole of it behind the label's ⓘ.
+- **How what's set stands**, beside the search: **Saved** (**Saved · live** while recording), and what a saved
+  change still waits for: **N not applied**, **Restart to apply**, **Next app start**.
+- **Needs setup** is the one phrase for it (it was also "Not set up", "Needs setting up").
+- **The button that adds to a list is under the list, at the right**: **Add a site** (it was under the group's name,
+  at the left), **Add a server**, **Add a delay**, a plugin's own lists.
+- A delay rule is a card of its own at phone width; the delays table is as tall as its rules.
+
+### Fixed
+
+- **Menus in Safari** were short, with their text against the edge: Safari ignores a menu's padding unless the page
+  draws it. Every menu is drawn by the interface now, the same in each browser.
+- A licensee's box in the FCC licenses table had the browser's own border.
+- Setup → Data's **Export** buttons were in the browser's link blue.
+- A plugin that needs nothing of a system (Transcribe) no longer marks each of its systems **Not set up** until
+  something is set there: a system needs only the settings the plugin marks as required.
+- **Files that aren't kept are no longer left behind when the recorder is closed** (#432). With **Keep .wav** off,
+  a call's WAV waits in the recordings folder until its plugins are done with it (in the RAM spool, where there
+  is one; Windows has none). Closing or updating the recorder while a plugin still had calls forgot them, so
+  their WAVs stayed for good. Now the calls still waiting are written down when recording stops and picked up at
+  the next start: a plugin that kept its queue reports on them and they're settled as usual, and one that
+  doesn't has an hour of recording before they count as failed. A file that can't be deleted (open in another
+  program on Windows) is now said in the log.
+
+## [0.8.0] — 2026-12-18
+
+Plugins are set up in one place, as copies. A second Rdio Scanner, OpenMHz or MQTT server is a second copy of the
+plugin, with its own name, server, key and systems, and every plugin setting is on Setup → Plugins. **Your config is
+upgraded the first time this version reads it, and the old file is kept as `config.json.before-0.8.0`. Then update
+Rdio Scanner (0.2.0), OpenMHz (0.3.0), Broadcastify (0.4.0), Transcribe (0.2.0) and MQTT (0.3.0) from the Plugins
+page:** the older ones don't know where their settings moved, and Rdio Scanner finds no API key. These plugins
+need this version (plugin API 2), and an older recorder won't install them. Live audio can come as Opus, about a
+tenth of the bytes, and a page can listen to several talkgroups at once. A plugin that never reports on a call now
+shows it, and lost samples cost almost nothing to fill.
+
+- **Removed systems with nothing left are no longer listed** (#438). In **Setup → Data → Export and delete**, a system
+  gone from the config stayed in the **Systems** list after its data was deleted unless every kind had been ticked,
+  **Dashboard history** included. Now it's forgotten as soon as nothing of it is kept, whichever kinds went, and at
+  each start and **Compact DB**, so old copies left by a config with no system `id`s clear on their own. Dashboard
+  history is kept by short name, so a removed copy named like a system in the config has none of its own: it shows
+  0 series, and deleting or exporting its history no longer touches the live system's charts.
+- **Plugins are set up in one place, as copies: a second Rdio Scanner (or OpenMHz, or MQTT broker) is
+  a second copy, with its own server, key and systems** (#434). A second server used to be set system
+  by system: **Add plugin** on each system's card, the server again in its shared settings, and Rdio
+  Scanner's API key typed into every system. Now Setup → **Plugins** holds everything: each copy of a
+  plugin has its name, on/off switch, settings and **Systems** chips, and under it a section for each
+  system it's on for, with what the plugin asks of that system (Rdio Scanner: just its System ID). A
+  section missing something opens by itself. **Add copy** adds another. A system's card lists the
+  plugins on for it, each a link to its section; its **Signals** and **Plugin delays** stay where
+  they were.
+  - **Each server is its own copy.** No plugin lets a system change its server any more: the new
+    Rdio Scanner 0.2.0, OpenMHz 0.3.0, Broadcastify 0.4.0 and Transcribe 0.2.0 drop it (Transcribe
+    also its provider and key), and **Rdio Scanner's API key is the copy's**, set once. MQTT 0.3.0
+    drops **Disable system reports**: the copy's **Systems** chips do it.
+  - **Update those plugins with this release**: an older Rdio Scanner finds no API key in an upgraded
+    config and uploads nothing.
+  - A copy's number is its own for good: removing one no longer renumbers the others (their data
+    folders and delay rules stayed with the place, not the copy). Each copy is restarted alone when
+    its settings change. Plugins are told which copy they are (SDK `hello.copy`).
+  - **Each copy has its own figures and problems.** With several copies, each folds to its name, state,
+    server and queue (open while it needs something), and the Plugins page lists each copy's sent,
+    failed and waiting. `pluginRuntime`'s `copies[]` carry each copy's counts, `lastFailure` and
+    `metrics`, and each log line its `copy`. A plugin's problems are each copy's, `about.id` its label
+    (`id`, or `id#N` for copy N, as `pluginAction` names it), so one server down doesn't hide another's.
+- **The config has a version, `configVersion`.** A config saved by a newer recorder is refused,
+  saying so (*saved by a newer Trunk Recorder Pro … Update Trunk Recorder Pro to use it*), rather than
+  read wrong: before, an older recorder would have read this release's plugins as all off without a
+  word. An older config is **upgraded as it's read, and saved, the old file kept as
+  `config.json.before-<version>`**; the log says what changed. For plugins: each plugin's settings
+  become its first copy; a second copy in the systems' lists becomes copy 2; a setting every system
+  overrode alike becomes the copy's; systems that set another server, or another Rdio Scanner key,
+  become a copy of their own for each (named after its server); a site with an Rdio Scanner key of
+  its own gets a copy on for that site; MQTT's disabled systems become the copy's switches. See
+  [Upgrading from before copies](docs/configuration/plugins.md#upgrading-from-before-copies).
+- **Interfaces: an oldest supported API, and a Needs an update mark.** When a breaking change raises the oldest
+  interface API a recorder takes, an installed interface written for an older one is marked **Needs an update** (served
+  still), and the store won't install that release. `interfaces` has `apiOldest` and each one's `apiFit`. It's `1` for now,
+  so nothing is marked yet.
+- **Plugin settings: a list can have fixed items that are still edited** (`"x-fixed": true`). A plugin that looks up
+  a list from a service (channels, pager groups) and lets the user set each one up had **Add** and **Remove** buttons
+  that did nothing lasting, as marking the list `readOnly` made every field in it read-only too. A fixed list is
+  counted and scrolls as a read-only one does, with nothing to add or remove, and its items' fields are edited unless
+  they're `readOnly` themselves. A plugin that looks the list up again keeps the user's edits in what it saves. See [Settings schemas](docs/developer/plugins/protocol.md#settings-schemas).
+- **Live audio as Opus, about a tenth of the bytes, and `listen` of several talkgroups.** A page that asks
+  (`listen`'s `codec: "opus"`, when `hello.capabilities` has `audioOpus`) gets each call it hears as Opus; the built-in
+  **Listen** and client.js ask on their own over `https:` or `localhost`. `listen` takes `filters`, a list of
+  `{ system, talkgroup }` (`[]`: every call), in place of `system` and `talkgroup`.
+- **Platform: how long the recorder has been up.** Beside **This computer**, **This recorder** says
+  when the app started and how long it has been running (Stop and Start don't reset it). `hello` has
+  `startedAt` for it.
+- **A Radio system page with many talkgroups no longer stalls.** Each hour cell of a talkgroup's strip made a new time
+  formatter, and the page is drawn on every message: with 109 talkgroups a draw took 0.7 s, so the page fell behind and its
+  connection reopened. Date and time formatters are now made once, everywhere the dashboard shows a time.
+- **`trunk-pro plugin run --settings` reads a system's settings by its short name again**, as the docs have it.
+  They were dropped without a word, so a plugin under test ran as if no system was set up. A name that's none of
+  the calls' or the config's systems is now said. And a system only the calls name is told to the plugin by the
+  same id its calls carry, not 0.
+- **A call a plugin never reports on shows on its card as unreported, and on the Health tab.** The recorder
+  waits up to an hour (of recording) for each plugin to say what became of a call before it settles the call's
+  files as failed, and nothing said so: a plugin that sends no `call.result` for some calls looked healthy while
+  each of those calls' files waited the hour, in the RAM spool when it's on (a P25 system at about 12 calls a
+  minute: 55–83 MB). Now its card counts **Unreported** calls, apart from what it said (its failures and their
+  reasons stay its own), with a bar in its last hour, a log line at most every 30 s, and a Health warning
+  ("N calls not reported on: an update may fix it"). A report that comes later isn't counted. The hour is
+  checked every few seconds, not only when the next call is recorded, and stops while nothing is recording.
+  These catalog plugins skip reports on ordinary calls, so they'll show as unreported until they're updated:
+  **Claude (MCP)** 0.2.1 and **Retention** 0.1.2 (every call), **Whisper** 0.1.0 (calls it doesn't
+  transcribe). **Zello Streaming** 0.3.2 has the fix.
+- **A call the recorder can't give a plugin is settled at once.** A finished call a plugin was too far behind to
+  take was still waited on for the hour; it's now failed at once, so **Keep when a plugin fails** keeps its files
+  as it did after the hour. It's counted under **Fell behind**, as before.
+- **Plugin API 2 (SDK 0.24.0).** A plugin built on SDK 0.24.0 needs this recorder: an older one shows it as
+  *Needs a newer Trunk Recorder Pro* in the store and won't start it, and the plugin refuses an older recorder
+  itself, rather than run without the server settings that moved to its copies. Plugins built for API 1 still run.
+- **Plugin SDK 0.24.0: `hello.copy` (`Setup::copy`) says which copy of a plugin a process is**
+  (`number`, `name`, `label`), for a plugin whose copies meet outside the recorder (an MQTT client
+  id). A plugin shouldn't let a system override its server any more: another server is another copy.
+- **Plugin SDK 0.24.0: `Plugin::call_concluded` returns a `Report`**, so a call can't be left unreported by
+  accident: `Report::ok()`, `skipped(reason)`, `declined(reason)` or `failed(reason)` is sent for the plugin, and
+  `Report::Later` says it reports itself (`CallQueue::push` returns it). A plugin built on 0.23.0 keeps running;
+  [Updating a plugin or an app](docs/developer/updating.md) says what to change when it's rebuilt.
+- **x86-64 builds keep branches off 32-byte boundaries** (`.cargo/config.toml`:
+  `-x86-branches-within-32B-boundaries`). Since the JCC-erratum microcode, Intel's Skylake-family CPUs (to
+  Comet Lake) run a branch across one slowly, so where a build happened to put the DSP loops cost a few
+  percent of a decoding thread: on an i7-9700K with a bladeRF at 61.44 MS/s, 87.4 % busy became 84.6 %, and a
+  build that only moved code (90.8 %) the same 84.8 %. `RUSTFLAGS` in the environment replaces the config's
+  flags, so a build that sets it adds it itself, as the Windows release now does.
+- **The Linux menu entry passes `desktop-file-validate`**: its categories are `AudioVideo;Audio;HamRadio;`.
+  `Audio` needs `AudioVideo` beside it (Gentoo's QA check reported it, and it's to be fatal), and `Network`
+  made it show in two menus. CI now validates it.
+- **Lost samples cost almost nothing to fill, and aren't held against the air.** When a radio's samples are
+  lost (its driver overflowed, or its decoding fell behind and the queue to it was full), the gap is filled
+  so time keeps moving, and that fill ran through the channelizer and every receiver as real samples do: a
+  decoding thread near its limit lost more for each loss it filled (a bladeRF at 52 MS/s on an i7-9700K:
+  0.6 s, then 14 s, then 36 s lost a minute). Now a whole block of gap is skipped: no FFT (its noise's
+  spectrum is worked out once, `Channelizer::feed_gap`), no channel, no receiver; each receiver is told the
+  samples went by (`VoiceDecoder::skipped`), so what it decodes after is timed where it was on the air.
+  30 s of gap at 2.4 MS/s takes 0.01 s (0.38 s as samples); at 61.44 MS/s with 165 conventional channels, 10 s
+  of gap adds about 0.01 s. A bladeRF at 61.44 MS/s pushed just past its limit no longer falls further behind
+  every minute: its blocks waited a steady 6–7 s instead of an ever longer 18–140 s, and it decoded about 26 s
+  of each minute instead of about 2 s. And a gap is no longer judged as air: a trunked site doesn't hunt away
+  from a control channel that was decoding when samples were lost for over 5 s, doesn't show as lost, and the
+  gap doesn't lower its decode rate (no control channel warning for what the computer dropped); the
+  spectrum, noise floor and the history's levels hold what the air last gave through a gap instead of
+  dropping to the gap's −80 dBFS noise, and a conventional channel's power isn't dragged down by it.
+  `tool perf gap` and the CPU gate's `gap-wide` and `wide-samples` stages measure it.
+
+## [0.7.2] — 2026-12-13
+
+An interface release. Headings and figures read in order of importance; Talkgroups recorded has a picker that
+finds talkgroups by name or number in a long file and shows what a range or pattern takes; Setup → Radios shows
+the voice channels each system was heard on, so a sample rate can be chosen for them; an IQ capture says what
+it takes on disk; and a few controls that read as errors or hid themselves are clearer. Nothing in decoding or
+the config changes.
+
+- **Type.** Dashboard headings step down in size like Setup's (page, section, card), in sentence case; nothing
+  is under 11 px; a figure's label is 12 px; a count beside a heading is a badge ("Active calls 4"), the same
+  everywhere. The scale is in `docs/developer/ui-style.md`.
+- **Suggested settings say the sample rate before and after** ("Total sample rate 12.8 → 9.344 MSPS"), where
+  "Sample rate −3.456 MSPS" read as an error.
+- **Setup → Radios shows the voice channels a system was heard on** on each source's band (the last 7 days'
+  calls, brighter for the busier ones), with how many of them the band holds, so a rate can be chosen for a
+  P25 or SmartNet system whose voice channels aren't in the config. A radio that runs at any rate (a USRP)
+  has a menu of the usual ones and **Other…**.
+- **Talkgroups recorded (and a plugin's or delay's talkgroups): a picker made for a long talkgroup file.** A
+  search box finds talkgroups by number or any of their names in a scrolling list under it, where a click
+  ticks one; a range or pattern typed there lists what it takes before it's added, and a name search can add
+  all it finds. **Only these** with nothing listed says what to do instead of showing an error, exceptions
+  are offered rather than always shown, and the group's explainer is rewritten. The SDK's mode labels and
+  message say "Only these" and "All but these", as the picker does.
+- **Unit names:** which name a radio is shown by is a field of its own, **Show a radio as** ("Your name, else
+  its on-air alias"…), beside the file's.
+- **IQ capture says what a capture takes on disk**, per second and for the length chosen, from the radios as
+  they're set (`iqCaptures` gains `perSecond`), instead of "small" and "large".
+- **Control channel log** is always shown, with **▶ Play** / **■ Stop**, instead of a heading that had to be
+  known to unfold.
+- The RF page's "The band" card is **Coverage**; a system's Decode page no longer draws its figures as a link
+  to the page it's on; **Share in the Directory**.
+
+## [0.7.1] — 2026-12-13
+
+Fixes for 0.7.0. HackRF radios open again and a hex serial names its radio however it's written; a recording
+started again no longer reuses earlier call numbers (a tone's ▶ played the wrong call); a plugin delay written
+the pre-0.7.0 way is refused with what to write instead of quietly delaying the talkgroups it excepted; and a
+signal pattern this version doesn't know keeps its name, and Setup opens it instead of crashing.
+
+- **A plugin delay written as before v0.7.0 is refused, saying to re-enter it** (#413). A rule with only
+  `exceptTalkgroups` loaded, the key kept as unknown and `talkgroups` read as every talkgroup, so "all but
+  1001" delayed 1001 too; `talkgroups` as a list was refused with serde's words. Both are now refused with what
+  to write. A key that's gone or changes shape goes in one table (`retired::RETIRED`), and a test fails when a
+  config key leaves the schema or changes shape without an entry there (`trunk-app/src/config_keys.txt` keeps
+  every key read since v0.6.6).
+- **A signal of a pattern this version doesn't know keeps its name, and Setup opens it** (#413). Such a pattern
+  read as `other` and was saved back as `"other"`, losing its name; opening it in Setup crashed the page. It's
+  now kept as written (`config::Kept`, for any such field), Setup says it isn't one this version knows, and
+  protocol.ts's `TonePatternKind` has `"other"`. Tests try a newer name in every set-valued config field
+  (refused naming it, or saved as written), and check that every SDK name protocol.ts lists includes the one an
+  unknown name reads as.
+
+- **A recording started again doesn't number its calls from 1 again (#406).** Stopping and starting recording
+  (or a change in Setup that restarts it), without quitting the app, began a new run whose calls were numbered
+  from 1, while what outlives a run kept calls by their numbers. A tone heard on a call that wasn't kept stayed
+  in the radio registry waiting for that call to be saved, so the new run's call with the same number took it:
+  the tone's ▶ played an unrelated call, and that call's path went to the store as the tone's. The app now
+  keeps one sequence for as long as it runs (`Shared::calls`) and every run numbers its calls from it, which
+  also keeps plugins and the dashboard, which see call numbers too, from taking one run's call for another's. A
+  replay or the browser build still numbers from 1. Tests start two runs on one platform: the second numbers
+  its calls on, and a tone from the first is filed with no call of the second's. Thanks @jlutz33 for the
+  report.
+- **A HackRF opens again, and a hex serial names its radio however it's written (#419).** v0.7.0's one way of
+  opening a radio a source takes (#416) opened a HackRF with the whole string its driver lists it by
+  (`hackrf:serial=…`), which the driver's open refuses before looking: no HackRF source opened, by serial or on
+  First available. It now opens with the part the driver takes (`serial=…`, or nothing for one with no serial),
+  and a test opens a listed one's. And an Airspy's, HydraSDR's, bladeRF's or HackRF's serial was compared as text,
+  so one written as `airspy_info` prints it (`0x735863DC2F650AE3`) or without its leading zeros matched nothing,
+  where 0.6.6 read it as a number. A hex serial is compared as one again, in one rule (`SourceInfo::id_form`),
+  and Setup's match of a source to the radio it names says the same (`idForm`; the source table now says which
+  kinds may be named by the start of a serial, `idPrefix`, in place of Setup's own bladeRF check); the radio
+  layer's stores of what a radio said, which it's taken by and who has it open go by it too. So neither comes
+  back: the ways each kind's own tool prints a serial (`airspy_info`, `hydrasdr_info`, `hackrf_info`,
+  `bladeRF-cli`, `rtl_test`) and the way its driver lists it are one table of cases (`RADIO_NAMING`), run by the
+  recorder and, written out as `radioNaming.gen.ts`, by Setup's own matching; Airspy and HydraSDR write a serial
+  one way for listing and opening (`serial_id`), and a test holds what each lists to the number it opens, as
+  HackRF's does to the spec its open takes. Thanks @jlutz33 for the report and the tests that pinned both down.
+## [0.7.0] — 2026-12-12
+
+A release that tidies what the recorder says, and names everything by id. **It changes the wire:** an interface
+or an app built for 0.6 needs updating, and [Updating a plugin or an app](docs/developer/updating.md) lists
+every change with what to do. Troubles reach the event feed as a problem's start and end; a call's copies, an
+alert and Stop / Start name systems, sites and radios by id; the radios found are one list, and "in use by another
+program" is said only after opening one found so. Plugins are built on SDK 0.23.0; one built on an earlier SDK keeps
+running, with the gaps that page lists. **A plugin delay's talkgroups are now picked as a system's are: a config with the old lists doesn't
+load, so re-enter those delays.** Also: config numbers held to one set of ranges, multi-site and P25 fixes, a
+moved Phase 2 call stays one call, Harris Phase 1 aliases, bladeRF formats, network-radio link delay, and QR
+pairing for phone apps.
+
+- **Setup → Data says which storage settings wait for Trunk Recorder Pro's next start.** The store and the
+  dashboard's history read most of their settings once, when the app starts: switching **Writes** to Low-write
+  saved the config and the page showed the Low-write figures at once, but nothing changed until the app was
+  started again, and nothing said so (the same for the store's backend and URL, both call indexes, **Write
+  every**, **Call history** and **Dashboard history** days). The recorder now keeps the settings its store opened
+  with and says which saved ones differ (one rule, `StorageSettings::waits_for_app_start`); the Data tab marks
+  each **Next app start**, and Low-write's figures are headed "From: Next app start" until then. The registry's
+  limits apply at once, as before, and **Activity by site** at the next recording Start. Stopping and starting
+  recording doesn't take the others; quitting and starting the app does. **What changes:** the `state` message
+  has `appRestart`, the keys under `storage` waiting for the app's next start (left out when none);
+  `GET /api/v1/storage`'s `retentionDays` and `commitSeconds` are the ones the store opened with.
+- **A talkgroup's or a radio's calls are paged one way.** The Radio page's Calls card and Listen's search by
+  radio each kept their own cursor, "older" and store error over the same `callsQuery`; both now page through
+  one helper (`web/src/callPages.ts`), each keeping its own rows. Nothing a user sees changes.
+- **A radio is "in use by another program" only when opening it found so, said with how long ago; one list of
+  radios for every kind.** An RTL-SDR dongle was marked busy while listing, by claiming its USB interface, which
+  could say a free dongle was busy and a taken one free; other kinds said nothing, or each in its own way. Now a
+  radio is noted as taken only when an open failed because something else has it (RTL-SDR, Airspy, HydraSDR,
+  HackRF and a SpyServer that another client has; a bladeRF libbladeRF can't open just after listing it), with when
+  that was. Trying it again, opening it, or its being unplugged clears it, and Setup, the setup guide and Find my
+  system say it as *in use by another program, as of 5 m ago* without greying it out or refusing it: the program
+  may have let go since. A radio a source of this recorder's has open says *open in Source 2*, and isn't offered
+  as a spare. USRP, SoapySDR and `rtl_tcp` can't tell "in use" from another failure, so they never say it. Behind
+  it, every driver builds one record for a radio found (`FoundRadio`) where there were seven hand-built shapes, and
+  the `devices` message and command are folded into `radios`. Not tried on hardware: the radios here are in use.
+  **What changes:** the `devices` message and command are gone; `radios` carries `radios` (one list, every kind,
+  `kind`/`by`/`id`/`label`/`caps`/`taken`/`openBy`) and `drivers`, to control access only; send `listRadios` for
+  a quick list, `findRadios` as before. Apps (Trunk Monitor) read the new shape; see the updating guide.
+- **Every radio found by serial takes its own on First available: Airspy, HydraSDR, HackRF and bladeRF as an
+  RTL-SDR does.** Which found radio a source opens (`Takes`, #337) was worked out for every source but used by the
+  RTL-SDR driver alone; the others opened "the first", so a source on **First available** that started first could
+  take the radio another source names by serial, and each driver worded its own "(first)". Now one
+  `radio::open_taken` opens what `Takes` gives for all five: sources on First available each take the next radio
+  of their kind no other source names, one another program has is passed over, and each is named alike in the log
+  ("Airspy SN 735863dc2f650ae3", "HackRF (first)"). Setup's hint says which one each takes (*Source 2 on First
+  available takes #2 listed*) instead of "may be any of these", which stays for USRPs and SoapySDR devices (their
+  drivers pick by device arguments). A bladeRF named by a libbladeRF device identifier (`libusb:instance=1`)
+  opens that, as before. The radios' remembered models and rates (what a list of radios shows while one records)
+  are kept under one key for every kind, its kind and id in lower case, where five formats were. A capture's
+  `trp:source` and the diagnostics' radios are the source's settings with what names it taken out
+  (`Source::radio_settings`, every field decided in one place) instead of a hand list of keys, which had left out
+  a bladeRF's bandwidth, an RFOne's input and a SpyServer's format and gain. Not tried on hardware: the radios
+  here are in use. **What changes:** `trp:source` and the diagnostics' `radios[]` now carry `id`, `centerHz` and
+  every setting of the kind; a source's name is left out as before.
+- **A radio's samples are one type to everything that takes them.** Each sample format (8-bit, 16-bit, real,
+  float) cost a method in the engine, the session, its feeders, the survey, the roll-off profiler and the radio
+  meter, a dispatch in each caller, and identical copies in `Session` and `Feeder` (#388 added one to each). A
+  block is now one borrowed `IqSlice`, taken through one `push_iq` (the channelizer's `feed`), and `Session` feeds
+  through its `Feeder`; the 8-bit conversion and the clipping and peak rules are each written once. Nothing a user
+  sees changes.
+- **A SoapyRemote server is one radio however `remote=` spells it, and the routes to the recorder leave out
+  container and virtual machine networks.** A source's address (its series, events and the radio it's known by)
+  read `remote=` with the scheme taken off and nothing else, while the found server list and Setup's labels read
+  it in lower case with its usual port and no trailing `/`: `tcp://RadioPi.local/` and `radiopi.local:55132` were
+  two radios with two series. Both now go by one reading (`soapy_remote`), which also drops a login. Setup's
+  **Reachable at** listed a Docker bridge's address (`docker0`, `br-…`) as a **Network** route on a computer
+  running Docker, which no other device reaches; SoapyRemote's server address already passed those over. One rule
+  for an address another device could use (`reach::usable`, `reach::on_virtual`) now serves both. **What
+  changes:** a SoapyRemote source's series key (`src/soapy-<host>:<port>`) is lower case and has the port
+  `55132` when the config leaves it off, so one whose config spelled it otherwise starts a new series.
+- **A panic while a voice channel opens leaves its call not recorded, and counts.** A panic decoding a channel's
+  pre-roll left the call "recording" with no channel and no recorder doing anything, was told but not counted, and
+  could repeat on every grant; a voice channel's count started again at 0 each time the frequency was granted, so
+  it was never left off; and each part that catches its panics (voice channel, conventional channel, control
+  channel, a call's tone detectors) counted and worded them its own way. Now one `panics::Resets` counts, tells and
+  leaves off every part, a trunked voice channel's count is its frequency's for the run, and a call whose channel's
+  decoding failed is not recorded, `decoderFailed`. A call ended because its decoding panicked ends
+  `decoderFailed`, not `stopped` (as if Stop was pressed), and one the site moved to a channel it couldn't follow
+  ends `moved`, not `reassigned` (SDK 0.23.0). **What changes:** new `reason` `decoderFailed` (series
+  `calls/why/decoderFailed`, the dashboard's not-recorded bars) and `end_reason` `moved` and `decoderFailed`; a
+  plugin built on 0.22 reads them as none. A voice frequency left off after three panics is in the system's
+  **Decoder stopped** problem (`decoderStopped` `hz`), as a conventional channel's was. The log line for the
+  third panic says "left off after 3 panics, till recording starts again" for every part, and a voice channel is
+  "Channel … MHz" as a conventional one is.
+- **Whether a call's copies wait for another call's is one prediction.** Three rules guessed, each with its own
+  window, whether a copy still going could turn out to hold one waiting to be saved, or the other way about
+  (#353, #394), beside the verdict itself (`Kept::holds`). Now `SoFar::could_hold` answers it from what each copy
+  has heard so far, with the verdict's slacks, and a talkgroup's calls are told in the order `MultiSite` saves them
+  (`Saving::began_s`), not re-sorted afterwards by their records' start times. A channel tape's replay routes a
+  decoder's outputs to its slots through the same `voice::Slots` the recorder does. **What changes:** calls released
+  together are told whole, in the order they began (a call's own copies, best first, stay together); a copy whose
+  holder has already ended no longer waits for it when it ran on past it. On the whole corpus (26 captures) no
+  result moved.
+- **The dashboard draws what the recorder judges, and no more** (SDK 0.23.0). A call's **% clean** was coloured
+  warning under 90 % and bad under 70 %, and each site's copy meter likewise, by figures the recorder has nowhere; a
+  source's **Rate** was marked off by the page's own sum beside the recorder's `rateOff` problem; a system's
+  activity by site was worked out again from `siteActivity` and `lowWrite`; and a copy was "kept" when its fate
+  wasn't `"duplicate"`, by hand. Now **% clean** and the copy meters are plain figures (the copy's fate chip says
+  which was kept and why), **Rate** is marked at the level of the recorder's `rateOff` problem when there is one,
+  by-site is `StorageSettings::keeps_sites` through the page's rules, and whether a copy was kept is the SDK's
+  `CopyFate::kept`. The spans a chart asks for (`statsQuery`'s `range`) are one table, `protocol::SPANS`,
+  written to `web/src/spans.gen.ts`, and protocol.ts's `CopyFateKey`, `LossKind` and `StatsRange` are tested
+  against the recorder's. **What changes:** no colour on **% clean**; nothing on the wire. A plugin reading
+  `fates().copy` gets `CopyFateInfo` (`info`, `kept`) in place of `FateInfo`.
+- **A plugin delay picks its talkgroups as a system's recorded talkgroups are** (breaking, config). A delay rule had
+  its own `talkgroups` and `exceptTalkgroups` lists, its own matcher and its own picker in Setup, converting to the
+  SDK's `Talkgroups` and back, and "only these" with nothing listed silently meant every talkgroup. Now a rule's
+  `talkgroups` is the SDK's `Talkgroups` (`talkgroupMode`, `talkgroupAllow`, `talkgroupDeny`), matched by its
+  `TalkgroupFilter` and picked with the same control as **Talkgroups recorded**, with the system's talkgroup names;
+  a list that isn't talkgroups, or **Only these** with none, is refused. **What changes:** `"talkgroups": ["1001"]`
+  is `"talkgroups": { "talkgroupMode": "only", "talkgroupAllow": ["1001"] }`, and `"exceptTalkgroups": ["1001"]`
+  alone is `{ "talkgroupMode": "allBut", "talkgroupDeny": ["1001"] }`. A config with the old lists no longer loads:
+  re-enter those delays (no migration). The SDK's `TalkgroupFilter` gained `allow()`, `deny()` and `PartialEq`.
+- **A tone pattern's kind is one named set, from the SDK to the web** (SDK 0.23.0, breaking). `TonePattern.pattern`
+  was a `String`, and the recorder, the config's signals, the tones log, the wasm bridge and Setup each matched the
+  eight names by hand. It is now the SDK's `PatternKind` (`TwoTone`, `Long`, `HiLow`, `Pulsed`, `Digits`, `Morse`,
+  `Sequence`, `Beep`; one a newer recorder has reads as `Other`, and the message still reads), which the recorder
+  re-exports; the usual lengths ▶ plays (and Setup's "if empty") are one table, `pattern::info`, written to
+  `web/src/patternKinds.gen.ts`. **What changes:** the JSON is as it was. A plugin that compared
+  `pattern.pattern == "two_tone"` matches `PatternKind::TwoTone`. A signal in the config with a pattern this version
+  doesn't know is still refused, now as "its pattern isn't one this version knows", and isn't kept as written.
+- **A tone heard in the audio is bridged once, by the detector, at its level.** The detector bridged a one-block
+  dropout only when the tone came back at its level (#375), then the pattern step joined any two tones of a pitch
+  up to 100 ms apart with no level test, undoing that split, and "the same tone", "bridge a gap" and "too short"
+  each had two or three figures (1 %, 0.6 % and 2 %; 21 ms and 100 ms; 60 ms twice). Now `dsp::inband` names them
+  once (`AUDIO_APART`, `bridges`, `MIN_TONE_S`, `LONE_BEEP_S`, `LONE_KEY_S`), the detector joins its own tones by
+  them, as steady in level as a tone may be (the system's `toneSteadyDb`), and the patterns bridge only tone
+  frames'. **What changes:** an alert's tail that comes back much quieter after a dropout is a tone of its own, as
+  #375 meant. On 3,599 saved DC Fire, departures and other calls (1,776 with tones) the patterns found were the same.
+- **A paging code is named from a tone frame within the tolerance a signal is matched by.** Which codes a page
+  may be (the Tones page's **May be**) took a tone frame's tone within 18.6 Hz of a code's, while a signal matched
+  within 15.7 Hz + 0.5 %, so the two could disagree about the same tone; `tables::tolerance` is now the one rule, and
+  Setup's note on a signal prints its figures from it. **What changes:** above about 600 Hz a Phase 2 page may list
+  one or two more codes (Norwalk's 781.25 → 875 Hz: QC2 126/128, then 156/158); signal matching is unchanged.
+- **A trouble's events are its problem's start and end** (breaking, `monitorEvent`). A lasting trouble was judged
+  twice: once into the problems list (the lights) and again, by other lines, into a dozen event kinds of its own, so
+  the feed and the lights could disagree. A row could stay **going on** for ever (a site switched off, a radio
+  released or recording stopped never sent its end), and new radios on a busy system pushed troubles out of the
+  browser's feed. Now each problems list (sources, sites and systems while recording; the computer and the plugins)
+  makes its own events where it changes (`problems::List::set`): `problem` when one has lasted 10 s, `problemGone`
+  when it goes (only if its start was sent), its start again if its level rises. A site switched off, a radio
+  released and recording stopped end theirs. An episode is the same thing (`about`) and the same `what.kind`, so a
+  renamed site's trouble goes on. **Going on** is the problems list now, not the feed; the Events page and a system's
+  page find a problem's system by its id; the browser keeps 500 heard and 1000 other events as the recorder does
+  (`events.gen.ts`). Two lasting troubles that were only in the log are problems: a TETRA system whose codec isn't
+  set up (`noCodec`) and a part left off after three panics (`decoderStopped`). **What changes:** every event's
+  `level` is a problem's (`info`, `warning`, `error`; no `ok`, `warn`, `bad`). These kinds are gone, each now a
+  `problem` / `problemGone` event with `problem.about` and `problem.what.kind`:
+
+  | Old kind | `about` | `what.kind` |
+  |---|---|---|
+  | `controlLost` / `controlRegained` | site | `controlLost` (`hz`) |
+  | `sourceDrops` | source | `dropping` |
+  | `sourceClipping` | source | `clipping`, `fullScale` |
+  | `sourceQuiet` | source | `gainLow` |
+  | `sourceRecovered` | source | the `problemGone` of the one that ended |
+  | `pluginHealth` | plugin | `pluginState` (also `serviceDown`, `pluginProblem`, `callsFailing`) |
+  | `linkDown` / `linkUp` | computer | `hostsDown` (`down`: the hosts) |
+  | `diskLow` | disk | `diskFull` |
+  | `folderUnwritable` / `folderWritable` | folder | `unwritable` (no path: `host.platform.folders` has it) |
+  | `spoolLow` / `spoolRecovered` | disk `spool` | `spoolFilling` |
+  | `spoolRemoved` | disk `spool` | `spoolRemoved`, `spoolGone` |
+  | `clockOff` / `clockOk` | clock | `clockOff` |
+
+  A problem event carries what it's about as it was called then: `system`, `site`, `title`, `device` (a source's
+  `source` field is gone: `problem.about.id`). `tgFirstSeen`, `unitFirstSeen`, `tonePattern`, `alert`, `clockStep`
+  and `spoolFull` are as they were. A plugin's problem events go to control access only, as its problems do; View
+  is no longer sent `host.platform.tetraCodec` (where the codec was looked for). The capture rules' names
+  (`control.lost`, `source.clipping`…) are as they were. In the SDK (0.23.0): `What::ControlLost` has `hz`,
+  `What::HostsDown` has `down`, and `What::NoCodec` and `What::DecoderStopped { hz }` are new.
+- **SDK 0.23.0: what a plugin changes** (`trunk-recorder-plugin`, breaking). A call's `copies[]` name the radio each
+  copy was recorded on by its id: `CallCopy.source` (the run's place in Setup's list, a `usize`) is now
+  `source_id: u32`, the source's `SourceScope::id`, and absent (0) when not known. A plugin that read `source` reads
+  `source_id` and finds the radio among `hello`'s `sources` by `id`. `Problem.level` is read as `Level::told` reads a
+  log line's: a level a newer recorder adds is `info`, and the `status` message carrying it is still read (it was
+  skipped whole). `SystemStatus.decode_rate` is messages a second on the air, as the recorder last judged it (see
+  below), and 0 once the site's radio has sent nothing for 10 s (unplugged or hung), so a plugin still sees its
+  control channel lost. `What` gains `NoCodec` and `DecoderStopped { hz }`, `ControlLost` its `hz` and `HostsDown` its `down` (a 0.22 plugin reads the new ones as `Other`).
+  An `alert` names its system by id: `Alert.short_name` is now `system_id` (`hello`'s `systems[].id`, every
+  event's `system_id`), and the alert's fields are camelCase on the wire, as the recorder's event feed has them
+  (`systemId`, `transmissionId`, `callId`; the feed's `alert` is the plugin's alert as sent, with the plugin's id
+  and the system's short name beside it). A system the recorder doesn't have is read as none and the alert is still
+  shown. A problem in `status` about a system or a site the run doesn't have is sent to no plugin (it went to every
+  plugin not off for it). `calls.query` takes a `path`: the call filed there alone (a `call.concluded`'s, an alert's),
+  as `GET /api/v1/calls/<path>` answers. A plugin built on 0.22 still reads this recorder's calls, with `source` 0 for every copy;
+  rebuild on 0.23.0 for the radio's id. One built on 0.22 that sends alerts has its `short_name`, `transmission_id`
+  and `call_id` dropped (title, text, rule, talkgroup, unit and path still read): rebuild it on 0.23.0.
+  `SiteIdentity` has `mcc`, a TETRA cell's country code, beside its MNC in `network` (a struct literal without
+  `..Default::default()` needs it).
+  `VoiceMode::label` writes a mode as people do ("P25 Phase 2", "NXDN48", "FM").
+- **An LTR site is locked by the one rule for sites that go quiet.** It had two: its own 30 s lock time, and the
+  quiet time every site that falls silent between calls has. What was wrong: two knobs said the same, and an LTR site
+  that had decoded nothing yet was shown locked for its first 30 s. **What changes:** an LTR site is locked while
+  it is quiet under 30 s once it has decoded, as Capacity Plus is; before its first word it shows lost after 2 s.
+  Also tidied with no change on the air: a Harris Phase 1 alias is no longer held back by the voice channel (the
+  recorder's alias list already tells only what's new), `tool dmrscan` / `nxdnscan` / `tetrascan` choose their
+  channels one way (`tetrascan` takes `--guard`), and `--tetra-codec` is read one way by `serve`, `replay` and
+  `tool revoice`.
+- **The survey, the site check and the call log name a kind from the recorder's one table.** The survey's kinds were
+  mapped to system kinds, labels and receivers in four places (the dashboard kept its own label list, and its own
+  Add block per kind), and the call log had its own voice names. What was wrong: a kind added in one place was
+  missing from the others, and an FM or AM call was logged as "Recording Analog".
+  **What changes:** a survey candidate carries `label` ("P25 control channel", "TETRA") beside `kind`, and the
+  dashboard shows it; Survey's Add offers whatever system kind the candidate maps to, by one rule. The site check
+  says "P25 (voice / data)", "DMR (conventional / data)", "NXDN (conventional / voice)". The call log says
+  "Recording FM" / "Recording AM". `protocol.ts` names `SystemKindName`, `VoiceModeName`, `CodecName` and
+  `SurveyKind`, checked against the recorder's lists, and the codec list (`CODECS`) is generated from the recorder.
+- **TETRA calls are held by the engine's rule for sites that repeat a grant, and nothing is told that the air didn't
+  say.** The TETRA site kept its own call timer (8 s) and made up an update for each call every second, which reached
+  the control channel log and plugins. Now each late entry (the cell sending a call's D-SETUP again, about every 5 s)
+  is told as an update, as DMR Tier III's and LTR's repeats are, and the engine holds the call a repeat and a quarter
+  (6.75 s until it has heard the cell's own interval). A PDU naming the call by its identifier, or its slot's usage
+  marker on the main carrier, holds it without a message. A call whose release is missed still ends. **What
+  changes:** the `control` log and plugins' control messages no longer have a TETRA "Update" line a second per call.
+- **A TETRA site's lock is what the recorder enforces, and Setup shows and clears all of it.** Two answers said what
+  identifies a TETRA site: the kind table gave the location area alone (what Setup's site lock, the dashboard and the
+  site check offered), while the control channel locked on network, colour code and location area. A neighbour added
+  from the survey or the dashboard was locked to its network, which Setup neither showed nor could clear. And the
+  network was the MNC alone, so two networks with the same MNC in different countries were one. Now one list
+  (`site_fields`) says it for both: the cell's MCC and MNC (`mcc`, `network`), colour code and location area
+  (`site`); Setup's lock offers MCC, Network and Site. **What changes:** a TETRA site's `identity` and `expect` have
+  `mcc`.
+- **A neighbouring site is sent by its own kind's address, built by the recorder.** A neighbour was P25-shaped
+  (`wacn`, `sysId`, `rfss`, `site`): NXDN filled WACN and RFSS with 0 and TETRA put its MNC in `sysId`, and the
+  browser re-mapped it by the system's kind, where it knew it (the survey didn't, so it showed and added any
+  neighbour as P25's). Each protocol now says a neighbour's address in its own fields, as it says its site's, and the
+  browser shows it from the kind table's fields ("WACN BEE00 · SysID 954 · RFSS 1 · Site 7", "MCC 310 · Network 42
+  · Site 402") and adds it as a site of the announcing system's kind. **What changes:** `status` and the survey
+  monitor's `adjacent[]` are `{ identity, freqHz }` (`identity` a `SiteIdentity`); the survey monitor has `kind`. The
+  directory's observation keeps its neighbours' shape (an NXDN neighbour no longer sends `wacn: 0` and `rfss: 0`).
+- **The dashboard finds a running system and site by id, and reads their series by the recorder's keys.** It matched
+  the status to Setup's systems and sites by name, and built each series key (`sys/<name>/site/<site>`, a channel's
+  `…/ch/<Hz>`) in the browser by a copy of the recorder's rule: a site renamed in Setup while recording lost its
+  status and its figures until the next Start. The status now carries each system's `id` and `key` and each site's
+  `siteId` and `key`; the dashboard matches by id and reads the sent keys, and when there is no status, the
+  recorder's own keys for the config (`Config::series_keys`, through wasm). **What changes:** `status`'s `systems[]`
+  have `id` and `key`, their `sites[]` `siteId` and `key`.
+- **A tones row's ▶ plays the call the recorder heard it on.** The browser looked for that call itself, among the
+  talkgroup's last 10 calls, by matching the pattern's description text: a busy talkgroup, or a description worded
+  again, found an older call or none. The recorder now files each pattern it hears with its call once that call is
+  saved (by the call's path, what the call store knows it by, kept across restarts), the tones log's row carries the
+  newest such call (`callPath`), and ▶ fetches that one call (`callsQuery`'s new `path`). A row with no call kept
+  plays its tones, as before. **What changes:** `callsQuery`, `calls.query` and `GET /api/v1/calls` take `path`
+  (one call); a `tones` row has `callPath`.
+- **The dashboard's Stop / Start for a system names it by id.** `setSystemEnabled` named the system by its short
+  name and the recorder looked for it by name in both lists, while `releaseRadio` beside it takes the source's id and
+  the recording takes the system's id. It now takes the system's `id`, and the recorder finds and sets a system's
+  switch one way (`Config::system_enabled`), for the command, for a switch flipped in Setup while recording, and for
+  the run. A conventional system's channels now read the engine's own switch for the system instead of a second
+  list of systems switched off. **What changes:** `setSystemEnabled`'s `system` is the system's `id` (a number), not
+  its short name.
+- **View is no longer sent other machines' addresses or the computer's folders.** The radios found (`radios`) went
+  to every connection, View and anonymous ones too: since SoapyRemote discovery (#352) that is the SoapyRemote
+  servers on the network (their host names and `ip:port`), with each device's arguments and where drivers are
+  looked for. No View page reads it, so it is now control access's alone, as `devices` is. And the event feed named
+  a recordings folder's path, what the system said of it and the fix (`folderUnwritable`, `folderWritable`) to
+  everyone, live and in the greeting's replay, though `host` withheld the same facts from View: a listen-only
+  connection's events now leave out the same keys `host` does (one list for both). **What changes:** a View or
+  `listen` connection gets no `radios` message, and a folder's events have no `path`, `detail` or `fix` (they are
+  its `unwritable` problem now, which carries none).
+- **A saved call names the radio each copy came in on by the source's id** (SDK 0.23.0, breaking). A copy stored the
+  run's place of its radio in Setup's list, and the call's Sites panel looked that up among today's sources: after
+  the list was reordered (or a source removed), older calls named the wrong radio. A copy now carries the source's
+  `id`, filled by the engine from the source it was recorded on; the panel finds the radio by it, and a radio no
+  longer in Setup (or a call saved before this version, which has none) reads "Radio not known". **What
+  changes:** `copies[].source` → `copies[].source_id` in the call JSON, `concluded`, `history` and the call store's
+  rows (old rows read with none; nothing is migrated).
+- **A 16-bit radio's clipping is counted at its rails, whatever its digital gain.** The sample meter counted a 16-bit
+  sample as clipped at 99 % of full scale, and a SpyServer's full scale is multiplied by its digital gain: over a
+  gain of 1 an `i16` could never reach it, so a SpyServer stream with digital gain never showed clipping. The survey
+  counted at the rails of the bits held. Both now ask one rule (`I16Scale::clips`): a value at a rail of the bits the
+  radio holds clips.
+- **A signal's tones are checked against what a source can hear.** Setup accepted any tone from 100 to 4000 Hz, but
+  tones are heard in the audio from 300 to 3500 Hz and in a P25 Phase 2 tone frame from 156.25 to 3812.5 Hz (its
+  31.25 Hz grid). A tone only a tone frame can carry (a Reach 3824 Hz page, say) is taken, and the signal's note now
+  says so; one no source can ever match (100 Hz, 3900 Hz) is refused, saying where tones are heard. Both ranges are
+  named once in the recorder (`dsp::inband`), which the audio detector and the check read.
+- **Plugins are told a control channel's decode rate over the air** (SDK 0.23.0). A plugin's `status` gave messages
+  per second of the clock over its last 5 s, the measure #345 replaced everywhere else, so a quiet Capacity Plus or
+  LTR site read near zero to Broadcastify's node health. It now gets the rate the log's check and status summary use
+  (messages a second on the air, judged over 10 s or more once the channel was on the air 5 s of them), and the
+  status summary no longer averages the whole run. One function (`problems::on_air_rate`) computes it for the
+  dashboard, the judge, the log and plugins.
+- **A conventional system with an empty keyring records encrypted calls as a trunked one does.** A conventional
+  system recorded encrypted calls to decrypt them when it had a keyring at all, a trunked one only when the keyring
+  held a key. Both now take their rules from one builder (`SystemConfig::policy`): an empty keyring decrypts nothing.
+- **With `dropDuplicateCalls` off, every copy is saved.** A later call that an earlier saved call held all the audio
+  of was still marked a duplicate and not saved, as with duplicates dropped. With the switch off, no call is held by
+  another's.
+- **Switching Activity by site while recording waits for the next Start, and says so.** `storage.siteActivity` was
+  read when recording started but treated as applying at once, so no restart banner came and nothing changed until
+  a Start.
+- **A capture of one radio names no other.** Its config kept the systems and channels the radio reaches, pinned to
+  another radio or not (by design), and with that their `receiveOn` naming sources the capture doesn't have; a
+  replay then received nothing of them. They are now pinned to no radio but the captured one.
+- **Small:** the computer's name in `hello` is asked once a run, not with a process (`scutil` on macOS) at every
+  connection; the RF page's "All carriers off" note uses the recorder's line (`ppmOff`, 2 ppm, in
+  `problems.gen.ts`) where it had 1 ppm of its own; an unused `DropStage` type is gone.
 - **The config's number ranges have one home, and every config that comes in is held to them.** The
   ranges (call timeout, shortest and longest call, shortest transmission, levels, tone steadiness,
   pre-roll, recorders, M4A bitrate, RAM spool size, a conventional system's and a channel's squelch, a

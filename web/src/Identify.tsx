@@ -6,12 +6,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccKey, formatMhz, trpBase } from "./config.ts";
-import { hzOf } from "./rules.ts";
-import { editFcc, findPlaces, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, useApp, type FccTarget, type LicenseLookup, type Place } from "./controller.ts";
+import { formatMhz, trpBase } from "./config.ts";
+import { fccKey, hzOf } from "./rules.ts";
+import { editFcc, identifySurvey, lookupCallSigns, lookupLicenses, lookupLicensesByFreq, mergeLookup, nameCallSigns, snapshot, systemCard, useApp, type SystemRef, type LicenseLookup } from "./controller.ts";
 import { LocationMap } from "./LocationMap.tsx";
 import type { FccLicense, FccLicenses, LicenseResultRow, SurveyLicense } from "./protocol.ts";
 import { TableWrap } from "./scrollRow.tsx";
+import { findPlaces, type Place } from "./trpApi.ts";
 
 const LOCATION_KEY = "trp.surveyLocation";
 const RADIUS_KEY = "trp.surveyRadiusKm";
@@ -130,14 +131,17 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
   const [find, setFind] = useState("");
   const [found, setFound] = useState<Place[] | null>(null);
   const [finding, setFinding] = useState(false);
+  const [notFound, setNotFound] = useState<string | null>(null);
   const search = async () => {
     setFound(null);
+    setNotFound(null);
     const p = parseLatLon(find);
     if (p) return onChange({ ...w, text: fmt(p.lat, p.lon) });
     if (find.trim().length < 3) return;
     setFinding(true);
-    const places = await findPlaces(find.trim());
+    const places = await findPlaces(base, find.trim()).catch((e: Error) => void setNotFound(e.message));
     setFinding(false);
+    if (!places) return;
     if (places.length === 1) onChange({ ...w, text: fmt(places[0].lat, places[0].lon) });
     else setFound(places);
   };
@@ -167,6 +171,7 @@ export function WhereFields(props: { value: Where; onChange: (w: Where) => void 
           {finding ? "Finding…" : "Find"}
         </button>
       </form>
+      {notFound && <p className="warn small">{notFound}</p>}
       {found && (
         <div className="row small">
           {!found.length && <span className="muted">No place by that name. Try "City, ST" or a ZIP code.</span>}
@@ -310,7 +315,7 @@ export function IdentifyBar(props: { licenses: LicenseLookup | null; canIdentify
 const FROM: Record<string, string> = { air: "heard", lookup: "lookup" };
 
 /** A system's FCC licenses by frequency, to edit: what's typed is the user's (never replaced). */
-export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefined }) {
+export function FccTable(props: { target: SystemRef; fcc: FccLicenses | undefined }) {
   const rows = Object.entries(props.fcc ?? {}).sort(([a], [b]) => Number(a) - Number(b));
   const [mhz, setMhz] = useState("");
   const set = (k: string, l: FccLicense | null) =>
@@ -335,7 +340,7 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
                 <th>MHz</th>
                 <th>Call sign</th>
                 <th>Licensee</th>
-                <th />
+                <th>From</th>
                 <th />
               </tr>
             </thead>
@@ -349,7 +354,9 @@ export function FccTable(props: { target: FccTarget; fcc: FccLicenses | undefine
                   <td>
                     <input value={l.name ?? ""} aria-label={`Licensee on ${formatMhz(Number(k))} MHz`} onChange={(e) => set(k, { ...l, name: e.target.value || undefined, from: undefined })} />
                   </td>
-                  <td className="muted small">{l.from ? FROM[l.from] : "yours"}</td>
+                  <td>
+                    <span className="chip">{l.from ? FROM[l.from] : "yours"}</span>
+                  </td>
                   <td className="actions">
                     <button className="btn ghost small" onClick={() => set(k, null)} aria-label={`Remove ${formatMhz(Number(k))} MHz`}>
                       Remove
@@ -380,7 +387,7 @@ function identifiable(freqs: number[], fcc: FccLicenses | undefined) {
 }
 
 /** Setup's Identify on a system or a conventional system: names for the call signs heard on the air (no location), and who is licensed on its frequencies near where the user is, into its FCC licenses. */
-export function IdentifyFcc(props: { target: FccTarget; what: string; freqs: number[]; fcc: FccLicenses | undefined }) {
+export function IdentifyFcc(props: { target: SystemRef; what: string; freqs: number[]; fcc: FccLicenses | undefined }) {
   const [open, setOpen] = useState(false);
   const { signals, unnamed } = identifiable(props.freqs, props.fcc);
   return (
@@ -394,7 +401,7 @@ export function IdentifyFcc(props: { target: FccTarget; what: string; freqs: num
 }
 
 /** Identify's dialog: what is kept goes into the config at once (`onClose` can read it there). */
-export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: number[]; fcc: FccLicenses | undefined; intro?: React.ReactNode; onClose: () => void }) {
+export function IdentifyDialog(props: { target: SystemRef; what: string; freqs: number[]; fcc: FccLicenses | undefined; intro?: React.ReactNode; onClose: () => void }) {
   const [where, setWhere] = useState(savedWhere);
   const [l, setL] = useState<LicenseLookup | null>(null);
   const [named, setNamed] = useState<string | null>(null);
@@ -402,9 +409,13 @@ export function IdentifyDialog(props: { target: FccTarget; what: string; freqs: 
   const close = props.onClose;
   const nameThem = () => {
     setNamed("Looking them up…");
+    // (Wherever it is once they're answered.)
+    const { config } = snapshot();
+    if (!config) return;
+    const card = systemCard(config, props.target);
     void lookupCallSigns(unnamed).then((r) => {
       let n = 0;
-      if (!r.error) editFcc(props.target, (f) => void (n = nameCallSigns(f, r.results)));
+      if (!r.error) editFcc(card, (f) => void (n = nameCallSigns(f, r.results)));
       setNamed(r.error ?? `Named ${n}/${unnamed.length}`);
     });
   };

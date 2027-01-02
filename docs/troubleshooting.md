@@ -40,7 +40,7 @@ Other things that stop it at start, each with its message:
 | `--port x: a port number, 1–65535` | A number in that range |
 | `bind address: …` | `--bind` or `server.bind` must be an IP address (`127.0.0.1`, `0.0.0.0`, `::`), not a host name |
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
-| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another on the Interfaces page |
+| `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another in Setup > Interfaces |
 
 Started from Finder, Explorer or a desktop launcher, these show as a dialog (macOS) or a
 notification (Linux) titled "Trunk Recorder Pro couldn't start".
@@ -61,8 +61,8 @@ once, give each its own config and port (`--config`, `--port`).
 ### macOS says it can't be opened
 
 Until releases are signed with an Apple Developer ID, macOS blocks the first launch. Open the app
-once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app has no
-Dock icon: it opens its interface in your browser.
+once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. The app opens
+its interface in your browser, and its icon is in the menu bar.
 
 ### Windows warns about an unrecognised app
 
@@ -96,7 +96,7 @@ the log says `Not started: <why>`, the first problem found. The reasons:
 | `x: an EDACS site needs its channel list — each LCN (1–25) and its frequency.` | Fill in the site's `lcnTableHz`; see [EDACS](configuration/systems.md#edacs) |
 | `Conventional channel … MHz is in both a and b — a frequency belongs to one conventional system.` | As it says |
 | `A conventional channel has no frequency yet.` | Fill it in or remove the row |
-| `Conventional channel(s) outside the bandwidth of every source they may be received on: … MHz — move a center frequency or disable them.` | As it says |
+| `county: channels outside the bandwidth of every source they may be received on: … MHz — …` | As it says. Too far apart for your radios: [move some to another system](guides/conventional.md#moving-channels-to-another-system) |
 | `Conventional channel … MHz: …` | Its tone, NAC, colour code or RAN can't be read (`151.5 Hz isn't a standard CTCSS tone — 151.4?`); see [Typing a code](guides/tones.md#typing-a-code) |
 | `File name format: Unknown token {x}.` (or `<system>'s file name format: …`, `A { has no closing }.`, `"con" is a name Windows reserves.`, `Starts with /…`) | A file name format has a token that isn't one of [the listed ones](configuration/recording.md#file-names), a `{` with no `}`, or a name Windows can't keep or a folder that goes nowhere: the recorder checks what Setup's editor does |
 | `Conventional channel … MHz is listed with different modes …` (or sources, or bandwidths) | Rows sharing a frequency need the same mode, sources and bandwidth |
@@ -118,8 +118,8 @@ Check what the app can see:
 trunk-pro devices
 ```
 
-Setup → Radios lists your dongles too, and says when one is `in use by another program` or the app
-has `no permission to open it`. **Dongle not showing up?** on that tab has the short version of
+Setup → Radios lists your dongles too, and says when one was `in use by another program` the last time the
+app tried to open it, and how long ago (close the other program and press **Start**: trying again clears it). **Dongle not showing up?** on that tab has the short version of
 what follows.
 
 - **Plug it straight into the computer.** Skip hubs and extension cables; if one port fails, try
@@ -166,7 +166,7 @@ an FC0012, FC0013 or FC2580 one, install SoapySDR and its RTL-SDR module and add
 
 USB trouble shows as `Source 0: <error>` (sources counted from 0) in the log and on the RF page (`open RTL-SDR …`,
 `USB: …`, `USB stream timed out`). The app reopens the dongle by itself after 2 seconds, so a
-dongle that was unplugged and plugged back in carries on. If it keeps happening, suspect the cable,
+dongle that was unplugged and plugged back in carries on, and the log says `connected again after 6 s`. If it keeps happening, suspect the cable,
 the hub or the power supply (a Raspberry Pi with a weak supply is a common one).
 
 An RTL-SDR can wedge: it stays plugged in but stops sending samples, and opening it again doesn't
@@ -189,6 +189,35 @@ reopened, with `keeps sending the same samples over and over (its USB stream is 
 waterfall stands still)` or `sends samples at N× its sample rate …`.
 
 A HackRF with firmware older than 2021.03 is refused when opened: update it with `hackrf_spiflash`.
+
+### Internet stream errors
+
+An [internet audio stream](configuration/sources.md#type-stream) that fails is tried again by itself, less often
+the longer it fails, and never given up. The log line ends with the wait (`; trying again in 8 s`), the RF page
+shows how long it has been down and when it's tried again, and when its audio is back the log says
+`connected again after 48 s`, counted from the first error:
+
+| Error | What it means |
+|---|---|
+| `couldn't connect: timeout: connect` | The server didn't take the connection within 15 s: it's down or overloaded, or a firewall or VPN is in the way |
+| `couldn't connect: nothing from the server for 10 s` | It took the connection, but never answered |
+| `the server answered 404 Not Found` | It doesn't have the feed now: the feed is offline, has moved, or its address is wrong |
+| `the server answered 401 …` or `403 …` | It wants a login (`https://user:password@host/feed`), or doesn't allow the recorder |
+| `nothing from the server for 10 s`, `the server closed the stream` | It was playing, and stopped |
+
+If they come and go:
+
+1. Check the address is the feed's [permanent one](configuration/sources.md#type-stream). One with a server's
+   number or a one-time value in it (`https://edge3.example.com/feed?t=…`) often isn't.
+2. Play the feed on its own site. If it's offline there too, there's nothing to fix: it comes back by itself.
+3. If it plays there, try it from the recorder's computer. `200`, then a timeout, is a feed that works (it never ends):
+
+   ```bash
+   curl -L -m 15 -o /dev/null -w '%{http_code} %{url_effective}\n' https://feeds.example.com/12345
+   ```
+
+4. If that fails only on your network, look at its firewall, VPN and DNS. Some services limit how many
+   connections one listener may have: close the others.
 
 ## The control channel isn't decoding
 
@@ -215,10 +244,10 @@ it has decoded. A site like that which never decodes still shows lost.
 What to try, in order:
 
 1. **The frequency.** Is it a current control channel for this site? Check RadioReference, or let
-   [Find my system](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
+   [Scan for systems](guides/find-my-system.md) find it. Add the alternates too: the recorder moves
    to another when one stops.
 2. **Inside the band.** The control channel should be well inside a source's band, not near its
-   edge. The RF page's **The band** shows where it falls.
+   edge. The RF page's **Coverage** card shows where it falls.
 3. **Gain.** Look at the RF page: **Headroom** near 0 or clipping means too much; a channel only a
    few dB above the floor means too little (or the antenna). Change it a few dB at a time.
 4. **Frequency error.** A radio that's several ppm off can miss the channel entirely. Turn on
@@ -236,7 +265,7 @@ amber: that points at reception (multipath, a marginal signal), not at traffic.
 Control channel 857.26250 MHz is not this system: NAC 2A3 (expected 2A4)
 ```
 
-The site has a site lock (its `expect` in the config, set by Find my system or by hand) and the
+The site has a site lock (its `expect` in the config, set by the scan or by hand) and the
 control channel it found belongs to a different system or site. Its grants aren't followed and the
 recorder keeps hunting. Either the frequency belongs to another site (fix the control channel list),
 or the expected identity is wrong (fix or clear it). See [Multiple sites](guides/multi-site.md).
@@ -266,7 +295,7 @@ channel when its signal rises far enough above the noise floor: the squelch, 8 d
   inside a source's band and the frequency is right.
 - **Recordings of noise:** raise it.
 - **A tone, NAC, colour code or RAN on the channel:** only transmissions that match are recorded.
-  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Conventional shows the
+  If it's wrong, nothing is. The **Heard:** row under the channel in Setup → Systems (the conventional system's card) shows the
   codes actually on the air; see [Tones](guides/tones.md).
 
 More in [Conventional](guides/conventional.md).
@@ -275,7 +304,7 @@ More in [Conventional](guides/conventional.md).
 
 The source's light goes red with `Dropping samples — CPU or USB can't keep up; calls lose audio`,
 the RF page shows **Dropped** above zero, and the event feed says
-`<source>: dropping samples`. `trunk-pro capture` prints how many it dropped too.
+`<source>: Dropping samples …`. `trunk-pro capture` prints how many it dropped too.
 
 The radio delivers samples at a fixed rate and the driver has only a small buffer: if the app
 doesn't collect them in time, they're lost.
@@ -327,7 +356,9 @@ Causes, most likely first:
 - **A busy computer.** **Driver** or **Unreported** while this radio's decoding keeps up: something
   kept the thread reading the radio from running in time (other sources' decoding, other programs,
   power saving). If the queue to the decoder is full, the block is dropped there and counted as
-  **Queue full** (the gap is filled), rather than letting the radio's own buffer overflow unseen. Receive threads run
+  **Queue full** (the gap is filled, at a small fraction of what the samples cost, so one loss
+  doesn't bring on the next; nor does it count against the control channel's decode rate or make a
+  site hunt for another control channel), rather than letting the radio's own buffer overflow unseen. Receive threads run
   at real-time priority on macOS and Linux. On Linux that needs `CAP_SYS_NICE`; if it is refused, the log
   says once "can't run at real-time priority". Allow it with
   `sudo setcap cap_sys_nice+ep $(which trunk-pro)` (again after each update). A user systemd unit
@@ -393,8 +424,9 @@ themselves. Other USRP messages: `USRP can't run at … MSPS (it offers …); se
 ## Clipping or "Peaks at full scale"
 
 The source's light says `Gain too high · N% clipping` or `Gain too high · peaks at full scale`
-(and the event feed `Samples at full scale`). For the opposite the card suggests `Gain may be low · peaks … dBFS`
-without changing its light, and not on a source that carried a call in the last day.
+(and the event feed the same, after the source's name). For the opposite the card suggests `Gain may be low · peaks … dBFS`
+without changing its light, and not on a source that carried a call, or a control channel that decoded well, in the last day.
+The Events page lists that one only once it's ticked under **Types**.
 For the first two, the gain is too high, or there's a strong transmitter nearby. Lower the gain a few dB. On the RF
 page, **Headroom** should stay a few dB above zero. More gain isn't better: past a point it
 raises the noise and overloads the radio. See [Radios](guides/radios.md).
@@ -412,7 +444,7 @@ WAV only` means the encoder is set to `none`. See [Recordings](guides/recordings
 
 ## A plugin keeps failing
 
-The Plugins page's **Health** tab shows each plugin's state and last failure.
+The Plugins page shows each plugin's state and last failure.
 
 - `[<id>] exited (1); restarting in 4 s`: the plugin crashed. It's restarted automatically, waiting
   a little longer each time (up to a minute). **Restarts** counts these. Open **Last 24 h and
@@ -432,6 +464,19 @@ trunk-pro plugin run openmhz ~/TrunkRecorderPro/dcfd --limit 3
 
 See [Plugins](plugins/README.md).
 
+## "Updates from RadioReference keep failing"
+
+Or **Sharing with the directory keeps failing**. The Events page says so when it has failed 3 times in a row, with what
+the service answered. Recording isn't affected, and it is tried again by itself: after 5 minutes, then waiting longer
+each time, up to 6 hours. It goes from the list when it next works. For a share, Setup → the system says when that is;
+**Try now** doesn't wait.
+
+- `RadioReference didn't take the login: …`: your premium subscription expired or your password changed. Setup → the
+  system's **RadioReference** → **Sign out**, then sign in again.
+- `Couldn't reach …`: check the internet connection (Platform page).
+- `No answer from … in time`: the service was too slow. There's nothing to change here.
+- To stop it, turn off the system's **Keep updated**, or its **Share**.
+
 ## "reset after a panic"
 
 A bug in the recorder (a decoder reading past the end of its data on some unusual air, say) is a
@@ -441,10 +486,11 @@ the code:
 
 | Message | What happened |
 |---|---|
-| `Voice channel 851.01250 MHz reset after a panic: …` | Its receiver started afresh; its calls go on, missing a moment. The third time, the channel closes; its calls end at their timeout |
-| `Channel 155.47500 MHz reset after a panic: …` | A conventional channel closed, its call ended (saved). It opens again on the next carrier; the third time, it stays closed until the next Start |
-| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept; the third time, that call is recorded without tone detection |
-| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended, and it learns its band plan again. The third time, the site stays stopped until the next Start |
+| `Channel 851.01250 MHz reset after a panic: …` (a trunked site's voice channel) | Its receiver started afresh; its calls go on, missing a moment. A panic as the channel opens (decoding the moment before the grant) leaves that call not recorded, `decoderFailed` |
+| `Channel 155.47500 MHz reset after a panic: …` (a conventional channel) | The channel closed, its call ended (saved, its end `decoderFailed`). It opens again on the next carrier |
+| `A call's tone detectors reset after a panic: …` | Tones and pages found so far are kept |
+| `Control channel decoding reset after a panic: …` | The site started afresh: its calls ended (`decoderFailed`), and it learns its band plan again |
+| `… left off after 3 panics, till recording starts again: …` | The third panic of the same part (counted over the run: a voice channel's frequency keeps its count as it closes and opens again). A voice or conventional channel stays closed and its calls aren't recorded (`decoderFailed`); a site stays stopped; a call is recorded without tone detection. The Problems list shows **Decoder stopped** until the next Start |
 | `Recording stopped by a panic: …`, then `Recording started again after a panic` | A panic anywhere else stops recording; it starts again by itself within a few seconds. Calls in progress may be lost |
 | `Stopped by a panic again (started again 3 times in 10 minutes)` | It stopped for good: press **Start**, and report it |
 
@@ -552,7 +598,7 @@ Refused a page from http://192.168.1.50:3000: add it to server.allowedOrigins in
 
 The app only lets its own pages drive it, so other web pages can't. Each interface it serves
 uses the API on its own port: a page on port 8081 is refused on 8080. For a page served by
-something else, add its origin to **Pages served elsewhere** on the Interfaces page. See
+something else, add its origin to **Pages served elsewhere** in Setup > Interfaces. See
 [Why a page gets "Refused"](guides/remote-access.md#why-a-page-gets-refused).
 
 ## Signed out, or locked out
@@ -578,7 +624,8 @@ sign-in page, and a program gets `401` (`Sign in first: an access token as Autho
 
 ## Where is the log?
 
-The log always goes to the terminal (stderr) unless you turn that off. Set it up in Setup →
+The log always goes to the terminal (stderr) unless you turn that off. Opened as the Mac app or with
+Windows' `trunk-pro-launcher.exe` there is no terminal to see: turn on **To files**. Set it up in Setup →
 Recording → **Log**, or in the config's `log` section:
 
 | Setting | What it does |
