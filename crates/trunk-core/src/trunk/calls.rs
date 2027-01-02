@@ -185,6 +185,9 @@ pub struct CallSource {
     pub position: Option<(f64, f64)>,
     /// The analog signalling its ID came in (none: the system's own).
     pub signal: Option<crate::dsp::inband::units::Kind>,
+    /// Named first by that signalling, whose ID can come as its radio unkeys; not by the system (a grant, its
+    /// voice channel), which may have said who it is before the signalling did too.
+    pub by_signal: bool,
 }
 
 /// What a radio's transmission said of itself: P25's service options
@@ -883,7 +886,7 @@ impl CallManager {
             return std::mem::replace(&mut s.flags, merged) != merged;
         }
         let Some(src) = src else { return false };
-        c.sources.push(CallSource { src, time_s, audio_pos: None, flags, position: None, signal: None });
+        c.sources.push(CallSource { src, time_s, audio_pos: None, flags, position: None, signal: None, by_signal: false });
         true
     }
 
@@ -906,8 +909,13 @@ impl CallManager {
     /// signalling it said it in. Returns whether the call changed.
     pub fn note_units(c: &mut Call, tx: &mut super::record::Transmissions, units: &[crate::dsp::inband::units::UnitId], now_s: f64) -> bool {
         units.iter().fold(false, |changed, u| {
+            let known = c.sources.len();
             let noted = Self::note_info(c, Some(&mut *tx), Some(u.unit), Flags::emergency(u.emergency), now_s);
-            let kind = c.sources.last_mut().filter(|s| s.src == u.unit).is_some_and(|s| s.signal.replace(u.kind) != Some(u.kind));
+            let new = c.sources.len() > known;
+            let kind = c.sources.last_mut().filter(|s| s.src == u.unit).is_some_and(|s| {
+                s.by_signal |= new;
+                s.signal.replace(u.kind) != Some(u.kind)
+            });
             changed | noted | kind
         })
     }
@@ -1243,7 +1251,7 @@ impl CallManager {
             priority: m.priority,
             duplex: m.duplex,
             mode: m.mode,
-            sources: if m.source > 0 { vec![CallSource { src: m.source as u32, time_s: m.time_s, audio_pos: None, flags: Flags::of(m), position: None, signal: None }] } else { vec![] },
+            sources: if m.source > 0 { vec![CallSource { src: m.source as u32, time_s: m.time_s, audio_pos: None, flags: Flags::of(m), position: None, signal: None, by_signal: false }] } else { vec![] },
             patched_talkgroups: self.patches.members_of(m.talkgroup),
             ran: m.ran,
             marker: m.marker,

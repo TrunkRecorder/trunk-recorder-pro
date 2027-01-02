@@ -23,22 +23,35 @@ pub struct PatternInfo {
     /// The lengths it's played at where its own aren't known, s ([`steps`], and Setup's "if empty"):
     /// each of its tones in turn (pulsed: on, then off), the last for any after.
     pub usual_s: &'static [f32],
+    pub levelled: Levelled,
+}
+
+/// The gain a pattern has where each transmission of a call has its own ([`crate::loudness::Parts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Levelled {
+    /// Its own: somebody sent it.
+    Alone,
+    /// Its own, but no more than the speech around it has: a whistle or a whine is heard as one too.
+    NoMoreThanSpeech,
+    /// The speech's around it, which it doesn't count in: a held vowel can be heard as one.
+    AsSpeech,
 }
 
 /// [`PatternInfo`] of `kind`: the table the recorder and the web (`patternKinds.gen.ts`) read.
 pub fn info(kind: PatternKind) -> PatternInfo {
-    let i = |label, usual_s| PatternInfo { label, usual_s };
+    use Levelled::*;
+    let i = |label, usual_s, levelled| PatternInfo { label, usual_s, levelled };
     match kind {
-        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0]),
-        PatternKind::Long => i("long tone", &[3.0]),
-        PatternKind::HiLow => i("hi-low", &[0.25]),
-        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2]),
-        PatternKind::Digits => i("DTMF", &[0.1]),
+        PatternKind::TwoTone => i("two-tone", &[1.0, 3.0], Alone),
+        PatternKind::Long => i("long tone", &[3.0], NoMoreThanSpeech),
+        PatternKind::HiLow => i("hi-low", &[0.25], Alone),
+        PatternKind::Pulsed => i("pulsed", &[0.3, 0.2], Alone),
+        PatternKind::Digits => i("DTMF", &[0.1], Alone),
         // (A dot.)
-        PatternKind::Morse => i("Morse", &[0.06]),
-        PatternKind::Sequence => i("sequence", &[0.07]),
-        PatternKind::Beep => i("beep", &[0.2]),
-        PatternKind::Other => i("pattern", &[]),
+        PatternKind::Morse => i("Morse", &[0.06], Alone),
+        PatternKind::Sequence => i("sequence", &[0.07], Alone),
+        PatternKind::Beep => i("beep", &[0.2], AsSpeech),
+        PatternKind::Other => i("pattern", &[], AsSpeech),
     }
 }
 
@@ -216,6 +229,11 @@ pub fn patterns(segs: &[ToneSeg]) -> Vec<Pattern> {
 }
 
 impl Pattern {
+    /// Where it is in the call's audio, samples.
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.start..self.start + self.len
+    }
+
     /// For a log line: "two-tone 781.25 → 875 Hz, 0.98 + 2.98 s (Quick Call II)",
     /// "DTMF 072864", "Morse WRV713 (990 Hz)".
     pub fn describe(&self) -> String {

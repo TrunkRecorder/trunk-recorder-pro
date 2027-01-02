@@ -164,7 +164,8 @@ Before a call is saved:
    brought to about -14 LUFS, louder than Trunk Recorder's uploads (about -18.6). The gain is
    limited to between -18 dB and +24 dB, and a limiter keeps peaks below -2.5 dBFS. A call with less
    than 0.2 s of speech (a keyed radio sending silence, a squelch tail) is left alone rather than
-   having its hiss brought up.
+   having its hiss brought up. **Level each** says what has a gain of its own: see
+   [Each call or each transmission](#each-call-or-each-transmission).
 3. **Your level adjustment is applied:** **Digital level** or **Analog level** (-20 to +20 in the interface).
 
 Analog FM audio is also de-emphasised (750 µs) and high-passed at 300 Hz when it is demodulated,
@@ -172,6 +173,31 @@ which removes CTCSS tones from what you hear.
 
 Analog calls can also have steady noise taken out of their `.m4a` files, before step 2: see
 [Noise reduction](#noise-reduction). The `.wav` then sounds different from the `.m4a` of the same call.
+
+### Each call or each transmission
+
+**Level each** (Recording tab, `normalizeBy`) is what **Even out loudness** brings to one loudness. A system can have its own, in
+its card's **Recording** rules.
+
+- **Call** (the default): one gain for the whole call. A quiet talker in a call with a loud one stays quieter, and a loud
+  page keeps the voice after it down.
+- **Transmission**: one gain for each transmission, so a quiet talker comes up beside a loud one.
+  - A page, DTMF, a warble, Morse or any other pattern of tones the recorder recognises is brought to the same level by one gain
+    from its start to its end: its tones keep their levels against each other. None of them counts in how loud the talker is.
+    - A single long tone is brought up no more than the speech around it: it may be a whistle, not a page. A quiet page
+      of one long tone so stays under speech's level.
+    - A lone beep goes with the speech around it.
+  - A transmission with too little speech to judge, or only hiss, a squelch's tail or one steady sound (an open microphone), has the
+    gain the call's speech as a whole asks for. It isn't brought up to speech's level.
+  - Two talkers in one transmission (an analog repeater that stays keyed between them, or one keying up within half a second of the
+    other) are told apart by whose radio the system names. It can name the second a moment late: until then they have the first's
+    gain. On a conventional analog channel, where nobody is named, they share one.
+  - On analog calls a quiet transmission's hiss comes up with its voice. [Noise reduction](#noise-reduction) takes it out of the
+    `.m4a` first.
+  - The most a transmission is brought up is 24 dB (by the call too), so a very faint talker can still be quieter than the rest.
+  - A transmission has one gain from start to end: it doesn't follow a talker who gets louder or quieter within it.
+
+It changes only how loud saved calls are. Live audio isn't levelled either way.
 
 ## Noise reduction
 

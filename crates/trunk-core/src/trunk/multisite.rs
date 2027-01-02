@@ -285,14 +285,41 @@ impl Held {
         if len == 0 || named.iter().any(|s| s.audio_pos.is_none()) {
             return named.iter().map(|s| s.src).collect();
         }
-        let min = (super::record::TRANSMISSION_GAP_S * crate::mbe::SAMPLE_RATE as f64) as usize;
-        let at = |i: usize| named.get(i).and_then(|s| s.audio_pos).unwrap_or(len).min(len);
-        let mut out: Vec<u32> = (0..named.len()).filter(|&i| at(i + 1).saturating_sub(at(i)) >= min).map(|i| named[i].src).collect();
+        let much = self.much(named);
+        let mut out: Vec<u32> = much.iter().filter(|(_, n)| *n >= super::record::TRANSMISSION_GAP).map(|(s, _)| s.src).collect();
         if out.is_empty() {
             // (All too short to tell: the one with the most of it.)
-            out.extend((0..named.len()).max_by_key(|&i| at(i + 1).saturating_sub(at(i))).map(|i| named[i].src));
+            out.extend(much.iter().max_by_key(|(_, n)| *n).map(|(s, _)| s.src));
         }
         out
+    }
+
+    /// Of these of its sources, how much of its audio each has: from where it's placed in it to the next.
+    fn much<'a>(&self, named: Vec<&'a super::calls::CallSource>) -> Vec<(&'a super::calls::CallSource, usize)> {
+        let len = self.rec.audio.len();
+        let at = |i: usize| named.get(i).and_then(|s| s.audio_pos).unwrap_or(len).min(len);
+        named.iter().enumerate().map(|(i, s)| (*s, at(i + 1).saturating_sub(at(i)))).collect()
+    }
+
+    /// Where somebody else starts talking in its audio, once trimmed: its transmissions, and where the system named
+    /// another radio within one. (An analog repeater can hold its carrier from one talker to the next; on any system
+    /// one can key up as another unkeys.) Each has a transmission's worth of its audio, as [`Held::talkers`] do: one
+    /// named just after a transmission began is that one's, one named as it ends is the next one's.
+    pub fn talks(&self) -> Vec<usize> {
+        let least = super::record::TRANSMISSION_GAP;
+        let mut starts = self.rec.tx.starts();
+        let named = self.call.sources.iter().filter(|s| s.src != 0 && !s.by_signal && s.audio_pos.is_some()).collect();
+        let mut named = self.much(named);
+        named.retain(|(_, n)| *n >= least);
+        for w in named.windows(2).filter(|w| w[0].0.src != w[1].0.src) {
+            let at = w[1].0.audio_pos.unwrap_or(0);
+            let next = starts.partition_point(|&s| s <= at);
+            let (began, ends) = (next.checked_sub(1).map_or(0, |i| starts[i]), starts.get(next).copied().unwrap_or(self.rec.audio.len()));
+            if at - began >= least && ends.saturating_sub(at) >= least {
+                starts.insert(next, at);
+            }
+        }
+        starts
     }
 
     /// Leave out what the saved call won't have ([`Recorded::trim`]), and
@@ -654,7 +681,7 @@ pub fn pick(copies: &[Held]) -> Option<(usize, CopyFate)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trunk::calls::CallSource;
+    use crate::trunk::calls::{CallManager, CallSource};
     use crate::mbe::{Kind, FRAME_SAMPLES, SAMPLE_RATE};
     use crate::trunk::frames::{Codec, VoiceFrame};
     use crate::trunk::inband::InBandSpec;
@@ -1149,6 +1176,64 @@ mod tests {
         let before = burst.rec.audio.len();
         burst.trim(20.0 * frame_s);
         assert_eq!(burst.rec.audio.len(), before);
+    }
+
+    /// A transmission is divided where the system names another radio: a carrier held between talkers, or one keying
+    /// up as another unkeys.
+    #[test]
+    fn a_transmission_is_divided_by_its_talkers() {
+        let talks = |starts: &[usize], sources: &[(u32, usize)]| {
+            let mut h = held(1, 0, 0, 0, 0);
+            h.rec.audio = vec![0.1; 80_000];
+            h.call.sources = sources.iter().map(|&(src, at)| CallSource { src, audio_pos: Some(at), ..Default::default() }).collect();
+            for (i, &at) in starts.iter().enumerate() {
+                h.rec.tx.note(at, i as f64 * 10.0, false);
+            }
+            h.talks()
+        };
+        assert_eq!(talks(&[0], &[(7, 0), (9, 40_000)]), [0, 40_000]);
+        assert_eq!(talks(&[], &[(7, 0), (9, 40_000)]), [40_000], "none noted");
+        assert_eq!(talks(&[0, 20_000, 60_000], &[(7, 0), (9, 40_000)]), [0, 20_000, 40_000, 60_000]);
+        // Named just after a transmission began, or just before the next: that one's.
+        assert_eq!(talks(&[0, 40_000], &[(7, 2000), (9, 43_000)]), [0, 40_000]);
+        assert_eq!(talks(&[0, 40_000], &[(7, 0), (9, 37_600)]), [0, 40_000]);
+        // As the audio ends: its own would be in the next call.
+        assert_eq!(talks(&[0], &[(7, 0), (9, 77_600)]), [0]);
+        // The same radio again, whoever keyed up for a moment or wasn't told of between.
+        assert_eq!(talks(&[0], &[(7, 0), (9, 40_000), (7, 41_000)]), [0]);
+        assert_eq!(talks(&[0], &[(7, 0), (0, 20_000), (7, 40_000)]), [0]);
+        assert_eq!(talks(&[0], &[(7, 24_000)]), [0], "the first named: who else it was isn't known");
+    }
+
+    /// An ID in the audio divides nothing (it can come as its radio unkeys), nor is its radio another talker when
+    /// it's the same one's other number; but one the system named is that, whatever its audio said after.
+    #[test]
+    fn an_id_in_the_audio_doesnt_divide_a_transmission() {
+        use crate::dsp::inband::units::{Kind, UnitId};
+        enum By {
+            System(u32),
+            Mdc(u32),
+        }
+        let talks = |named: &[(f64, By)]| {
+            let mut h = held(1, 0, 0, 0, 0);
+            h.call.sources.clear();
+            for k in 0..100 {
+                let t = k as f64 * 0.1;
+                for (_, by) in named.iter().filter(|(at, _)| (at - t).abs() < 0.05) {
+                    _ = match *by {
+                        By::System(src) => CallManager::note_source(&mut h.call, Some(src), t, Default::default()),
+                        By::Mdc(unit) => CallManager::note_units(&mut h.call, &mut h.rec.tx, &[UnitId { kind: Kind::Mdc1200, unit, emergency: false }], t),
+                    };
+                }
+                h.rec.push(&[0.1; 800], &[], t);
+            }
+            h.trim(0.0);
+            h.talks()
+        };
+        use By::*;
+        assert_eq!(talks(&[(0.0, Mdc(7)), (4.9, Mdc(9))]), [0]);
+        assert_eq!(talks(&[(0.0, System(70_123)), (1.0, Mdc(123)), (3.0, System(70_123))]), [0]);
+        assert_eq!(talks(&[(0.0, System(7)), (5.0, System(9)), (5.2, Mdc(9))]), [0, 40_000]);
     }
 
     #[test]

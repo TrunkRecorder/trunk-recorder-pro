@@ -68,7 +68,32 @@ pub fn speech(audio: &[f32]) -> bool {
     if !Content::of(audio).is_some_and(|c| !c.steady()) {
         return false;
     }
+    let (loud, voiced) = loud_and_voiced(audio);
+    if (voiced as f32) < SPEECH_VOICED * loud as f32 {
+        return false;
+    }
+    let (mut tones, mut found) = (AudioTones::default(), Vec::new());
+    tones.push(&Chunk { audio, at: 0, named: &[] }, &mut found);
+    tones.finish(&mut found);
+    let held: usize = found.iter().map(|f| if let Found::Tone(t) = f { t.len } else { 0 }).sum();
+    (held as f32) < SPEECH_TONES * (loud * FRAME) as f32
+}
+
+/// Whether `audio` (8 kHz) of a channel people talk on, its tones left out, has somebody talking in it: it isn't
+/// steady, or too short to tell that by ([`Content::of`]) it has a voice's pitch: "ten-four", not a squelch's tail.
+pub fn somebody_talking(audio: &[f32]) -> bool {
+    match Content::of(audio) {
+        Some(c) => !c.steady(),
+        None => matches!(loud_and_voiced(audio), (loud, voiced) if loud > 0 && voiced as f32 >= SPEECH_VOICED * loud as f32),
+    }
+}
+
+/// How many of its frames are loud, and how many of those voiced.
+fn loud_and_voiced(audio: &[f32]) -> (usize, usize) {
     let frames = audio.as_chunks::<FRAME>().0;
+    if frames.is_empty() {
+        return (0, 0);
+    }
     let power = |f: &[f32]| f.iter().map(|x| x * x).sum::<f32>();
     let mut levels: Vec<f32> = frames.iter().map(|f| power(f)).collect();
     let top = (levels.len() - 1) * 95 / 100;
@@ -80,15 +105,7 @@ pub fn speech(audio: &[f32]) -> bool {
         })
     };
     let loud: Vec<&[f32; FRAME]> = frames.iter().filter(|f| power(*f) >= bar).collect();
-    let n = loud.iter().filter(|f| voiced(f)).count();
-    if (n as f32) < SPEECH_VOICED * loud.len() as f32 {
-        return false;
-    }
-    let (mut tones, mut found) = (AudioTones::default(), Vec::new());
-    tones.push(&Chunk { audio, at: 0, named: &[] }, &mut found);
-    tones.finish(&mut found);
-    let held: usize = found.iter().map(|f| if let Found::Tone(t) = f { t.len } else { 0 }).sum();
-    (held as f32) < SPEECH_TONES * (loud.len() * FRAME) as f32
+    (loud.len(), loud.iter().filter(|f| voiced(f)).count())
 }
 
 #[cfg(test)]
@@ -109,7 +126,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn tone(hz: f32, n: usize, amp: f32) -> Vec<f32> {
+    pub(crate) fn tone(hz: f32, n: usize, amp: f32) -> Vec<f32> {
         (0..n).map(|i| amp * (2.0 * std::f32::consts::PI * hz * i as f32 / S as f32).sin()).collect()
     }
 
@@ -149,6 +166,11 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// [`talking`], `amp` loud.
+    pub(crate) fn talk(amp: f32, secs: f64) -> Vec<f32> {
+        talking(secs).into_iter().map(|v| v * amp).collect()
+    }
+
     /// Speech is; data in bursts, a Morse ID, hiss and silence aren't, though the first two aren't steady.
     #[test]
     fn speech_has_a_voices_pitch() {
@@ -166,5 +188,12 @@ pub(crate) mod tests {
     #[test]
     fn too_short_to_tell() {
         assert_eq!(Content::of(&noise(S / 4, 3)), None);
+    }
+
+    /// Of a channel people talk on: a short reply is somebody talking, and weak speech; a burst of hiss isn't.
+    #[test]
+    fn a_short_reply_isnt_a_squelchs_tail() {
+        assert!(somebody_talking(&talk(0.1, 3.0)) && somebody_talking(&talk(0.1, 0.3)));
+        assert!(!somebody_talking(&noise(S * 3 / 10, 3)) && !somebody_talking(&noise(3 * S, 3)) && !somebody_talking(&[]));
     }
 }

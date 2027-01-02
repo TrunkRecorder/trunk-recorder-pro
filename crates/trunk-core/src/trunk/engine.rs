@@ -3852,6 +3852,7 @@ impl<T> Unpoisoned<T> for Mutex<T> {
 mod tests {
     use super::*;
     use super::super::calls::{CallEnd, Voice};
+    use crate::loudness::Normalize;
 
     /// An engine with one stream (a source of audio) and conventional `rows` on it, of system `sys`.
     fn on_a_stream(sys: SystemConfig, rows: Vec<ConvChannel>) -> Engine {
@@ -4751,7 +4752,7 @@ mod tests {
     fn two_sites_core(east_good: usize, prefer: &str, dedupe: bool, east_audio: usize, min_call_s: f64, system_prefers: &str) -> (Core, [CallId; 3]) {
         use super::super::frames::{Codec, VoiceFrame};
         let tgs: Talkgroups = [(101, super::super::talkgroups::Talkgroup { number: 101, preferred_site: prefer.into(), ..Default::default() })].into_iter().collect();
-        let save = SaveRules { normalize: false, min_call_s, ..Default::default() };
+        let save = SaveRules { normalize: Normalize::Off, min_call_s, ..Default::default() };
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let sys = |name: &str, sites| SystemConfig { talkgroups: tgs.clone(), save, preferred_site: system_prefers.into(), ..SystemConfig::trunked(name, sites) };
         let cfg = EngineConfig {
@@ -4895,7 +4896,7 @@ mod tests {
     fn with_conversation_mode_off_each_transmission_is_saved_once() {
         use super::super::frames::{Codec, VoiceFrame};
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
@@ -4949,7 +4950,7 @@ mod tests {
     fn calls_released_together_are_written_as_they_were_said() {
         use super::super::frames::{Codec, VoiceFrame};
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
@@ -4992,7 +4993,7 @@ mod tests {
     /// (talkgroup 101 told of with [`say`], its voice channels' output with [`heard`]).
     fn east_west(conversation: bool) -> Core {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = conversation;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
@@ -5233,7 +5234,7 @@ mod tests {
 
     fn three_sites(conversation: bool) -> Core {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6), site("south", 851.4125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6), site("south", 851.4125e6)]) };
         sys.calls.conversation = conversation;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
@@ -5374,7 +5375,7 @@ mod tests {
         const EPOCH: f64 = 1_700_000_000_000.0;
         // Two calls, the second at 50 s; `step`: the wall clock is corrected 30 s ahead mid-way through the first.
         let run = |step: Option<f64>| {
-            let mut cfg = one_site("d", |s| s.save.normalize = false);
+            let mut cfg = one_site("d", |s| s.save.normalize = Normalize::Off);
             cfg.epoch_ms_at_zero = EPOCH;
             let mut e = Core::new(cfg).unwrap();
             let grant = |e: &mut Core, t: f64, src: i64| handle(e, 0, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: 851_500_000, source: src, ..Default::default() }]);
@@ -5418,7 +5419,7 @@ mod tests {
     #[test]
     fn copies_on_two_sites_share_the_first_copys_epoch() {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();

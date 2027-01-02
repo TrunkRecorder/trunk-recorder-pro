@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use super::frames::VoiceFrame;
+use super::recorded::kept_before;
 use crate::dsp::inband::pattern::{patterns, Pattern};
 use crate::dsp::inband::subaudible::{ToneDetector, ToneHeard};
 use crate::dsp::inband::units::{Signalling, UnitId};
@@ -266,9 +267,8 @@ impl InBand {
     /// audio is: its tones and patterns move with it (those left out go).
     pub fn keep(&mut self, ranges: &[Range<usize>]) {
         self.finish();
-        let moved = |p: usize| ranges.iter().map(|r| p.clamp(r.start, r.end) - r.start).sum::<usize>();
         let keep = |start: &mut usize, len: &mut usize| {
-            let (a, b) = (moved(*start), moved(*start + *len));
+            let (a, b) = (kept_before(ranges, *start), kept_before(ranges, *start + *len));
             (*start, *len) = (a, b - a);
             b > a
         };

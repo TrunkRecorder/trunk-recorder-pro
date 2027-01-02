@@ -33,6 +33,12 @@ pub struct Recorded {
     pub filler: usize,
 }
 
+/// Where sample `p` of a call's audio is once only `ranges` of it are kept: how much of them is before it (one
+/// in a part left out is where the next kept part starts).
+pub(super) fn kept_before(ranges: &[Range<usize>], p: usize) -> usize {
+    ranges.iter().map(|r| p.clamp(r.start, r.end) - r.start).sum()
+}
+
 /// Where a call's recording went on on another channel, the site having moved
 /// the call ([`super::calls::RecorderHost::relocate`]): the channel it left,
 /// how far its audio had come (samples) and when (sample-clock seconds).
@@ -114,22 +120,20 @@ impl Recorded {
             self.filler += kept.as_deref().map_or(len, total) - total(v);
         }
         if let Some(ranges) = voice.or(kept) {
-            // Kept audio before it (a source in a part left out starts where the next kept part does).
-            let moved = |p: usize| ranges.iter().map(|r| p.clamp(r.start, r.end) - r.start).sum::<usize>();
             for s in sources.iter_mut() {
-                s.audio_pos = s.audio_pos.map(moved);
+                s.audio_pos = s.audio_pos.map(|p| kept_before(&ranges, p));
             }
             for s in &mut self.seams {
-                s.at_sample = moved(s.at_sample);
+                s.at_sample = kept_before(&ranges, s.at_sample);
             }
             self.keep(&ranges);
-            self.tx = Default::default();
         }
     }
 
     fn keep(&mut self, ranges: &[Range<usize>]) {
         self.frames.keep(ranges, self.audio.len());
         self.inband.keep(ranges);
+        self.tx.keep(ranges, self.audio.len());
         self.audio = ranges.iter().flat_map(|r| self.audio[r.clone()].iter().copied()).collect();
     }
 
@@ -176,6 +180,9 @@ mod tests {
         assert_eq!((r.audio.len(), r.frames.count(), r.filler), (72 * FRAME_SAMPLES, 72, 9 * FRAME_SAMPLES));
         assert_eq!(r.frames.errors.clean_share(), Some(1.0));
         assert_eq!(r.seams[0].at_sample, 50 * FRAME_SAMPLES);
+        assert_eq!(r.tx.starts(), [0, 50 * FRAME_SAMPLES]);
+        r.trim(&mut [], 0.5);
+        assert_eq!(r.tx.starts(), [0, 50 * FRAME_SAMPLES], "trimmed again, as they were");
         // Its frames, when they're kept, are cut as its audio is, and each placed in what's left.
         let mut r = Recorded::new(InBandSpec::default()).keeping_frames(true);
         let mut sources = [CallSource { src: 7, time_s: 1.0, ..Default::default() }, CallSource { src: 9, time_s: 5.0, ..Default::default() }];
@@ -190,6 +197,7 @@ mod tests {
             r.frames.filler(filler, 0);
         }
         r.trim(&mut sources, 0.5);
+        assert_eq!(r.tx.starts(), [0, 50 * FRAME_SAMPLES], "the short one's gone");
         let placed = r.frames.clone().placed(r.audio.len(), &sources).unwrap();
         assert_eq!(placed.iter().map(|f| f.frame.errs).collect::<Vec<_>>(), (0..50).chain(59..81).collect::<Vec<_>>(), "no filler, nor the short one");
         for (i, f) in placed.iter().enumerate() {

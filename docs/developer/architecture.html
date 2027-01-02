@@ -1221,7 +1221,7 @@ const DSP = [
       ["Scale and limit", "×7/32768 · tanh above −3 dBFS", "A soft limiter instead of clipping."],
       ["Recording", "audio · frames · transmissions", "The call's buffer. Gaps over 0.5 s separate transmissions."],
       ["save_call", "SaveRules", "Drops transmissions shorter than <code>minTransmissionS</code> and encrypted ones that weren't decrypted; refuses a call too short or silent (unless <code>keepSilentCalls</code> / <code>recordEncrypted</code>)."],
-      ["Loudness", "−12 dBFS speech (≈ −14 LUFS)", "BS.1770-style gated measurement; gain −18..+24 dB plus the system's level; look-ahead limiter at −2.5 dBFS."],
+      ["Loudness", "−12 dBFS speech (≈ −14 LUFS)", "BS.1770-style gated measurement, of the call or (<code>normalizeBy</code>) of each transmission; gain −18..+24 dB plus the system's level; look-ahead limiter at −2.5 dBFS."],
       ["JSON + WAV", "Trunk Recorder fields + reception", "16-bit mono 8 kHz WAV and the call JSON (section 09)."]
     ] }
 ];
@@ -1829,6 +1829,7 @@ const CFG = {
   "recording.maxCallS": ["seconds", "0", "Per system. Longer calls are split; 0 splits at 600 s."],
   "recording.minTransmissionS": ["seconds", "0", "Per system. Shorter transmissions are cut out."],
   "recording.normalizeAudio": ["bool", "true", "Per system. Loudness to −12 dBFS speech."],
+  "recording.normalizeBy": ["call · transmission", "call", "What has a gain of its own then: the whole call, or each transmission and tone pattern in it. Per system."],
   "recording.digitalLevelDb": ["dB", "0", "Per system. ±40."],
   "recording.analogLevelDb": ["dB", "0", "Per system. ±40."],
   "recording.toneSteadyDb": ["dB", "12", "Per system. 6–20: how much a tone's level may vary and still count."],

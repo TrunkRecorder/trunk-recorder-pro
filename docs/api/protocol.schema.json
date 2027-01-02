@@ -6637,6 +6637,14 @@
       ],
       "additionalProperties": false
     },
+    "NormalizeBy": {
+      "type": "string",
+      "enum": [
+        "call",
+        "transmission"
+      ],
+      "description": "What is brought to one loudness by itself ( {@link  RecordingRules.normalizeBy } )."
+    },
     "NotRecordedWhy": {
       "type": "string",
       "enum": [
@@ -9946,6 +9954,10 @@
           "type": "boolean",
           "description": "Bring every call's speech to the same loudness."
         },
+        "normalizeBy": {
+          "$ref": "#/definitions/NormalizeBy",
+          "description": "What has a gain of its own then: \"call\" (the default: its talkers keep their levels against each other), or \"transmission\" (each transmission in it, and each page or other pattern of tones)."
+        },
         "digitalLevelDb": {
           "type": "number",
           "description": "Then raise or lower digital calls, dB (digitalLevels).",
@@ -10101,6 +10113,7 @@
         "minCallS",
         "minTransmissionS",
         "normalizeAudio",
+        "normalizeBy",
         "prerollS",
         "quietDb",
         "recordEncrypted",
@@ -10163,6 +10176,10 @@
         "normalizeAudio": {
           "type": "boolean",
           "description": "Bring every call's speech to the same loudness."
+        },
+        "normalizeBy": {
+          "$ref": "#/definitions/NormalizeBy",
+          "description": "What has a gain of its own then: \"call\" (the default: its talkers keep their levels against each other), or \"transmission\" (each transmission in it, and each page or other pattern of tones)."
         },
         "digitalLevelDb": {
           "type": "number",
