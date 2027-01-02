@@ -946,7 +946,9 @@ Affiliation, PatchAdd, PatchDelete and Deregistration; talkgroup = address & 0xf
 are flags (0x8 = encrypted). DMR emits Grant/Update/UuV* from voice link control and from
 Capacity Plus, Capacity Max, Connect Plus and Tier III CSBKs, gated by the site's colour code;
 a grant whose LCN can't be resolved has `freq_hz = 0` until the talkgroup is heard on a watched
-carrier within 4 s. NXDN emits Grant/Update/UuV* from `VCallAssgn` and from heard traffic,
+carrier within 4 s. A Tier III grant repeated for late entry (`Message::late_entry`) can go on naming the
+radio that set the call up: it names a call's talker only while nothing else has
+(`CallManager::stale_talker`). NXDN emits Grant/Update/UuV* from `VCallAssgn` and from heard traffic,
 `Adjacent` from `AdjSiteInfo`, gated by RAN.
 
 ### 5.4 What `CallManager::handle` does with each kind

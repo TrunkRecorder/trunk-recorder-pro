@@ -21,6 +21,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
+  on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
+  the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
+  sent and on the dashboard. With conversation mode off, it could cut a transmission into several calls.
 - **Fewer duplicate recordings on a system of several sites** (#451). A site's copy of a call was saved too, as **Audio of its own**,
   when all it had that the kept copy didn't was audio it couldn't decode: most often a fraction of a second on P25 Phase 2, some
   seconds after the talker stopped. Now only voice that was decoded counts. Sites set up as separate systems each still save their own.

@@ -306,6 +306,9 @@ pub struct Message {
     pub freq_hz: u64,
     pub talkgroup: u32,
     pub source: i64,
+    /// A grant sent again for radios joining late (DMR Tier III's Late Entry): its `source` can go on
+    /// being the radio that set the call up, whoever talks by then.
+    pub late_entry: bool,
     pub encrypted: bool,
     pub emergency: bool,
     pub duplex: bool,

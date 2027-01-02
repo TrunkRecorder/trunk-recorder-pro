@@ -1138,13 +1138,19 @@ impl CallManager {
             && c.sources.iter().any(|s| s.src == m.talkgroup)
     }
 
+    /// `m` is a late entry grant ([`Message::late_entry`]) for a call whose talkers are known better: one
+    /// was named, or its last transmission is over ([`Call::untold`]) and the next will name its own.
+    fn stale_talker(c: &Call, m: &Message) -> bool {
+        m.late_entry && (c.untold || c.sources.last().is_some_and(|s| s.src as i64 != m.source))
+    }
+
     fn refresh(c: &mut Call, m: &Message, now_s: f64, patches: &Patches) -> bool {
         c.last_update_s = m.time_s;
         c.heard_s = now_s;
         c.marker = m.marker.or(c.marker);
         let mut changed = c.note_patch(patches.members_of(c.talkgroup));
         changed |= c.latch(Flags::of(m));
-        if m.source > 0 {
+        if m.source > 0 && !Self::stale_talker(c, m) {
             changed |= Self::note_source(c, Some(m.source as u32), m.time_s, Flags::of(m));
         }
         changed
@@ -1210,7 +1216,7 @@ impl CallManager {
         // it and starts anew too.
         if let Some(i) = self.calls.iter().position(|c| {
             let setting_up = c.last_audio_s - c.channel_s <= MOVE_SETUP_S;
-            let talker = m.source == 0 || c.sources.last().is_none_or(|s| s.src == m.source as u32);
+            let talker = m.source == 0 || Self::stale_talker(c, m) || c.sources.last().is_none_or(|s| s.src == m.source as u32);
             c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && !c.untold && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S && setting_up && talker
         }) {
             let was = self.calls[i].clone();
