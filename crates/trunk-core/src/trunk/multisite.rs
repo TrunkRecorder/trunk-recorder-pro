@@ -307,7 +307,7 @@ impl Held {
     /// named just after a transmission began is that one's, one named as it ends is the next one's.
     pub fn talks(&self) -> Vec<usize> {
         let least = super::record::TRANSMISSION_GAP;
-        let mut starts = self.rec.starts.clone();
+        let mut starts = self.rec.tx.starts();
         let named = self.call.sources.iter().filter(|s| s.src != 0 && !s.by_signal && s.audio_pos.is_some()).collect();
         let mut named = self.much(named);
         named.retain(|(_, n)| *n >= least);
@@ -1186,7 +1186,9 @@ mod tests {
             let mut h = held(1, 0, 0, 0, 0);
             h.rec.audio = vec![0.1; 80_000];
             h.call.sources = sources.iter().map(|&(src, at)| CallSource { src, audio_pos: Some(at), ..Default::default() }).collect();
-            h.rec.starts = starts.to_vec();
+            for (i, &at) in starts.iter().enumerate() {
+                h.rec.tx.note(at, i as f64 * 10.0, false);
+            }
             h.talks()
         };
         assert_eq!(talks(&[0], &[(7, 0), (9, 40_000)]), [0, 40_000]);

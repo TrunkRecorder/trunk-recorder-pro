@@ -718,8 +718,8 @@ short key-up still settles.
   as recorded;
 - it normalises loudness (`loudness.rs`, −12 dBFS speech, about −14 LUFS; gain clamped
   −18..+24 dB; look-ahead limiter at −2.5 dBFS; `normalizeAudio`) and applies the digital /
-  analog level. By one gain for the whole call, or with `normalizeBy` "transmission" (`loudness::Each`) by one
-  for each transmission (`Recorded::starts`, which `trim` keeps in the saved audio, and where the system named another radio
+  analog level. What has a gain of its own is its `loudness::Parts`: the whole call, or with `normalizeBy` "transmission"
+  each transmission (`Recorded::tx`, which `trim` keeps in step with the saved audio, and where the system named another radio
   within one: `Held::talks`) and each tone pattern, as its kind says (`inband::pattern::Levelled`: a long tone alone, which may be a
   whistle, no more than the speech around it; a lone beep as the speech). No tone counts in the speech's level. A transmission with
   nobody talking (`dsp::content::somebody_talking`, judged on the audio as received, so the cleaned copy is levelled
@@ -1698,7 +1698,7 @@ wacn)>`, `nac: Option<u16>`. **`ChannelQuality`**: `sep`, `phase_err_deg` (what
 `VoiceDecoder::quality()` and `ControlChannel::quality()` report).
 
 **`SaveRules`**: `keep_silent`, `keep_encrypted`, `min_call_s`, `min_transmission_s`,
-`normalize`, `normalize_each`, `digital_gain_db`, `analog_gain_db`.
+`normalize` (`loudness::Normalize`: off, by the call or by the transmission), `digital_gain_db`, `analog_gain_db`.
 
 **`Concluded`** (`trunk/record.rs`): `call: Call`, `record: CallRecord` (the call JSON),
 `short_name`, `site`, `base_name` (`<tg>-<startEpoch>_<freq>[.slot]`), `audio: Vec<f32>`

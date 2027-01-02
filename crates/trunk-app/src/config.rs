@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use trunk_core::dsp::inband::pattern::PatternKind;
 use trunk_core::dsp::AnalogTuning;
+use trunk_core::loudness::Normalize;
 pub use trunk_core::dsp::audio_in::Stereo;
 use trunk_core::p25::diversity::BankConfig;
 use trunk_core::trunk::{
@@ -3044,8 +3045,11 @@ impl Recording {
             keep_silent: self.keep_silent_calls,
             min_call_s: self.min_call_s,
             min_transmission_s: self.min_transmission_s,
-            normalize: self.normalize_audio,
-            normalize_each: self.normalize_by == NormalizeBy::Transmission,
+            normalize: match self.normalize_by {
+                _ if !self.normalize_audio => Normalize::Off,
+                NormalizeBy::Call => Normalize::Call,
+                NormalizeBy::Transmission => Normalize::Transmission,
+            },
             digital_gain_db: self.digital_level_db as f32,
             analog_gain_db: self.analog_level_db as f32,
             analog_denoise_db: self.denoise_db as f32,
@@ -5518,13 +5522,14 @@ mod tests {
             let json = format!(r#"{{ {recording} "systems": [{{ "shortName": "a", "sites": [{{ "controlChannelsHz": [851012500] }}] }}, {{ "shortName": "b", "sites": [{{ "controlChannelsHz": [851512500] }}], "recording": {{ "normalizeBy": "transmission" }} }}],
                 "conventional": [{{ "shortName": "c", "recording": {{ "normalizeBy": "call" }}, "channels": [{{ "freqHz": 155000000 }}] }}] }}"#);
             let c = Config::from_json(&json).unwrap();
-            c.engine_config(0.0, &Default::default()).systems.iter().map(|s| (s.save.normalize, s.save.normalize_each)).collect::<Vec<_>>()
+            c.engine_config(0.0, &Default::default()).systems.iter().map(|s| s.save.normalize).collect::<Vec<_>>()
         };
+        use Normalize::*;
         // Configs from before there was a choice.
-        assert_eq!(rules(""), [(true, false), (true, true), (true, false)]);
-        assert_eq!(rules(r#""recording": { "normalizeAudio": true },"#), [(true, false), (true, true), (true, false)]);
-        assert_eq!(rules(r#""recording": { "normalizeAudio": false },"#), [(false, false), (false, true), (false, false)]);
-        assert_eq!(rules(r#""recording": { "normalizeBy": "Transmission" },"#), [(true, true), (true, true), (true, false)]);
+        assert_eq!(rules(""), [Call, Transmission, Call]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": true },"#), [Call, Transmission, Call]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": false },"#), [Off; 3]);
+        assert_eq!(rules(r#""recording": { "normalizeBy": "Transmission" },"#), [Transmission, Transmission, Call]);
         assert!(Config::from_json(r#"{ "recording": { "normalizeBy": "talker" } }"#).is_err());
         // Saved and read again, a system's own is its own.
         let c = Config::from_json(r#"{ "systems": [{ "shortName": "a", "recording": { "normalizeBy": "transmission" }, "sites": [{ "controlChannelsHz": [851012500] }] }] }"#).unwrap();

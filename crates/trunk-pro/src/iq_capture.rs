@@ -1385,7 +1385,7 @@ mod tests {
         assert_eq!(a.systems[0].sites[0].control_channels, b.systems[0].sites[0].control_channels);
         assert!(b.systems[0].calls.record_encrypted);
         assert_eq!(b.systems[0].sound, trunk_core::mbe::Sound { imbe: trunk_core::mbe::Profile::Mbelib, ambe: trunk_core::mbe::Profile::Radio, ..Default::default() }, "the vocoders decide the audio");
-        assert!(!b.systems[0].save.normalize);
+        assert_eq!(b.systems[0].save.normalize, trunk_core::loudness::Normalize::Off);
         assert!(b.systems[0].pins.allows(0), "still received on its radio");
         assert_eq!(a.sources[0].center_hz, b.sources[0].center_hz);
         assert_eq!(b.conventional.len(), 1);

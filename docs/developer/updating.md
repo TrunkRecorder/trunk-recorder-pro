@@ -21,6 +21,11 @@ Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 2
 A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs the next SDK).
 Code that builds a `CallRecord` or `CallInfo` itself needs `unit_to_unit: false`, or `..Default::default()`.
 
+### Interfaces and apps
+
+**Recording rules have `normalizeBy`** ([`recording`](../configuration/recording.md)), the top level's and each system's: `call` (as it was)
+or `transmission`, what `normalizeAudio` brings to one loudness by itself. An app that writes the rules keeps it. Nothing else has to change.
+
 ## Recorder 0.9.0 (SDK 0.28.0)
 
 ### Plugins, interfaces and apps

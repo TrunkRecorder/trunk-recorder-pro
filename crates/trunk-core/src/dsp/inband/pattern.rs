@@ -26,7 +26,7 @@ pub struct PatternInfo {
     pub levelled: Levelled,
 }
 
-/// The gain a pattern has where each transmission of a call has its own ([`crate::loudness::Each`]).
+/// The gain a pattern has where each transmission of a call has its own ([`crate::loudness::Parts`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Levelled {
     /// Its own: somebody sent it.

@@ -2882,7 +2882,7 @@ mod audio_tests {
         // (A call in hiss, and the request its channel's denoiseDb makes of it.)
         let audio: Vec<f32> = (0..16_000u32).map(|i| 0.01 * ((i.wrapping_mul(2_654_435_761) >> 8) as f32 / 8_388_608.0 - 1.0)).collect();
         let wav = trunk_core::wav::encode(&audio, 8000);
-        let cleaning = trunk_core::denoise::Cleaning { audio, max_db: 12.0, tones: Vec::new(), level: trunk_core::loudness::Level { normalize: trunk_core::loudness::Normalize::Off, gain_db: 0.0 } };
+        let cleaning = trunk_core::denoise::Cleaning { audio, max_db: 12.0, tones: Vec::new(), level: trunk_core::loudness::Level { parts: None, gain_db: 0.0 } };
         let clean = trunk_core::wav::encode(&cleaning.cleaned(), 8000);
         assert_ne!(clean, wav);
         let made = |n: u32, archive_wav: bool, cleaning: Option<&trunk_core::denoise::Cleaning>, encoder| {

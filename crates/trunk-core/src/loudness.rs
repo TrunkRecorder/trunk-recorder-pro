@@ -1,5 +1,5 @@
 //! Loudness normalisation: every call's speech brought to one level, by one gain for
-//! the whole call, or ([`Each`]) by one for each transmission and each tone pattern.
+//! the whole call, or by one for each transmission and each tone pattern ([`Parts`]).
 //! The vocoder's own level follows the talker: 13 dB between a quiet and a
 //! loud one is common. Trunk Recorder's uploads come out at about −18.6 LUFS
 //! (ffmpeg's two-pass loudnorm, measured on its WMATA M4As), which listeners
@@ -60,39 +60,32 @@ pub fn speech_level_db(x: &[f32]) -> Option<f64> {
     (kept.len() >= MIN_FRAMES).then(|| db(kept.iter().sum::<f64>() / kept.len() as f64))
 }
 
-/// Normalise `x` (8 kHz, [−1, 1]) in place, then add `extra_db`; returns
-/// the gain applied, dB. Too little speech to judge: only `extra_db`.
-pub fn normalize(x: &mut [f32], rate: u32, extra_db: f64) -> f64 {
-    let gain_db = speech_level_db(x).map_or(0.0, to_target);
-    gain(x, rate, gain_db + extra_db);
-    gain_db + extra_db
-}
-
 /// The gain that brings speech (or tones) of `level` dBFS to [`TARGET_DB`].
 fn to_target(level: f64) -> f64 {
     (TARGET_DB - level).clamp(MIN_GAIN_DB, MAX_GAIN_DB)
 }
 
-/// How a call is brought to its level: normalised or not, then raised or lowered by `gain_db`.
+/// What is brought to [`TARGET_DB`] by a gain of its own: a system's rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Normalize {
+    Off,
+    #[default]
+    Call,
+    /// Each transmission of a call, and each tone pattern.
+    Transmission,
+}
+
+/// How a call is brought to its level: each of its parts to [`TARGET_DB`] (none: not normalised), then all
+/// of it raised or lowered by `gain_db`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
-    pub normalize: Normalize,
+    pub parts: Option<Parts>,
     pub gain_db: f64,
 }
 
-/// What is brought to [`TARGET_DB`] by a gain of its own.
+/// What of a call is normalised by itself: all of it as one, or its transmissions and the tone patterns in them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Normalize {
-    Off,
-    /// The whole call ([`normalize`]).
-    Call,
-    /// Each transmission in it, and each tone pattern.
-    Each(Each),
-}
-
-/// What of a call is normalised by itself: its transmissions, and the tone patterns in them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Each {
+pub struct Parts {
     /// One after another, the whole call.
     talks: Vec<Talk>,
     /// The patterns with a gain of their own, in order, apart from each other, [`beside_tone`]'s margin with each.
@@ -113,11 +106,16 @@ struct Tones {
     capped: bool,
 }
 
-impl Each {
+impl Parts {
+    /// A call's `len` samples of audio as one, its tones with its speech.
+    pub fn whole(len: usize) -> Parts {
+        Parts { talks: vec![Talk { range: 0..len, said: vec![0..len] }], tones: Vec::new() }
+    }
+
     /// Of a call's audio as it was received, its transmissions starting at `starts`, with `patterns` of tones in it
     /// (both in order). Who is talking is settled here, so that a copy with its noise reduced is levelled as the
     /// call itself is.
-    pub fn of(x: &[f32], starts: &[usize], patterns: impl IntoIterator<Item = (Range<usize>, Levelled)>) -> Each {
+    pub fn of(x: &[f32], starts: &[usize], patterns: impl IntoIterator<Item = (Range<usize>, Levelled)>) -> Parts {
         let (mut heard, mut tones): (Vec<Range<usize>>, Vec<Tones>) = Default::default();
         for (t, levelled) in patterns {
             let range = beside_tone(&t, x.len());
@@ -148,7 +146,7 @@ impl Each {
             }
             Talk { range, said }
         };
-        Each { talks: cuts.windows(2).map(|w| talk(w[0]..w[1])).collect(), tones }
+        Parts { talks: cuts.windows(2).map(|w| talk(w[0]..w[1])).collect(), tones }
     }
 
     /// `x` in pieces, each with the gain that brings it to the target, and `extra_db`: a tone pattern, or
@@ -208,17 +206,12 @@ impl Level {
     /// `x` (8 kHz) brought to it, in place.
     pub fn apply(&self, x: &mut [f32]) {
         let rate = crate::mbe::SAMPLE_RATE;
-        match &self.normalize {
-            Normalize::Off => gain(x, rate, self.gain_db),
-            Normalize::Call => _ = normalize(x, rate, self.gain_db),
-            Normalize::Each(each) => gains(x, rate, &each.pieces(x, self.gain_db)),
-        }
+        let pieces = match &self.parts {
+            None => vec![Piece { range: 0..x.len(), db: self.gain_db, tone: false }],
+            Some(parts) => parts.pieces(x, self.gain_db),
+        };
+        gains(x, rate, &pieces);
     }
-}
-
-/// Raise (or lower) `x` by `db`, the limiter keeping it under the ceiling.
-pub fn gain(x: &mut [f32], rate: u32, db: f64) {
-    gains(x, rate, &[Piece { range: 0..x.len(), db, tone: false }]);
 }
 
 /// Raise (or lower) each piece of `x` by its own gain, then the limiter over them all. The gain
@@ -279,6 +272,14 @@ mod tests {
     use super::*;
     use crate::dsp::content::tests::talk;
 
+    /// `x` by the call, then `gain_db`: the gain it was given, dB.
+    fn normalize(x: &mut [f32], gain_db: f64) -> f64 {
+        let level = Level { parts: Some(Parts::whole(x.len())), gain_db };
+        let db = level.parts.as_ref().unwrap().pieces(x, gain_db)[0].db;
+        level.apply(x);
+        db
+    }
+
     fn tone(amp: f32, secs: f64) -> Vec<f32> {
         (0..(8000.0 * secs) as usize).map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 8000.0).sin()).collect()
     }
@@ -287,7 +288,7 @@ mod tests {
     fn brings_quiet_and_loud_calls_to_the_target() {
         for amp in [0.03, 0.1, 0.5] {
             let mut x = tone(amp, 2.0);
-            normalize(&mut x, 8000, 0.0);
+            normalize(&mut x, 0.0);
             let l = speech_level_db(&x).unwrap();
             assert!((l - TARGET_DB).abs() < 0.5, "amp {amp}: {l}");
         }
@@ -297,7 +298,7 @@ mod tests {
     fn leaves_dead_air_alone() {
         let mut x = tone(0.0005, 3.0);
         let before = x.clone();
-        assert_eq!(normalize(&mut x, 8000, 0.0), 0.0);
+        assert_eq!(normalize(&mut x, 0.0), 0.0);
         assert_eq!(x, before);
     }
 
@@ -307,7 +308,7 @@ mod tests {
         let mut x = tone(0.02, 2.0);
         x.extend(tone(0.4, 0.1));
         x.extend(tone(0.02, 1.0));
-        normalize(&mut x, 8000, 0.0);
+        normalize(&mut x, 0.0);
         let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(peak <= CEILING + 1e-3, "{peak}");
     }
@@ -315,14 +316,14 @@ mod tests {
     #[test]
     fn gain_is_capped() {
         let mut x = tone(0.006, 2.0);
-        assert_eq!(normalize(&mut x, 8000, 0.0), MAX_GAIN_DB);
+        assert_eq!(normalize(&mut x, 0.0), MAX_GAIN_DB);
     }
 
     #[test]
     fn level_gain_goes_through_the_limiter() {
         // A system level of +12 dB on top of the target: louder, never clipped.
         let mut x = tone(0.1, 2.0);
-        normalize(&mut x, 8000, 12.0);
+        normalize(&mut x, 12.0);
         let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(peak <= CEILING + 1e-3, "{peak}");
         assert!(speech_level_db(&x).unwrap() > TARGET_DB + 6.0);
@@ -340,7 +341,7 @@ mod tests {
 
     fn by_transmission(x: &[f32], starts: &[usize], tones: &[(Range<usize>, Levelled)]) -> Vec<f32> {
         let mut y = x.to_vec();
-        Level { normalize: Normalize::Each(Each::of(x, starts, tones.iter().cloned())), gain_db: 0.0 }.apply(&mut y);
+        Level { parts: Some(Parts::of(x, starts, tones.iter().cloned())), gain_db: 0.0 }.apply(&mut y);
         assert!(y.iter().all(|v| v.abs() <= CEILING + 1e-3));
         y
     }
@@ -366,7 +367,7 @@ mod tests {
     fn a_call_by_one_gain_is_as_it_always_was() {
         let was = [-0.13266557, 0.0045244754, 0.26576304, -0.00868259, -0.09899283, 0.00011840755, -0.12756585, 0.004127814, 0.038450427, -0.0004944601, 0.1007335, 0.0055127633, 0.2329864, 0.0034512735, 0.12779248];
         let mut x: Vec<f32> = crate::dsp::inband::units::tests::noise(72_000, 9).into_iter().enumerate().map(|(i, v)| v * [0.3, 0.05, 0.15][i / 24_000] * [1.0, 0.03][i / 1600 % 2]).collect();
-        Level { normalize: Normalize::Call, gain_db: 3.0 }.apply(&mut x);
+        normalize(&mut x, 3.0);
         let got: Vec<f32> = x.into_iter().step_by(4801).collect();
         assert_eq!(got.len(), was.len());
         assert!(got.iter().zip(&was).all(|(a, b): (&f32, &f32)| (a - b).abs() < 1e-6), "{got:?}");
@@ -377,7 +378,7 @@ mod tests {
         let (x, starts) = call(&[talk(0.6, 3.0), talk(0.134, 3.0), talk(0.3, 0.4)]);
         let whole = {
             let mut y = x.clone();
-            normalize(&mut y, 8000, 0.0);
+            normalize(&mut y, 0.0);
             speech_level_db(&y[starts[1]..starts[2]]).unwrap()
         };
         assert!(whole < TARGET_DB - 8.0, "by the call it stays quiet: {whole}");
@@ -385,7 +386,7 @@ mod tests {
         for r in [0..starts[1], starts[1]..starts[2], starts[2]..x.len()] {
             // (As loud as in a call of its own: the limiter takes the same off its peaks.)
             let mut alone = x[r.clone()].to_vec();
-            normalize(&mut alone, 8000, 0.0);
+            normalize(&mut alone, 0.0);
             let (l, alone) = (speech_level_db(&y[r.clone()]).unwrap(), speech_level_db(&alone).unwrap());
             assert!((l - alone).abs() < 0.2, "{r:?}: {l}, alone {alone}");
         }
@@ -396,7 +397,7 @@ mod tests {
     fn one_transmission_is_as_by_the_call() {
         for x in [talk(0.05, 3.0), hiss(0.01, 3.0), tone(0.0005, 2.0), talk(0.1, 0.1), Vec::new()] {
             let mut y = x.clone();
-            Level { normalize: Normalize::Call, gain_db: 0.0 }.apply(&mut y);
+            Level { parts: Some(Parts::whole(y.len())), gain_db: 0.0 }.apply(&mut y);
             assert_eq!(by_transmission(&x, &[0], &[]), y);
             assert_eq!(by_transmission(&x, &[], &[]), y, "none known of");
         }
