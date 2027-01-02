@@ -132,7 +132,7 @@ impl Reception {
 pub const TRANSMISSION_GAP_S: f64 = 0.5;
 
 /// What the air said of one transmission.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TxFlags {
     encrypted: bool,
     decrypted: bool,
@@ -151,6 +151,8 @@ impl TxFlags {
 struct Tx {
     start: usize,
     flags: TxFlags,
+    /// Its flags were all said before its audio: they may be those of one before it that had none.
+    before: bool,
 }
 
 /// A call's transmissions ([`Tx`]), in order.
@@ -165,10 +167,12 @@ pub struct Transmissions {
 }
 
 impl Transmissions {
-    /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`.
-    pub fn note(&mut self, at: usize, t_s: f64) {
-        if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
-            self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next) });
+    /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`. After a gap it's another
+    /// transmission's, unless it `faded` ([`super::frames::after_fade`]) and nothing was said of one meanwhile.
+    pub fn note(&mut self, at: usize, t_s: f64, faded: bool) {
+        let goes_on = faded && !self.txs.is_empty() && self.next == TxFlags::default();
+        if !goes_on && self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
+            self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next), before: true });
         }
         self.last_s = Some(t_s);
         if self.marks.last().is_none_or(|&(_, a)| a != at) {
@@ -187,17 +191,12 @@ impl Transmissions {
         self.stretches_where(|_| true)
     }
 
-    /// [`Transmissions::stretches`] of only the audio in `ranges` (sample
-    /// ranges, as [`Transmissions::kept`] gives them): when what the saved
-    /// call will have was heard.
-    pub fn stretches_in(&self, ranges: &[std::ops::Range<usize>]) -> Vec<(f64, f64)> {
-        self.stretches_where(|at| ranges.iter().any(|r| r.contains(&at)))
-    }
-
-    /// The stretches of the pieces appended at a sample index `keep` takes.
-    fn stretches_where(&self, keep: impl Fn(usize) -> bool) -> Vec<(f64, f64)> {
+    /// [`Transmissions::stretches`] of only the pieces of audio `keep` takes, each by the samples it is
+    /// (the last one's run on without end).
+    pub fn stretches_where(&self, keep: impl Fn(std::ops::Range<usize>) -> bool) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = Vec::new();
-        for &(t, _) in self.marks.iter().filter(|&&(_, at)| keep(at)) {
+        let ends = self.marks.iter().skip(1).map(|m| m.1).chain([usize::MAX]);
+        for (&(t, _), _) in self.marks.iter().zip(ends).filter(|&(&(_, at), end)| keep(at..end)) {
             match out.last_mut() {
                 Some(r) if t - r.1 <= TRANSMISSION_GAP_S => r.1 = t,
                 _ => out.push((t, t)),
@@ -205,7 +204,7 @@ impl Transmissions {
         }
         // (The last piece's time, when it's taken: appended at an index already marked, it's no mark of its own.)
         if let (Some(&(_, at)), Some(r), Some(l)) = (self.marks.last(), out.last_mut(), self.last_s) {
-            if keep(at) {
+            if keep(at..usize::MAX) {
                 r.1 = r.1.max(l);
             }
         }
@@ -226,7 +225,10 @@ impl Transmissions {
     /// The flags of the transmission going on at `t_s`, or (none is) the next one's.
     fn at(&mut self, t_s: f64) -> &mut TxFlags {
         match self.txs.last_mut() {
-            Some(x) if self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S) => &mut x.flags,
+            Some(x) if self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S) => {
+                x.before = false;
+                &mut x.flags
+            }
             _ => &mut self.next,
         }
     }
@@ -241,6 +243,19 @@ impl Transmissions {
     /// then, or (none is) the next one.
     pub fn mark_decrypted(&mut self, t_s: f64) {
         self.at(t_s).decrypted = true;
+    }
+
+    /// The air said, at `t_s`, that the voice is clear: so is the transmission to come, or the one going
+    /// on, whatever was said before its audio. (An encrypted one that wasn't decrypted leaves none, and
+    /// its mark waiting: #547. Until this, what follows it isn't known to be clear.) What was said of the
+    /// one going on since stands.
+    pub fn mark_clear(&mut self, t_s: f64) {
+        let going = self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S);
+        match self.txs.last_mut().filter(|_| going) {
+            Some(x) if x.before => x.flags = TxFlags::default(),
+            Some(_) => {}
+            None => self.next = TxFlags::default(),
+        }
     }
 
     /// The transmission going on now is left out: encrypted, not decrypted.
@@ -261,7 +276,7 @@ impl Transmissions {
         // Each transmission runs to the next one's start (audio before the first, if any, is kept as it is).
         let mut txs: Vec<Tx> = self.txs.iter().copied().filter(|x| x.start < len).collect();
         if txs.first().is_none_or(|x| x.start > 0) {
-            txs.insert(0, Tx { start: 0, flags: TxFlags::default() });
+            txs.insert(0, Tx { start: 0, flags: TxFlags::default(), before: false });
         }
         let ends = txs.iter().skip(1).map(|x| x.start).chain([len]);
         Some(txs.iter().zip(ends).filter(|(x, end)| end - x.start >= min && !x.flags.dropped()).map(|(x, end)| x.start..end).collect())
@@ -599,7 +614,7 @@ mod tests {
             let mut t = t0;
             let end = audio.len() + (secs * 8000.0) as usize;
             while audio.len() < end {
-                tx.note(audio.len(), t);
+                tx.note(audio.len(), t, false);
                 audio.extend(std::iter::repeat_n(t0 as f32, 1440.min(end - audio.len())));
                 t += 0.18;
             }
@@ -615,12 +630,49 @@ mod tests {
         tx.mark_decrypted(5.4);
         assert!(!tx.current_dropped());
         assert_eq!(tx.kept(audio.len(), 0.0, 8000), None);
+        // Encrypted, with no audio of it: the next one is left out too, unless it's said to be clear.
+        for clear in [false, true] {
+            let mut tx = tx.clone();
+            tx.mark_encrypted(8.0);
+            if clear {
+                tx.mark_clear(9.0);
+            }
+            tx.note(audio.len(), 9.0, false);
+            assert_eq!(tx.current_dropped(), !clear);
+            // Said once its audio has begun: the mark was the last one's.
+            tx.mark_clear(9.2);
+            assert!(!tx.current_dropped());
+            // Not one said of itself.
+            tx.mark_encrypted(9.3);
+            tx.mark_clear(9.4);
+            assert!(tx.current_dropped());
+        }
         // Announced before its audio: the next transmission's.
         let mut tx = Transmissions::default();
         tx.mark_encrypted(0.0);
         tx.mark_decrypted(0.0);
-        tx.note(0, 0.1);
+        tx.note(0, 0.1, false);
         assert!(!tx.current_dropped());
+    }
+
+    /// What follows a fade is the same transmission's: a piece of it too short to be one isn't left out, and it's
+    /// encrypted or clear as one. When it was heard still shows the gap. Said to be encrypted meanwhile, it's another's.
+    #[test]
+    fn a_fade_doesnt_divide_a_transmission() {
+        let heard = |faded: bool, encrypted: bool| {
+            let mut tx = Transmissions::default();
+            tx.note(0, 0.0, false);
+            if encrypted {
+                tx.mark_encrypted(0.8);
+            }
+            tx.note(1440, 0.9, faded);
+            tx.note(2880, 1.08, false);
+            (tx.kept(4320, 0.2, 8000), tx.stretches())
+        };
+        let apart = vec![(0.0, 0.0), (0.9, 1.08)];
+        assert_eq!(heard(true, false), (Some(vec![0..4320]), apart.clone()));
+        assert_eq!(heard(false, false), (Some(vec![1440..4320]), apart.clone()), "a key-up, then a transmission");
+        assert_eq!(heard(true, true), (Some(vec![]), apart));
     }
 
     /// A call the site moved has a `freqList` entry for each channel: when it

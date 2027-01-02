@@ -69,7 +69,7 @@ use super::voice::CipherId;
 use super::talkgroups::{Talkgroup, Talkgroups};
 use super::voice::TrackerOut;
 use super::voice::{self, Decoding, VoiceDecoder, VoiceKind, VoiceOut, VoiceParams, VoiceSpec};
-use super::frames::VoiceFrame;
+use super::frames::{after_fade, VoiceFrame};
 use super::auto_squelch::AutoSquelch;
 use crate::dsp::am;
 use crate::dsp::content;
@@ -667,6 +667,8 @@ struct Heard {
     row: Option<usize>,
     /// The transmission's terminator came ([`TrackerOut::Ended`]).
     ended: bool,
+    /// The voice was said to be clear ([`TrackerOut::Clear`]): after how many of `infos`.
+    clear: Option<usize>,
     /// Voice frames that were filler ([`TrackerOut::Filler`]): how many, and how many `frames` had come when told.
     filler: Vec<(usize, usize)>,
 }
@@ -1400,6 +1402,7 @@ impl Conventional {
                 TrackerOut::Position(p) => h.positions.push(p),
                 TrackerOut::WrongKey(c) => out.push(ConvOut::WrongKey(ch.system as u16, c)),
                 TrackerOut::Ended => h.ended = true,
+                TrackerOut::Clear => h.clear = Some(h.infos.len()),
                 TrackerOut::Filler(n) => h.filler.push((n, h.frames.len())),
                 // (A conventional channel has no grants: the air's talkgroup is its own.)
                 TrackerOut::Marker(_) | TrackerOut::AliasLc(_) | TrackerOut::Talkgroup(_) | TrackerOut::Tap(_) => {}
@@ -1550,6 +1553,12 @@ impl Conventional {
         let ended = h.ended;
         // (As the frames after it are counted back from.)
         let filler: Vec<(usize, usize)> = h.filler.iter().map(|&(n, at)| (n, h.frames.len() - at)).collect();
+        // (A header alone is no voice, and brings no call: what it says is for the voice after it.)
+        if h.voiceless() && h.clear.is_some() {
+            if let Some(l) = ch.open.as_mut().and_then(|o| o.live[slot].as_mut()) {
+                l.rec.tx.mark_clear(now_s);
+            }
+        }
         Self::slot_heard(ch, slot, h, now_s, num, ids, rules, out);
         if let Some(l) = ch.open.as_mut().and_then(|o| o.live[slot].as_mut()) {
             for (n, after) in filler {
@@ -1619,7 +1628,7 @@ impl Conventional {
                 let talking = l.call.talker().map(|s| CallSource { time_s: now_s, ..s.clone() });
                 Some((talking.into_iter().collect(), CarriesOn::TooLong))
             } else {
-                rules.calls.new_transmission(&l.call, from_s).map(|i| (l.call.sources.split_off(i), CarriesOn::NewTransmission))
+                rules.calls.new_transmission(&l.call, from_s, after_fade(&h.frames)).map(|i| (l.call.sources.split_off(i), CarriesOn::NewTransmission))
             };
             if new_tg || new_row || carry_on.is_some() {
                 let l = o.live[slot].take().unwrap();
@@ -1692,8 +1701,15 @@ impl Conventional {
         if let Some(cipher) = h.cipher {
             changed |= l.call.note_cipher(cipher);
         }
-        for (src, flags) in h.infos {
+        let infos = h.infos.len();
+        for (i, (src, flags)) in h.infos.into_iter().enumerate() {
+            if h.clear == Some(i) {
+                l.rec.tx.mark_clear(now_s);
+            }
             changed |= CallManager::note_info(&mut l.call, Some(&mut l.rec.tx), src, flags, now_s);
+        }
+        if h.clear == Some(infos) {
+            l.rec.tx.mark_clear(now_s);
         }
         if h.decrypted {
             changed |= CallManager::note_decrypted(&mut l.call, Some(&mut l.rec.tx), now_s);
@@ -1951,12 +1967,24 @@ mod tests {
 
     fn p25_decrypted_call_at(fs: f64, off: f64) {
         use crate::p25::crypt::{Keyring, ALGID_AES_256};
-        use crate::p25::synth::{dibits, imbe, modulate, Tx};
+        use crate::p25::synth::{imbe, Tx};
         use crate::p25::voice::EncryptionSync;
-        let (center, freq) = (155_000_000.0, 155_000_000.0 + off);
         let key = vec![0x5a; 32];
         let es = EncryptionSync { algid: ALGID_AES_256, keyid: 0x4319, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
         let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: Some((es, key.clone())), voice: (0..72).map(imbe).collect() };
+        let mut keys = Keyring::default();
+        keys.add(ALGID_AES_256, Some(0x4319), key, vec![]).unwrap();
+        let ev = p25_heard(fs, off, &tx.frames(), Some(Arc::new(keys)));
+        let calls: Vec<Call> = ev.into_iter().filter_map(|ev| if let Event::Concluded(k) = ev { Some(k.call) } else { None }).collect();
+        let [c] = &calls[..] else { panic!("{fs} S/s: {} calls", calls.len()) };
+        assert_eq!((c.talkgroup, c.talkgroup_ota), (716, Some(716)));
+        assert!(c.encrypted && c.decrypted);
+        assert_eq!(c.cipher, Some(CipherId { algid: ALGID_AES_256, keyid: 0x4319 }));
+    }
+
+    /// What the engine says of P25 `frames` heard on a conventional channel `off` Hz from the centre.
+    fn p25_heard(fs: f64, off: f64, frames: &[Vec<u8>], keys: Option<Arc<crate::p25::crypt::Keyring>>) -> Vec<Event> {
+        use crate::p25::synth::{dibits, modulate};
         let mut x = 3u32;
         let mut pad = |n: usize| -> Vec<u8> {
             (0..n)
@@ -1967,20 +1995,27 @@ mod tests {
                 .collect()
         };
         let mut d = pad(2400);
-        d.extend(dibits(&tx.frames()));
+        d.extend(dibits(frames));
         d.extend(pad(2400));
-        let mut ph = 0.0;
+        heard_on(ConvMode::P25, fs, off, modulate(&d, fs, off, 0.3, &mut 0.0), keys)
+    }
+
+    /// What the engine says of `signal` heard on a conventional channel `off` Hz from the centre.
+    fn heard_on(mode: ConvMode, fs: f64, off: f64, signal: Vec<Complex32>, keys: Option<Arc<crate::p25::crypt::Keyring>>) -> Vec<Event> {
+        heard_by(SystemConfig { keys, ..SystemConfig::conventional("conv") }, mode, fs, off, signal)
+    }
+
+    /// [`heard_on`], as `system` has it.
+    fn heard_by(system: SystemConfig, mode: ConvMode, fs: f64, off: f64, signal: Vec<Complex32>) -> Vec<Event> {
+        let (center, freq) = (155_000_000.0, 155_000_000.0 + off);
         let mut iq = vec![Complex32::default(); (fs * 0.5) as usize];
-        iq.extend(modulate(&d, fs, freq - center, 0.3, &mut ph));
+        iq.extend(signal);
         iq.extend(vec![Complex32::default(); (fs * 3.0) as usize]);
         crate::nxdn::synth::add_noise(&mut iq, 0.003, &mut 9);
-        let mut keys = Keyring::default();
-        keys.add(ALGID_AES_256, Some(0x4319), key, vec![]).unwrap();
-        let sys = SystemConfig { keys: Some(Arc::new(keys)), ..conv_system("conv") };
         let cfg = EngineConfig {
             sources: vec![SourceConfig { center_hz: center, rate_hz: fs, auto_tune: false, guard_hz: crate::trunk::DEFAULT_GUARD_HZ, ..Default::default() }],
-            conventional: vec![ConvChannel::new(freq, ConvMode::P25)],
-            systems: vec![sys],
+            conventional: vec![ConvChannel::new(freq, mode)],
+            systems: vec![system],
             ..Default::default()
         };
         let e = Engine::new(cfg).unwrap();
@@ -1988,11 +2023,82 @@ mod tests {
             e.push_iq(0, c);
         }
         e.finish();
-        let calls: Vec<Call> = e.drain_events().into_iter().filter_map(|ev| if let Event::Concluded(k) = ev { Some(k.call) } else { None }).collect();
-        let [c] = &calls[..] else { panic!("{fs} S/s: {} calls", calls.len()) };
-        assert_eq!((c.talkgroup, c.talkgroup_ota), (716, Some(716)));
-        assert!(c.encrypted && c.decrypted);
-        assert_eq!(c.cipher, Some(CipherId { algid: ALGID_AES_256, keyid: 0x4319 }));
+        e.drain_events()
+    }
+
+    /// Radios on one channel, some encrypted and some not (#547): each encrypted transmission is left out,
+    /// and the clear ones after it are kept, whether its syncs are the standard's or not.
+    #[test]
+    fn p25_clear_transmissions_between_encrypted_ones_are_kept() {
+        use crate::p25::crypt::ALGID_AES_256;
+        use crate::p25::synth::{imbe, Tx};
+        use crate::p25::voice::EncryptionSync;
+        let es = EncryptionSync { algid: ALGID_AES_256, keyid: 1, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
+        let clear = Tx { nac: 0x293, talkgroup: 716, source: 1, cipher: None, voice: (0..72).map(imbe).collect() };
+        let secret = Tx { source: 277, cipher: Some((es, vec![0x5a; 32])), voice: clear.voice.clone(), ..clear };
+        // Nobody talking for 0.8 s: one call.
+        let quiet = vec![vec![0u8; 3840]];
+        for ninth in [0, 0xa0] {
+            let sent = |mut es: EncryptionSync| {
+                es.mi[8] = ninth;
+                es
+            };
+            let (c, s) = (clear.frames(), secret.frames_as(0, sent));
+            for (order, kept) in [(vec![&c, &quiet, &s, &quiet, &c, &quiet, &s], 2), (vec![&s, &quiet, &c], 1)] {
+                let frames: Vec<Vec<u8>> = order.into_iter().flatten().cloned().collect();
+                let ev = p25_heard(240_000.0, 30_000.0, &frames, None);
+                // Each talker is marked as its own transmission was.
+                let marked: Vec<(u32, bool)> = ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.call.sources.iter().map(|s| (s.src, s.flags.encrypted))) } else { None }).flatten().collect();
+                assert_eq!(ev.iter().filter(|e| matches!(e, Event::Concluded(_) | Event::NotSaved(_))).count(), 1, "one call");
+                assert!(marked.len() >= 2 && marked.iter().all(|&(src, encrypted)| encrypted == (src == 277)), "ninth octet {ninth:#x}: {marked:?}");
+                let ms: i64 = ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.record.call_length_ms as i64) } else { None }).sum();
+                assert_eq!(ms, kept * 1440, "ninth octet {ninth:#x}");
+            }
+        }
+    }
+
+    /// NXDN alike: the clear answer to an encrypted transmission is kept.
+    #[test]
+    fn nxdn_clear_transmissions_after_encrypted_ones_are_kept() {
+        use crate::nxdn::synth::{dibits, modulate, Tx};
+        use crate::nxdn::{layer3::{CallHead, CALL_CONFERENCE}, Rate};
+        let (fs, off) = (240_000.0, 30_000.0);
+        let head = |source| CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source, destination: 3100 };
+        let sent = |source, cipher| modulate(&dibits(&Tx { cipher, ..Tx::new(Rate::N48, 3, head(source), 2, 4) }.frames()), None, Rate::N48, fs, off, 0.3, &mut 0.0);
+        let (secret, clear) = (sent(277, 3), sent(1, 0));
+        // (Random symbols first: the receiver takes its levels from them.)
+        let mut x = 3u32;
+        let lead: Vec<u8> = (0..1200)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 30) as u8
+            })
+            .collect();
+        let lead = modulate(&lead, None, Rate::N48, fs, off, 0.3, &mut 0.0);
+        let quiet = vec![Complex32::default(); (fs * 0.8) as usize];
+        let length = |signal: Vec<Complex32>| {
+            let ev = heard_on(ConvMode::Nxdn(Rate::N48), fs, off, signal, None);
+            assert_eq!(ev.iter().filter(|e| matches!(e, Event::Concluded(_) | Event::NotSaved(_))).count(), 1, "one call");
+            ev.iter().find_map(|e| if let Event::Concluded(k) = e { Some((k.record.call_length_ms, k.call.sources.iter().map(|s| (s.src, s.flags.encrypted)).collect::<Vec<_>>())) } else { None }).expect("saved")
+        };
+        let (without, _) = length([&lead[..], &clear, &quiet, &clear].concat());
+        assert_eq!(length([&lead[..], &clear, &quiet, &secret, &quiet, &clear].concat()), (without, vec![(1, false), (277, true), (1, false)]));
+    }
+
+    /// With encrypted calls off, one whose radio's syncs aren't the standard's isn't saved, though its
+    /// link control says nothing (#547): neither where they name a cipher nor where only the voice tells.
+    #[test]
+    fn p25_encrypted_under_odd_syncs_is_not_saved() {
+        use crate::p25::crypt::ALGID_AES_256;
+        use crate::p25::synth::{imbe, Tx};
+        use crate::p25::voice::EncryptionSync;
+        let es = EncryptionSync { algid: ALGID_AES_256, keyid: 0x4319, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
+        let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: Some((es, vec![0x5a; 32])), voice: (0..72).map(imbe).collect() };
+        for sent in [|es| EncryptionSync { mi: [0; 9], ..es }, |_| EncryptionSync::default()] {
+            let ev = p25_heard(240_000.0, 30_000.0, &tx.frames_as(0, sent), None);
+            assert!(!ev.iter().any(|e| matches!(e, Event::Concluded(_))));
+            assert!(ev.iter().any(|e| matches!(e, Event::NotSaved(u) if u.call.encrypted)));
+        }
     }
 
     /// A conventional system records encrypted calls to decrypt them by the trunked rule: only
@@ -2070,6 +2176,58 @@ mod tests {
         assert_eq!(calls.iter().map(|c| c.end).collect::<Vec<_>>(), [Some(CallEnd::Terminator); 2]);
         assert_eq!(calls[0].sources.len(), calls[1].sources.len(), "the second as whole as the first");
         assert!((calls[1].last_audio_s - calls[1].start_s - (calls[0].last_audio_s - calls[0].start_s)).abs() < 0.1);
+    }
+
+    /// Conversation mode off: a fade in the middle of a transmission doesn't make two calls of it, whatever the
+    /// protocol. One that takes the terminator and the next transmission's header with it still does, where the
+    /// radio's beat tells (P25 Phase 1).
+    #[test]
+    fn a_fade_doesnt_make_two_calls_of_a_transmission() {
+        let (fs, off) = (240_000.0, 30_000.0);
+        let calls = |mode: ConvMode, mut signal: Vec<Complex32>, faded: std::ops::Range<f64>| -> Vec<Option<CallEnd>> {
+            signal[(faded.start * fs) as usize..(faded.end * fs) as usize].fill(Complex32::default());
+            let sys = SystemConfig { calls: CallConfig { conversation: false, ..Default::default() }, ..SystemConfig::conventional("conv") };
+            heard_by(sys, mode, fs, off, signal).into_iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.call.end) } else { None }).collect()
+        };
+        let whole = vec![Some(CallEnd::Terminator)];
+        let p25 = {
+            use crate::p25::synth::{dibits, imbe, modulate, Tx};
+            let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: None, voice: (0..216).map(imbe).collect() };
+            move |apart: usize, n: usize| {
+                let mut d = vec![0u8; 2400];
+                for _ in 0..n {
+                    d.extend(dibits(&tx.frames()));
+                    d.extend(vec![0u8; apart]);
+                }
+                d.extend(vec![0u8; 2400]);
+                modulate(&d, fs, off, 0.3, &mut 0.0)
+            }
+        };
+        // Its voice is from 0.6 s to 4.9 s.
+        for faded in [0.0..0.0, 1.5..2.2, 1.5..3.1] {
+            assert_eq!(calls(ConvMode::P25, p25(0, 1), faded.clone()), whole, "P25, {faded:?}");
+        }
+        // The same radio again 0.2 s on, the end of the one and the start of the other lost.
+        assert_eq!(calls(ConvMode::P25, p25(960, 2), 4.5..5.6), [Some(CallEnd::NextTransmission), Some(CallEnd::Terminator)]);
+        let dmr = {
+            use crate::dmr::synth::{dibits, modulate, Tx};
+            let tx = Tx { cc: 5, slot: 1, talkgroup: 4321, source: 98765, superframes: 8, idle_before: 20, idle_after: 20, csbks: vec![], mobile: false };
+            modulate(&dibits(&tx), fs, off, 0.3, &mut 0.0)
+        };
+        let nxdn = {
+            use crate::nxdn::synth::{dibits, modulate, Tx};
+            use crate::nxdn::layer3::{CallHead, CALL_CONFERENCE};
+            let tx = Tx::new(crate::nxdn::Rate::N48, 3, CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source: 501, destination: 3100 }, 2, 12);
+            // (Random symbols first: the receiver takes its levels from them.)
+            let mut x = 3u32;
+            let mut d: Vec<u8> = std::iter::repeat_with(|| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 30) as u8 }).take(1200).collect();
+            d.extend(dibits(&tx.frames()));
+            modulate(&d, None, crate::nxdn::Rate::N48, fs, off, 0.3, &mut 0.0)
+        };
+        for faded in [0.0..0.0, 1.9..2.6] {
+            assert_eq!(calls(ConvMode::Dmr, dmr.clone(), faded.clone()), whole, "DMR, {faded:?}");
+            assert_eq!(calls(ConvMode::Nxdn(crate::nxdn::Rate::N48), nxdn.clone(), faded.clone()), whole, "NXDN, {faded:?}");
+        }
     }
 
     #[test]

@@ -22,8 +22,9 @@ use std::sync::Arc;
 use num_complex::Complex32;
 
 use super::calls::Flags;
-use super::frames::{Codec, VoiceFrame};
+use super::frames::{Codec, VoiceFrame, MAX_GAP_S};
 use super::inband::InBandSpec;
+use super::record::TRANSMISSION_GAP_S;
 use super::taps::{Tap, TapData, TapPiece, TapSet, DISCRIMINATOR_RATE};
 use super::tdma::TdmaTracker;
 use super::tracker::VoiceTracker;
@@ -40,7 +41,7 @@ use crate::nxdn::voice::{NxdnVoice, VCH_S};
 use crate::nxdn::Rate;
 use trunk_recorder_plugin::VoiceMode;
 use crate::p25::alias::AliasLc;
-use crate::p25::crypt::{KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
+use crate::p25::crypt::{next_mi, CipherTell, KeyCheck, Keyring, Keystream, Phase, SyncCheck, Verdict};
 use crate::p25::voice::EncryptionSync;
 use crate::p25::diversity::{best_frame, Bank, BankConfig, Group};
 use crate::p25::phase2::{self, Packet};
@@ -167,12 +168,15 @@ pub enum TrackerOut {
     Marker(u8),
     /// A frame of 8 kHz audio in [−1, 1] ([`Codec::samples`](super::frames::Codec::samples)), and the vocoder frame it came from.
     Audio(Vec<f32>, VoiceFrame),
-    /// Who is talking (none: whoever was), and what the voice channel says
-    /// of the transmission: an emergency, encrypted, …
+    /// Who is talking (none: nobody named for this transmission yet), and what
+    /// the voice channel says of it: an emergency, encrypted, …
     Info { source: Option<u32>, flags: Flags },
     /// The transmission's encryption sync named its cipher (once a
     /// transmission, and again if it changes).
     Cipher(CipherId),
+    /// The transmission's encryption sync says its voice is clear (P25), or its
+    /// header does (DMR, NXDN): once a transmission, or each time it's said.
+    Clear,
     /// The transmission's voice is being decrypted: once a transmission,
     /// when its key has decrypted enough of it to voice to be sure
     /// ([`crate::p25::crypt::KeyCheck`]; Phase 2: at its first frame, as
@@ -238,6 +242,7 @@ impl TrackerOut {
             TrackerOut::Audio(..) => Evidence::Frame,
             TrackerOut::Info { .. }
             | TrackerOut::Cipher(_)
+            | TrackerOut::Clear
             | TrackerOut::Decrypted
             | TrackerOut::WrongKey(_)
             | TrackerOut::Alias(_)
@@ -247,6 +252,15 @@ impl TrackerOut {
             | TrackerOut::Talkgroup(_)
             | TrackerOut::Filler(_)
             | TrackerOut::Ended => Evidence::Checked,
+        }
+    }
+}
+
+impl TrackerOut {
+    /// What was said of a transmission with nobody named is about its `talker`, when that's known.
+    pub(super) fn talker(&mut self, talker: Option<u32>) {
+        if let TrackerOut::Info { source: source @ None, .. } = self {
+            *source = talker;
         }
     }
 }
@@ -319,6 +333,10 @@ pub(super) struct Crypt {
     pub(super) es_next: Option<EncryptionSync>,
     /// Each sync heard checked against the MI LFSR's prediction.
     pub(super) chain: SyncCheck,
+    /// The last sync, when it wasn't plausible but named a cipher.
+    odd: Option<EncryptionSync>,
+    /// Whether the voice itself says it's encrypted, while nothing else has.
+    tell: CipherTell,
     /// The cipher last told for this transmission.
     cipher: Option<CipherId>,
     /// The keystream of the superframe `es` is for, when the system has the key.
@@ -335,7 +353,7 @@ pub(super) struct Crypt {
 
 impl Crypt {
     pub(super) fn new(phase: Phase) -> Crypt {
-        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
+        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
     }
 
     /// A new transmission: nothing known of its encryption.
@@ -363,17 +381,51 @@ impl Crypt {
         self.ks.as_ref().filter(|_| !self.wrong_key)
     }
 
-    /// What a sync says the voice is; told when it becomes encrypted (`active`: a transmission is going).
+    /// What a sync says the voice is; told when it becomes encrypted, or is found clear (`active`: a transmission is going).
     pub(super) fn set_voice(&mut self, v: Encryption, active: bool) -> Option<TrackerOut> {
-        let was = self.voice.encrypted();
-        self.voice = v;
-        (active && v.encrypted() && !was).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
+        let was = std::mem::replace(&mut self.voice, v);
+        if active && v == Encryption::Clear && was != v {
+            return Some(TrackerOut::Clear);
+        }
+        (active && v.encrypted() && !was.encrypted()).then(|| TrackerOut::Info { source: None, flags: Flags { encrypted: true, ..Default::default() } })
     }
 
     /// A message says the voice is encrypted (its protected bit): until a sync says.
     pub(super) fn hint(&mut self, active: bool) -> Option<TrackerOut> {
         let v = self.voice.hinted();
         self.set_voice(v, active)
+    }
+
+    /// A sync as it decoded: itself when plausible. Some radios' never are
+    /// as the standard has them (#547): one alone may be a miscorrection, but
+    /// where nothing better has said, two in a row naming one cipher say the
+    /// voice is under it. If the second runs on from the first (the MI LFSR),
+    /// only the ninth octet is the radio's own, and it's a sync like any other.
+    pub(super) fn heard(&mut self, es: Option<EncryptionSync>, active: bool, mut told: impl FnMut(TrackerOut)) -> Option<EncryptionSync> {
+        let es = es?;
+        if es.plausible() {
+            self.odd = None;
+            return Some(es);
+        }
+        let before = std::mem::replace(&mut self.odd, Some(es).filter(EncryptionSync::names_cipher));
+        self.odd?;
+        let before = before.filter(|b| (b.algid, b.keyid) == (es.algid, es.keyid))?;
+        let mut mi = es.mi;
+        mi[8] = 0;
+        if mi != [0; 9] && next_mi(&before.mi) == mi {
+            return Some(EncryptionSync { mi, ..es });
+        }
+        if matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
+            self.set_voice(Encryption::Encrypted(es.algid), active).into_iter().for_each(&mut told);
+            self.report_cipher(&es, active).into_iter().for_each(&mut told);
+        }
+        None
+    }
+
+    /// An error-free full-rate frame as the air had it, and whether it could be voice:
+    /// where nothing has said what the voice is, enough that couldn't say it's encrypted.
+    pub(super) fn tell(&mut self, voice: bool, active: bool) -> Option<TrackerOut> {
+        (self.voice == Encryption::Unknown && self.tell.frame(voice)).then(|| self.hint(active)).flatten()
     }
 
     /// `es`'s cipher: told once a transmission.
@@ -701,7 +753,7 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
         VoiceKind::Analog => Box::new(Analog {
             kind: VoiceKind::Analog,
@@ -709,10 +761,10 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             squelch: spec.squelch,
             subaudible: spec.subaudible,
             carrier: false,
-            ending: Ending::new(spec.rate),
+            ending: Ending::new(spec.rate, TRANSMISSION_GAP_S),
         }),
-        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate) }),
-        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate) }),
+        VoiceKind::ProVoice => Box::new(ProVoice { pv: crate::edacs::ProVoice::new(spec.rate, spec.seed, spec.sound).tapped(spec.taps), t0: spec.t0, air: None, ending: Ending::new(spec.rate, MAX_GAP_S) }),
+        VoiceKind::Am => Box::new(Analog { kind: VoiceKind::Am, demod: Demod::Am(Am::new(spec.rate, &spec.analog, &spec.ignore_hz).tapped(spec.taps.has(Tap::AmEnvelope).then_some(DISCRIMINATOR_RATE))), squelch: spec.squelch, subaudible: false, carrier: false, ending: Ending::new(spec.rate, TRANSMISSION_GAP_S) }),
         VoiceKind::Tetra => Box::new(Tetra { voice: crate::tetra::voice::Voice::new(spec.rate, spec.t0, spec.acelp.clone()) }),
         VoiceKind::Auto => Auto::new(spec),
     }
@@ -1247,9 +1299,10 @@ struct Analog {
 }
 
 /// Analog voice and ProVoice have no terminator: a transmission is over once
-/// no audio has come for [`super::record::TRANSMISSION_GAP_S`] after its audio
-/// (the squelch shut, the frames stopped), the gap that tells one transmission
-/// from the next ([`TrackerOut::Ended`]).
+/// no audio has come for a while after its audio ([`TrackerOut::Ended`]): analog,
+/// [`super::record::TRANSMISSION_GAP_S`] after the squelch shut, the gap that tells
+/// one from the next; ProVoice, [`super::frames::MAX_GAP_S`] after its frames
+/// stopped, as until then they may come back on their beat, from a fade.
 struct Ending {
     /// Samples at the channel's rate since the squelch shut, and the gap's.
     shut: usize,
@@ -1259,8 +1312,8 @@ struct Ending {
 }
 
 impl Ending {
-    fn new(rate: f64) -> Ending {
-        Ending { shut: 0, gap: (super::record::TRANSMISSION_GAP_S * rate) as usize, voiced: false }
+    fn new(rate: f64, gap_s: f64) -> Ending {
+        Ending { shut: 0, gap: (gap_s * rate) as usize, voiced: false }
     }
 
     /// `n` samples, with audio out of them or not: whether the transmission just ended.
@@ -1595,7 +1648,7 @@ mod ending_tests {
     /// after audio, once; a shorter drop (a flutter) isn't an end.
     #[test]
     fn analog_ends_when_the_squelch_stays_shut() {
-        let mut e = Ending::new(1000.0);
+        let mut e = Ending::new(1000.0, TRANSMISSION_GAP_S);
         assert!(!e.after(1000, false), "no audio yet");
         assert!(!e.after(100, true));
         assert!(!e.after(300, false), "0.3 s: a flutter");

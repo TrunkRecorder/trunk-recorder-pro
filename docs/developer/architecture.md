@@ -534,7 +534,11 @@ frame:
   RS(24,16,9). HDU: Golay(18,6) + RS(36,20,17). TDULC: Golay(24,12) + RS(24,12).
 - Voice: `VoiceTracker` (`trunk/tracker.rs`) follows HDU/LDU/TDU, reads talkgroup, source,
   emergency, encryption and talker aliases, and vocodes the best IMBE codewords. Encrypted frames
-  are not vocoded. A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
+  are not vocoded. What the voice is comes from a sync as the standard has it
+  (`EncryptionSync::plausible`), which alone can decrypt, or one whose ninth octet is the radio's own but that
+  runs on from the last by the MI LFSR; without one, from link control's protected
+  bit, from two implausible syncs in a row naming one cipher (`Crypt::heard`, Phase 2 too), or from
+  the error-free frames themselves, too many naming a pitch no encoder sends (`CipherTell`). A radio that unkeys inside an LDU leaves its end to be filled, and what sites fill
   it with is no voice. When a terminator comes right after an LDU, the frames at that LDU's end that
   are lost, name a pitch no encoder sends or have as many errors as TIA repeats a frame for were
   filler, and the tracker says how many (`TrackerOut::Filler`). They were played as they came; the
@@ -700,7 +704,8 @@ short key-up still settles.
 
 **Saving a call.** `record::save_call` turns a finished call (a `Held`) into a `Concluded`:
 - it leaves out transmissions shorter than `minTransmissionS`, and encrypted ones that weren't
-  decrypted (`Transmissions` marks each), trimming the vocoder frames and error list to match
+  decrypted (`Transmissions` marks each; a mark that came before any audio is lifted when the air says
+  the voice is clear, `TrackerOut::Clear`), trimming the vocoder frames and error list to match
   (`CallFrames::keep`);
 - it refuses a call that is too short or silent (`SaveRules`), except an encrypted one when
   `recordEncrypted` keeps it;
@@ -717,7 +722,7 @@ short key-up still settles.
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
   `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
-  by their own superframes (Phase 1 on the last LDU's grid only: `frames::blocks_lost`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
+  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 
@@ -1152,7 +1157,16 @@ transmission: `Core::apply_pending`, taking a recorded call's audio after more t
 `TRANSMISSION_GAP_S` (0.5 s) of none, or a new talker after the last had talked that long, asks
 `CallManager::next_transmission`, and the audio (and
 what's queued after it in that pass) goes to the new call. The talkers announced since the last
-audio (a grant before its voice) move with it.
+audio (a grant before its voice) move with it. A gap the decoder says was a fade, with no talker
+announced in it, divides nothing (`frames::after_fade`: the next frame's `lost` counts voice that was this
+transmission's and never arrived). That one answer serves `CallConfig::new_transmission`, trunked and
+conventional, and the recording's own `Transmissions`; its rest, split off, would be a transmission no other
+site has. Each decoder judges by what its protocol gives, up to `MAX_GAP_S` (1 s): frames on the last one's
+grid, a superframe that goes on, no data burst or terminator between. A P25 Phase 1 radio's LDUs keep a beat
+of its own, LDU1 and LDU2 in turn, so it is known again after 3 s (`VoiceTracker::goes_on`). On Phase 2, DMR and
+TETRA the site's slots keep one beat whoever talks, so the same radio keying up again within the second, its
+terminator and header both missed, passes for a fade. ProVoice sends no terminator: its frames' stopping ends
+it only after `MAX_GAP_S`. Analog voice ends on the gap.
 
 The recorder is freed in `Core::conclude`, at the end of the block, when the recording is
 removed and its number returned to `free_nums`.
@@ -1172,11 +1186,12 @@ been quiet 0.5 s, whether or not the sites' calls are linked. When the last copy
 if its clean voice is at least 90 % of the best, otherwise the most clean voice, then fewest FEC
 errors, then earliest start. Each is saved unless one saved holds it, of this call or another saved lately (`Recent`: a site whose
 calls begin out of step can have a copy grouped with the wrong call) (`Kept::holds`: another site, the
-same talkgroup, its audio's whole `Span` give or take 0.5 s (`Held::heard`: first to last audio, not how
-long its control channel went on mentioning the channel; the audio it will be saved with, so not a transmission
-shorter than `minTransmissionS` that `Held::trim` leaves out), the same talkers in it where known
-(`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up), at
-least as much clean voice give or take 90 %); those become `Duplicate` events. A call's copies wait,
+same talkgroup, every stretch of its voice (`Held::voice`) heard while the saved one was hearing audio, give or take
+0.5 s, and at least as much clean voice, give or take 90 %. `Held::voice` is the pieces of audio with a frame that
+was decoded (`CallFrames::decoded_in`), so not a burst read as voice seconds after the transmission, nor a part too
+weak to make out; and of the audio it will be saved with, so not a transmission shorter than `minTransmissionS`
+that `Held::trim` leaves out. A copy with none is weighed by when it was heard, `Held::heard`, and its talkers,
+`Held::talkers`: those with half a second of its audio, not the next talker's grant nor a key-up); those become `Duplicate` events. A call's copies wait,
 once its last has ended, while a copy of another call could hold one of them or be held by one
 (`SoFar::could_hold`, the one prediction of `Kept::holds` from what's heard so far: begun by the time
 the other was, and the other heard no later than it ended), and while a call of its talkgroup begun

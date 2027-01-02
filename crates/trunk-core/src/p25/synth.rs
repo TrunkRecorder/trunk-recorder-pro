@@ -51,12 +51,17 @@ impl Tx {
     /// The frames, each as its dibits: HDU, LDU1 / LDU2 pairs, TDU.
     /// Panics on a key of the wrong length for its ALGID.
     pub fn frames(&self) -> Vec<Vec<u8>> {
+        self.frames_as(if self.cipher.is_some() { 0x40 } else { 0 }, |es| es)
+    }
+
+    /// The frames of a radio that says otherwise of its voice than it should: link control with
+    /// service options `svc`, and what `sent` makes of each encryption sync.
+    pub fn frames_as(&self, svc: u8, sent: impl Fn(EncryptionSync) -> EncryptionSync) -> Vec<Vec<u8>> {
         let es = |s: usize| match &self.cipher {
             Some((es, _)) => EncryptionSync { mi: self.mi(s).unwrap(), ..*es },
             None => EncryptionSync { algid: super::crypt::ALGID_CLEAR, keyid: 0, mi: [0; 9] },
         };
-        let mut out = vec![hdu(self.nac, &es(0), self.talkgroup)];
-        let svc = if self.cipher.is_some() { 0x40 } else { 0 };
+        let mut out = vec![hdu(self.nac, &sent(es(0)), self.talkgroup)];
         let lc = group_voice_lc(svc, self.talkgroup, self.source);
         for s in 0..self.superframes() {
             let ks = self.cipher.as_ref().map(|(e, key)| {
@@ -73,7 +78,7 @@ impl Tx {
                 })
             };
             out.push(ldu1(self.nac, &lc, &ldu(0)));
-            out.push(ldu2(self.nac, &es(s + 1), &ldu(1)));
+            out.push(ldu2(self.nac, &sent(es(s + 1)), &ldu(1)));
         }
         out.push(frame(self.nac, TDU, |_| {}));
         out
@@ -543,6 +548,50 @@ mod tests {
         let mut k = Keyring::default();
         k.add(algid, Some(keyid), key.to_vec(), vec![]).unwrap();
         k
+    }
+
+    /// A radio whose syncs are never as the standard has them, and whose link control doesn't say its
+    /// voice is protected (#547): none of it is played, and its cipher is told.
+    #[test]
+    fn odd_syncs_still_say_encrypted() {
+        let t = tx(Some((es(ALGID_AES_256, 0x370E), vec![7; 32])), 3);
+        let ninth = |mut es: EncryptionSync| {
+            es.mi[8] = 1;
+            es
+        };
+        for frames in [t.frames_as(0, ninth), t.frames_as(0, |es| EncryptionSync { mi: [0; 9], ..es })] {
+            let h = hear(&frames, None, 0.0);
+            assert_eq!(h.cipher, [CipherId { algid: ALGID_AES_256, keyid: 0x370E }]);
+            assert_eq!(h.voice.len(), 0);
+        }
+        // Only its ninth octet is its own: decrypted, all of it, with the key.
+        let h = hear(&t.frames_as(0, ninth), Some(keyring(ALGID_AES_256, 0x370E, &[7; 32])), 0.0);
+        assert!(h.voice.iter().map(|v| v.0).eq(t.voice.iter().copied()) && h.decrypted == 1, "{} frames", h.voice.len());
+        // One only, ahead of clear voice: a miscorrection, nothing is made of it.
+        let clear = tx(None, 3);
+        let first = std::cell::Cell::new(true);
+        let once = clear.frames_as(0, |c| if first.replace(false) { EncryptionSync { mi: [0; 9], ..es(ALGID_AES_256, 1) } } else { c });
+        let h = hear(&once, None, 0.0);
+        assert_eq!((h.cipher.len(), h.voice.len()), (0, clear.voice.len()));
+    }
+
+    /// Syncs that say nothing: the voice itself does. Encrypted, it stops being played; clear, it's
+    /// all played, what a gateway fills its gaps with too.
+    #[test]
+    fn voice_no_sync_speaks_for_is_judged_by_itself() {
+        let nothing = |_: EncryptionSync| EncryptionSync::default();
+        let t = tx(Some((es(ALGID_AES_256, 0x370E), vec![7; 32])), 8);
+        let h = hear(&t.frames_as(0, nothing), None, 0.0);
+        assert!(h.voice.len() <= 72, "{} of {} frames", h.voice.len(), t.voice.len());
+        let mut t = tx(None, 8);
+        for gap in [30..39, 60..66, 135..144] {
+            t.voice[gap].iter_mut().for_each(|f| f[..8].fill(1));
+        }
+        let odd_clear = |es: EncryptionSync| EncryptionSync { mi: [1; 9], ..es };
+        for frames in [t.frames_as(0, nothing), t.frames_as(0, odd_clear)] {
+            let h = hear(&frames, None, 0.0);
+            assert_eq!((h.cipher.len(), h.voice.len()), (0, t.voice.len()));
+        }
     }
 
     /// A radio that unkeys inside an LDU leaves its end to be filled, with frames no encoder sends (a pitch

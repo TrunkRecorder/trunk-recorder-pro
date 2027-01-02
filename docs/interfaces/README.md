@@ -46,7 +46,7 @@ rights and fails with a note saying so.
 
 Then each installed interface, with:
 
-- where it's from: **Official** or **Community** (from the store, reviewed),
+- where it's from: **Official** or **Community** (from the store, reviewed when it was added),
   **Not reviewed** (installed from a GitHub release), **your folder**, or **this run only**
   (`--ui`);
 - its state: **Serving on port 8081**, **Off**, or **Not served** with the reason (its port is

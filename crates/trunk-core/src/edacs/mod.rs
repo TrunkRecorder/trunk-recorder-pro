@@ -268,18 +268,19 @@ pub(crate) mod tests {
         assert_eq!(through(0.35..0.6, 0.03).1, 0, "another transmission");
     }
 
-    /// A ProVoice transmission is over when its frames stop, as an analog one's is when its squelch shuts: its
-    /// channel says so once ([`TrackerOut::Ended`]), after its voice, so a call can end on it.
+    /// A ProVoice transmission is over when its frames stop, for longer than a fade they may come back from
+    /// (0.7 s isn't): its channel says so once ([`TrackerOut::Ended`]), after its voice, so a call can end on it.
     #[test]
     fn provoice_frames_stopping_end_the_transmission() {
         use crate::trunk::voice::{build, Decoding, VoiceKind, VoiceSpec};
         let rate = 37_500.0;
         let mut bits = vec![0u8, 1, 0, 1, 0, 1, 0, 1];
-        for c in speech_frames(40).chunks(4) {
+        for c in speech_frames(64).chunks(4) {
             bits.extend(provoice::frame_bits(provoice::SYNC, &[c[0], c[1], c[2], c[3]]));
         }
         let mut iq = modulate(&bits, rate, 2600.0, 400.0);
-        iq.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), rate as usize));
+        iq[(0.05 * rate) as usize..(0.7 * rate) as usize].fill(Complex32::default());
+        iq.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), (1.5 * rate) as usize));
         let mut v = build(&VoiceSpec::for_channel(VoiceKind::ProVoice, rate, 0.0, 851e6, 0.0, &Decoding::default()));
         let mut out = Vec::new();
         for block in iq.chunks(1024) {

@@ -25,12 +25,36 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
   the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
   sent and on the dashboard. With conversation mode off, it could cut a transmission into several calls.
+- **Fewer duplicate recordings on a system of several sites** (#451). A site's copy of a call was saved too, as **Audio of its own**,
+  when all it had that the kept copy didn't was audio it couldn't decode: most often a fraction of a second on P25 Phase 2, some
+  seconds after the talker stopped. Now only voice that was decoded counts. Sites set up as separate systems each still save their own.
+- **With `conversationMode` off, a fade no longer cuts a transmission in two** (#367, from VoltTech21). On a weak site, voice
+  lost for more than half a second made the rest a call of its own, which no other site had. Now it stays one call when the
+  frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and
+  TETRA, trunked and conventional. A talker announced in the gap still starts a new call. Where each site heard something the
+  others missed, their copies are still all saved.
+- **`minTransmissionS` weighs a transmission with a fade in it as one**, so a short piece before or after the fade is kept. Calls on weak sites can be longer.
+- **`lost_frames` counts P25 Phase 1 fades of up to 3 s**; it was 1 s.
+- **ProVoice: with `conversationMode` off, a call ends 1 s after its voice stops**, not half a second, in case it comes back.
 - **TETRA: a private call's voice is no longer saved at the end of a talkgroup's call** (#540). When the end of a
   talkgroup's call wasn't heard, its recording stayed open on its slot for some seconds, and took in whatever call the site
   put there next. Each call's voice carries the number (usage marker) its site gave the call, and now a call takes only the
   voice under its own.
 - **With unit-to-unit calls off** (`recordUnitToUnit`), one given the channel of a talkgroup's call whose end wasn't heard now
   ends that call, as it does with them on. Before, on any system, the talkgroup's recording could take the private call in.
+- **P25: encrypted voice is no longer saved as clear where a radio's encryption sync isn't as the standard has it** (#547).
+  The recorder ignored such a sync, and when the radio's link control didn't say the voice was protected either, the call was
+  saved as noise, even with `recordEncrypted` off. Now two such syncs in a row that name the same cipher mark the
+  transmission encrypted, on Phase 1 and Phase 2. On Phase 1, where no sync says anything, the voice itself does: encrypted
+  voice keeps naming pitches no radio sends. Where only the last octet of the message indicator is the radio's own, its voice is
+  decrypted too, with the key.
+- **A clear transmission right after an encrypted one is no longer left out of the call** (#547). The encrypted one's mark
+  stayed for the next voice to come when nothing of it was recorded, so a clear answer to it was dropped. Now a transmission that says it's clear is kept: on P25, DMR and NXDN by its own header.
+- **Trunked: a clear transmission is no longer left out because its call was encrypted earlier.** Any news of such a call
+  marked whoever was talking as encrypted; now only a message that says so does. On TETRA, each talker's own grant says whether
+  they're encrypted, where one that was had marked the rest of the call.
+- **A call's radios are marked encrypted only for their own transmissions** (#547): P25 and DMR say a transmission is encrypted
+  before they name its radio, and the one that talked before it was marked.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

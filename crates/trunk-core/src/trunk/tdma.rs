@@ -7,7 +7,7 @@
 //! voice is decrypted (AMBE frame f of a superframe: 4 per 4V burst, then
 //! the 2V's two).
 
-use super::frames::{AirBits, Codec, VoiceFrame};
+use super::frames::{AirBits, Codec, VoiceFrame, MAX_GAP_S};
 use super::calls::Flags;
 use super::taps::{Tap, TapPiece, TapSet};
 use super::tracker::air_frame;
@@ -405,6 +405,12 @@ impl TdmaTracker {
     /// the rest are chosen from ([`best_burst_kind`], [`best_ambe`], a MAC
     /// PDU the first copy's that passes its CRC).
     fn decode(&mut self, g: &[Packet], t: f64, out: &mut Vec<(usize, TrackerOut)>) {
+        let at = out.len();
+        self.burst(g, t, out);
+        out[at..].iter_mut().for_each(|(c, o)| o.talker(self.slots[*c].talker));
+    }
+
+    fn burst(&mut self, g: &[Packet], t: f64, out: &mut Vec<(usize, TrackerOut)>) {
         let Some(base) = g.first() else { return };
         let copies: Vec<&Packet> = g.iter().filter(|p| p.sf_slot == base.sf_slot).collect();
         let c = SLOT_CHANNEL[base.sf_slot];
@@ -471,7 +477,7 @@ impl TdmaTracker {
         if skipped_2v {
             (s.burst_id, s.first4v) = (0, Some(pos));
         }
-        if !s.active || t - s.end_s > 1.0 {
+        if !s.active || t - s.end_s > MAX_GAP_S {
             // Joined mid-transmission (no MAC_PTT heard): cipher unknown until the ESS.
             s.start(t, keys);
         }
@@ -498,7 +504,7 @@ impl TdmaTracker {
             s.ess_b[s.burst_id as usize] = Some(read_ess_b(x, rel));
         } else {
             let (ess_a, ess_a_rel) = read_ess_a(x, rel);
-            let heard = decode_ess(&s.ess_b, &ess_a, &ess_a_rel);
+            let heard = s.crypt.heard(decode_ess(&s.ess_b, &ess_a, &ess_a_rel), s.active, |o| out.push((c, o)));
             s.ess_b = [None; 4];
             s.crypt.es_next = s.crypt.chain.next(s.crypt.es, heard);
             if let Some(es) = s.crypt.es_next {
@@ -724,6 +730,14 @@ mod tests {
         assert!(h.voice.iter().zip(&t.voice).all(|((b, _), v)| b != v));
     }
 
+    /// ESSs that are never as the standard has them (#547; a null MI's next is null): the second says encrypted.
+    #[test]
+    fn odd_syncs_still_say_encrypted() {
+        let h = hear(&tx(Some((EncryptionSync { mi: [0; 9], ..es(ALGID_AES_256, 0x370E) }, vec![7; 32])), 6).packets(), None);
+        assert_eq!(h.cipher, [CipherId { algid: ALGID_AES_256, keyid: 0x370E }]);
+        assert!(h.voice.len() <= 36, "{} frames", h.voice.len());
+    }
+
     /// An ESS that fails its FEC: the next MI follows from the LFSR.
     #[test]
     fn a_damaged_ess_is_predicted() {
@@ -781,6 +795,7 @@ mod tests {
             assert_eq!(lost(&t, &without(6..7)), [(22, 4)]);
             assert_eq!(lost(&t, &without(9..10)), [(34, 2)]);
             assert_eq!(lost(&t, &without(6..12)), [(22, 22)]);
+            assert_eq!(lost(&t, &without(6..16)), [(22, 36)]);
             // In the first superframe, held for its ESS: still where it happened.
             assert_eq!(lost(&t, &without(2..3)), [(8, 4)]);
             // A FACCH in a burst's place; and one with the burst before it lost.

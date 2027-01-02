@@ -4,7 +4,7 @@
 //! control / encryption sync from whichever copy decodes, each codeword from
 //! the receiver the soft decoder trusted most.
 
-use super::frames::{AirBits, Codec, VoiceFrame};
+use super::frames::{on_grid, AirBits, Codec, VoiceFrame, MAX_GAP_S};
 use crate::mbe::{self, Kind, FRAME_SAMPLES};
 use crate::p25::alias::{is_alias_lcw, AliasLc, LcAliases};
 use crate::p25::crypt::{imbe_voice, next_mi, prev_mi, Keyring, Phase};
@@ -22,6 +22,11 @@ use std::sync::Arc;
 const LDU_S: f64 = 0.18;
 /// A frame starting this soon after an LDU did, s, is the one right after it: none was missed between.
 const NEXT_FRAME_S: f64 = 1.5 * LDU_S;
+/// The longest fade a transmission is known again after, s ([`VoiceTracker::goes_on`]). A radio sends its LDUs
+/// on a beat of its own, LDU1 and LDU2 in turn, so another transmission's first would pass for the next of
+/// this one's about one time in 60. (Longer than other protocols' [`MAX_GAP_S`](super::frames::MAX_GAP_S):
+/// a repeater's slots keep one beat whoever talks.)
+const FADE_S: f64 = 3.0;
 
 /// A unit address that names a radio: not "no one" or "everyone" (BAAC-C §2.4).
 fn radio(id: u32) -> Option<u32> {
@@ -172,24 +177,32 @@ impl VoiceTracker {
 
     /// A frame group at time `t` (s, sample clock).
     pub fn group(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
+        let at = out.len();
+        self.frames_of(g, t, out);
+        out[at..].iter_mut().for_each(|o| o.talker(self.talker));
+    }
+
+    fn frames_of(&mut self, g: &Group, t: f64, out: &mut Vec<TrackerOut>) {
         let best = best_frame(g);
         match best.nid.duid {
             HDU => {
                 self.end(out);
                 let h = best_hdu(g);
-                self.start(t, h.map(|h| h.tgid as u32).filter(|&tg| tg != 0));
+                // (One whose sync isn't plausible may be a miscorrection: its talkgroup isn't taken.)
+                self.start(t, h.filter(|h| h.es.plausible()).map(|h| h.tgid as u32).filter(|&tg| tg != 0));
                 // The HDU's sync is the first superframe's; without it, the
                 // first LDU2 says what the voice is.
-                if let Some(h) = h {
-                    self.set_voice(Encryption::from_sync(&h.es), out);
-                    if h.es.algid != ALGID_CLEAR {
-                        self.set_es(Some(h.es));
-                        self.report_cipher(&h.es, out);
+                if let Some(es) = self.crypt.heard(h.map(|h| h.es), true, |o| out.push(o)) {
+                    self.set_voice(Encryption::from_sync(&es), out);
+                    if es.algid != ALGID_CLEAR {
+                        self.set_es(Some(es));
+                        self.report_cipher(&es, out);
                     }
                 }
             }
             LDU1 | LDU2 => {
-                self.touch(t, out);
+                let goes_on = self.goes_on(best.nid.duid, t);
+                self.touch(t, goes_on, out);
                 if self.lost_ldu2(best.nid.duid, t) {
                     // Its sync is gone with it: wait for the next good one.
                     // Voice held for it can't be decrypted now.
@@ -197,7 +210,7 @@ impl VoiceTracker {
                     self.set_es(None);
                     self.release_held(out);
                 }
-                let mut lost = self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_lost(lt, t, LDU_S)) * 9;
+                let mut lost = if goes_on { self.missed_ldus(t) * 9 } else { 0 };
                 self.last_ldu = Some((best.nid.duid, t));
                 if best.nid.duid == LDU1 {
                     if let Some(lc) = best_lc(g) {
@@ -208,7 +221,8 @@ impl VoiceTracker {
                         lost = 0;
                     }
                 } else {
-                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, best_es(g));
+                    let heard = self.crypt.heard(best_es(g), self.active, |o| out.push(o));
+                    self.crypt.es_next = self.crypt.chain.next(self.crypt.es, heard);
                     if let Some(es) = self.crypt.es_next {
                         self.set_voice(Encryption::from_sync(&es), out);
                         if es.algid != ALGID_CLEAR {
@@ -427,24 +441,39 @@ impl VoiceTracker {
         self.last_ldu.map_or(0, |(_, lt)| super::frames::blocks_missed(lt, t, LDU_S))
     }
 
+    /// Whether an LDU of kind `duid` is the one due after those missed since the last.
+    fn due(&self, last: u8, duid: u8, t: f64) -> bool {
+        (duid == last) == (self.missed_ldus(t) % 2 == 1)
+    }
+
+    /// Whether an LDU at `t` goes on with the transmission of the last one: on its beat, and the kind due there.
+    /// Else another transmission's, the end of this one and its own start missed.
+    fn goes_on(&self, duid: u8, t: f64) -> bool {
+        self.last_ldu.is_some_and(|(last, lt)| t - lt <= FADE_S && on_grid(lt, t, LDU_S) && self.due(last, duid, t))
+    }
+
     /// Whether an LDU2 went missing since the last LDU (an LDU1 after an
     /// LDU1, or a gap with an LDU2 in it): the sync it carried is lost.
     fn lost_ldu2(&self, duid: u8, t: f64) -> bool {
         let Some((last, _)) = self.last_ldu else { return false };
         let missed = self.missed_ldus(t);
-        let expected = if missed % 2 == 0 { if last == LDU1 { LDU2 } else { LDU1 } } else { last };
-        duid != expected || missed >= if last == LDU1 { 1 } else { 2 }
+        !self.due(last, duid, t) || missed >= if last == LDU1 { 1 } else { 2 }
     }
 
     fn report_cipher(&mut self, es: &EncryptionSync, out: &mut Vec<TrackerOut>) {
         out.extend(self.crypt.report_cipher(es, self.active));
     }
 
-    fn touch(&mut self, t: f64, out: &mut Vec<TrackerOut>) {
-        if self.active && t - self.end_s > 1.0 {
-            // Quiet with no terminator: the next transmission re-learns its cipher.
-            self.end(out);
-            self.active = false;
+    fn touch(&mut self, t: f64, goes_on: bool, out: &mut Vec<TrackerOut>) {
+        if self.active && t - self.end_s > MAX_GAP_S {
+            if goes_on {
+                // The same one: but its voice, and the errors in it, are too long ago to smooth what comes with.
+                self.dec.reset();
+            } else {
+                // Quiet with no terminator: the next transmission re-learns its cipher.
+                self.end(out);
+                self.active = false;
+            }
         }
         if !self.active {
             self.start(t, None);
@@ -477,6 +506,9 @@ impl VoiceTracker {
         if self.taps.has(Tap::VoiceAir) {
             let note = air_frame(Some(f.ldu * 9 + f.k), f.errs, f.e0, f.erased, &self.crypt);
             out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&f.u), &note)));
+        }
+        if f.errs == 0 && !f.erased {
+            out.extend(self.crypt.tell(imbe_voice(&f.u), self.active));
         }
         let unsure = self.crypt.voice == Encryption::Unknown;
         let waiting = self.crypt.voice.encrypted() && self.crypt.keystream().is_none() && self.keys.is_some();
@@ -551,6 +583,25 @@ mod tests {
         assert!(lost(&mut t, LDU1, LDU2, 0.54));
         t.last_ldu = None;
         assert!(!t.lost_ldu2(LDU1, 3.0));
+    }
+
+    #[test]
+    fn ldus_back_on_their_beat_are_the_same_transmission() {
+        let mut t = tracker(None);
+        let goes_on = |t: &mut VoiceTracker, last: u8, duid: u8, dt: f64| {
+            t.last_ldu = Some((last, 10.0));
+            t.goes_on(duid, 10.0 + dt)
+        };
+        assert!(goes_on(&mut t, LDU1, LDU2, 0.18), "the next LDU");
+        // Fades of seven LDUs, ten and sixteen: the kind due there, give or take a few symbols.
+        assert!(goes_on(&mut t, LDU1, LDU2, 7.0 * LDU_S + 0.002));
+        assert!(goes_on(&mut t, LDU2, LDU2, 10.0 * LDU_S - 0.002));
+        assert!(goes_on(&mut t, LDU1, LDU1, 16.0 * LDU_S));
+        assert!(!goes_on(&mut t, LDU1, LDU2, 7.0 * LDU_S + 0.05), "off the beat: a new key-up");
+        assert!(!goes_on(&mut t, LDU1, LDU1, 7.0 * LDU_S), "on the beat, but not the kind due");
+        assert!(!goes_on(&mut t, LDU1, LDU2, 21.0 * LDU_S), "too long after");
+        t.last_ldu = None;
+        assert!(!t.goes_on(LDU1, 10.0));
     }
 
     /// One LDU's nine frames of `clear` voice under `ks` (as the air carries them).
