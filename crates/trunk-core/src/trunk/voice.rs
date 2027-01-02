@@ -397,17 +397,18 @@ impl Crypt {
     }
 
     /// A sync as it decoded: itself when plausible. Some radios' never are
-    /// as the standard has them (#547): one alone may be a miscorrection, but
-    /// where nothing better has said, two in a row naming one cipher say the
-    /// voice is under it. If the second runs on from the first (the MI LFSR),
-    /// only the ninth octet is the radio's own, and it's a sync like any other.
+    /// as the standard has them (#547), or name a cipher we don't know: one
+    /// alone may be a miscorrection. If the next runs on from it (the MI
+    /// LFSR), only the ninth octet or the cipher is the radio's own, and it's
+    /// a sync like any other. If not, where nothing better has said, two in a
+    /// row naming one cipher there is say the voice is under it.
     pub(super) fn heard(&mut self, es: Option<EncryptionSync>, active: bool, mut told: impl FnMut(TrackerOut)) -> Option<EncryptionSync> {
         let es = es?;
         if es.plausible() {
             self.odd = None;
             return Some(es);
         }
-        let before = std::mem::replace(&mut self.odd, Some(es).filter(EncryptionSync::names_cipher));
+        let before = std::mem::replace(&mut self.odd, Some(es).filter(|es| *es != EncryptionSync::default() && es.algid != crate::p25::voice::ALGID_CLEAR));
         self.odd?;
         let before = before.filter(|b| (b.algid, b.keyid) == (es.algid, es.keyid))?;
         let mut mi = es.mi;
@@ -415,7 +416,7 @@ impl Crypt {
         if mi != [0; 9] && next_mi(&before.mi) == mi {
             return Some(EncryptionSync { mi, ..es });
         }
-        if matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
+        if es.names_cipher() && matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
             self.set_voice(Encryption::Encrypted(es.algid), active).into_iter().for_each(&mut told);
             self.report_cipher(&es, active).into_iter().for_each(&mut told);
         }

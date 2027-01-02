@@ -15,7 +15,6 @@
 
 use std::collections::VecDeque;
 
-use super::crypt::algid_name;
 use super::fec::{hexbit_rel, rs_decode_soft};
 use super::mac::MacPdu;
 use super::voice::{hexbits_to_bytes, EncryptionSync};
@@ -255,13 +254,12 @@ pub fn decode_ess(ess_b: &[Option<([u8; 4], [f32; 4])>; 4], ess_a: &[u8; 28], es
         return None;
     }
     let b = &cw[19..35];
-    let es = EncryptionSync {
+    Some(EncryptionSync {
         algid: ((b[0] as u16) << 2 | (b[1] as u16) >> 4) as u8,
         keyid: ((b[1] as u16 & 15) << 12) | (b[2] as u16) << 6 | b[3] as u16,
         // Hexbits 4..16.
         mi: hexbits_to_bytes(&cw, 23),
-    };
-    (algid_name(es.algid) != "unknown").then_some(es)
+    })
 }
 
 // ── Framer (p25p2_framer.cc + p25p2_sync.cc) ─────────────────────────────────
